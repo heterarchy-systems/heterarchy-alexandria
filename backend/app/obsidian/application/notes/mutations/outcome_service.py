@@ -27,7 +27,7 @@ from app.obsidian.application.notes.mutations.receipts import (
 from app.obsidian.application.notes.relations.obsidian_relation_mutation_service import (
     relation_present,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedCheckpointState,
 )
@@ -59,14 +59,14 @@ class ObsidianMutationOutcomeService:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        reader: ObsidianReadPort,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
         """Initialize the read-only outcome boundary."""
-        self._obsidian_service = obsidian_service
+        self._reader = reader
         self._vault_config_store = vault_config_store
         self._evidence_reader = OutcomeEvidenceReader(
-            obsidian_service=obsidian_service,
+            reader=reader,
             vault_config_store=vault_config_store,
         )
 
@@ -216,8 +216,8 @@ class ObsidianMutationOutcomeService:
                 evidence=(MutationEvidenceCode.NO_RELATE_FENCE_RECORDED.value,),
             )
         try:
-            source = await self._obsidian_service.read_note(loaded.source_note_id)
-            target = await self._obsidian_service.read_note(loaded.target_note_id)
+            source = await self._reader.read_note(note_id=loaded.source_note_id)
+            target = await self._reader.read_note(note_id=loaded.target_note_id)
         except ObsidianNotFoundError:
             return ObsidianMutationOutcome(
                 operation="relate",

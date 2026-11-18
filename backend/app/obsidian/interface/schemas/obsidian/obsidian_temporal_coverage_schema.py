@@ -7,7 +7,7 @@ from typing import Annotated
 from pydantic import Field, StringConstraints
 
 from app.obsidian.domain.entities.obsidian_temporal_coverage import (
-    TemporalCoveragePayload,
+    TemporalCoveragePayloadDict,
 )
 from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
 
@@ -95,6 +95,36 @@ class TemporalSourceEvidenceResponse(StrictSchemaModel):
     ]
 
 
+class TemporalMissingSourceResponse(StrictSchemaModel):
+    """Expected family-day with no durable packet."""
+
+    date: Annotated[str, Field(description="Missing packet target date.")]
+    family: Annotated[str, Field(description="Missing report family.")]
+
+
+class TemporalLateBackfillResponse(StrictSchemaModel):
+    """Family-day whose packet was created after its target date."""
+
+    date: Annotated[str, Field(description="Backfilled packet target date.")]
+    family: Annotated[str, Field(description="Backfilled report family.")]
+    created_date: Annotated[
+        str | None, Field(description="Packet creation date, or null when unknown.")
+    ]
+
+
+class TemporalBoundaryPolicyResponse(StrictSchemaModel):
+    """Declared interpretation of coverage dates and completeness."""
+
+    target_date: Annotated[str, Field(description="Target date interpretation.")]
+    open_day: Annotated[str, Field(description="Dates treated as open.")]
+    iso_week: Annotated[str, Field(description="ISO week boundaries.")]
+    ordinal_week: Annotated[str, Field(description="Month-ordinal week boundaries.")]
+    calendar_exclusions: Annotated[
+        str, Field(description="Authority declaring calendar exclusions.")
+    ]
+    complete: Annotated[str, Field(description="Evidence establishing completeness.")]
+
+
 class ObsidianTemporalCoverageResponse(StrictSchemaModel):
     """Deterministic coverage matrix with closeability and backfill evidence."""
 
@@ -113,11 +143,11 @@ class ObsidianTemporalCoverageResponse(StrictSchemaModel):
         list[str], Field(description="Today and future dates that cannot be closed.")
     ]
     missing_expected_sources: Annotated[
-        list[dict[str, str]],
+        list[TemporalMissingSourceResponse],
         Field(description="Expected family-days with no packet."),
     ]
     late_backfills: Annotated[
-        list[dict[str, str | None]],
+        list[TemporalLateBackfillResponse],
         Field(
             description="Family-days whose packet was created after its target date."
         ),
@@ -141,7 +171,7 @@ class ObsidianTemporalCoverageResponse(StrictSchemaModel):
         ),
     ]
     boundary_policy: Annotated[
-        dict[str, str],
+        TemporalBoundaryPolicyResponse,
         Field(description="Explicit target, open-day, calendar and period boundaries."),
     ]
     source_evidence: Annotated[
@@ -153,7 +183,7 @@ class ObsidianTemporalCoverageResponse(StrictSchemaModel):
 
     @classmethod
     def from_payload(
-        cls, payload: TemporalCoveragePayload
+        cls, payload: TemporalCoveragePayloadDict
     ) -> ObsidianTemporalCoverageResponse:
         """Build the response schema from the service payload."""
         rows = [
@@ -173,12 +203,20 @@ class ObsidianTemporalCoverageResponse(StrictSchemaModel):
             matrix=rows,
             closable_daily=payload["closable_daily"],
             open_daily=payload["open_daily"],
-            missing_expected_sources=payload["missing_expected_sources"],
-            late_backfills=payload["late_backfills"],
+            missing_expected_sources=[
+                TemporalMissingSourceResponse(**item)
+                for item in payload["missing_expected_sources"]
+            ],
+            late_backfills=[
+                TemporalLateBackfillResponse(**item)
+                for item in payload["late_backfills"]
+            ],
             weekly_close_due=payload["weekly_close_due"],
             monthly_close_due=payload["monthly_close_due"],
             unparsed_note_count=payload["unparsed_note_count"],
-            boundary_policy=payload["boundary_policy"],
+            boundary_policy=TemporalBoundaryPolicyResponse(
+                **payload["boundary_policy"]
+            ),
             source_evidence=[
                 TemporalSourceEvidenceResponse(**evidence)
                 for evidence in payload["source_evidence"]

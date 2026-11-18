@@ -17,7 +17,7 @@ from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_ser
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
 )
@@ -36,7 +36,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -73,9 +73,9 @@ def _real_service(
     session: AsyncSession,
     vault_path: Path,
     commit_projection: Callable[[], Awaitable[None]] | None = None,
-) -> tuple[ObsidianVerifiedUpsertService, ObsidianService]:
+) -> tuple[ObsidianVerifiedUpsertService, ObsidianRuntime]:
     """Assemble the real PostgreSQL/Markdown authority for one session."""
-    repository = SqlAlchemyObsidianIndexRepository(session=session)
+    repository = create_obsidian_index_repositories(session=session)
     store = ObsidianVaultConfigStore(
         default_vault_path=str(vault_path),
         default_alexandria_root="Alexandria",
@@ -87,15 +87,16 @@ def _real_service(
             namespace="heterarchy-alexandria:test-verified-upsert",
         )
     )
-    obsidian = ObsidianService(
+    obsidian = create_obsidian_runtime(
         repository=repository,
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
     )
     service = ObsidianVerifiedUpsertService(
-        obsidian_service=obsidian,
+        note_service=obsidian.notes,
         canonical_identity_service=ObsidianCanonicalIdentityService(
-            obsidian_service=obsidian,
+            reader=obsidian.notes.reader,
+            inventory=obsidian.inventory,
             vault_config_store=store,
         ),
         vault_config_store=store,
@@ -140,7 +141,7 @@ def test_verified_upsert_real_markdown_postgres_replay_and_cas(
                     expected=first.content_hash,
                 )
             )
-            source = await obsidian.source_snapshot(100)
+            source = await obsidian.inventory.source_snapshot(100)
         finally:
             await session.close()
             await database.shutdown()
@@ -176,7 +177,7 @@ def test_verified_upsert_real_postgres_lock_serializes_distinct_retries(
                 service_a.upsert(_request(key="concurrent-a", body="fact")),
                 service_b.upsert(_request(key="concurrent-b", body="fact")),
             )
-            source = await obsidian_a.source_snapshot(100)
+            source = await obsidian_a.inventory.source_snapshot(100)
         finally:
             await session_a.close()
             await session_b.close()
@@ -240,7 +241,7 @@ def test_verified_upsert_fsync_failure_keeps_source_outcome_unknown(
     def fail_directory_sync(path: Path) -> None:
         nonlocal sync_calls
         sync_calls += 1
-        if path.name == "ETH":
+        if path.name in {"ETH", "09"}:
             raise OSError(f"directory fsync failed after atomic replace: {path}")
 
     monkeypatch.setattr(atomic_markdown_write, "_sync_directory", fail_directory_sync)

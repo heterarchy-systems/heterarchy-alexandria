@@ -13,16 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.mcp_server.runtime_tool_catalog import registered_runtime_tool_names
 from app.memory.application.contexts.graph.context_graph_candidate_expansion_service import (
     ContextGraphCandidateExpansionService,
-    GraphProjectionSnapshotSource,
 )
 from app.memory.application.reconciliation.cycles.memory_cycle_service import (
     MemoryCycleService,
 )
 from app.memory.application.reconciliation.cycles.memory_cycle_source_fence import (
     MemoryCycleSourceFence,
-)
-from app.memory.application.retrieval.obsidian_exact_selector_resolver import (
-    ObsidianExactSelectorResolver,
 )
 from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.containers import MemoryContainer
@@ -43,7 +39,7 @@ from app.obsidian.domain.repositories.obsidian_graph_candidate_selection_compute
     IObsidianGraphCandidateSelectionComputeProvider,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
 )
 from app.obsidian.infrastructure.graph.native_obsidian_graph_candidate_selection_compute_provider import (
     create_native_obsidian_graph_candidate_selection_compute_provider,
@@ -52,7 +48,7 @@ from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_
     create_native_obsidian_graph_projection_compute_provider,
 )
 from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repository import (
-    PostgreSqlObsidianGraphProjectionRepository,
+    create_postgresql_obsidian_graph_projection_repositories,
 )
 from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
     ObsidianReportBundleRunStore,
@@ -62,12 +58,6 @@ from app.operations.application.diagnostics.operational_retrieval_diagnostics_se
 )
 from app.operations.application.maintenance_batch_note_write_service import (
     MaintenanceBatchNoteWriteService,
-)
-from app.operations.application.maintenance_job_queue import MaintenanceJobSubmitter
-from app.operations.application.readiness.external_api_rate_limit import (
-    ExternalApiRateLimiter,
-    NoopExternalApiRateLimiter,
-    RedisExternalApiRateLimiter,
 )
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
@@ -86,14 +76,17 @@ from app.operations.application.steward.memory_steward_service import (
     MemoryStewardDiagnoseService,
     MemoryStewardSealService,
 )
-from app.operations.infrastructure.redis_maintenance_job_queue import (
-    RedisMaintenanceJobSubmitter,
-)
 from app.operations.infrastructure.redis_operational_readiness_cache import (
     RedisOperationalReadinessCache,
     RedisReadinessClient,
 )
-from app.platform.composition.operations import create_operational_readiness_service
+from app.platform.composition.obsidian import create_obsidian_exact_selector_resolver
+from app.platform.composition.operations import (
+    create_maintenance_dead_letter_reader,
+    create_maintenance_dead_letter_writer,
+    create_maintenance_job_submitter,
+    create_operational_readiness_service,
+)
 from app.platform.composition.recovery import (
     create_maintenance_dlq_service,
     create_recovery_callbacks,
@@ -158,46 +151,6 @@ def create_operational_readiness_cache(
     )
 
 
-def create_maintenance_job_submitter(
-    client: Redis | None,
-    config: MaintenanceQueueConfig,
-) -> MaintenanceJobSubmitter | None:
-    """Create the shared API-facing maintenance queue adapter.
-
-    Args:
-        client: Shared process-wide Redis client, or None when Redis is disabled.
-        config: Validated Redis Streams maintenance queue settings.
-
-    Returns:
-        Redis-backed job submitter when the queue is enabled; otherwise None.
-    """
-    if not config.queue_enabled or client is None or config.redis_url is None:
-        return None
-    return RedisMaintenanceJobSubmitter(client, config)
-
-
-def create_external_api_rate_limiter(
-    config: RedisConfig,
-    client: Redis | None,
-) -> ExternalApiRateLimiter:
-    """Create a process-scoped provider budget over the shared Redis pool.
-
-    Args:
-        config: Validated Redis rate-limit settings.
-        client: Shared process-wide Redis client, or None when Redis is disabled.
-
-    Returns:
-        Redis-backed external API limiter or the explicit no-op fallback.
-    """
-    if config.url is None or client is None:
-        return NoopExternalApiRateLimiter()
-    return RedisExternalApiRateLimiter(
-        client,
-        config.external_api_rate_limit,
-        config.external_api_rate_window_seconds,
-    )
-
-
 def create_session(database: Database) -> AsyncSession:
     """Create a request-local async SQLAlchemy session from Database.
 
@@ -250,23 +203,38 @@ def create_secret_cipher(config: AppConfig) -> SecretCipher:
 
 
 def create_graph_signal_provider(
-    repository: IObsidianGraphProjectionRepository,
+    reader: IObsidianGraphProjectionReader,
 ) -> IContextGraphSignalProvider:
     """Create Context graph evidence over the active PostgreSQL/Rust projection."""
-    return ObsidianGraphContextSignalService(repository=repository)
+    return ObsidianGraphContextSignalService(reader=reader)
 
 
 def create_graph_candidate_expansion_provider(
-    repository: GraphProjectionSnapshotSource,
+    reader: IObsidianGraphProjectionReader,
     selector: IObsidianGraphCandidateSelectionComputeProvider,
     session: AsyncSession,
 ) -> IContextGraphCandidateExpansionProvider:
     """Create the measured AUTO-only multi-hop graph expansion provider."""
     return ContextGraphCandidateExpansionService(
-        projection_source=repository,
+        projection_reader=reader,
         selector=selector,
         hydrator=ObsidianGraphCandidateHydrator(session),
     )
+
+
+def maintenance_embedding_config(
+    config: EmbeddingConfig, queue: MaintenanceQueueConfig
+) -> EmbeddingConfig:
+    """Use the maintenance thread budget with the API's embedding model settings.
+
+    Args:
+        config: Application embedding configuration.
+        queue: Validated maintenance queue settings.
+
+    Returns:
+        Embedding configuration for background reindexing.
+    """
+    return config.model_copy(update={"rag_embedding_threads": queue.embedding_threads})
 
 
 class ApplicationContainer(containers.DeclarativeContainer):
@@ -308,15 +276,23 @@ class ApplicationContainer(containers.DeclarativeContainer):
         client=redis_client,
         config=maintenance_queue_config,
     )
+    maintenance_dead_letter_reader = providers.Resource(
+        create_maintenance_dead_letter_reader,
+        client=redis_client,
+        config=maintenance_queue_config,
+        submitter=maintenance_job_submitter,
+    )
+    maintenance_dead_letter_writer = providers.Resource(
+        create_maintenance_dead_letter_writer,
+        client=redis_client,
+        config=maintenance_queue_config,
+        submitter=maintenance_job_submitter,
+        reader=maintenance_dead_letter_reader,
+    )
     maintenance_batch_note_write_service = providers.Factory(
         MaintenanceBatchNoteWriteService,
         database=database,
         submitter=maintenance_job_submitter,
-    )
-    external_api_rate_limiter = providers.Resource(
-        create_external_api_rate_limiter,
-        config=redis_config,
-        client=redis_client,
     )
     db_session = providers.Factory(create_session, database=database)
     index_maintenance_coordinator = providers.Resource(
@@ -326,21 +302,23 @@ class ApplicationContainer(containers.DeclarativeContainer):
     graph_projection_compute_provider = providers.Singleton(
         create_native_obsidian_graph_projection_compute_provider
     )
-    graph_projection_repository = providers.Singleton(
-        PostgreSqlObsidianGraphProjectionRepository,
+    graph_projection_repositories = providers.Singleton(
+        create_postgresql_obsidian_graph_projection_repositories,
         database=database,
         compute_provider=graph_projection_compute_provider,
     )
+    graph_projection_reader = graph_projection_repositories.provided.reader
+    graph_projection_writer = graph_projection_repositories.provided.writer
     graph_signal_provider = providers.Factory(
         create_graph_signal_provider,
-        repository=graph_projection_repository,
+        reader=graph_projection_reader,
     )
     graph_candidate_selection_compute_provider = providers.Singleton(
         create_native_obsidian_graph_candidate_selection_compute_provider
     )
     graph_candidate_expansion_provider = providers.Factory(
         create_graph_candidate_expansion_provider,
-        repository=graph_projection_repository,
+        reader=graph_projection_reader,
         selector=graph_candidate_selection_compute_provider,
         session=db_session,
     )
@@ -352,7 +330,19 @@ class ApplicationContainer(containers.DeclarativeContainer):
         graph_signal_provider=graph_signal_provider,
         graph_candidate_expansion_provider=graph_candidate_expansion_provider,
         index_maintenance_coordinator=index_maintenance_coordinator,
-        external_api_rate_limiter=external_api_rate_limiter,
+    )
+    maintenance_memory = providers.Container(
+        MemoryContainer,
+        db_session=db_session,
+        embedding_config=providers.Singleton(
+            maintenance_embedding_config,
+            config=embedding_config,
+            queue=maintenance_queue_config,
+        ),
+        vault_config=vault_config,
+        graph_signal_provider=providers.Object(None),
+        graph_candidate_expansion_provider=providers.Object(None),
+        index_maintenance_coordinator=index_maintenance_coordinator,
     )
     obsidian = providers.Container(
         ObsidianContainer,
@@ -361,35 +351,36 @@ class ApplicationContainer(containers.DeclarativeContainer):
         app_config=app_config,
         embedding_config=embedding_config,
         vault_config=vault_config,
-        memory_context_service=memory.context_service,
+        memory_context_service=memory.context_maintenance_service,
         memory_embedding_recovery_service=memory.context_embedding_recovery_service,
-        graph_projection_repository=graph_projection_repository,
+        graph_projection_reader=graph_projection_reader,
+        graph_projection_writer=graph_projection_writer,
         index_maintenance_coordinator=index_maintenance_coordinator,
     )
     operational_retrieval_diagnostics_service = providers.Factory(
         OperationalRetrievalDiagnosticsService,
-        context_service=memory.context_service,
+        context_service=memory.context_search_service,
     )
     recall_exact_selector_resolver = providers.Factory(
-        ObsidianExactSelectorResolver,
-        obsidian_service=obsidian.obsidian_service,
+        create_obsidian_exact_selector_resolver,
+        obsidian_runtime=obsidian.obsidian_runtime,
         canonical_identity_service=obsidian.canonical_identity_service,
     )
     recall_service = providers.Factory(
         RecallService,
-        context_service=memory.context_service,
+        context_service=memory.context_search_service,
         temporal_recall_service=memory.memory_temporal_recall_service,
         exact_selector_resolver=recall_exact_selector_resolver,
     )
     memory_cycle_source_fence = providers.Factory(
         MemoryCycleSourceFence,
-        source=obsidian.obsidian_service,
-        context_reader=memory.context_service,
+        source=obsidian.note_reader,
+        context_reader=memory.context_query_service,
     )
     memory_cycle_service = providers.Factory(
         MemoryCycleService,
         existing_reconciliation_service=memory.memory_existing_reconciliation_service,
-        context_service=memory.context_service,
+        context_service=memory.context_search_service,
         source_fence=memory_cycle_source_fence,
         reconciliation_repository=memory.reconciliation_repo,
         reconciliation_apply_service=memory.reconciliation_apply_service,
@@ -419,7 +410,8 @@ class ApplicationContainer(containers.DeclarativeContainer):
     maintenance_dlq_service = providers.Factory(
         create_maintenance_dlq_service,
         database=database,
-        queue=maintenance_job_submitter,
+        reader=maintenance_dead_letter_reader,
+        writer=maintenance_dead_letter_writer,
         archive_namespace=maintenance_queue_config.provided.dead_letter_stream_name,
         outcome_factory=obsidian.mutation_outcome_service.provider,
     )
@@ -431,15 +423,15 @@ class ApplicationContainer(containers.DeclarativeContainer):
         graph_factory=obsidian.graph_projection_rebuild_service.provider,
         links_factory=obsidian.graph_issue_list_service.provider,
         compact_factory=memory.memory_compact_service.provider,
-        queue=maintenance_job_submitter,
+        dead_letter_reader=maintenance_dead_letter_reader,
         dlq_service=maintenance_dlq_service,
     )
     operational_readiness_service = providers.Factory(
         create_operational_readiness_service,
         config=app_config,
         database=database,
-        context_service=memory.context_service,
-        obsidian_service=obsidian.obsidian_service,
+        context_retrieval_runtime=memory.context_retrieval_runtime,
+        obsidian_runtime=obsidian.obsidian_runtime,
         reconciliation_service=memory.memory_reconciliation_readiness_service,
         readiness_cache=operational_readiness_cache,
         projection_integrity_service=obsidian.context_projection_integrity_service,

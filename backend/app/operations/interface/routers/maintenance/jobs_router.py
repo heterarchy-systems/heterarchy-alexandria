@@ -79,9 +79,8 @@ async def get_maintenance_jobs(
     status_code=status.HTTP_202_ACCEPTED,
     summary="Queue an embedding reindex job",
     description=(
-        "Submit a deduplicated Redis Streams job. The separate bounded worker "
-        "performs CPU-heavy embedding inference; PostgreSQL advisory locks remain "
-        "the final maintenance correctness boundary."
+        "Submit a deduplicated Redis Streams job. The backend runs bounded "
+        "embedding work in the background under a PostgreSQL advisory lock."
     ),
 )
 @inject

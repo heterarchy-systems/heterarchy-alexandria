@@ -32,7 +32,9 @@ from app.obsidian.application.notes.relations.relation_enums import (
     RelationIssueCapability,
     RelationIssueCode,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
 from app.obsidian.domain.contracts.obsidian_relation_contracts import (
     ObsidianRelateRequest,
 )
@@ -49,7 +51,7 @@ from app.obsidian.domain.event_enum.obsidian_relation_enums import (
     ObsidianRelateCompletionStatus,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
 )
 from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
     ObsidianReportBundleRunStore,
@@ -74,10 +76,10 @@ class RelationApplyCoordinator:
     def __init__(
         self,
         *,
-        obsidian_service: ObsidianService,
+        note_service: ObsidianNoteService,
         graph_note_diagnostics_service: ObsidianGraphNoteDiagnosticsService,
         graph_service: ObsidianGraphService,
-        graph_repository: IObsidianGraphProjectionRepository,
+        graph_reader: IObsidianGraphProjectionReader,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         commit_projection: Callable[[], Awaitable[None]],
         rollback_projection: Callable[[], Awaitable[None]],
@@ -85,23 +87,25 @@ class RelationApplyCoordinator:
         """Create one relation loop over existing note, graph and index owners.
 
         Args:
-            obsidian_service: Canonical note read and mutation boundary.
+            note_service: Canonical note mutation owner and source reader.
             graph_note_diagnostics_service: Existing graph rebuild owner.
             graph_service: Existing directed relation read owner.
-            graph_repository: Existing active projection read authority.
+            graph_reader: Existing active projection read authority.
             index_maintenance_coordinator: Shared operation serialization owner.
             commit_projection: Existing SQLAlchemy projection commit callback.
             rollback_projection: Existing SQLAlchemy projection rollback callback.
         """
-        self._obsidian_service = obsidian_service
+        self._note_service = note_service
         self._graph_note_diagnostics_service = graph_note_diagnostics_service
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._commit_projection = commit_projection
         self._rollback_projection = rollback_projection
-        self._relation_mutation = ObsidianRelationMutationService(obsidian_service)
+        self._relation_mutation = ObsidianRelationMutationService(
+            note_service=note_service
+        )
         self._graph_verifier = GraphVerifier(
             graph_service=graph_service,
-            graph_repository=graph_repository,
+            graph_reader=graph_reader,
         )
 
     async def apply(
@@ -129,7 +133,9 @@ class RelationApplyCoordinator:
             checkpoint = await load_checkpoint(store, checkpoint_key)
             if checkpoint is not None and checkpoint.request_hash != request_hash:
                 raise ObsidianIdempotencyConflictError()
-            source = await self._obsidian_service.read_note(request.source_note_id)
+            source = await self._note_service.reader.read_note(
+                note_id=request.source_note_id
+            )
             target = await self._read_target(request.target_note_id)
             if checkpoint is None:
                 validate_source_hash(request, source.content_hash)
@@ -199,8 +205,8 @@ class RelationApplyCoordinator:
                     )
                 except Exception:
                     try:
-                        source_after = await self._obsidian_service.read_note(
-                            request.source_note_id
+                        source_after = await self._note_service.reader.read_note(
+                            note_id=request.source_note_id
                         )
                         validate_source_hash(request, source_after.content_hash)
                     except Exception:
@@ -213,8 +219,8 @@ class RelationApplyCoordinator:
                     source_link_exists = True
                     mutation_resolved_after_error = True
                 else:
-                    source = await self._obsidian_service.read_note(
-                        request.source_note_id
+                    source = await self._note_service.reader.read_note(
+                        note_id=request.source_note_id
                     )
                     if not relation_present(source, target, request.relation):
                         await self._rollback_after_projection_failure()
@@ -228,8 +234,8 @@ class RelationApplyCoordinator:
                 projection_committed = True
             except Exception as exc:
                 await self._rollback_after_projection_failure()
-                source_after = await self._obsidian_service.read_note(
-                    request.source_note_id
+                source_after = await self._note_service.reader.read_note(
+                    note_id=request.source_note_id
                 )
                 if not relation_present(source_after, target, request.relation):
                     raise
@@ -307,8 +313,8 @@ class RelationApplyCoordinator:
                     )
                 )
                 try:
-                    source = await self._obsidian_service.read_note(
-                        request.source_note_id
+                    source = await self._note_service.reader.read_note(
+                        note_id=request.source_note_id
                     )
                 except (OSError, ObsidianDomainError) as readback_exc:
                     warnings.append(
@@ -390,6 +396,6 @@ class RelationApplyCoordinator:
     async def _read_target(self, target_note_id: str) -> ObsidianNote:
         """Read the exact target and reject implicit target creation."""
         try:
-            return await self._obsidian_service.read_note(target_note_id)
+            return await self._note_service.reader.read_note(note_id=target_note_id)
         except ObsidianNotFoundError as exc:
             raise ObsidianRelateTargetNotFoundError(target_note_id) from exc

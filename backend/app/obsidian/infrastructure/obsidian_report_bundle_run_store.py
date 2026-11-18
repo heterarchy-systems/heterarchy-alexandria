@@ -83,12 +83,16 @@ class ObsidianReportBundleRunStore:
         )
         temporary = Path(temporary_name)
         try:
-            with os.fdopen(descriptor, "wb") as handle:
+            with os.fdopen(fd=descriptor, mode="wb") as handle:
                 handle.write(dumps_pretty_json(record))
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temporary, destination)
-            self._fsync_root()
+            os.replace(src=temporary, dst=destination)
+            directory_descriptor = os.open(path=self._root, flags=os.O_RDONLY)
+            try:
+                os.fsync(directory_descriptor)
+            finally:
+                os.close(directory_descriptor)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -151,8 +155,8 @@ class ObsidianReportBundleRunStore:
         if not isinstance(encoded, dict):
             raise TypeError("typed report-bundle checkpoint must encode as an object")
         self.save(
-            idempotency_key,
-            schema_payload(
+            idempotency_key=idempotency_key,
+            record=schema_payload(
                 _TypedCheckpointEnvelope(
                     kind=idempotency_key.partition(":")[0], record=encoded
                 )
@@ -170,11 +174,3 @@ class ObsidianReportBundleRunStore:
         """
         digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
         return self._root / f"{digest}.json"
-
-    def _fsync_root(self) -> None:
-        """Flush the checkpoint directory entry after an atomic replacement."""
-        descriptor = os.open(self._root, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)

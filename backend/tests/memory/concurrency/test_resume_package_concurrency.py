@@ -113,7 +113,7 @@ def _context_record(context_id: str) -> ContextRecord:
 
 
 class _StaticEvidenceSource:
-    """In-memory structural evidence seam standing in for ContextService."""
+    """In-memory structural evidence seam implementing the Context source port."""
 
     def __init__(self, records: dict[str, ContextRecord]) -> None:
         self._records = records

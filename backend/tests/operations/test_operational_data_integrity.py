@@ -238,8 +238,9 @@ def test_integrity_warnings_do_not_change_operational_ready(
             snapshot = await OperationalReadinessService(
                 database=database,
                 context_service=_HealthyContextService(),
-                obsidian_service=obsidian,
+                obsidian_vault=obsidian,
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=obsidian,
             ).snapshot()
             assert snapshot.status is OperationalReadinessStatus.READY
             assert snapshot.ready is True

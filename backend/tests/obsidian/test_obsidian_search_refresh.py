@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import anyio
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.obsidian.application.service.notes.obsidian_note_service import (
     ObsidianNoteService,
@@ -11,23 +14,30 @@ from app.obsidian.application.service.vault.obsidian_vault_inventory_service imp
     ObsidianVaultInventoryService,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSearchQuery
-from app.obsidian.domain.entities.obsidian_note import ObsidianReindexResult
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianReindexResult,
+    ObsidianSearchHit,
+)
 from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     DEFAULT_SOURCE_SCAN_LIMIT,
 )
+from app.obsidian.domain.repositories.index import IObsidianIndexSearchRepository
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
+)
+from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
+    create_obsidian_index_repositories,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
 
 
-class _SearchRepository:
+class _SearchRepository(IObsidianIndexSearchRepository):
     def __init__(self) -> None:
         self.search_calls = 0
 
-    async def search(self, query: ObsidianSearchQuery) -> list[object]:
+    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
         del query
         self.search_calls += 1
         return []
@@ -36,6 +46,11 @@ class _SearchRepository:
 def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None:
     """Ordinary search must not turn into a full vault scan by default."""
     repository = _SearchRepository()
+    session = AsyncSession()
+    repositories = replace(
+        create_obsidian_index_repositories(session=session),
+        search=repository,
+    )
     reindex_calls = 0
 
     async def reindex() -> ObsidianReindexResult:
@@ -57,7 +72,7 @@ def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None
         config_path=None,
     )
     service = ObsidianNoteService(
-        repository=repository,
+        repository=repositories,
         vault_config_store=vault_config_store,
         reindex=reindex,
         mark_context_superseded=mark_context_superseded,
@@ -69,9 +84,12 @@ def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None
     )
 
     async def scenario() -> None:
-        query = ObsidianSearchQuery(query="graph")
-        await service.search(query)
-        await service.search(query, refresh=True)
+        try:
+            query = ObsidianSearchQuery(query="graph")
+            await service.search(query)
+            await service.search(query, refresh=True)
+        finally:
+            await session.close()
 
     anyio.run(scenario)
 

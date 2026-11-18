@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Literal
 
@@ -26,7 +27,12 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionIssueCount,
 )
 from app.obsidian.domain.event_enum.obsidian_graph_enums import (
+    GraphProjectionOperationFailureCode,
+    GraphProjectionRebuildStatus,
     ObsidianGraphProjectionIssueCode,
+)
+from app.operations.application.maintenance_job_queue import (
+    MaintenanceDeadLetterReader,
 )
 from app.platform.config.memory_config import EmbeddingConfig
 
@@ -121,11 +127,11 @@ class _EmbeddingOwner:
 
     async def recover(
         self,
-        context: object,
+        context_service: object,
         *,
         batch_observer: Callable[[ContextReindexResult], None],
     ) -> ContextReindexResult:
-        self.calls.append((context, 250, 40))
+        self.calls.append((context_service, 250, 40))
         batch = ContextReindexResult(
             scanned=1,
             updated=0,
@@ -162,7 +168,7 @@ def _embedding_config() -> EmbeddingConfig:
 
 def _graph_report() -> ObsidianGraphProjectionRebuildReport:
     return ObsidianGraphProjectionRebuildReport(
-        status="failed",
+        status=GraphProjectionRebuildStatus.FAILED,
         graph_read_model="postgresql",
         run_id="run-graph-1",
         scanned=8,
@@ -179,7 +185,7 @@ def _graph_report() -> ObsidianGraphProjectionRebuildReport:
         ),
         issues=(
             ObsidianGraphProjectionOperationError(
-                code="missing_target_note",
+                code=ObsidianGraphProjectionIssueCode.MISSING_TARGET_NOTE,
                 relative_path="notes/source.md",
                 note_id="note-source",
                 edge_id="edge-1",
@@ -189,7 +195,7 @@ def _graph_report() -> ObsidianGraphProjectionRebuildReport:
         issues_truncated=True,
         errors=(
             ObsidianGraphProjectionOperationError(
-                code="source_build_failed",
+                code=GraphProjectionOperationFailureCode.SOURCE_BUILD_FAILED,
                 relative_path=None,
                 note_id=None,
                 edge_id=None,
@@ -227,7 +233,7 @@ def _callbacks(
     graph_service: _GraphService | None = None,
     issue_service: _IssueService | None = None,
     compact_service: object | None = None,
-    queue: object | None = None,
+    dead_letter_reader: MaintenanceDeadLetterReader | None = None,
     dlq_service: object | None = None,
 ) -> object:
     async def graph_factory() -> _GraphService:
@@ -255,7 +261,7 @@ def _callbacks(
         graph_factory=graph_factory,
         links_factory=issue_factory,
         compact_factory=compact_factory,
-        queue=queue,
+        dead_letter_reader=dead_letter_reader,
         dlq_service=dlq_service,
     )
 
@@ -274,8 +280,7 @@ def test_graph_callbacks_match_complete_typed_json_and_keep_session_task_order(
 ) -> None:
     async def scenario() -> None:
         database = _RecordingDatabase()
-        graph_report = _graph_report()
-        graph_report.duration_seconds = duration_seconds
+        graph_report = replace(_graph_report(), duration_seconds=duration_seconds)
         issue_result = _issue_result()
         callbacks = _callbacks(
             database,

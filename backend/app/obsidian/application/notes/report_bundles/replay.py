@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from app.obsidian.application.notes.report_bundles.checkpoints import (
     _checkpoint_dicts,
     _checkpoint_int,
     _checkpoint_string,
     _checkpoint_strings,
 )
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianReportBundleRequest,
 )
@@ -27,20 +26,17 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 from app.shared.exceptions.obsidian_exceptions import ObsidianNotFoundError
 from app.shared.types.extra_types import JSONObject
 
-if TYPE_CHECKING:
-    from app.obsidian.application.service.obsidian_service import ObsidianService
-
 
 class ReportBundleReplay:
     """Read current note state while reusing cached graph and warning evidence."""
 
-    def __init__(self, obsidian_service: ObsidianService) -> None:
-        """Create replay support over the canonical Obsidian note facade.
+    def __init__(self, reader: ObsidianReadPort) -> None:
+        """Create replay support over the canonical source reader.
 
         Args:
-            obsidian_service: Existing facade used to read canonical notes.
+            reader: Existing owner used to read canonical notes.
         """
-        self._obsidian_service = obsidian_service
+        self._reader = reader
 
     async def completed_replay(
         self,
@@ -65,7 +61,7 @@ class ReportBundleReplay:
         if not isinstance(source_note_id, str):
             return None
         try:
-            note = await self._obsidian_service.read_note(source_note_id)
+            note = await self._reader.read_note(note_id=source_note_id)
         except ObsidianNotFoundError:
             return None
         expected = _checkpoint_int(checkpoint, "expected_incoming_edges")
@@ -77,7 +73,7 @@ class ReportBundleReplay:
             if not isinstance(note_id, str) or not isinstance(operation, str):
                 continue
             try:
-                owner_note = await self._obsidian_service.read_note(note_id)
+                owner_note = await self._reader.read_note(note_id=note_id)
             except ObsidianNotFoundError:
                 continue
             owner_writes.append(

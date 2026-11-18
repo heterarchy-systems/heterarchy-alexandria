@@ -8,8 +8,8 @@ from app.obsidian.application.notes.lifecycle.obsidian_context_lifecycle import 
     ObsidianContextLifecycleCoordinator as ContextLifecycleEngine,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -36,7 +36,7 @@ class ObsidianContextLifecycleService:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: ObsidianIndexRepositories,
         vault_config_store: ObsidianVaultConfigStore,
         read_note: ObsidianContextReadHook,
     ) -> None:

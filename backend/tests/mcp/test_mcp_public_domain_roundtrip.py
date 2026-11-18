@@ -28,15 +28,15 @@ from app.memory.domain.entities.memory_compact import (
 from app.memory.domain.entities.memory_cycle import MemoryCycleSourceSnapshot
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
 from app.memory.infrastructure.models.context_models import ContextORM
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.platform.config.mcp_config import McpApiConfig
 from app.shared.infrastructure.database import Database
 
@@ -353,12 +353,12 @@ async def _seed_cycle_source(server: Any) -> dict[str, Any]:
             default_alexandria_root=app.state.container.vault_config().alexandria_obsidian_root,
             config_path=None,
         )
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session=session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_config_store=config,
             index_maintenance_coordinator=await app.state.container.index_maintenance_coordinator(),
         )
-        await service.save_note(
+        await service.notes.save_note(
             ObsidianSaveNote(
                 note_id=source["note_id"],
                 relative_path=source["canonical_path"],
@@ -567,7 +567,9 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
     from tests.memory.interface.test_memory_compact_router import _FakeContextService
     from tests.memory.test_memory_compact_service import _compact_body
 
-    from app.memory.application.contexts.records.context_service import ContextService
+    from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+        ContextEmbeddingMaintenanceService,
+    )
     from app.memory.domain.event_enum.context_enums import RagHealthState
 
     async def admitted_rag_health(_service):
@@ -636,7 +638,9 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
         )
         assert edited["review_receipt_hash"] is None
         monkeypatch.setattr(
-            ContextService, "rag_health_with_index_status", denied_rag_health
+            ContextEmbeddingMaintenanceService,
+            "rag_health_with_index_status",
+            denied_rag_health,
         )
         with pytest.raises(Exception, match="HTTP 400"):
             await _run_tool(
@@ -648,7 +652,9 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
                 },
             )
         monkeypatch.setattr(
-            ContextService, "rag_health_with_index_status", admitted_rag_health
+            ContextEmbeddingMaintenanceService,
+            "rag_health_with_index_status",
+            admitted_rag_health,
         )
         with pytest.raises(Exception, match="HTTP 409"):
             await _run_tool(
@@ -716,19 +722,24 @@ def test_registered_recovery_preview_has_real_bounded_capabilities() -> None:
         root = app.state.container
         database = await resolve_recovery_service(root.database)
         async with database.request_session():
-            obsidian = await resolve_recovery_service(root.obsidian.obsidian_service)
-            context = await resolve_recovery_service(root.memory.context_service)
+            obsidian_sources = await resolve_recovery_service(
+                root.obsidian.recovery_sources
+            )
+            context = await resolve_recovery_service(
+                root.memory.context_maintenance_service
+            )
             graph = await resolve_recovery_service(
                 root.obsidian.graph_projection_rebuild_service
             )
             verifier = RecoveryRunVerificationService(
                 database=database,
                 context_service=context,
-                obsidian_service=obsidian,
+                obsidian_sources=obsidian_sources,
                 graph_projection_service=graph,
             )
             proof = await verifier.verify_representative_search(
-                obsidian, source["canonical_path"]
+                obsidian_sources=obsidian_sources,
+                source_path=source["canonical_path"],
             )
             assert proof["matched"] is True, proof
             assert proof["expected_id"] == source["note_id"]

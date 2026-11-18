@@ -20,12 +20,15 @@ from app.obsidian.application.notes.obsidian_note_indexer import (
 from app.obsidian.application.notes.writing import (
     obsidian_note_persistence as source_persistence,
 )
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianRevalidationPort,
+)
 from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError, ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexErrorCode,
 )
-from app.obsidian.domain.repositories.obsidian_index_write_repository import (
+from app.obsidian.domain.repositories.index import (
     IObsidianIndexWriteRepository,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (
@@ -61,7 +64,7 @@ class ContextContentHash(TypedDict, closed=True):
     content_hash: str
 
 
-class ObsidianNoteRevalidation:
+class ObsidianNoteRevalidation(ObsidianRevalidationPort):
     """Re-parse one managed note and refresh only its index row."""
 
     def __init__(
@@ -105,7 +108,7 @@ class ObsidianNoteRevalidation:
                 missing Alexandria frontmatter, so an agent repair is needed.
         """
         async with self._index_maintenance_coordinator.operation(
-            "obsidian_bounded_source_repair", wait=True
+            name="obsidian_bounded_source_repair", wait=True
         ):
             safe_path = str(safe_relative_path(path))
             config = self._vault_config_store.current()
@@ -135,7 +138,7 @@ class ObsidianNoteRevalidation:
                         candidate["content_hash"] = canonical_hash
                         project = candidate.get("project")
                         context_identity_from_frontmatter(
-                            candidate,
+                            frontmatter=candidate,
                             project=project if isinstance(project, str) else None,
                             status=str(candidate.get("status", "active")),
                             generated_content_hash=canonical_hash,
@@ -154,10 +157,10 @@ class ObsidianNoteRevalidation:
                             repaired_index = await run_critical_sync(
                                 partial(
                                     source_persistence.persist_and_index,
-                                    absolute,
-                                    repaired,
-                                    safe_path,
-                                    config.alexandria_root,
+                                    absolute=absolute,
+                                    document=repaired,
+                                    safe_path=safe_path,
+                                    alexandria_root=config.alexandria_root,
                                     expected_source_hash=expected_source_hash,
                                 )
                             )
@@ -188,7 +191,7 @@ class ObsidianNoteRevalidation:
                         return await self._repository.upsert_note(repaired_index)
             try:
                 index_payload = await anyio.to_thread.run_sync(
-                    partial(
+                    func=partial(
                         note_index_from_path,
                         path=absolute,
                         relative_path=safe_path,

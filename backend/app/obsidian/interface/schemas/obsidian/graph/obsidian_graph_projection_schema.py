@@ -14,6 +14,10 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionIssueCount,
 )
+from app.obsidian.domain.event_enum.obsidian_graph_enums import (
+    GraphProjectionRebuildStatus,
+    GraphProjectionStatus,
+)
 from app.shared.schemas.common_schemas import StrictSchemaModel
 
 
@@ -208,8 +212,13 @@ class ObsidianGraphProjectionRebuildResponse(StrictSchemaModel):
         Returns:
             API response model for the rebuild operation.
         """
+        match report.status:
+            case GraphProjectionRebuildStatus.COMPLETED:
+                status: Literal["completed", "failed"] = "completed"
+            case GraphProjectionRebuildStatus.FAILED:
+                status = "failed"
         return cls(
-            status=report.status,
+            status=status,
             graph_read_model=report.graph_read_model,
             run_id=report.run_id,
             scanned=report.scanned,
@@ -311,8 +320,17 @@ class ObsidianGraphProjectionStatusResponse(StrictSchemaModel):
         Returns:
             API response model for graph projection status.
         """
+        match report.status:
+            case GraphProjectionStatus.UNINITIALIZED:
+                status: Literal["uninitialized", "ready", "unavailable"] = (
+                    "uninitialized"
+                )
+            case GraphProjectionStatus.READY:
+                status = "ready"
+            case GraphProjectionStatus.UNAVAILABLE:
+                status = "unavailable"
         return cls(
-            status=report.status,
+            status=status,
             graph_read_model=report.graph_read_model,
             enabled=report.enabled,
             node_count=report.node_count,

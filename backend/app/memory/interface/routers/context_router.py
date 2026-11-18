@@ -6,7 +6,12 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_record_lifecycle_service import (
+    ContextRecordLifecycleService,
+)
+from app.memory.application.contexts.records.context_record_query_service import (
+    ContextRecordQueryService,
+)
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
@@ -41,7 +46,8 @@ router = APIRouter(prefix="/memory/contexts", tags=["library-contexts"])
 @inject
 async def list_contexts(
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordQueryService,
+        Depends(Provide[ApplicationContainer.memory.context_query_service]),
     ],
     kind: ContextKind | None = Query(default=None),
     project: str | None = Query(default=None),
@@ -120,7 +126,8 @@ async def list_contexts(
 async def context_chunks(
     context_id: str,
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordQueryService,
+        Depends(Provide[ApplicationContainer.memory.context_query_service]),
     ],
 ) -> ContextChunkResponseList:
     """List chunks for one context.
@@ -151,7 +158,8 @@ async def context_chunks(
 async def get_context(
     context_id: str,
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordQueryService,
+        Depends(Provide[ApplicationContainer.memory.context_query_service]),
     ],
 ) -> ContextResponse:
     """Get one context.
@@ -180,7 +188,8 @@ async def get_context(
 async def access_context(
     context_id: str,
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordLifecycleService,
+        Depends(Provide[ApplicationContainer.memory.context_lifecycle_service]),
     ],
 ) -> ContextResponse:
     """Record access for one context.
@@ -192,7 +201,7 @@ async def access_context(
     Returns:
         Updated context response.
     """
-    context = await service.access(context_id)
+    context = await service.record_access(context_id)
     response = ContextResponse.model_validate(context_payload(context))
     return response
 
@@ -211,7 +220,8 @@ async def access_context(
 async def delete_context(
     context_id: str,
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordLifecycleService,
+        Depends(Provide[ApplicationContainer.memory.context_lifecycle_service]),
     ],
     confirm: bool = Query(
         default=False,
@@ -244,7 +254,8 @@ async def delete_context(
 async def archive_context(
     context_id: str,
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordLifecycleService,
+        Depends(Provide[ApplicationContainer.memory.context_lifecycle_service]),
     ],
 ) -> ContextResponse:
     """Archive one context.
@@ -277,7 +288,8 @@ async def supersede_context(
         Depends(model_validate_json_body(ContextSupersedeRequest)),
     ],
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordLifecycleService,
+        Depends(Provide[ApplicationContainer.memory.context_lifecycle_service]),
     ],
 ) -> ContextSupersedeResponse:
     """Link a canonical Context to its replacement.

@@ -82,8 +82,9 @@ async def _fresh_snapshot(
     service = OperationalReadinessService(
         database=database,
         context_service=_CountingContextService(),
-        obsidian_service=_CountingObsidianService(tmp_path),
+        obsidian_vault=_CountingObsidianService(tmp_path),
         graph_projection_service=HealthyGraphProjectionService(),
+        obsidian_data_integrity=None,
     )
     return await service.snapshot()
 
@@ -105,9 +106,10 @@ def test_cache_hit_skips_authoritative_dependency_probes(tmp_path: Path) -> None
             service = OperationalReadinessService(
                 database=database,
                 context_service=context_service,
-                obsidian_service=obsidian_service,
+                obsidian_vault=obsidian_service,
                 readiness_cache=cache,
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -140,9 +142,10 @@ def test_cache_miss_stores_one_fresh_snapshot(tmp_path: Path) -> None:
             service = OperationalReadinessService(
                 database=database,
                 context_service=context_service,
-                obsidian_service=obsidian_service,
+                obsidian_vault=obsidian_service,
                 readiness_cache=cache,
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -176,10 +179,11 @@ def test_recovery_verification_bypasses_cached_readiness(tmp_path: Path) -> None
             service = OperationalReadinessService(
                 database=database,
                 context_service=context_service,
-                obsidian_service=obsidian_service,
+                obsidian_vault=obsidian_service,
                 readiness_cache=cache,
                 ignore_active_recovery_run_id="internal-verification",
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             await service.snapshot()

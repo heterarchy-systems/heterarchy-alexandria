@@ -28,8 +28,8 @@ class _FakeRecoveryService:
     def __init__(self, completed: Event) -> None:
         self._completed = completed
 
-    async def recover(self, context_service: object) -> ContextReindexResult:
-        assert context_service is _FAKE_CONTEXT_SERVICE
+    async def recover(self, maintenance_service: object) -> ContextReindexResult:
+        assert maintenance_service is _FAKE_CONTEXT_MAINTENANCE_SERVICE
         self._completed.set()
         return ContextReindexResult(
             scanned=2,
@@ -39,11 +39,11 @@ class _FakeRecoveryService:
         )
 
 
-_FAKE_CONTEXT_SERVICE = object()
+_FAKE_CONTEXT_MAINTENANCE_SERVICE = object()
 
 
-async def _resolve_fake_context_service() -> object:
-    return _FAKE_CONTEXT_SERVICE
+async def _resolve_fake_context_maintenance_service() -> object:
+    return _FAKE_CONTEXT_MAINTENANCE_SERVICE
 
 
 def test_create_app_runs_enabled_embedding_recovery_after_startup(
@@ -70,8 +70,8 @@ def test_create_app_runs_enabled_embedding_recovery_after_startup(
 
     try:
         with (
-            app.state.container.memory.context_service.override(
-                providers.Coroutine(_resolve_fake_context_service)
+            app.state.container.memory.context_maintenance_service.override(
+                providers.Coroutine(_resolve_fake_context_maintenance_service)
             ),
             app.state.container.memory.context_embedding_recovery_service.override(
                 providers.Object(_FakeRecoveryService(completed))

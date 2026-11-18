@@ -14,8 +14,8 @@ from sqlalchemy import event, text
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
+from tests.memory.context_services import create_context_services
 
-from app.memory.application.contexts.records.context_service import ContextService
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -33,7 +33,7 @@ from app.memory.infrastructure.repositories.contexts.search.obsidian_search_sour
 from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
     SqlAlchemyMemoryReconciliationRepository,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import (
@@ -44,7 +44,7 @@ from app.obsidian.infrastructure.repositories.obsidian_fts import (
     build_obsidian_fts_query,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.infrastructure.database import Database
 from app.shared.types.extra_types import JSONValue
@@ -63,14 +63,14 @@ class _ExactEmpty:
 
 
 async def _save_note(
-    service: ObsidianService,
+    service: ObsidianRuntime,
     *,
     note_id: str,
     project: str,
     aliases: JSONValue,
     relative_path: str,
 ) -> None:
-    await service.save_note(
+    await service.notes.save_note(
         ObsidianSaveNote(
             title="Canonical Architecture Note",
             body="# Canonical Architecture Note\n\nBody has no alias text.",
@@ -100,8 +100,8 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
         await database.initialize()
         try:
             async with database.session() as session:
-                obsidian_service = ObsidianService(
-                    repository=SqlAlchemyObsidianIndexRepository(session=session),
+                obsidian_service = create_obsidian_runtime(
+                    repository=create_obsidian_index_repositories(session=session),
                     vault_path=str(tmp_path / "vault"),
                     alexandria_root="Alexandria",
                 )
@@ -127,7 +127,7 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     relative_path="Alexandria/Contexts/Alias Malformed.md",
                 )
                 await session.commit()
-                context_service = ContextService(
+                context_service = create_context_services(
                     repository=SqlAlchemyContextRepository(session=session),
                     retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                     extra_search_sources=[
@@ -135,11 +135,11 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     ],
                 )
                 temporal_service = MemoryTemporalRecallService(
-                    context_service=context_service,
+                    context_service=context_service.retrieval,
                     repository=SqlAlchemyMemoryReconciliationRepository(session),
                 )
                 recall_service = RecallService(
-                    context_service=context_service,
+                    context_service=context_service.retrieval,
                     temporal_recall_service=temporal_service,
                     exact_selector_resolver=_ExactEmpty(),
                 )
@@ -162,7 +162,7 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
 
                 async def measure_fts(query: str) -> dict[str, object]:
                     for _ in range(2):
-                        await context_service.search(
+                        await context_service.retrieval.search(
                             query=query,
                             strategy=RagStrategy.FTS_ONLY,
                             limit=3,
@@ -192,7 +192,7 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     try:
                         for _ in range(20):
                             started = perf_counter_ns()
-                            await context_service.search(
+                            await context_service.retrieval.search(
                                 query=query,
                                 strategy=RagStrategy.FTS_ONLY,
                                 limit=3,

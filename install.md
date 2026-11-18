@@ -13,10 +13,10 @@ heterarchy-alexandria installs as a backend/CLI/MCP service. The old frontend ru
 `SERVICE_REDIS_MAINTENANCE_QUEUE_ENABLED` controls maintenance job submission and
 worker processing, and defaults to `true`. Setting it to `false` disables only
 the maintenance queue. `SERVICE_REDIS_URL` continues to configure the shared
-Redis client used by API caches and provider rate limits.
+Redis client used by the readiness and status caches.
 
-Queue settings are owned by the maintenance queue configuration. The canonical
-worker controls include `SERVICE_REDIS_MAINTENANCE_WORKER_CONCURRENCY`,
+Queue settings are owned by the maintenance queue configuration. Consumer
+controls include `SERVICE_REDIS_MAINTENANCE_WORKER_CONCURRENCY`,
 `SERVICE_REDIS_MAINTENANCE_BLOCK_MILLISECONDS`,
 `SERVICE_REDIS_MAINTENANCE_RETRY_IDLE_SECONDS`,
 `SERVICE_REDIS_MAINTENANCE_MAX_ATTEMPTS`,
@@ -24,7 +24,7 @@ worker controls include `SERVICE_REDIS_MAINTENANCE_WORKER_CONCURRENCY`,
 `SERVICE_REDIS_MAINTENANCE_MAX_STREAM_LENGTH`. Submission behavior uses
 `SERVICE_REDIS_MAINTENANCE_DEDUP_COOLDOWN_SECONDS`,
 `SERVICE_REDIS_MAINTENANCE_SUBMISSION_LIMIT`, and
-`SERVICE_REDIS_MAINTENANCE_SUBMISSION_WINDOW_SECONDS`. Worker embedding
+`SERVICE_REDIS_MAINTENANCE_SUBMISSION_WINDOW_SECONDS`. Consumer embedding
 parallelism uses `SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS`.
 
 These older names were not consumed by the queue runtime and are obsolete:

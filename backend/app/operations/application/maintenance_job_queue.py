@@ -65,7 +65,7 @@ class MaintenanceJobDelivery:
 
 
 class MaintenanceJobSubmitter(ABC):
-    """API-facing maintenance queue operations."""
+    """Submit jobs and read bounded status through the queue authority."""
 
     @abstractmethod
     async def ensure_consumer_group(self) -> None:
@@ -101,6 +101,7 @@ class MaintenanceJobSubmitter(ABC):
             Aggregate maintenance queue snapshot.
         """
 
+    @abstractmethod
     async def get_many(
         self, job_ids: tuple[str, ...]
     ) -> tuple[MaintenanceJobSnapshot | None, ...]:
@@ -116,9 +117,10 @@ class MaintenanceJobSubmitter(ABC):
             ValueError: When the batch is empty or exceeds its bound.
             MaintenanceQueueUnavailableError: When an underlying read fails.
         """
-        if not 1 <= len(job_ids) <= 50:
-            raise ValueError("maintenance batch requires 1..50 job IDs")
-        return tuple([await self.get(job_id) for job_id in job_ids])
+
+
+class MaintenanceDeadLetterReader(ABC):
+    """Inspect retained dead-letter and original-job evidence."""
 
     @abstractmethod
     async def list_dead_letters(
@@ -132,6 +134,23 @@ class MaintenanceJobSubmitter(ABC):
         Returns:
             Newest-first dead-letter entries.
         """
+
+    @abstractmethod
+    async def get_dead_letter(
+        self, entry_id: str
+    ) -> MaintenanceDeadLetterContext | None:
+        """Read one exact dead letter and its retained source evidence.
+
+        Args:
+            entry_id: Exact dead-letter stream entry identifier.
+
+        Returns:
+            Retained evidence, or None when the dead letter is absent.
+        """
+
+
+class MaintenanceDeadLetterWriter(ABC):
+    """Apply explicit replay, retry, purge and retirement mutations."""
 
     @abstractmethod
     async def purge_dead_letters(self) -> int:
@@ -152,34 +171,47 @@ class MaintenanceJobSubmitter(ABC):
             Freshly queued replacement job snapshot.
         """
 
-    async def get_dead_letter(
-        self, entry_id: str
-    ) -> MaintenanceDeadLetterContext | None:
-        """Read one exact dead-letter entry and its retained source evidence.
-
-        Concrete Redis implementations provide this operation. Keeping the
-        default explicit preserves the older submitter seam for callers that
-        only submit or poll jobs.
-        """
-        raise NotImplementedError("dead-letter inspection is not supported")
-
+    @abstractmethod
     async def retry_dead_letter(
         self, entry_id: str, reason: str
     ) -> MaintenanceJobSnapshot:
-        """Requeue the original job identity after a lifecycle CAS."""
-        raise NotImplementedError("dead-letter retry is not supported")
+        """Requeue the original identity under a lifecycle CAS.
 
+        Args:
+            entry_id: Dead-letter stream entry identifier.
+            reason: Nonblank retry justification.
+
+        Returns:
+            Same-identity job snapshot after the lifecycle transition.
+        """
+
+    @abstractmethod
     async def reserve_dead_letter_retirement(
         self, entry_id: str
     ) -> MaintenanceDeadLetterContext:
-        """Reserve one entry for archive-before-delete retirement."""
-        raise NotImplementedError("dead-letter retirement is not supported")
+        """Reserve an entry before provenance archival.
 
+        Args:
+            entry_id: Dead-letter stream entry identifier.
+
+        Returns:
+            Evidence reserved for archive-before-delete retirement.
+        """
+
+    @abstractmethod
     async def finalize_dead_letter_retirement(
         self, entry_id: str, source_stream_id: str, job_id: str | None = None
     ) -> bool:
-        """Delete only the reserved DLQ/source entries after archive commit."""
-        raise NotImplementedError("dead-letter retirement is not supported")
+        """Delete only the reserved pair after archive commit.
+
+        Args:
+            entry_id: Reserved dead-letter stream entry identifier.
+            source_stream_id: Exact retained source stream entry.
+            job_id: Retained job identity when the entry is already absent.
+
+        Returns:
+            Whether the exact pair is retired.
+        """
 
 
 class MaintenanceJobConsumer(ABC):

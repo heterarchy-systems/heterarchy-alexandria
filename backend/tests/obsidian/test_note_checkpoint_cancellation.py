@@ -99,6 +99,8 @@ class _UpsertPorts:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.reader = self
+        self.readback = self
         self.note: ObsidianNote | None = None
         self.resolutions = 0
         self.writes = 0
@@ -120,9 +122,9 @@ class _UpsertPorts:
             ),
         )
 
-    async def read_note_by_path(self, path: str) -> ObsidianNote:
+    async def read_note_by_path(self, relative_path: str) -> ObsidianNote:
         if self.note is None:
-            raise ObsidianNotFoundError(path)
+            raise ObsidianNotFoundError(relative_path)
         return self.note
 
     async def read_note(self, note_id: str) -> ObsidianNote:
@@ -184,7 +186,7 @@ def _replace_gate(
     real_replace = os.replace
     first_replace = True
 
-    def gated_replace(source: Path, destination: Path) -> None:
+    def gated_replace(src: Path, dst: Path) -> None:
         nonlocal first_replace
         if first_replace:
             first_replace = False
@@ -192,11 +194,11 @@ def _replace_gate(
             if not release.wait(5):
                 raise TimeoutError("test did not release the gated checkpoint write")
             try:
-                real_replace(source, destination)
+                real_replace(src=src, dst=dst)
             finally:
                 loop.call_soon_threadsafe(replaced.set)
             return
-        real_replace(source, destination)
+        real_replace(src=src, dst=dst)
 
     return entered, release, replaced, gated_replace
 

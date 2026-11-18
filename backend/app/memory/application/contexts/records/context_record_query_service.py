@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from app.memory.application.contexts.records.context_service_ports import (
+    ContextListPort,
+)
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
 from app.memory.domain.entities.context_read_models import (
-    ContextAccessEventRecord,
     ContextChunkRecord,
     ContextRecord,
 )
@@ -24,7 +26,7 @@ from app.shared.exceptions.memory_context_exceptions import (
 from app.shared.types.types_convert_utils import enum_value
 
 
-class ContextRecordQueryService:
+class ContextRecordQueryService(ContextListPort):
     """Read Context records while preserving canonical storage ownership."""
 
     def __init__(
@@ -141,33 +143,10 @@ class ContextRecordQueryService:
         await self.get(context_id)
         return await self._repository.chunks(context_id)
 
-    async def access_events(
-        self,
-        context_id: str,
-        limit: int = 5,
-    ) -> list[ContextAccessEventRecord]:
-        """Return recent SQL access events for one Context.
-
-        Args:
-            context_id: Context identifier.
-            limit: Maximum events to return.
-
-        Returns:
-            Recent access events ordered newest first.
-        """
-        if owns_canonical_context(self._canonical_repository, context_id):
-            raise MemoryContextValidationError(
-                "Canonical Markdown context access events are not stored in SQL"
-            )
-        return await self._repository.access_events(
-            context_id=context_id,
-            limit=limit,
-        )
-
     async def context_delta(
         self,
-        cursor_token: str | None,
-        max_rows: int,
+        cursor_token: str | None = None,
+        max_rows: int = 32,
     ) -> ContextDeltaPage:
         """Return one bounded SQL change-log delta page.
 

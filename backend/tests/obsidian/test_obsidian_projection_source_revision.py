@@ -9,8 +9,8 @@ import anyio
 
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexStatus
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
-from app.obsidian.infrastructure.repositories.obsidian_index_query_store import (
-    ObsidianIndexQueryStore,
+from app.obsidian.infrastructure.repositories.reading.obsidian_index_state_store import (
+    ObsidianIndexStateStore,
 )
 from app.shared.infrastructure.database import Database
 
@@ -60,7 +60,7 @@ def test_projection_source_revision_detects_update_and_delete() -> None:
         database = Database(database_url=_database_url(), create_schema=True)
         await database.initialize()
         session = database.session()
-        store = ObsidianIndexQueryStore(session)
+        store = ObsidianIndexStateStore(session)
         try:
             empty_revision = await store.projection_source_revision()
             indexed_at = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)

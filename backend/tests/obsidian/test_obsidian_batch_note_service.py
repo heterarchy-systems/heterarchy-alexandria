@@ -42,8 +42,18 @@ def test_batch_write_operation_from_payload_validates_shape() -> None:
         BatchWriteOperation.from_payload("not-an-object")
 
 
-class _FakeObsidianService:
-    """CAS write authority double: one conflicting path, one writable path."""
+class _FakeReader:
+    async def read_note_by_path(self, relative_path: str) -> object:
+        if "Broken" in relative_path:
+            raise ObsidianValidationError("FRONTMATTER_PARSE_ERROR: broken")
+        raise ObsidianNotFoundError(f"note not found: {relative_path}")
+
+
+class _FakeNoteService:
+    """Note-write double with a separate reader owner."""
+
+    def __init__(self) -> None:
+        self.reader = _FakeReader()
 
     async def write_note(self, command: object) -> object:
         save = command.note
@@ -58,16 +68,11 @@ class _FakeObsidianService:
             note=SimpleNamespace(content_hash="written-hash"),
         )
 
-    async def read_note_by_path(self, path: str) -> object:
-        if "Broken" in path:
-            raise ObsidianValidationError("FRONTMATTER_PARSE_ERROR: broken")
-        raise ObsidianNotFoundError(f"note not found: {path}")
-
 
 def test_batch_read_reports_parse_error_without_failing_the_batch() -> None:
     """A malformed note becomes a per-item parse_error, not a batch failure."""
     service = ObsidianBatchNoteService(
-        obsidian_service=_FakeObsidianService(),  # type: ignore[arg-type]
+        note_service=_FakeNoteService(),  # type: ignore[arg-type]
         diagnostics_service=SimpleNamespace(),  # type: ignore[arg-type]
     )
 
@@ -87,7 +92,7 @@ def test_batch_read_reports_parse_error_without_failing_the_batch() -> None:
 def test_batch_write_reports_conflict_with_current_cas_evidence() -> None:
     """A conflicted item must carry the current hash for one-shot retry."""
     service = ObsidianBatchNoteService(
-        obsidian_service=_FakeObsidianService(),  # type: ignore[arg-type]
+        note_service=_FakeNoteService(),  # type: ignore[arg-type]
         diagnostics_service=SimpleNamespace(),  # type: ignore[arg-type]
     )
     operations = [
@@ -120,7 +125,7 @@ def test_batch_write_reports_conflict_with_current_cas_evidence() -> None:
 def test_batch_read_reports_not_found_independently() -> None:
     """One missing note must not fail the remaining batch items."""
     service = ObsidianBatchNoteService(
-        obsidian_service=_FakeObsidianService(),  # type: ignore[arg-type]
+        note_service=_FakeNoteService(),  # type: ignore[arg-type]
         diagnostics_service=SimpleNamespace(),  # type: ignore[arg-type]
     )
 

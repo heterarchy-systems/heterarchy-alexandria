@@ -9,7 +9,7 @@ Each `{feature}_settings.env` belongs to the corresponding Config module:
 | `memory_settings.env` | Embedding provider/recovery and model artifact acquisition |
 | `vault_settings.env` | Vault paths and graph projection integrity freshness |
 | `database_settings.env` | PostgreSQL connection URL |
-| `redis_settings.env` | Redis caching/rate limits and maintenance queue/worker settings |
+| `redis_settings.env` | Redis status caches, maintenance queue submission limits, and worker settings |
 
 Copy each `*_settings.env.example` to the same filename without `.example`, then
 edit deployment values. Actual

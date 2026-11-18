@@ -4,7 +4,12 @@ from hashlib import sha256
 
 from pydantic import TypeAdapter
 
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_record_query_service import (
+    ContextRecordQueryService,
+)
+from app.memory.application.contexts.records.context_service_ports import (
+    ContextReadinessPort,
+)
 from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
     MemoryCompactSourceObservation,
 )
@@ -33,18 +38,21 @@ class CanonicalMemoryCompactSourceReader:
     def __init__(
         self,
         obsidian: ObsidianReadPort,
-        contexts: ContextService,
+        contexts: ContextRecordQueryService,
+        context_health: ContextReadinessPort,
         compacts: IMemoryCompactQueryRepository,
     ) -> None:
         """Bind existing source owners.
 
         Args:
             obsidian: Exact canonical Markdown reader.
-            contexts: Existing SQL/Obsidian Context dispatcher.
+            contexts: Existing SQL/Obsidian Context query owner.
+            context_health: Context embedding readiness owner.
             compacts: Durable Compact source reader.
         """
         self._obsidian = obsidian
         self._contexts = contexts
+        self._context_health = context_health
         self._compacts = compacts
 
     async def __call__(
@@ -138,7 +146,7 @@ class CanonicalMemoryCompactSourceReader:
             and source.detail_path
             == "/memory/contexts/rag/status + /memory/compacts/current"
         ):
-            health = await self._contexts.rag_health_with_index_status()
+            health = await self._context_health.rag_health_with_index_status()
             fingerprint = sha256(_RAG.dump_json(health)).hexdigest()
             return self._observed(source, fingerprint, fingerprint)
         return self._unavailable(source, "unsupported_source_owner")

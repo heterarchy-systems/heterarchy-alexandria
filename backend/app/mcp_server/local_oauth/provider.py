@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from typing import override
 from urllib.parse import urlencode
 
 from mcp.server.auth.provider import (
@@ -27,15 +28,24 @@ from app.mcp_server.local_oauth.local_oauth_enums import (
     LocalOAuthTokenKind,
     OAuthClientCredentialField,
 )
+from app.mcp_server.local_oauth.persistence.local_oauth_authorization_repository import (
+    LocalOAuthAuthorizationRepository,
+)
+from app.mcp_server.local_oauth.persistence.local_oauth_client_repository import (
+    LocalOAuthClientRepository,
+)
+from app.mcp_server.local_oauth.persistence.local_oauth_grant_repository import (
+    LocalOAuthGrantRepository,
+)
 from app.mcp_server.local_oauth.provider_approval import (
     current_epoch_seconds,
     hash_opaque_value,
     new_opaque_value,
 )
-from app.mcp_server.local_oauth.repository import LocalMcpOAuthRepository
 from app.shared.security.secret_cipher import SecretCipher
 from app.shared.types.extra_types import JSONObject
 
+# SDK exception dataclasses capture BaseException.args from positional construction.
 _JSON_OBJECT_ADAPTER = TypeAdapter(JSONObject)
 
 
@@ -50,21 +60,28 @@ class LocalMcpOAuthProvider(
 
     def __init__(
         self,
-        repository: LocalMcpOAuthRepository,
+        clients: LocalOAuthClientRepository,
+        authorizations: LocalOAuthAuthorizationRepository,
+        grants: LocalOAuthGrantRepository,
         secret_cipher: SecretCipher,
         settings: LocalMcpOAuthSettings,
     ) -> None:
         """Create the local OAuth provider.
 
         Args:
-            repository: Durable OAuth state repository.
+            clients: Durable client registration and connection store.
+            authorizations: Durable local approval request store.
+            grants: Durable authorization-code and token store.
             secret_cipher: AES-GCM cipher for dynamic client secrets.
             settings: OAuth endpoint and expiry policy.
         """
-        self._repository = repository
+        self._clients = clients
+        self._authorizations = authorizations
+        self._grants = grants
         self._secret_cipher = secret_cipher
         self._settings = settings
 
+    @override
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         """Load one registered OAuth client.
 
@@ -72,7 +89,7 @@ class LocalMcpOAuthProvider(
             client_id: Value supplied to get_client.
         Returns:
             OAuthClientInformationFull | None: Value produced by get_client."""
-        record = await self._repository.get_client(client_id)
+        record = await self._clients.get_client(client_id=client_id)
         if record is None:
             return None
         payload = dict(record.metadata)
@@ -89,6 +106,7 @@ class LocalMcpOAuthProvider(
         payload.update(credentials.items())
         return OAuthClientInformationFull.model_validate(payload)
 
+    @override
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         """Persist one SDK-validated dynamic client registration.
 
@@ -108,7 +126,7 @@ class LocalMcpOAuthProvider(
             if client_info.client_secret is None
             else self._secret_cipher.encrypt(client_info.client_secret)
         )
-        await self._repository.save_client(
+        await self._clients.save_client(
             client_id=client_id,
             client_secret_ciphertext=encrypted_secret,
             metadata=metadata,
@@ -116,6 +134,7 @@ class LocalMcpOAuthProvider(
             secret_expires_at=client_info.client_secret_expires_at,
         )
 
+    @override
     async def authorize(
         self,
         client: OAuthClientInformationFull,
@@ -130,23 +149,26 @@ class LocalMcpOAuthProvider(
             str: Value produced by authorize."""
         client_id = client.client_id
         if client_id is None:
-            raise AuthorizeError("unauthorized_client", "OAuth client is missing id")
+            raise AuthorizeError(
+                "unauthorized_client",
+                "OAuth client is missing id",
+            )
         resource = params.resource or self._settings.resource_url
         if resource != self._settings.resource_url:
             raise AuthorizeError(
                 "invalid_request",
-                "OAuth resource does not match the Alexandria MCP endpoint",
+                ("OAuth resource does not match the Alexandria MCP endpoint"),
             )
         scopes = tuple(params.scopes or self._settings.default_scopes)
         if not set(self._settings.required_scopes).issubset(scopes):
             raise AuthorizeError(
                 "invalid_scope",
-                "OAuth request is missing required Alexandria MCP scopes",
+                ("OAuth request is missing required Alexandria MCP scopes"),
             )
         now = current_epoch_seconds()
         request_id = new_opaque_value()
-        await self._repository.create_authorization_request(
-            LocalOAuthAuthorizationRequestRecord(
+        await self._authorizations.create_authorization_request(
+            record=LocalOAuthAuthorizationRequestRecord(
                 request_id=request_id,
                 client_id=client_id,
                 client_name=client.client_name,
@@ -166,6 +188,7 @@ class LocalMcpOAuthProvider(
         query = urlencode(OAuthApprovalQuery(request_id=request_id))
         return f"{self._settings.issuer_url.rstrip('/')}/approve?{query}"
 
+    @override
     async def load_authorization_code(
         self,
         client: OAuthClientInformationFull,
@@ -178,7 +201,7 @@ class LocalMcpOAuthProvider(
             authorization_code: Value supplied to load_authorization_code.
         Returns:
             AuthorizationCode | None: Value produced by load_authorization_code."""
-        record = await self._repository.get_authorization_code(
+        record = await self._grants.get_authorization_code(
             raw_code=authorization_code,
             code_hash=hash_opaque_value(authorization_code),
             now=current_epoch_seconds(),
@@ -196,6 +219,7 @@ class LocalMcpOAuthProvider(
             resource=record.resource,
         )
 
+    @override
     async def exchange_authorization_code(
         self,
         client: OAuthClientInformationFull,
@@ -209,11 +233,14 @@ class LocalMcpOAuthProvider(
         Returns:
             OAuthToken: Value produced by exchange_authorization_code."""
         if authorization_code.client_id != client.client_id:
-            raise TokenError("invalid_grant", "authorization code client mismatch")
+            raise TokenError(
+                "invalid_grant",
+                "authorization code client mismatch",
+            )
         access_token = new_opaque_value()
         refresh_token = new_opaque_value()
         now = current_epoch_seconds()
-        exchanged = await self._repository.exchange_authorization_code(
+        exchanged = await self._grants.exchange_authorization_code(
             code_hash=hash_opaque_value(authorization_code.code),
             access_token_hash=hash_opaque_value(access_token),
             refresh_token_hash=hash_opaque_value(refresh_token),
@@ -223,7 +250,10 @@ class LocalMcpOAuthProvider(
             now=now,
         )
         if exchanged is None:
-            raise TokenError("invalid_grant", "authorization code is unavailable")
+            raise TokenError(
+                "invalid_grant",
+                "authorization code is unavailable",
+            )
         return OAuthToken(
             access_token=access_token,
             expires_in=self._settings.access_token_ttl_seconds,
@@ -231,6 +261,7 @@ class LocalMcpOAuthProvider(
             refresh_token=refresh_token,
         )
 
+    @override
     async def load_refresh_token(
         self,
         client: OAuthClientInformationFull,
@@ -243,7 +274,7 @@ class LocalMcpOAuthProvider(
             refresh_token: Value supplied to load_refresh_token.
         Returns:
             RefreshToken | None: Value produced by load_refresh_token."""
-        record = await self._repository.get_token(
+        record = await self._grants.get_token(
             raw_token=refresh_token,
             token_hash=hash_opaque_value(refresh_token),
             token_kind=LocalOAuthTokenKind.REFRESH,
@@ -258,6 +289,7 @@ class LocalMcpOAuthProvider(
             expires_at=record.expires_at,
         )
 
+    @override
     async def exchange_refresh_token(
         self,
         client: OAuthClientInformationFull,
@@ -273,11 +305,14 @@ class LocalMcpOAuthProvider(
         Returns:
             OAuthToken: Value produced by exchange_refresh_token."""
         if refresh_token.client_id != client.client_id:
-            raise TokenError("invalid_grant", "refresh token client mismatch")
+            raise TokenError(
+                "invalid_grant",
+                "refresh token client mismatch",
+            )
         next_access = new_opaque_value()
         next_refresh = new_opaque_value()
         now = current_epoch_seconds()
-        rotated = await self._repository.rotate_refresh_token(
+        rotated = await self._grants.rotate_refresh_token(
             old_refresh_hash=hash_opaque_value(refresh_token.token),
             access_token_hash=hash_opaque_value(next_access),
             refresh_token_hash=hash_opaque_value(next_refresh),
@@ -287,7 +322,10 @@ class LocalMcpOAuthProvider(
             now=now,
         )
         if rotated is None:
-            raise TokenError("invalid_grant", "refresh token is unavailable")
+            raise TokenError(
+                "invalid_grant",
+                "refresh token is unavailable",
+            )
         return OAuthToken(
             access_token=next_access,
             expires_in=self._settings.access_token_ttl_seconds,
@@ -295,6 +333,7 @@ class LocalMcpOAuthProvider(
             refresh_token=next_refresh,
         )
 
+    @override
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Verify one opaque bearer token against the durable token store.
 
@@ -302,7 +341,7 @@ class LocalMcpOAuthProvider(
             token: Value supplied to load_access_token.
         Returns:
             AccessToken | None: Value produced by load_access_token."""
-        record = await self._repository.get_token(
+        record = await self._grants.get_token(
             raw_token=token,
             token_hash=hash_opaque_value(token),
             token_kind=LocalOAuthTokenKind.ACCESS,
@@ -318,12 +357,13 @@ class LocalMcpOAuthProvider(
             resource=record.resource,
         )
 
+    @override
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Revoke the complete access/refresh family for one opaque token.
 
         Args:
             token: Value supplied to revoke_token."""
-        await self._repository.revoke_token_family(
-            hash_opaque_value(token.token),
-            current_epoch_seconds(),
+        await self._grants.revoke_token_family(
+            token_hash=hash_opaque_value(token.token),
+            now=current_epoch_seconds(),
         )

@@ -34,8 +34,9 @@ def test_composed_compact_review_can_read_another_compact(tmp_path: Path) -> Non
         ),
     )
     # These external source owners are unused by a compact-only source graph.
-    container.obsidian_service.override(providers.Object(None))
-    container.context_service.override(providers.Object(None))
+    container.note_reader.override(providers.Object(None))
+    container.context_query_service.override(providers.Object(None))
+    container.context_maintenance_service.override(providers.Object(None))
 
     async def scenario() -> None:
         service = container.memory_compact_service()

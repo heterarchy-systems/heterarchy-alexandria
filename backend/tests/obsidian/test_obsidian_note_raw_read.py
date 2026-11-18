@@ -9,14 +9,14 @@ import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
@@ -34,12 +34,12 @@ def _database_url() -> str:
 
 async def _services(
     tmp_path: Path,
-) -> tuple[Database, AsyncSession, ObsidianService]:
+) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(database_url=_database_url(), create_schema=True)
     await database.initialize()
     session = database.session()
-    repository = SqlAlchemyObsidianIndexRepository(session=session)
-    obsidian = ObsidianService(
+    repository = create_obsidian_index_repositories(session=session)
+    obsidian = create_obsidian_runtime(
         repository=repository,
         vault_path=str(tmp_path / "vault"),
         alexandria_root="Alexandria",
@@ -59,7 +59,9 @@ def test_read_note_raw_returns_parse_error_for_malformed_frontmatter(
             broken.parent.mkdir(parents=True, exist_ok=True)
             text = "---\nid: ctx_broken\n"
             broken.write_text(text, encoding="utf-8")
-            read = await obsidian.read_note_raw(path="Alexandria/Broken.md")
+            read = await obsidian.notes.reader.read_note_raw(
+                path="Alexandria/Broken.md"
+            )
         finally:
             await session.close()
             await database.shutdown()
@@ -78,7 +80,7 @@ def test_read_note_raw_reads_valid_context_note(tmp_path: Path) -> None:
     async def scenario() -> tuple[str, str, str | None]:
         database, session, obsidian = await _services(tmp_path)
         try:
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Raw Read OK",
                     body="# Raw Read OK\n\nPlain body.",
@@ -88,7 +90,9 @@ def test_read_note_raw_reads_valid_context_note(tmp_path: Path) -> None:
                     frontmatter={"scope": "GLOBAL"},
                 )
             )
-            read = await obsidian.read_note_raw(path="Alexandria/Raw Read OK.md")
+            read = await obsidian.notes.reader.read_note_raw(
+                path="Alexandria/Raw Read OK.md"
+            )
         finally:
             await session.close()
             await database.shutdown()
@@ -107,7 +111,7 @@ def test_read_note_raw_raises_not_found_for_missing_file(tmp_path: Path) -> None
     async def scenario() -> None:
         database, session, obsidian = await _services(tmp_path)
         try:
-            await obsidian.read_note_raw(path="Alexandria/Missing.md")
+            await obsidian.notes.reader.read_note_raw(path="Alexandria/Missing.md")
         finally:
             await session.close()
             await database.shutdown()
@@ -132,14 +136,16 @@ def test_repair_note_raw_recovers_malformed_note_in_place(tmp_path: Path) -> Non
             broken = tmp_path / "vault" / "Alexandria" / "Broken.md"
             broken.parent.mkdir(parents=True, exist_ok=True)
             broken.write_text("---\nid: ctx_broken\n", encoding="utf-8")
-            raw = await obsidian.read_note_raw(path="Alexandria/Broken.md")
+            raw = await obsidian.notes.reader.read_note_raw(path="Alexandria/Broken.md")
             assert raw.content_hash is not None
-            repaired = await obsidian.repair_note_raw(
+            repaired = await obsidian.notes.repairer.repair_note_raw(
                 path="Alexandria/Broken.md",
                 expected_content_hash=raw.content_hash,
                 raw_content=_REPAIRED_SOURCE,
             )
-            reread = await obsidian.read_note_raw(path="Alexandria/Broken.md")
+            reread = await obsidian.notes.reader.read_note_raw(
+                path="Alexandria/Broken.md"
+            )
         finally:
             await session.close()
             await database.shutdown()
@@ -162,7 +168,7 @@ def test_repair_note_raw_conflict_carries_current_hash(tmp_path: Path) -> None:
             broken.parent.mkdir(parents=True, exist_ok=True)
             broken.write_text("---\nid: ctx_broken\n", encoding="utf-8")
             try:
-                await obsidian.repair_note_raw(
+                await obsidian.notes.repairer.repair_note_raw(
                     path="Alexandria/Broken.md",
                     expected_content_hash="stale-hash",
                     raw_content=_REPAIRED_SOURCE,
@@ -188,9 +194,9 @@ def test_repair_note_raw_rejects_unparseable_replacement(tmp_path: Path) -> None
             broken = tmp_path / "vault" / "Alexandria" / "Broken.md"
             broken.parent.mkdir(parents=True, exist_ok=True)
             broken.write_text("---\nid: ctx_broken\n", encoding="utf-8")
-            raw = await obsidian.read_note_raw(path="Alexandria/Broken.md")
+            raw = await obsidian.notes.reader.read_note_raw(path="Alexandria/Broken.md")
             try:
-                await obsidian.repair_note_raw(
+                await obsidian.notes.repairer.repair_note_raw(
                     path="Alexandria/Broken.md",
                     expected_content_hash=raw.content_hash or "",
                     raw_content="still broken",

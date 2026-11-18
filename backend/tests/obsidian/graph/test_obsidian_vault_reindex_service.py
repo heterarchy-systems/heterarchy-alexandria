@@ -19,7 +19,9 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
     ObsidianGraphProjectionSourceBuilder,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianRecoveryPort,
+)
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
 )
@@ -34,8 +36,9 @@ from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -111,8 +114,8 @@ def test_composite_reindex_runs_graph_after_vault_index_lease_is_released() -> N
     coordinator = IndexMaintenanceCoordinator()
     events: list[tuple[str, str | None]] = []
     service = ObsidianVaultReindexService(
-        obsidian_service=cast(
-            ObsidianService,
+        vault_service=cast(
+            ObsidianRecoveryPort,
             _LockedVaultReindex(coordinator=coordinator, events=events),
         ),
         graph_projection_rebuild_service=cast(
@@ -139,8 +142,8 @@ def test_composite_reindex_refreshes_graph_from_new_canonical_markdown(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            obsidian = ObsidianService(
+            repository = create_obsidian_index_repositories(session=session)
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
@@ -151,12 +154,13 @@ def test_composite_reindex_refreshes_graph_from_new_canonical_markdown(
                     compute_provider=create_native_obsidian_graph_projection_compute_provider(),
                     source=SqlAlchemyObsidianGraphProjectionSource(session=session),
                 ),
-                repository=graph_repository,
+                reader=graph_repository,
+                writer=graph_repository,
                 index_maintenance_coordinator=IndexMaintenanceCoordinator(),
                 run_id_factory=lambda: "graph-run",
             )
             composite = ObsidianVaultReindexService(
-                obsidian_service=obsidian,
+                vault_service=obsidian.vault,
                 graph_projection_rebuild_service=graph_service,
             )
             root = tmp_path / "vault" / "Alexandria"
@@ -169,7 +173,7 @@ def test_composite_reindex_refreshes_graph_from_new_canonical_markdown(
                 _context_markdown("ctx_first", "First", "See [[Source]]."),
                 encoding="utf-8",
             )
-            await obsidian.reindex()
+            await obsidian.vault.reindex()
             stale_report = await graph_service.rebuild()
 
             (root / "Second.md").write_text(
@@ -220,8 +224,8 @@ def test_report_bundle_order_always_materializes_expected_incoming_edges(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            obsidian = ObsidianService(
+            repository = create_obsidian_index_repositories(session=session)
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
@@ -232,12 +236,13 @@ def test_report_bundle_order_always_materializes_expected_incoming_edges(
                     compute_provider=create_native_obsidian_graph_projection_compute_provider(),
                     source=SqlAlchemyObsidianGraphProjectionSource(session=session),
                 ),
-                repository=graph_repository,
+                reader=graph_repository,
+                writer=graph_repository,
                 index_maintenance_coordinator=IndexMaintenanceCoordinator(),
                 run_id_factory=lambda: "ordered-graph-run",
             )
             composite = ObsidianVaultReindexService(
-                obsidian_service=obsidian,
+                vault_service=obsidian.vault,
                 graph_projection_rebuild_service=graph_service,
             )
             root = tmp_path / "vault" / "Alexandria" / "Reports"
@@ -272,7 +277,7 @@ def test_report_bundle_order_always_materializes_expected_incoming_edges(
                         encoding="utf-8",
                     )
                 elif action == "reindex":
-                    await obsidian.reindex()
+                    await obsidian.vault.reindex()
                 else:
                     path, document = owner_documents[action]
                     path.write_text(document, encoding="utf-8")

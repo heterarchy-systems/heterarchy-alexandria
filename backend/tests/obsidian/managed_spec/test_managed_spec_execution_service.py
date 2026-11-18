@@ -28,7 +28,7 @@ from app.obsidian.application.service.managed_spec.managed_spec_execution_servic
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.managed_spec_contracts import (
     ManagedSpecCheckpoint,
     ManagedSpecCompleteRequest,
@@ -58,7 +58,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.obsidian.interface.schemas.managed_spec.managed_spec_schema import (
     ManagedSpecCompleteRequestSchema,
@@ -546,7 +546,7 @@ def test_managed_spec_real_postgres_vault_verified_upsert_adapter(
         vault_path = tmp_path / "real-managed-spec-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
+            repository = create_obsidian_index_repositories(session=session)
             vault_config_store = ObsidianVaultConfigStore(
                 default_vault_path=str(vault_path),
                 default_alexandria_root="Alexandria",
@@ -558,15 +558,16 @@ def test_managed_spec_real_postgres_vault_verified_upsert_adapter(
                     namespace="heterarchy-alexandria:test-managed-spec",
                 )
             )
-            obsidian = ObsidianService(
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_config_store=vault_config_store,
                 index_maintenance_coordinator=coordinator,
             )
             verified_upsert = ObsidianVerifiedUpsertService(
-                obsidian_service=obsidian,
+                note_service=obsidian.notes,
                 canonical_identity_service=ObsidianCanonicalIdentityService(
-                    obsidian_service=obsidian,
+                    reader=obsidian.notes.reader,
+                    inventory=obsidian.inventory,
                     vault_config_store=vault_config_store,
                 ),
                 vault_config_store=vault_config_store,
@@ -575,14 +576,14 @@ def test_managed_spec_real_postgres_vault_verified_upsert_adapter(
                 rollback_projection=session.rollback,
             )
             managed_spec = ManagedSpecExecutionService(
-                source=obsidian,
+                source=obsidian.notes.reader,
                 checkpoint_store=ObsidianManagedSpecCheckpointStore(
                     ObsidianReportBundleRunStore(vault_path=vault_path)
                 ),
                 output_writer=ObsidianManagedSpecOutputWriter(verified_upsert),
                 index_maintenance_coordinator=coordinator,
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Scheduler Runtime Policy",
                     body="# Scheduler Runtime Policy\n\nPolicy body.\n",
@@ -603,7 +604,7 @@ def test_managed_spec_real_postgres_vault_verified_upsert_adapter(
                     },
                 )
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Evidence Intelligence Morning Read v3",
                     body="# Evidence Intelligence Morning Read v3\n\nSpec body.\n",
@@ -642,7 +643,9 @@ def test_managed_spec_real_postgres_vault_verified_upsert_adapter(
                     output_body="# Durable evidence\n\nReal adapter output.\n",
                 )
             )
-            output_note = await obsidian.read_note(completed.output.note_id)
+            output_note = await obsidian.notes.reader.read_note(
+                completed.output.note_id
+            )
             output_path = vault_path / completed.output.canonical_path
             output_path.write_text(
                 output_path.read_text(encoding="utf-8").replace(

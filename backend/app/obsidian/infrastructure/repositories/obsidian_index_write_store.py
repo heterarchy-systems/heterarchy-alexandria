@@ -10,8 +10,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.memory.domain.event_enum.context_enums import ContextChangeKind
 from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianCompiledDocumentState,
     ObsidianNoteIndex,
 )
 from app.obsidian.domain.entities.obsidian_note import (
@@ -20,6 +20,9 @@ from app.obsidian.domain.entities.obsidian_note import (
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexStatus,
+)
+from app.obsidian.domain.repositories.index.obsidian_index_write_repository import (
+    IObsidianIndexWriteRepository,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
@@ -74,11 +77,11 @@ class ObsidianIndexChangeRecorder(Protocol):
 class _ContextChangeObservation:
     """One mechanically observed canonical Context transition."""
 
-    change_kind: str
+    change_kind: ContextChangeKind
     content_hash: bytes
 
 
-class ObsidianIndexWriteStore:
+class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
     """Write note metadata, chunks, FTS rows, and graph edges atomically."""
 
     def __init__(
@@ -124,11 +127,13 @@ class ObsidianIndexWriteStore:
         """
         now = datetime.now(UTC)
         path_model = await get_obsidian_file_by_path(
-            self._session, payload.relative_path
+            session=self._session, relative_path=payload.relative_path
         )
-        model = await self._session.get(ObsidianFileORM, payload.note_id)
+        model = await self._session.get(entity=ObsidianFileORM, ident=payload.note_id)
         if path_model is not None and path_model.note_id != payload.note_id:
-            await discard_obsidian_note_index(self._session, path_model.note_id)
+            await discard_obsidian_note_index(
+                session=self._session, note_id=path_model.note_id
+            )
             await self._session.delete(path_model)
             await self._session.flush()
         existed = model is not None
@@ -153,11 +158,11 @@ class ObsidianIndexWriteStore:
         model.size_bytes = payload.size_bytes
         model.modified_at = aware_utc_datetime(payload.modified_at)
         model.indexed_at = now
-        await self._replace_chunks(payload, now=now)
-        await self._replace_edges(payload, now=now)
+        await self._replace_chunks(payload=payload, now=now)
+        await self._replace_edges(payload=payload, now=now)
         await self._session.flush()
         await self._record_context_change(
-            payload,
+            payload=payload,
             existed=existed,
             previous_status=previous_status,
             previous_content_hash=previous_content_hash,
@@ -194,7 +199,7 @@ class ObsidianIndexWriteStore:
         if payload.alexandria_type is not AlexandriaNoteType.CONTEXT:
             return
         observation = _observed_context_change(
-            payload,
+            payload=payload,
             existed=existed,
             previous_status=previous_status,
             previous_content_hash=previous_content_hash,
@@ -202,101 +207,12 @@ class ObsidianIndexWriteStore:
         if observation is None:
             return
         await self._context_change_recorder(
-            self._session,
+            session=self._session,
             context_id=payload.note_id,
-            change_kind=observation.change_kind,
+            change_kind=observation.change_kind.value,
             content_hash=observation.content_hash,
             recorded_at=recorded_at,
         )
-
-    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
-        """Return every indexed note identity in the rebuildable projection.
-
-        Returns:
-            (note_id, relative_path) pairs for all indexed notes.
-        """
-        rows = await self._session.execute(
-            select(ObsidianFileORM.note_id, ObsidianFileORM.relative_path)
-        )
-        return tuple((note_id, path) for note_id, path in rows.all())
-
-    async def list_compiled_document_states(
-        self,
-    ) -> tuple[ObsidianCompiledDocumentState, ...]:
-        """Return one batch-built previous compilation snapshot.
-
-        Files, chunk hashes, and edge ids are loaded in three bounded queries so
-        vault reindex can supply Rust with real previous state without an N+1
-        read per note.
-        """
-        file_rows = (
-            await self._session.execute(
-                select(
-                    ObsidianFileORM.note_id,
-                    ObsidianFileORM.relative_path,
-                    ObsidianFileORM.source_hash,
-                )
-                .where(
-                    ObsidianFileORM.index_status == ObsidianIndexStatus.INDEXED.value,
-                    ObsidianFileORM.source_hash.is_not(None),
-                )
-                .order_by(ObsidianFileORM.relative_path)
-            )
-        ).all()
-        chunk_rows = (
-            await self._session.execute(
-                select(
-                    ObsidianChunkORM.note_id,
-                    ObsidianChunkORM.content_hash,
-                ).order_by(ObsidianChunkORM.note_id, ObsidianChunkORM.chunk_index)
-            )
-        ).all()
-        edge_rows = (
-            await self._session.execute(
-                select(
-                    ObsidianEdgeORM.source_note_id,
-                    ObsidianEdgeORM.edge_id,
-                ).order_by(ObsidianEdgeORM.source_note_id, ObsidianEdgeORM.edge_id)
-            )
-        ).all()
-        chunk_hashes_by_note: dict[str, list[str]] = {}
-        for note_id, content_hash in chunk_rows:
-            chunk_hashes_by_note.setdefault(note_id, []).append(content_hash)
-        edge_ids_by_note: dict[str, list[str]] = {}
-        for note_id, edge_id in edge_rows:
-            edge_ids_by_note.setdefault(note_id, []).append(edge_id)
-        return tuple(
-            ObsidianCompiledDocumentState(
-                note_id=note_id,
-                relative_path=relative_path,
-                source_hash=source_hash,
-                chunk_hashes=tuple(chunk_hashes_by_note.get(note_id, ())),
-                edge_ids=tuple(edge_ids_by_note.get(note_id, ())),
-            )
-            for note_id, relative_path, source_hash in file_rows
-        )
-
-    async def read_compiled_embedding_fingerprint_key(self) -> str | None:
-        """Return the single persisted embedding generation across stored vectors.
-
-        Missing vectors have a NULL fingerprint and are recovered independently
-        by the bounded embedding-recovery path.  Only mixed non-NULL generations
-        indicate a global embedding-policy mismatch for CompilePlan.
-        """
-        keys = tuple(
-            (
-                await self._session.execute(
-                    select(ObsidianChunkORM.embedding_fingerprint_key)
-                    .where(ObsidianChunkORM.embedding_fingerprint_key.is_not(None))
-                    .distinct()
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if len(keys) != 1:
-            return None
-        return keys[0]
 
     async def mark_documents_stale(self, relative_paths: tuple[str, ...]) -> int:
         """Discard indexed notes removed from the canonical scan.
@@ -316,7 +232,9 @@ class ObsidianIndexWriteStore:
         )
         discarded = 0
         for model in rows.scalars().all():
-            await discard_obsidian_note_index(self._session, model.note_id)
+            await discard_obsidian_note_index(
+                session=self._session, note_id=model.note_id
+            )
             await self._session.delete(model)
             discarded += 1
         await self._session.flush()
@@ -406,7 +324,7 @@ class ObsidianIndexWriteStore:
             target_note_id = edge.target_note_id
             if target_note_id is None:
                 target = await get_obsidian_file_by_path(
-                    self._session, edge.target_path
+                    session=self._session, relative_path=edge.target_path
                 )
                 target_note_id = None if target is None else target.note_id
             edge_models.append(
@@ -453,12 +371,20 @@ def _observed_context_change(
     """
     content_hash = bytes.fromhex(payload.content_hash)
     if not existed:
-        return _ContextChangeObservation("created", content_hash)
+        return _ContextChangeObservation(
+            change_kind=ContextChangeKind.CREATED, content_hash=content_hash
+        )
     if previous_status != payload.status:
         if payload.status == "superseded":
-            return _ContextChangeObservation("superseded", content_hash)
+            return _ContextChangeObservation(
+                change_kind=ContextChangeKind.SUPERSEDED, content_hash=content_hash
+            )
         if payload.status == "archived":
-            return _ContextChangeObservation("archived", content_hash)
+            return _ContextChangeObservation(
+                change_kind=ContextChangeKind.ARCHIVED, content_hash=content_hash
+            )
     if payload.content_hash == previous_content_hash:
         return None
-    return _ContextChangeObservation("updated", content_hash)
+    return _ContextChangeObservation(
+        change_kind=ContextChangeKind.UPDATED, content_hash=content_hash
+    )

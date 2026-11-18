@@ -22,16 +22,21 @@ from app.memory.infrastructure.repositories.contexts.change_log.obsidian_context
     record_obsidian_context_change,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianNoteIndex,
     ObsidianSaveNote,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+from app.obsidian.infrastructure.models.obsidian_index_models import (
+    ObsidianChunkORM,
+    ObsidianEdgeORM,
+    ObsidianFileORM,
 )
+from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
+    create_obsidian_index_repositories,
+)
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
     ObsidianValidationError,
@@ -52,12 +57,12 @@ def _database_url() -> str:
     return os.environ["DATABASE_URL"]
 
 
-async def _service(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianService]:
+async def _service(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(database_url=_database_url(), create_schema=True)
     await database.initialize()
     session = database.session()
-    service = ObsidianService(
-        repository=SqlAlchemyObsidianIndexRepository(session=session),
+    service = create_obsidian_runtime(
+        repository=create_obsidian_index_repositories(session=session),
         vault_path=str(tmp_path / "vault"),
         alexandria_root="Alexandria",
     )
@@ -114,10 +119,10 @@ def test_three_node_supersede_chain_survives_reindex_with_bidirectional_links(
     async def scenario() -> tuple[ObsidianNote, ObsidianNote, ObsidianNote, list[str]]:
         database, session, service = await _service(tmp_path)
         try:
-            await service.save_note(
+            await service.notes.save_note(
                 _context_save("ctx_a", "Context A", "# A\n\nfirst revision", {})
             )
-            await service.save_note(
+            await service.notes.save_note(
                 _context_save(
                     "ctx_b",
                     "Context B",
@@ -125,7 +130,7 @@ def test_three_node_supersede_chain_survives_reindex_with_bidirectional_links(
                     {"supersedes_context_id": "ctx_a"},
                 )
             )
-            await service.save_note(
+            await service.notes.save_note(
                 _context_save(
                     "ctx_c",
                     "Context C",
@@ -133,11 +138,11 @@ def test_three_node_supersede_chain_survives_reindex_with_bidirectional_links(
                     {"supersedes_context_id": "ctx_b"},
                 )
             )
-            rebuilt = await service.reindex()
+            rebuilt = await service.vault.reindex()
             return (
-                await service.read_note("ctx_a"),
-                await service.read_note("ctx_b"),
-                await service.read_note("ctx_c"),
+                await service.notes.reader.read_note("ctx_a"),
+                await service.notes.reader.read_note("ctx_b"),
+                await service.notes.reader.read_note("ctx_c"),
                 rebuilt.errors,
             )
         finally:
@@ -178,7 +183,7 @@ def test_reindex_quarantines_dangling_superseded_by_as_invalid_supersede(
         )
         path.write_text(text, encoding="utf-8")
         try:
-            rebuilt = await service.reindex()
+            rebuilt = await service.vault.reindex()
             details = [
                 (item.error_code, item.context_id, item.note_path)
                 for item in rebuilt.error_details
@@ -206,7 +211,7 @@ def test_archive_preserves_nested_unknown_yaml_bytes(tmp_path: Path) -> None:
     async def scenario() -> bytes:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 _context_save(
                     "ctx_archive_metadata",
                     "Archive Metadata",
@@ -216,8 +221,8 @@ def test_archive_preserves_nested_unknown_yaml_bytes(tmp_path: Path) -> None:
             )
             path = tmp_path / "vault" / saved.relative_path
             _inject_nested_metadata(path)
-            await service.reindex()
-            await service.archive_context(saved.note_id)
+            await service.vault.reindex()
+            await service.context_lifecycle.archive(saved.note_id)
             return path.read_bytes()
         finally:
             await session.close()
@@ -234,7 +239,7 @@ def test_supersede_preserves_nested_unknown_yaml_bytes(tmp_path: Path) -> None:
     async def scenario() -> bytes:
         database, session, service = await _service(tmp_path)
         try:
-            original = await service.save_note(
+            original = await service.notes.save_note(
                 _context_save(
                     "ctx_supersede_metadata",
                     "Supersede Metadata",
@@ -244,8 +249,8 @@ def test_supersede_preserves_nested_unknown_yaml_bytes(tmp_path: Path) -> None:
             )
             original_path = tmp_path / "vault" / original.relative_path
             _inject_nested_metadata(original_path)
-            await service.reindex()
-            await service.save_note(
+            await service.vault.reindex()
+            await service.notes.save_note(
                 _context_save(
                     "ctx_supersede_metadata_replacement",
                     "Supersede Metadata Replacement",
@@ -277,7 +282,7 @@ def test_explicit_supersede_links_existing_contexts_idempotently(
     ]:
         database, session, service = await _service(tmp_path)
         try:
-            original = await service.save_note(
+            original = await service.notes.save_note(
                 _context_save(
                     "ctx_explicit_original",
                     "Explicit Original",
@@ -285,7 +290,7 @@ def test_explicit_supersede_links_existing_contexts_idempotently(
                     {},
                 )
             )
-            replacement = await service.save_note(
+            replacement = await service.notes.save_note(
                 _context_save(
                     "ctx_explicit_replacement",
                     "Explicit Replacement",
@@ -293,15 +298,15 @@ def test_explicit_supersede_links_existing_contexts_idempotently(
                     {},
                 )
             )
-            first_old, first_new = await service.supersede_context(
+            first_old, first_new = await service.context_lifecycle.supersede(
                 original.note_id,
                 replacement.note_id,
             )
-            second_old, second_new = await service.supersede_context(
+            second_old, second_new = await service.context_lifecycle.supersede(
                 original.note_id,
                 replacement.note_id,
             )
-            rebuilt = await service.reindex()
+            rebuilt = await service.vault.reindex()
             return first_old, first_new, second_old, second_new, rebuilt.errors
         finally:
             await session.close()
@@ -335,16 +340,16 @@ def test_explicit_supersede_rejects_conflicting_existing_relation(
                 ("ctx_conflict_first", "Conflict First"),
                 ("ctx_conflict_second", "Conflict Second"),
             ):
-                await service.save_note(
+                await service.notes.save_note(
                     _context_save(note_id, title, f"# {title}\n\ndurable body", {})
                 )
-            await service.supersede_context(
+            await service.context_lifecycle.supersede(
                 "ctx_conflict_old",
                 "ctx_conflict_first",
             )
             error = ""
             try:
-                await service.supersede_context(
+                await service.context_lifecycle.supersede(
                     "ctx_conflict_old",
                     "ctx_conflict_second",
                 )
@@ -352,8 +357,8 @@ def test_explicit_supersede_rejects_conflicting_existing_relation(
                 error = str(exc)
             return (
                 error,
-                await service.read_note("ctx_conflict_old"),
-                await service.read_note("ctx_conflict_second"),
+                await service.notes.reader.read_note("ctx_conflict_old"),
+                await service.notes.reader.read_note("ctx_conflict_second"),
             )
         finally:
             await session.close()
@@ -377,7 +382,7 @@ def test_context_kind_and_aware_timestamps_survive_save_reindex_read(
     async def scenario() -> tuple[ContextRecord, list[str]]:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 _context_save(
                     "ctx_handoff_roundtrip",
                     "Handoff Roundtrip",
@@ -389,8 +394,8 @@ def test_context_kind_and_aware_timestamps_survive_save_reindex_read(
                     },
                 )
             )
-            rebuilt = await service.reindex()
-            reread = await service.read_note(saved.note_id)
+            rebuilt = await service.vault.reindex()
+            reread = await service.notes.reader.read_note(saved.note_id)
             return context_record_from_obsidian_note(reread), rebuilt.errors
         finally:
             await session.close()
@@ -422,7 +427,7 @@ def test_new_context_save_rejects_missing_explicit_scope(tmp_path: Path) -> None
         try:
             error = ""
             try:
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Missing Scope",
                         body="# Missing Scope\n\ninvalid inferred identity",
@@ -455,7 +460,7 @@ def test_repository_nested_transaction_recovers_after_sqlalchemy_error(
         database = Database(database_url=_database_url(), create_schema=True)
         await database.initialize()
         session = database.session()
-        repository = SqlAlchemyObsidianIndexRepository(session=session)
+        repository = create_obsidian_index_repositories(session=session)
         root = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
         failed_path = root / "A Failed.md"
         valid_path = root / "B Valid.md"
@@ -473,21 +478,21 @@ def test_repository_nested_transaction_recovers_after_sqlalchemy_error(
         )
         assert failed_payload is not None
         assert valid_payload is not None
-        original_upsert = repository._upsert_note
+        original_upsert = repository.writes._upsert_note
 
         async def fail_one(payload: ObsidianNoteIndex) -> ObsidianNote:
             if payload.note_id == failed_payload.note_id:
                 raise SQLAlchemyError("synthetic nested transaction failure")
             return await original_upsert(payload)
 
-        monkeypatch.setattr(repository, "_upsert_note", fail_one)
+        monkeypatch.setattr(repository.writes, "_upsert_note", fail_one)
         try:
             error = ""
             try:
-                await repository.upsert_note(failed_payload)
+                await repository.writes.upsert_note(failed_payload)
             except ObsidianIndexWriteError as exc:
                 error = str(exc)
-            indexed = await repository.upsert_note(valid_payload)
+            indexed = await repository.writes.upsert_note(valid_payload)
             return error, indexed.note_id
         finally:
             await session.close()
@@ -499,6 +504,165 @@ def test_repository_nested_transaction_recovers_after_sqlalchemy_error(
     assert indexed_note_id == "ctx_sqlalchemy_valid"
 
 
+def test_repository_savepoint_rolls_back_partial_index_and_context_change(
+    tmp_path: Path,
+) -> None:
+    """A failure after flushed index and change-log writes rolls them all back."""
+
+    async def scenario() -> tuple[
+        str,
+        bool,
+        int,
+        int,
+        int,
+        int,
+        str,
+        tuple[bool, int, int, int],
+    ]:
+        database = Database(database_url=_database_url(), create_schema=True)
+        await database.initialize()
+        session = database.session()
+        root = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
+        failed_path = root / "A Partial Failure.md"
+        valid_path = root / "B Valid After Failure.md"
+        _write_context(failed_path, "ctx_partial_failure", "Partial Failure")
+        failed_path.write_text(
+            failed_path.read_text(encoding="utf-8").replace(
+                "ctx_partial_failure durable content",
+                "ctx_partial_failure durable content links [[B Valid After Failure]]",
+            ),
+            encoding="utf-8",
+        )
+        _write_context(valid_path, "ctx_valid_after_failure", "Valid After Failure")
+        failed_payload = note_index_from_path(
+            failed_path,
+            "Alexandria/Contexts/Projects/A Partial Failure.md",
+            alexandria_root="Alexandria",
+        )
+        valid_payload = note_index_from_path(
+            valid_path,
+            "Alexandria/Contexts/Projects/B Valid After Failure.md",
+            alexandria_root="Alexandria",
+        )
+        assert failed_payload is not None
+        assert valid_payload is not None
+        assert failed_payload.chunks
+        assert failed_payload.edges
+        failure_injections: list[str] = []
+        pre_failure_state: list[tuple[bool, int, int, int]] = []
+
+        async def record_then_fail_once(
+            session: AsyncSession,
+            *,
+            context_id: str,
+            change_kind: str,
+            content_hash: bytes,
+            recorded_at: datetime,
+        ) -> None:
+            await record_obsidian_context_change(
+                session=session,
+                context_id=context_id,
+                change_kind=change_kind,
+                content_hash=content_hash,
+                recorded_at=recorded_at,
+            )
+            if context_id == failed_payload.note_id and not failure_injections:
+                indexed_note = await session.get(
+                    ObsidianFileORM,
+                    failed_payload.note_id,
+                )
+                indexed_chunks = await session.scalars(
+                    select(ObsidianChunkORM).where(
+                        ObsidianChunkORM.note_id == failed_payload.note_id
+                    )
+                )
+                indexed_edges = await session.scalars(
+                    select(ObsidianEdgeORM).where(
+                        ObsidianEdgeORM.source_note_id == failed_payload.note_id
+                    )
+                )
+                indexed_changes = await session.scalars(
+                    select(ContextChangeLogORM).where(
+                        ContextChangeLogORM.context_id == failed_payload.note_id
+                    )
+                )
+                pre_failure_state.append(
+                    (
+                        indexed_note is not None,
+                        len(indexed_chunks.all()),
+                        len(indexed_edges.all()),
+                        len(indexed_changes.all()),
+                    )
+                )
+                failure_injections.append(context_id)
+                raise SQLAlchemyError("failure after partial SQL writes")
+
+        repository = create_obsidian_index_repositories(
+            session=session,
+            context_change_recorder=record_then_fail_once,
+        )
+        try:
+            error = ""
+            try:
+                await repository.writes.upsert_note(failed_payload)
+            except ObsidianIndexWriteError as exc:
+                error = str(exc)
+
+            failed_note = await session.get(ObsidianFileORM, failed_payload.note_id)
+            failed_chunks = await session.scalars(
+                select(ObsidianChunkORM).where(
+                    ObsidianChunkORM.note_id == failed_payload.note_id
+                )
+            )
+            failed_edges = await session.scalars(
+                select(ObsidianEdgeORM).where(
+                    ObsidianEdgeORM.source_note_id == failed_payload.note_id
+                )
+            )
+            failed_changes = await session.scalars(
+                select(ContextChangeLogORM).where(
+                    ContextChangeLogORM.context_id == failed_payload.note_id
+                )
+            )
+            indexed = await repository.writes.upsert_note(valid_payload)
+            return (
+                error,
+                failed_note is None,
+                len(failed_chunks.all()),
+                len(failed_edges.all()),
+                len(failed_changes.all()),
+                len(failure_injections),
+                indexed.note_id,
+                pre_failure_state[0],
+            )
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    (
+        error,
+        failed_note_absent,
+        failed_chunk_count,
+        failed_edge_count,
+        failed_change_count,
+        failure_injection_count,
+        indexed_note_id,
+        pre_failure_observation,
+    ) = anyio.run(scenario)
+
+    assert "failed to index Obsidian note" in error
+    assert pre_failure_observation[0] is True
+    assert pre_failure_observation[1] > 0
+    assert pre_failure_observation[2] > 0
+    assert pre_failure_observation[3] == 1
+    assert failed_note_absent is True
+    assert failed_chunk_count == 0
+    assert failed_edge_count == 0
+    assert failed_change_count == 0
+    assert failure_injection_count == 1
+    assert indexed_note_id == "ctx_valid_after_failure"
+
+
 def test_index_write_records_max_width_context_id() -> None:
     """Index writes and their change records support the full note-id width."""
     note_id = "x" * 255
@@ -508,7 +672,7 @@ def test_index_write_records_max_width_context_id() -> None:
         database = Database(database_url=_database_url(), create_schema=True)
         await database.initialize()
         session = database.session()
-        repository = SqlAlchemyObsidianIndexRepository(
+        repository = create_obsidian_index_repositories(
             session=session,
             context_change_recorder=record_obsidian_context_change,
         )
@@ -529,7 +693,7 @@ def test_index_write_records_max_width_context_id() -> None:
             chunks=(),
         )
         try:
-            await repository.upsert_note(payload)
+            await repository.writes.upsert_note(payload)
             await session.commit()
             return await session.scalar(
                 select(ContextChangeLogORM.context_id).where(

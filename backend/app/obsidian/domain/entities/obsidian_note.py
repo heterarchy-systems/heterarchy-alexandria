@@ -12,6 +12,7 @@ from app.obsidian.domain.entities.obsidian_mutation_outcome import (
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
+    ObsidianIdentityResolution,
     ObsidianIndexErrorCode,
     ObsidianIndexStatus,
     ObsidianRelationType,
@@ -21,19 +22,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianWriteOperation,
 )
 from app.shared.types.extra_types import JSONObject
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianChunk:
-    """Searchable chunk for one Obsidian note."""
-
-    id: str
-    note_id: str
-    chunk_index: int
-    heading_path: str | None
-    text: str
-    content_hash: str
-    token_count: int
 
 
 @dataclass(slots=True, kw_only=True)
@@ -149,7 +137,7 @@ class ObsidianFrontmatterRepairResult:
     relative_path: str
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianCanonicalIdentityResult:
     """Generic frontmatter-backed canonical report identity resolution."""
 
@@ -158,14 +146,14 @@ class ObsidianCanonicalIdentityResult:
     canonical_path: str
     existing_note_id: str | None
     aliases: tuple[str, ...]
-    resolution: str
+    resolution: ObsidianIdentityResolution
     candidate_paths: tuple[str, ...] = field(default_factory=tuple)
     source_payload: ObsidianNoteIndex | None = None
 
     def __post_init__(self) -> None:
         """Normalize resolver collections to immutable sequences."""
-        self.aliases = tuple(self.aliases)
-        self.candidate_paths = tuple(self.candidate_paths)
+        object.__setattr__(self, "aliases", tuple(self.aliases))
+        object.__setattr__(self, "candidate_paths", tuple(self.candidate_paths))
 
 
 @dataclass(slots=True, kw_only=True)
@@ -242,7 +230,7 @@ class ObsidianSearchHit:
     heading_path: str | None = None
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianReindexResult:
     """Summary of one vault indexing pass."""
 
@@ -261,9 +249,9 @@ class ObsidianReindexResult:
 
     def __post_init__(self) -> None:
         """Normalize reindex diagnostics to immutable sequences."""
-        self.errors = tuple(self.errors)
-        self.error_details = tuple(self.error_details)
-        self.skip_reasons = dict(self.skip_reasons)
+        object.__setattr__(self, "errors", tuple(self.errors))
+        object.__setattr__(self, "error_details", tuple(self.error_details))
+        object.__setattr__(self, "skip_reasons", dict(self.skip_reasons))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -277,7 +265,7 @@ class ObsidianIndexError:
     detected_at: datetime
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianVaultStatus:
     """Local Obsidian integration status."""
 
@@ -292,7 +280,7 @@ class ObsidianVaultStatus:
 
     def __post_init__(self) -> None:
         """Normalize index errors to an immutable sequence."""
-        self.index_errors = tuple(self.index_errors)
+        object.__setattr__(self, "index_errors", tuple(self.index_errors))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

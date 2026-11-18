@@ -6,11 +6,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Final
 
-from app.main import app
 from dependency_injector import providers
 
+from app.main import app
+
 _PROVIDER_CONTAINER_BY_NAME: Final[dict[str, str]] = {
-    "context_service": "memory",
+    "context_maintenance_service": "memory",
     "memory_compact_service": "memory",
     "reconciliation_preview_service": "memory",
     "reconciliation_apply_service": "memory",
@@ -19,7 +20,7 @@ _PROVIDER_CONTAINER_BY_NAME: Final[dict[str, str]] = {
     "memory_compact_reconciliation_service": "memory",
     "memory_existing_reconciliation_service": "memory",
     "memory_conflict_service": "memory",
-    "obsidian_service": "obsidian",
+    "obsidian_runtime": "obsidian",
 }
 
 

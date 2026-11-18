@@ -14,8 +14,14 @@ import pytest
 from sqlalchemy import event, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
+from tests.memory.context_services import create_context_services
 
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_record_query_service import (
+    ContextRecordQueryService,
+)
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
+)
 from app.memory.application.integration.obsidian_canonical_context_gateway import (
     ObsidianCanonicalContextGateway,
 )
@@ -63,7 +69,13 @@ from app.memory.application.reconciliation.runtime.obsidian_memory_canonical_mut
 )
 from app.memory.domain.contracts.memory_cycle_contracts import MemoryCycleRequest
 from app.memory.domain.entities.context_read_models import ContextPack, ContextRecord
-from app.memory.domain.event_enum.context_enums import ContextScope
+from app.memory.domain.event_enum.context_enums import (
+    ContextKind,
+    ContextRecallLifecycleStatus,
+    ContextScope,
+    MemoryFunction,
+    RagStrategy,
+)
 from app.memory.domain.event_enum.memory_cycle_enums import (
     MemoryCycleOperation,
     MemoryCycleStatus,
@@ -89,7 +101,7 @@ from app.memory.infrastructure.repositories.memory_reconciliation_repository imp
 from app.memory.interface.schemas.reconciliation.cycles.memory_cycle_response_schema import (
     MemoryCycleResponseSchema,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
@@ -99,7 +111,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -117,7 +129,8 @@ from app.shared.infrastructure.postgres_advisory_lock import PostgresAdvisoryLoc
 class _SelectedContextPort:
     """Expose selected canonical records while delegating real retrieval/get."""
 
-    delegate: ContextService
+    query_service: ContextRecordQueryService
+    search_service: ContextSearchService
     records: tuple[ContextRecord, ...]
 
     async def list_contexts(
@@ -142,12 +155,39 @@ class _SelectedContextPort:
         return values[offset : offset + limit], len(values)
 
     async def get(self, context_id: str) -> ContextRecord:
-        """Delegate canonical Context reads to the real ContextService."""
-        return await self.delegate.get(context_id)
+        """Delegate canonical Context reads to the real query owner."""
+        return await self.query_service.get(context_id)
 
-    async def search(self, **kwargs: object) -> ContextPack:
-        """Delegate native-backed retrieval to the real ContextService."""
-        return await self.delegate.search(**kwargs)
+    async def search(
+        self,
+        query: str,
+        strategy: RagStrategy = RagStrategy.HYBRID,
+        limit: int = 5,
+        project: str | None = None,
+        kind: ContextKind | None = None,
+        include_scopes: list[ContextScope] | None = None,
+        workspace_id: str | None = None,
+        agent_id: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
+        prefer_memory_functions: list[MemoryFunction] | None = None,
+    ) -> ContextPack:
+        """Delegate native-backed retrieval to the real search owner."""
+        return await self.search_service.search(
+            query=query,
+            strategy=strategy,
+            limit=limit,
+            project=project,
+            kind=kind,
+            include_scopes=include_scopes,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            user_id=user_id,
+            session_id=session_id,
+            include_lifecycle_statuses=include_lifecycle_statuses,
+            prefer_memory_functions=prefer_memory_functions,
+        )
 
 
 async def _build_cycle(
@@ -168,23 +208,30 @@ async def _build_cycle(
             namespace="heterarchy-alexandria:test-memory-cycle",
         )
     )
-    obsidian = ObsidianService(
-        repository=SqlAlchemyObsidianIndexRepository(session=session),
+    obsidian = create_obsidian_runtime(
+        repository=create_obsidian_index_repositories(session=session),
         vault_config_store=config,
         index_maintenance_coordinator=coordinator,
     )
-    canonical_gateway = ObsidianCanonicalContextGateway(obsidian)
-    context_service = ContextService(
+    canonical_gateway = ObsidianCanonicalContextGateway(
+        reader=obsidian.notes.reader,
+        context_lifecycle=obsidian.context_lifecycle,
+    )
+    context_service = create_context_services(
         repository=SqlAlchemyContextRepository(session=session),
         retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
         extra_search_sources=[SqlAlchemyObsidianContextSearchSource(session=session)],
         canonical_context_repository=canonical_gateway,
         index_maintenance_coordinator=coordinator,
     )
-    selected_contexts = _SelectedContextPort(context_service, records)
+    selected_contexts = _SelectedContextPort(
+        query_service=context_service.queries,
+        search_service=context_service.retrieval,
+        records=records,
+    )
     reconciliation_repository = SqlAlchemyMemoryReconciliationRepository(session)
     recall_service = MemoryCandidateRecallService(
-        recall_source=ContextMemoryCandidateRecallSource(context_service),
+        recall_source=ContextMemoryCandidateRecallSource(context_service.retrieval),
         repository=reconciliation_repository,
     )
     existing_reconciliation = MemoryExistingReconciliationService(
@@ -202,22 +249,27 @@ async def _build_cycle(
     compact_service = MemoryCompactService(
         repository=compact_repository,
         source_reader=CanonicalMemoryCompactSourceReader(
-            obsidian=obsidian,
-            contexts=context_service,
+            obsidian=obsidian.notes.reader,
+            contexts=context_service.queries,
+            context_health=context_service.maintenance,
             compacts=compact_repository,
         ),
     )
-    canonical_mutation = ObsidianMemoryCanonicalMutationGateway(obsidian)
+    canonical_mutation = ObsidianMemoryCanonicalMutationGateway(
+        reader=obsidian.notes.reader,
+        save_note=obsidian.notes.save_note,
+        context_lifecycle=obsidian.context_lifecycle,
+    )
     apply_service = MemoryReconciliationApplyService(
         repository=reconciliation_repository,
         canonical_gateway=canonical_mutation,
     )
     return MemoryCycleService(
         existing_reconciliation_service=existing_reconciliation,
-        context_service=context_service,
+        context_service=context_service.retrieval,
         source_fence=MemoryCycleSourceFence(
-            source=obsidian,
-            context_reader=context_service,
+            source=obsidian.notes.reader,
+            context_reader=context_service.queries,
         ),
         reconciliation_repository=reconciliation_repository,
         reconciliation_apply_service=apply_service,
@@ -231,7 +283,7 @@ async def _build_cycle(
 
 
 async def _save_context(
-    obsidian: ObsidianService,
+    obsidian: ObsidianRuntime,
     *,
     note_id: str,
     title: str,
@@ -242,7 +294,7 @@ async def _save_context(
     user_id: str | None = None,
 ) -> ContextRecord:
     """Persist one real Context note and map it through canonical source readback."""
-    await obsidian.save_note(
+    await obsidian.notes.save_note(
         ObsidianSaveNote(
             note_id=note_id,
             title=title,
@@ -260,7 +312,9 @@ async def _save_context(
             },
         )
     )
-    return context_record_from_obsidian_note(await obsidian.read_note(note_id))
+    return context_record_from_obsidian_note(
+        await obsidian.notes.reader.read_note(note_id)
+    )
 
 
 def _request(operation: MemoryCycleOperation, *, key: str) -> MemoryCycleRequest:
@@ -312,8 +366,8 @@ def test_memory_cycle_real_postgres_vault_clean_apply_replay_and_raw_stale(
                     namespace="heterarchy-alexandria:test-memory-cycle-fixture",
                 )
             )
-            obsidian = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_config_store=config,
                 index_maintenance_coordinator=coordinator,
             )
@@ -455,8 +509,8 @@ def test_memory_cycle_real_postgres_vault_contradiction_stays_review_bound(
                     namespace="heterarchy-alexandria:test-memory-cycle-contradiction",
                 )
             )
-            obsidian = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_config_store=config,
                 index_maintenance_coordinator=coordinator,
             )
@@ -553,8 +607,8 @@ def test_memory_cycle_real_project_scope_excludes_agent_user_and_rejects_scope(
                     namespace="heterarchy-alexandria:test-memory-cycle-scope",
                 )
             )
-            obsidian = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_config_store=config,
                 index_maintenance_coordinator=coordinator,
             )
@@ -639,8 +693,8 @@ def test_memory_cycle_real_performance_scales_and_writes_evidence(
                     namespace="heterarchy-alexandria:test-memory-cycle-performance",
                 )
             )
-            obsidian = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_config_store=config,
                 index_maintenance_coordinator=coordinator,
             )

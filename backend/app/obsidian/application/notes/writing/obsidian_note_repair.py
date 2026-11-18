@@ -24,7 +24,7 @@ from app.obsidian.domain.event_enum.obsidian_note_write_enums import (
     RedactionPlaceholder,
     ServerOwnedFrontmatterField,
 )
-from app.obsidian.domain.repositories.obsidian_index_write_repository import (
+from app.obsidian.domain.repositories.index import (
     IObsidianIndexWriteRepository,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (

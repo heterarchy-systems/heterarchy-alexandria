@@ -24,8 +24,8 @@ def test_app_processes_extend_one_shared_env_compose_contract() -> None:
     compose = _read(COMPOSE_PATH)
     shared = _read(ENV_COMPOSE_PATH)
 
-    assert compose.count("      file: ./env-compose.yml\n") == 2
-    assert compose.count("      service: alexandria-app-base\n") == 2
+    assert compose.count("      file: ./env-compose.yml\n") == 1
+    assert compose.count("      service: alexandria-app-base\n") == 1
     assert "x-alexandria-app-base:" not in compose
     assert "x-alexandria-runtime-environment:" not in compose
     assert "      - ./.env\n" not in shared
@@ -69,31 +69,26 @@ def test_runtime_image_build_requires_and_bakes_one_source_revision() -> None:
     assert "runtime_revision:" in makefile
     assert "runtime_rebuild:" in makefile
     assert (
-        "docker compose build alexandria-backend alexandria-maintenance-worker"
+        "docker inspect --format '{{.State.Running}}' alexandria-maintenance-worker"
         in makefile
     )
+    assert "Drain active maintenance jobs and stop the legacy" in makefile
+    assert "docker compose build alexandria-backend" in makefile
     assert "docker compose up -d --no-build --force-recreate" in makefile
 
 
-def test_compose_execs_uvicorn_and_isolates_maintenance_work() -> None:
-    """Signals reach Uvicorn while CPU-heavy maintenance stays off the API loop."""
+def test_compose_execs_uvicorn_with_in_process_maintenance() -> None:
+    """The backend owns the HTTP and bounded maintenance lifecycles."""
     compose = _read(COMPOSE_PATH)
-    worker_start = compose.index("  alexandria-maintenance-worker:")
-    worker_end = compose.index("\n  alexandria-postgres:", worker_start)
-    worker_service = compose[worker_start:worker_end]
+    shared = _read(ENV_COMPOSE_PATH)
 
     assert (
         "/app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn app.main:app"
         in compose
     )
     assert "--reload" not in compose
-    assert (
-        "      - /app/.venv/bin/python\n"
-        "      - -m\n"
-        "      - app.operations.workers.redis_maintenance_worker\n" in worker_service
-    )
-    assert "alexandria-backend:\n        condition: service_healthy" in worker_service
-    assert "alexandria-redis:\n        condition: service_healthy" in worker_service
+    assert "alexandria-maintenance-worker:" not in compose
+    assert "stop_grace_period: 120s" in shared
 
 
 def test_runtime_tuning_is_explicit_and_separate_from_credentials() -> None:

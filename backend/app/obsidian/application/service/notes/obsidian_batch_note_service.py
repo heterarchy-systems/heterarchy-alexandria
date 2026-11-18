@@ -7,7 +7,9 @@ from collections.abc import Sequence
 from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_service import (
     ObsidianGraphNoteDiagnosticsService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
 from app.obsidian.domain.contracts.obsidian_batch_contracts import (
     BatchReadItemResult,
     BatchReadResult,
@@ -49,20 +51,20 @@ class ObsidianBatchNoteService:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        note_service: ObsidianNoteService,
         diagnostics_service: ObsidianGraphNoteDiagnosticsService,
         max_operations: int = _MAX_OPERATIONS,
     ) -> None:
         """Create the batch note service.
 
         Args:
-            obsidian_service: Authoritative note read/write facade.
+            note_service: Canonical note mutation and reader owner.
             diagnostics_service: Per-note graph diagnostics service.
             max_operations: Upper bound on batch size.
         """
         if max_operations <= 0:
             raise ValueError("max_operations must be greater than zero")
-        self._obsidian_service = obsidian_service
+        self._note_service = note_service
         self._diagnostics_service = diagnostics_service
         self._max_operations = max_operations
 
@@ -137,10 +139,12 @@ class ObsidianBatchNoteService:
         """
         try:
             if selector.note_id is not None:
-                note = await self._obsidian_service.read_note(selector.note_id)
+                note = await self._note_service.reader.read_note(
+                    note_id=selector.note_id
+                )
             else:
-                note = await self._obsidian_service.read_note_by_path(
-                    selector.path or ""
+                note = await self._note_service.reader.read_note_by_path(
+                    relative_path=selector.path or ""
                 )
         except ObsidianNotFoundError:
             return BatchReadItemResult(
@@ -236,7 +240,7 @@ class ObsidianBatchNoteService:
                 match_by=ObsidianWriteMatchBy.PATH,
                 frontmatter_mode=ObsidianFrontmatterMode.MERGE,
             )
-            result = await self._obsidian_service.write_note(command)
+            result = await self._note_service.write_note(command)
         except ObsidianWriteConflictError as exc:
             return BatchWriteItemResult(
                 path=operation.relative_path,

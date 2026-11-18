@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import anyio
 import pytest
@@ -17,6 +18,9 @@ from app.operations.application.recovery.execution.recovery_run_manifest import 
     RecoveryManifestStore,
     active_lock_path,
     manifest_path_by_id,
+)
+from app.operations.application.recovery.execution.recovery_run_contracts import (
+    ObsidianRecoverySources,
 )
 from app.operations.application.recovery.execution.recovery_run_service import (
     RecoveryRunService,
@@ -34,6 +38,12 @@ from app.operations.interface.routers.recovery_run_router import (
 from app.operations.interface.schemas.operations.recovery_run_schema import (
     RecoveryRunRequestSchema,
     RecoveryRunRetryRequestSchema,
+)
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianReadPort,
+    ObsidianRecoveryPort,
+    ObsidianRevalidationPort,
+    ObsidianSearchPort,
 )
 
 
@@ -54,6 +64,17 @@ def _request() -> Request:
             "headers": [],
             "query_string": b"",
         }
+    )
+
+
+def _recovery_sources() -> ObsidianRecoverySources:
+    unused_source = SimpleNamespace()
+    return ObsidianRecoverySources(
+        vault=cast(ObsidianRecoveryPort, unused_source),
+        reader=cast(ObsidianReadPort, unused_source),
+        search=cast(ObsidianSearchPort, unused_source),
+        revalidation=ObsidianRevalidationPort(),
+        data_integrity=None,
     )
 
 
@@ -110,10 +131,10 @@ def test_recovery_run_route_returns_current_contract(
             http_request=_request(),
             database=SimpleNamespace(),
             context_service=SimpleNamespace(),
-            obsidian_service=SimpleNamespace(),
+            obsidian_sources=_recovery_sources(),
             graph_projection_service=HealthyGraphProjectionService(),
             context_service_factory=lambda: SimpleNamespace(),
-            obsidian_service_factory=lambda: SimpleNamespace(),
+            obsidian_sources_factory=_recovery_sources,
             callbacks=None,
         )
 
@@ -137,7 +158,7 @@ def test_get_unknown_recovery_run_returns_404(monkeypatch: pytest.MonkeyPatch) -
                 run_id="missing",
                 database=SimpleNamespace(),
                 context_service=SimpleNamespace(),
-                obsidian_service=SimpleNamespace(),
+                obsidian_sources=_recovery_sources(),
                 graph_projection_service=HealthyGraphProjectionService(),
             )
         return raised.value
@@ -164,10 +185,10 @@ def test_retry_unknown_recovery_run_returns_404(
                 http_request=_request(),
                 database=SimpleNamespace(),
                 context_service=SimpleNamespace(),
-                obsidian_service=SimpleNamespace(),
+                obsidian_sources=_recovery_sources(),
                 graph_projection_service=HealthyGraphProjectionService(),
                 context_service_factory=lambda: SimpleNamespace(),
-                obsidian_service_factory=lambda: SimpleNamespace(),
+                obsidian_sources_factory=_recovery_sources,
                 callbacks=None,
             )
         return raised.value
@@ -193,7 +214,7 @@ def test_orphaned_active_run_get_and_retry_return_stable_503_without_mutation(
                 run_id=plan.id,
                 database=SimpleNamespace(),
                 context_service=SimpleNamespace(),
-                obsidian_service=SimpleNamespace(),
+                obsidian_sources=_recovery_sources(),
                 graph_projection_service=HealthyGraphProjectionService(),
             )
         with pytest.raises(HTTPException) as raised_retry:
@@ -203,10 +224,10 @@ def test_orphaned_active_run_get_and_retry_return_stable_503_without_mutation(
                 http_request=_request(),
                 database=SimpleNamespace(),
                 context_service=SimpleNamespace(),
-                obsidian_service=SimpleNamespace(),
+                obsidian_sources=_recovery_sources(),
                 graph_projection_service=HealthyGraphProjectionService(),
                 context_service_factory=lambda: SimpleNamespace(),
-                obsidian_service_factory=lambda: SimpleNamespace(),
+                obsidian_sources_factory=_recovery_sources,
                 callbacks=None,
             )
         return raised_get.value, raised_retry.value
@@ -246,10 +267,10 @@ def test_retry_running_parent_returns_conflict(
                 http_request=_request(),
                 database=SimpleNamespace(),
                 context_service=SimpleNamespace(),
-                obsidian_service=SimpleNamespace(),
+                obsidian_sources=_recovery_sources(),
                 graph_projection_service=HealthyGraphProjectionService(),
                 context_service_factory=lambda: SimpleNamespace(),
-                obsidian_service_factory=lambda: SimpleNamespace(),
+                obsidian_sources_factory=_recovery_sources,
                 callbacks=None,
             )
         return raised.value

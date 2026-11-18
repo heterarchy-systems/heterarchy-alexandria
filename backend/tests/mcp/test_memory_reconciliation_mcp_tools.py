@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import anyio
-import httpx
+from tests.mcp.client_helpers import make_mcp_client as _client
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
 from app.mcp_server.tools.reconciliation.memory_reconciliation_tools import (
     alexandria_apply_existing_memory_reconciliation,
@@ -33,28 +32,8 @@ from app.memory.interface.schemas.reconciliation.existing.memory_existing_reconc
 from app.memory.interface.schemas.reconciliation.temporal.memory_reconciliation_temporal_request_schema import (
     MemoryTemporalRecallHttpRequest,
 )
-from app.platform.config.mcp_config import McpApiConfig
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
+from app.shared.serialization.orjson_codec import loads_json
 from app.shared.types.extra_types import JSONValue
-
-RecordedCall = httpx.Request
-
-
-def _client() -> tuple[AlexandriaApiClient, list[RecordedCall]]:
-    calls: list[RecordedCall] = []
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json({"ok": True}))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-    return client, calls
 
 
 def _candidate() -> MemoryCandidateRequest:

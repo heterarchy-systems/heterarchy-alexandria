@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql.functions import count
 
 from app.memory.domain.entities.memory_reconciliation_diagnostics import (
     MemoryReconciliationStoreDiagnostics,
@@ -26,42 +28,100 @@ from app.memory.infrastructure.models.reconciliation_models import (
 class SqlAlchemyMemoryReconciliationReadinessRepository(
     IMemoryReconciliationReadinessRepository
 ):
-    """Read aggregate reconciliation metrics from indexed SQL read models.
-
-    The read-only probes remain together because they produce one operational
-    readiness snapshot and never mutate reconciliation state.
-    """
+    """Read aggregate reconciliation metrics through one SQL statement."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize SqlAlchemyMemoryReconciliationReadinessRepository state and dependencies.
+        """Bind diagnostics to the caller-owned session.
 
         Args:
-            session: Active session used by this operation.
+            session: Active session used by the readiness operation.
         """
         self._session = session
 
     async def snapshot(self) -> MemoryReconciliationStoreDiagnostics:
-        """Return one read-only aggregate persistence snapshot.
+        """Read all persistence counts and latest failure metadata together.
 
         Returns:
-            MemoryReconciliationStoreDiagnostics: Operation result.
+            Aggregate diagnostics, including zero counts for an empty store.
         """
-        total_plans = await self._count_plans()
-        pending_review_plans = await self._count_review_plans()
-        total_results = await self._count_results()
-        partial_apply_results = await self._count_results_by_status(
-            MemoryReconciliationStatus.PARTIAL_APPLY
+        latest_failure_entity = aliased(
+            element=MemoryReconciliationResultORM,
+            alias=(
+                select(MemoryReconciliationResultORM)
+                .where(
+                    MemoryReconciliationResultORM.status.in_(
+                        (
+                            MemoryReconciliationStatus.PARTIAL_APPLY.value,
+                            MemoryReconciliationStatus.FAILED.value,
+                        )
+                    )
+                )
+                .order_by(MemoryReconciliationResultORM.completed_at.desc())
+                .limit(1)
+                .subquery(name="latest_reconciliation_failure")
+            ),
         )
-        failed_results = await self._count_results_by_status(
-            MemoryReconciliationStatus.FAILED
+        # The seed keeps a complete metrics row when no failure record exists.
+        seed = select(literal(1)).subquery(name="readiness_seed")
+        statement = (
+            select(
+                select(count())
+                .select_from(MemoryReconciliationPlanORM)
+                .scalar_subquery(),
+                select(count())
+                .select_from(MemoryReconciliationPlanORM)
+                .where(MemoryReconciliationPlanORM.requires_review.is_(True))
+                .scalar_subquery(),
+                select(count())
+                .select_from(MemoryReconciliationResultORM)
+                .scalar_subquery(),
+                select(count())
+                .select_from(MemoryReconciliationResultORM)
+                .where(
+                    MemoryReconciliationResultORM.status
+                    == MemoryReconciliationStatus.PARTIAL_APPLY.value
+                )
+                .scalar_subquery(),
+                select(count())
+                .select_from(MemoryReconciliationResultORM)
+                .where(
+                    MemoryReconciliationResultORM.status
+                    == MemoryReconciliationStatus.FAILED.value
+                )
+                .scalar_subquery(),
+                select(count())
+                .select_from(MemoryConflictSetORM)
+                .where(MemoryConflictSetORM.status == MemoryConflictStatus.OPEN.value)
+                .scalar_subquery(),
+                select(count())
+                .select_from(MemoryConflictSetORM)
+                .where(
+                    MemoryConflictSetORM.status == MemoryConflictStatus.REVIEWING.value
+                )
+                .scalar_subquery(),
+                select(count()).select_from(ContextTemporalStateORM).scalar_subquery(),
+                select(count())
+                .select_from(MemoryReconciliationResultORM)
+                .where(MemoryReconciliationResultORM.hard_delete_performed.is_(True))
+                .scalar_subquery(),
+                latest_failure_entity,
+            )
+            .select_from(seed)
+            .outerjoin(target=latest_failure_entity, onclause=true())
         )
-        open_conflicts = await self._count_conflicts(MemoryConflictStatus.OPEN)
-        reviewing_conflicts = await self._count_conflicts(
-            MemoryConflictStatus.REVIEWING
-        )
-        temporal_state_count = await self._count_temporal_states()
-        hard_delete_results = await self._count_hard_delete_results()
-        latest_failure = await self._latest_failure()
+        result = await self._session.execute(statement)
+        (
+            total_plans,
+            pending_review_plans,
+            total_results,
+            partial_apply_results,
+            failed_results,
+            open_conflicts,
+            reviewing_conflicts,
+            temporal_state_count,
+            hard_delete_results,
+            latest_failure,
+        ) = result.tuples().one()
         return MemoryReconciliationStoreDiagnostics(
             reachable=True,
             total_plans=total_plans,
@@ -79,118 +139,4 @@ class SqlAlchemyMemoryReconciliationReadinessRepository(
             latest_failure_at=(
                 None if latest_failure is None else latest_failure.completed_at
             ),
-        )
-
-    async def _count_plans(self) -> int:
-        """Execute count plans.
-
-        Returns:
-            int result produced by count plans.
-        """
-        value = await self._session.scalar(
-            select(func.count()).select_from(MemoryReconciliationPlanORM)
-        )
-        return value or 0
-
-    async def _count_review_plans(self) -> int:
-        """Execute count review plans.
-
-        Returns:
-            int result produced by count review plans.
-        """
-        value = await self._session.scalar(
-            select(func.count())
-            .select_from(MemoryReconciliationPlanORM)
-            .where(MemoryReconciliationPlanORM.requires_review.is_(True))
-        )
-        return value or 0
-
-    async def _count_results(self) -> int:
-        """Execute count results.
-
-        Returns:
-            int result produced by count results.
-        """
-        value = await self._session.scalar(
-            select(func.count()).select_from(MemoryReconciliationResultORM)
-        )
-        return value or 0
-
-    async def _count_results_by_status(
-        self,
-        status: MemoryReconciliationStatus,
-    ) -> int:
-        """Execute count results by status.
-
-        Args:
-            status: Status value used by this operation.
-
-        Returns:
-            int result produced by count results by status.
-        """
-        value = await self._session.scalar(
-            select(func.count())
-            .select_from(MemoryReconciliationResultORM)
-            .where(MemoryReconciliationResultORM.status == status.value)
-        )
-        return value or 0
-
-    async def _count_conflicts(self, status: MemoryConflictStatus) -> int:
-        """Execute count conflicts.
-
-        Args:
-            status: Status value used by this operation.
-
-        Returns:
-            int result produced by count conflicts.
-        """
-        value = await self._session.scalar(
-            select(func.count())
-            .select_from(MemoryConflictSetORM)
-            .where(MemoryConflictSetORM.status == status.value)
-        )
-        return value or 0
-
-    async def _count_temporal_states(self) -> int:
-        """Execute count temporal states.
-
-        Returns:
-            int result produced by count temporal states.
-        """
-        value = await self._session.scalar(
-            select(func.count()).select_from(ContextTemporalStateORM)
-        )
-        return value or 0
-
-    async def _count_hard_delete_results(self) -> int:
-        """Execute count hard delete results.
-
-        Returns:
-            int result produced by count hard delete results.
-        """
-        value = await self._session.scalar(
-            select(func.count())
-            .select_from(MemoryReconciliationResultORM)
-            .where(MemoryReconciliationResultORM.hard_delete_performed.is_(True))
-        )
-        return value or 0
-
-    async def _latest_failure(self) -> MemoryReconciliationResultORM | None:
-        """Execute latest failure.
-
-        Returns:
-            MemoryReconciliationResultORM | None result produced by latest failure.
-        """
-        return await self._session.scalar(
-            select(MemoryReconciliationResultORM)
-            .where(
-                MemoryReconciliationResultORM.status.in_(
-                    (
-                        MemoryReconciliationStatus.PARTIAL_APPLY.value,
-                        MemoryReconciliationStatus.FAILED.value,
-                    )
-                )
-            )
-            .order_by(MemoryReconciliationResultORM.completed_at.desc())
-            .limit(1)
         )

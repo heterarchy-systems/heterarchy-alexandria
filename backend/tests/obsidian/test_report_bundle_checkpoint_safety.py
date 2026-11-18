@@ -1,16 +1,28 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from app.obsidian.application.notes.report_bundles.obsidian_report_bundle_service import (
     ObsidianReportBundleService,
+)
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
+from app.obsidian.application.service.vault.obsidian_vault_inventory_service import (
+    ObsidianVaultInventoryService,
+)
+from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
+    ObsidianVaultReindexService,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianReportBundleOwner,
@@ -220,8 +232,10 @@ def _service(
         config_path=None,
     )
     service = ObsidianReportBundleService(
-        obsidian_service=notes,
-        vault_reindex_service=reindex,
+        note_service=cast(ObsidianNoteService, notes),
+        reader=cast(ObsidianReadPort, notes),
+        inventory=cast(ObsidianVaultInventoryService, notes),
+        vault_reindex_service=cast(ObsidianVaultReindexService, reindex),
         graph_service=_Graph(observation),
         vault_config_store=config,
         index_maintenance_coordinator=coordinator,
@@ -298,7 +312,8 @@ async def _checkpoint_io_cancellation_scenario(
     save_threads: list[int] = []
     gated_loads = 0
     read_checkpoint = ObsidianReportBundleRunStore._read_checkpoint
-    fsync_root = ObsidianReportBundleRunStore._fsync_root
+    checkpoint_dir = tmp_path / ".alexandria" / "report-bundle-runs"
+    original_fsync = os.fsync
 
     def gated_read_checkpoint(
         store: ObsidianReportBundleRunStore,
@@ -316,7 +331,13 @@ async def _checkpoint_io_cancellation_scenario(
                 raise AssertionError("test did not release the checkpoint load")
         return read_checkpoint(store, idempotency_key)
 
-    def gated_fsync_root(store: ObsidianReportBundleRunStore) -> None:
+    def gated_fsync(descriptor: int) -> None:
+        if not checkpoint_dir.exists() or not os.path.samestat(
+            os.fstat(descriptor), checkpoint_dir.stat()
+        ):
+            original_fsync(descriptor)
+            return
+
         thread_id = threading.get_ident()
         save_threads.append(thread_id)
         loop.call_soon_threadsafe(save_started.set)
@@ -324,18 +345,14 @@ async def _checkpoint_io_cancellation_scenario(
             raise AssertionError("checkpoint save ran on the event-loop thread")
         if not release_save.wait(timeout=5):
             raise AssertionError("test did not release the checkpoint save")
-        fsync_root(store)
+        original_fsync(descriptor)
 
     monkeypatch.setattr(
         ObsidianReportBundleRunStore,
         "_read_checkpoint",
         gated_read_checkpoint,
     )
-    monkeypatch.setattr(
-        ObsidianReportBundleRunStore,
-        "_fsync_root",
-        gated_fsync_root,
-    )
+    monkeypatch.setattr(os, "fsync", gated_fsync)
 
     coordinator = IndexMaintenanceCoordinator()
     observation = _RunObservation(coordinator)

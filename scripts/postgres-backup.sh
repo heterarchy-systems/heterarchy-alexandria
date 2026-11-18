@@ -3,7 +3,6 @@ set -euo pipefail
 IFS=$'\n\t'
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-POSTGRES_CONTAINER="${ALEXANDRIA_POSTGRES_CONTAINER:-alexandria-postgres}"
 BACKUP_ROOT="${ALEXANDRIA_POSTGRES_BACKUP_ROOT:-${ROOT_DIR}/backups/postgres}"
 BACKUP_PASSPHRASE="${ALEXANDRIA_POSTGRES_BACKUP_PASSPHRASE:-}"
 
@@ -14,6 +13,8 @@ fail() {
 
 [[ -n "${BACKUP_PASSPHRASE}" ]] || fail "set ALEXANDRIA_POSTGRES_BACKUP_PASSPHRASE"
 command -v docker >/dev/null 2>&1 || fail "docker is required"
+source "${ROOT_DIR}/scripts/postgres-runtime.sh"
+POSTGRES_CONTAINER="$(resolve_postgres_container)"
 command -v openssl >/dev/null 2>&1 || fail "openssl is required"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 
@@ -23,17 +24,17 @@ docker inspect "${POSTGRES_CONTAINER}" >/dev/null 2>&1 \
   || fail "container ${POSTGRES_CONTAINER} is not running"
 
 POSTGRES_USER="$(
-  docker exec "${POSTGRES_CONTAINER}" sh -eu -c \
+  postgres_exec sh -eu -c \
     'printf %s "${POSTGRES_USER:-postgres}"'
 )"
 POSTGRES_DB="$(
-  docker exec "${POSTGRES_CONTAINER}" sh -eu -c \
+  postgres_exec sh -eu -c \
     'printf %s "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"'
 )"
 [[ -n "${POSTGRES_DB}" && -n "${POSTGRES_USER}" ]] \
   || fail "container PostgreSQL identity is unavailable"
 
-SOURCE_REVISION="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+SOURCE_REVISION="$(postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   database_name="${POSTGRES_DB:-$database_user}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \
@@ -44,7 +45,7 @@ SOURCE_REVISION="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
     --dbname="$database_name" \
     --command="SELECT version_num FROM alembic_version"
 ')"
-SOURCE_TABLE_COUNT="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+SOURCE_TABLE_COUNT="$(postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   database_name="${POSTGRES_DB:-$database_user}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \
@@ -55,7 +56,7 @@ SOURCE_TABLE_COUNT="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
     --dbname="$database_name" \
     --command="SELECT count(*) FROM information_schema.tables WHERE table_schema = '\''public'\''"
 ')"
-SOURCE_VECTOR_EXTENSION="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+SOURCE_VECTOR_EXTENSION="$(postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   database_name="${POSTGRES_DB:-$database_user}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \
@@ -92,7 +93,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   database_name="${POSTGRES_DB:-$database_user}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec pg_dump \

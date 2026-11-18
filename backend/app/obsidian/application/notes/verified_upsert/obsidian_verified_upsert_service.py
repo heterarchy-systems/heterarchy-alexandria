@@ -28,7 +28,9 @@ from app.obsidian.application.notes.verified_upsert.recovery import (
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedCheckpointState,
     ObsidianVerifiedProjectionStatus,
@@ -40,6 +42,7 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertVerification,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
+from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolution
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -61,7 +64,7 @@ class ObsidianVerifiedUpsertService:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        note_service: ObsidianNoteService,
         canonical_identity_service: ObsidianCanonicalIdentityService,
         vault_config_store: ObsidianVaultConfigStore,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
@@ -70,7 +73,7 @@ class ObsidianVerifiedUpsertService:
     ) -> None:
         """Initialize the verified upsert application boundary."""
         mapper = EvidenceMapper()
-        self._obsidian_service = obsidian_service
+        self._note_service = note_service
         self._canonical_identity_service = canonical_identity_service
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._commit_projection = commit_projection
@@ -80,7 +83,8 @@ class ObsidianVerifiedUpsertService:
             mapper=mapper,
         )
         self._readback = VerifiedUpsertReadback(
-            obsidian_service=obsidian_service,
+            reader=note_service.reader,
+            readback=note_service.readback,
             canonical_identity_service=canonical_identity_service,
             mapper=mapper,
         )
@@ -136,7 +140,7 @@ class ObsidianVerifiedUpsertService:
         resolution = await self._canonical_identity_service.resolve_logical_identity(
             normalized.identity
         )
-        if resolution.resolution == "AMBIGUOUS_CANONICAL_IDENTITY":
+        if resolution.resolution == ObsidianIdentityResolution.AMBIGUOUS:
             raise ObsidianIdentityConflictError(
                 operation="verified_upsert",
                 requested_note_id=None,
@@ -157,8 +161,8 @@ class ObsidianVerifiedUpsertService:
             )
         if resolution.existing_note_id is not None:
             if existing is None or existing.note_id != resolution.existing_note_id:
-                existing = await self._obsidian_service.read_note(
-                    resolution.existing_note_id
+                existing = await self._note_service.reader.read_note(
+                    note_id=resolution.existing_note_id
                 )
             if not is_active_status(existing.status):
                 raise ObsidianIdentityConflictError(
@@ -238,7 +242,7 @@ class ObsidianVerifiedUpsertService:
             existing=existing,
         )
         try:
-            write_result = await self._obsidian_service.write_note(command)
+            write_result = await self._note_service.write_note(command=command)
         except ObsidianWriteConflictError, ObsidianIdentityConflictError:
             await self._checkpoints.save(
                 store=store,

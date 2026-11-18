@@ -26,7 +26,6 @@ from app.memory.domain.repositories.memory_compacts.memory_compact_repository_co
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.application.vault import vault_reindex
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianChunkIndex,
@@ -58,7 +57,12 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
+)
+from app.platform.composition.obsidian import (
+    ObsidianRuntime,
+    create_obsidian_recovery_sources,
+    create_obsidian_runtime,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -86,17 +90,53 @@ async def _service(
     *,
     coordinator: IndexMaintenanceCoordinator | None = None,
     alexandria_root: str = "Alexandria",
-) -> tuple[Database, AsyncSession, ObsidianService]:
+) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(database_url=_database_url(), create_schema=True)
     await database.initialize()
     session = database.session()
-    service = ObsidianService(
-        repository=SqlAlchemyObsidianIndexRepository(session=session),
+    service = create_obsidian_runtime(
+        repository=create_obsidian_index_repositories(session=session),
         vault_path=str(tmp_path / "vault"),
         alexandria_root=alexandria_root,
         index_maintenance_coordinator=coordinator,
     )
     return database, session, service
+
+
+def test_recovery_sources_share_the_runtime_owned_capabilities(
+    tmp_path: Path,
+) -> None:
+    """Recovery receives the reader, search, readiness, and integrity owners together."""
+
+    async def scenario() -> None:
+        database, session, runtime = await _service(tmp_path)
+        relative_path = "Alexandria/Contexts/recovery-source.md"
+        note_path = tmp_path / "vault" / relative_path
+        note_path.parent.mkdir(parents=True, exist_ok=True)
+        note_body = "# Recovery source\n\nObserved canonical Markdown.\n"
+        note_path.write_text(note_body, encoding="utf-8")
+        try:
+            sources = create_obsidian_recovery_sources(runtime)
+
+            assert sources.vault is runtime.vault
+            assert sources.reader is runtime.notes.reader
+            assert sources.search is runtime.notes
+            assert sources.revalidation is runtime.notes.revalidation
+            assert sources.data_integrity is runtime.inventory
+
+            integrity = sources.data_integrity
+            assert integrity is not None
+            snapshot = await integrity.raw_source_snapshot()
+            assert snapshot.complete is True
+            assert snapshot.errors == ()
+            assert [(item.relative_path, item.raw_text) for item in snapshot.files] == [
+                (relative_path, note_body)
+            ]
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    anyio.run(scenario)
 
 
 def test_note_write_waits_for_active_vault_reindex_lane(tmp_path: Path) -> None:
@@ -121,7 +161,7 @@ def test_note_write_waits_for_active_vault_reindex_lane(tmp_path: Path) -> None:
 
         async def writer() -> None:
             await maintenance_entered.wait()
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Queued Note",
                     body="# Queued Note\n",
@@ -145,7 +185,7 @@ def test_note_write_waits_for_active_vault_reindex_lane(tmp_path: Path) -> None:
                 assert not absolute_path.exists()
                 release_maintenance.set()
 
-            note = await service.read_note("queued-note")
+            note = await service.notes.reader.read_note("queued-note")
             return absolute_path.exists(), note.index_status.value
         finally:
             await session.close()
@@ -166,7 +206,7 @@ def test_obsidian_index_bounds_and_overlaps_large_canonical_note_chunks(
         database, session, service = await _service(tmp_path)
         try:
             note_id = "context_large_search_chunk"
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Large Search Chunk",
                     body="# Large Search Chunk\n\n"
@@ -202,8 +242,8 @@ def test_obsidian_init_creates_frontmatter_start_note(tmp_path: Path) -> None:
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            note = await service.initialize_vault()
-            status = await service.status()
+            note = await service.vault.initialize()
+            status = await service.vault.status()
         finally:
             await session.close()
             await database.shutdown()
@@ -247,8 +287,8 @@ def test_obsidian_reindex_searches_frontmatter_notes(tmp_path: Path) -> None:
                 "# Obsidian Storage\n\nPostgreSQL is a rebuildable search cache.\n",
                 encoding="utf-8",
             )
-            result = await service.reindex()
-            hits = await service.search(
+            result = await service.vault.reindex()
+            hits = await service.notes.search(
                 ObsidianSearchQuery(query="rebuildable search cache", limit=3),
                 refresh=False,
             )
@@ -293,8 +333,8 @@ def test_obsidian_reindex_excludes_hidden_internal_vault_directories(
         obsidian_dir.mkdir(parents=True)
         (obsidian_dir / "README.md").write_text("# Plugin Metadata\n", encoding="utf-8")
         try:
-            result = await service.reindex()
-            source_snapshot = await service.raw_source_snapshot()
+            result = await service.vault.reindex()
+            source_snapshot = await service.inventory.raw_source_snapshot()
             assert source_snapshot.complete is True
             paths = [source.relative_path for source in source_snapshot.files]
         finally:
@@ -344,7 +384,7 @@ def test_obsidian_reindex_reports_skip_reasons_and_late_edge_resolution(
                 encoding="utf-8",
             )
 
-            result = await service.reindex()
+            result = await service.vault.reindex()
         finally:
             await session.close()
             await database.shutdown()
@@ -364,7 +404,7 @@ def test_obsidian_reindex_discards_missing_note_indexes(tmp_path: Path) -> None:
     async def scenario() -> tuple[list[str], int, int]:
         database, session, service = await _service(tmp_path)
         try:
-            note = await service.save_note(
+            note = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Temporary stale context",
                     body="# Temporary stale context\n\nstale search marker",
@@ -374,15 +414,15 @@ def test_obsidian_reindex_discards_missing_note_indexes(tmp_path: Path) -> None:
                 )
             )
             (tmp_path / "vault" / note.relative_path).unlink()
-            reindex = await service.reindex()
-            hits = await service.search(
+            reindex = await service.vault.reindex()
+            hits = await service.notes.search(
                 ObsidianSearchQuery(
                     query="stale search marker",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                 ),
                 refresh=False,
             )
-            status = await service.status()
+            status = await service.vault.status()
         finally:
             await session.close()
             await database.shutdown()
@@ -406,7 +446,7 @@ def test_obsidian_search_filters_stale_notes_before_fts_limit(
         try:
             stale_paths: list[str] = []
             for index in range(3):
-                note = await service.save_note(
+                note = await service.notes.save_note(
                     ObsidianSaveNote(
                         title=f"Temporary stale context {index}",
                         body=(
@@ -419,7 +459,7 @@ def test_obsidian_search_filters_stale_notes_before_fts_limit(
                     )
                 )
                 stale_paths.append(note.relative_path)
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Durable context kept",
                     body="# Durable context kept\n\ncrowdouttoken",
@@ -430,8 +470,8 @@ def test_obsidian_search_filters_stale_notes_before_fts_limit(
             )
             for relative_path in stale_paths:
                 (tmp_path / "vault" / relative_path).unlink()
-            await service.reindex()
-            hits = await service.search(
+            await service.vault.reindex()
+            hits = await service.notes.search(
                 ObsidianSearchQuery(query="crowdouttoken", limit=1),
                 refresh=False,
             )
@@ -465,7 +505,7 @@ def test_obsidian_fts_search_does_not_select_embedding_column(
 
         try:
             note_id = "ctx_fts_projection"
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="FTS projection",
                     body="# FTS projection\n\nprojectionguardtoken",
@@ -479,7 +519,7 @@ def test_obsidian_fts_search_does_not_select_embedding_column(
                 "before_cursor_execute",
                 capture_statement,
             )
-            hits = await service.search(
+            hits = await service.notes.search(
                 ObsidianSearchQuery(query="projectionguardtoken", limit=1),
                 refresh=False,
             )
@@ -524,8 +564,8 @@ def test_obsidian_reindex_triggers_embedding_reindex_when_hook_is_configured(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            service = ObsidianService(
+            repository = create_obsidian_index_repositories(session=session)
+            service = create_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
@@ -554,13 +594,13 @@ def test_obsidian_reindex_triggers_embedding_reindex_when_hook_is_configured(
                 nonlocal called
                 called = True
 
-            service = ObsidianService(
+            service = create_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
                 context_reindex_hook=hook,
             )
-            result = await service.reindex()
+            result = await service.vault.reindex()
         finally:
             await session.close()
             await database.shutdown()
@@ -598,7 +638,7 @@ def test_obsidian_reindex_handles_note_id_change_for_same_path(
                 "# Obsidian Storage\n\nOriginal id.\n",
                 encoding="utf-8",
             )
-            first = await service.reindex()
+            first = await service.vault.reindex()
             note_path.write_text(
                 "---\n"
                 "alexandria_type: context\n"
@@ -613,10 +653,10 @@ def test_obsidian_reindex_handles_note_id_change_for_same_path(
                 "# Obsidian Storage\n\nRenamed id.\n",
                 encoding="utf-8",
             )
-            second = await service.reindex()
-            renamed = await service.read_note("ctx_storage_new")
+            second = await service.vault.reindex()
+            renamed = await service.notes.reader.read_note("ctx_storage_new")
             try:
-                await service.read_note("ctx_storage_old")
+                await service.notes.reader.read_note("ctx_storage_old")
             except ObsidianNotFoundError:
                 old_id_missing = True
             else:
@@ -684,14 +724,14 @@ def test_obsidian_reindex_reads_existing_embeddings_before_file_row_flush(
             database.engine.sync_engine, "before_cursor_execute", record_statement
         )
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            await repository.upsert_note(
+            repository = create_obsidian_index_repositories(session=session)
+            await repository.writes.upsert_note(
                 payload(title="Initial", content_hash="hash-a")
             )
             await session.commit()
             statements.clear()
 
-            await repository.upsert_note(
+            await repository.writes.upsert_note(
                 payload(title="Updated", content_hash="hash-b")
             )
             await session.commit()
@@ -732,7 +772,7 @@ def test_obsidian_reindex_reports_malformed_notes_and_continues(tmp_path: Path) 
             encoding="utf-8",
         )
         try:
-            result = await service.reindex()
+            result = await service.vault.reindex()
         finally:
             await session.close()
             await database.shutdown()
@@ -762,7 +802,7 @@ def test_obsidian_reindex_rejects_duplicate_context_content(tmp_path: Path) -> N
                 encoding="utf-8",
             )
         try:
-            result = await service.reindex()
+            result = await service.vault.reindex()
         finally:
             await session.close()
             await database.shutdown()
@@ -788,7 +828,7 @@ def test_obsidian_reindex_rejects_missing_supersede_target(tmp_path: Path) -> No
             encoding="utf-8",
         )
         try:
-            result = await service.reindex()
+            result = await service.vault.reindex()
         finally:
             await session.close()
             await database.shutdown()
@@ -810,8 +850,8 @@ def test_obsidian_reindex_continues_after_one_index_write_failure(
         database = Database(database_url=_database_url(), create_schema=True)
         await database.initialize()
         session = database.session()
-        repository = SqlAlchemyObsidianIndexRepository(session=session)
-        service = ObsidianService(
+        repository = create_obsidian_index_repositories(session=session)
+        service = create_obsidian_runtime(
             repository=repository,
             vault_path=str(tmp_path / "vault"),
             alexandria_root="Alexandria",
@@ -827,17 +867,17 @@ def test_obsidian_reindex_continues_after_one_index_write_failure(
                 f"---\n\n# {title}",
                 encoding="utf-8",
             )
-        original_upsert = repository.upsert_note
+        original_upsert = repository.writes.upsert_note
 
         async def fail_one(payload: ObsidianNoteIndex):
             if payload.note_id == "ctx_fail":
                 raise ObsidianIndexWriteError("synthetic per-note failure")
             return await original_upsert(payload)
 
-        monkeypatch.setattr(repository, "upsert_note", fail_one)
+        monkeypatch.setattr(repository.writes, "upsert_note", fail_one)
         try:
-            result = await service.reindex()
-            valid = await service.read_note("ctx_valid")
+            result = await service.vault.reindex()
+            valid = await service.notes.reader.read_note("ctx_valid")
         finally:
             await session.close()
             await database.shutdown()
@@ -889,8 +929,8 @@ def test_obsidian_reindex_classifies_source_read_failure_separately(
             fail_one,
         )
         try:
-            result = await service.reindex()
-            valid = await service.read_note("ctx_valid")
+            result = await service.vault.reindex()
+            valid = await service.notes.reader.read_note("ctx_valid")
         finally:
             await session.close()
             await database.shutdown()
@@ -935,15 +975,15 @@ def test_obsidian_reindex_clears_prior_read_error_for_unmanaged_markdown(
             fail_read,
         )
         try:
-            failed = await service.reindex()
-            failed_status = await service.status()
+            failed = await service.vault.reindex()
+            failed_status = await service.vault.status()
             monkeypatch.setattr(
                 vault_reindex,
                 "note_index_from_path",
                 original_indexer,
             )
-            recovered = await service.reindex()
-            recovered_status = await service.status()
+            recovered = await service.vault.reindex()
+            recovered_status = await service.vault.status()
         finally:
             await session.close()
             await database.shutdown()
@@ -973,7 +1013,7 @@ def test_obsidian_reindex_heals_interrupted_supersede(
     async def scenario() -> tuple[str, int, list[str], str, str]:
         database, session, service = await _service(tmp_path)
         try:
-            original = await service.save_note(
+            original = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Original",
                     body="# Original\n\ninterrupted lifecycle original",
@@ -994,10 +1034,14 @@ def test_obsidian_reindex_heals_interrupted_supersede(
                 assert replacement_context_id == "ctx_interrupted_replacement"
                 raise OSError("synthetic canonical backlink failure")
 
-            monkeypatch.setattr(service, "_mark_context_superseded", fail_backlink)
+            monkeypatch.setattr(
+                service.context_lifecycle,
+                "mark_superseded",
+                fail_backlink,
+            )
             error = ""
             try:
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Replacement",
                         body="# Replacement\n\ninterrupted lifecycle replacement",
@@ -1013,11 +1057,13 @@ def test_obsidian_reindex_heals_interrupted_supersede(
                 )
             except ObsidianValidationError as exc:
                 error = str(exc)
-            failed_status = await service.status()
+            failed_status = await service.vault.status()
             monkeypatch.undo()
-            rebuilt = await service.reindex()
-            original_after = await service.read_note(original.note_id)
-            replacement_after = await service.read_note("ctx_interrupted_replacement")
+            rebuilt = await service.vault.reindex()
+            original_after = await service.notes.reader.read_note(original.note_id)
+            replacement_after = await service.notes.reader.read_note(
+                "ctx_interrupted_replacement"
+            )
         finally:
             await session.close()
             await database.shutdown()
@@ -1047,7 +1093,7 @@ def test_index_error_persistence_failure_does_not_mask_primary_failure(
 
     async def scenario() -> tuple[str, bool]:
         database, session, service = await _service(tmp_path)
-        repository = service._repository
+        repository = service.notes._repository
 
         async def fail_upsert(_payload: ObsidianNoteIndex):
             raise ObsidianIndexWriteError("synthetic primary index failure")
@@ -1055,14 +1101,14 @@ def test_index_error_persistence_failure_does_not_mask_primary_failure(
         async def fail_error_record(_error) -> None:
             raise RuntimeError("synthetic diagnostic persistence failure")
 
-        monkeypatch.setattr(repository, "upsert_note", fail_upsert)
-        monkeypatch.setattr(repository, "record_index_error", fail_error_record)
+        monkeypatch.setattr(repository.writes, "upsert_note", fail_upsert)
+        monkeypatch.setattr(repository.errors, "record_index_error", fail_error_record)
         path = "Alexandria/Contexts/Projects/Preserved.md"
         absolute_path = tmp_path / "vault" / path
         try:
             error = ""
             try:
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Preserved",
                         body="# Preserved\n",
@@ -1094,7 +1140,7 @@ def test_obsidian_save_note_writes_markdown_and_reindexes(tmp_path: Path) -> Non
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Web Research Skill",
                     body="# Web Research Skill\n\nSearch official sources before answering.",
@@ -1105,7 +1151,7 @@ def test_obsidian_save_note_writes_markdown_and_reindexes(tmp_path: Path) -> Non
                     source="human",
                 )
             )
-            hits = await service.search(
+            hits = await service.notes.search(
                 ObsidianSearchQuery(
                     query="official sources",
                     alexandria_type=AlexandriaNoteType.SKILL,
@@ -1130,7 +1176,7 @@ def test_obsidian_save_rejects_stale_agent_update(tmp_path: Path) -> None:
     async def scenario() -> tuple[str, str]:
         database, session, service = await _service(tmp_path)
         try:
-            original = await service.save_note(
+            original = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Shared",
                     body="# Shared\n\noriginal",
@@ -1138,7 +1184,7 @@ def test_obsidian_save_rejects_stale_agent_update(tmp_path: Path) -> None:
                     note_id="skill_shared_cas",
                 )
             )
-            first = await service.save_note(
+            first = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Shared",
                     body="# Shared\n\nagent one",
@@ -1152,7 +1198,7 @@ def test_obsidian_save_rejects_stale_agent_update(tmp_path: Path) -> None:
                 ObsidianWriteConflictError,
                 match="OBSIDIAN_WRITE_CONFLICT",
             ):
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Shared",
                         body="# Shared\n\nagent two",
@@ -1162,7 +1208,7 @@ def test_obsidian_save_rejects_stale_agent_update(tmp_path: Path) -> None:
                         expected_content_hash=original.content_hash,
                     )
                 )
-            retained = await service.read_note(original.note_id)
+            retained = await service.notes.reader.read_note(original.note_id)
             return first.content_hash, retained.body
         finally:
             await session.close()
@@ -1181,7 +1227,7 @@ def test_obsidian_save_rejects_cross_type_note_id_collision(tmp_path: Path) -> N
     async def scenario() -> tuple[str, str, bool]:
         database, session, service = await _service(tmp_path)
         try:
-            original = await service.save_note(
+            original = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Stable Context",
                     body="# Stable\n\ncross-type collision guard",
@@ -1193,7 +1239,7 @@ def test_obsidian_save_rejects_cross_type_note_id_collision(tmp_path: Path) -> N
             )
             error = ""
             try:
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Colliding Skill",
                         body="# Skill\n\nmust not replace Context",
@@ -1203,7 +1249,7 @@ def test_obsidian_save_rejects_cross_type_note_id_collision(tmp_path: Path) -> N
                 )
             except ObsidianValidationError as exc:
                 error = str(exc)
-            retained = await service.read_note(original.note_id)
+            retained = await service.notes.reader.read_note(original.note_id)
             skill_path = (
                 tmp_path
                 / "vault"
@@ -1234,7 +1280,7 @@ def test_obsidian_save_rejects_dangling_superseded_by_reference(
         try:
             error = ""
             try:
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Dangling Backlink",
                         body="# Dangling\n\ninvalid replacement backlink",
@@ -1368,12 +1414,12 @@ def test_obsidian_vault_settings_update_redirects_future_writes(
             default_alexandria_root="Alexandria",
             config_path=str(config_path),
         )
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session=session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_config_store=store,
         )
         try:
-            status = await service.configure_vault_settings(
+            status = await service.vault.configure(
                 ObsidianVaultSettingsUpdate(
                     vault_path=str(target_vault),
                     alexandria_root=".",
@@ -1381,7 +1427,7 @@ def test_obsidian_vault_settings_update_redirects_future_writes(
                     reindex=True,
                 )
             )
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Configured Vault Note",
                     body="# Configured Vault Note\n\nSaved from plugin settings.",
@@ -1471,12 +1517,12 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
         await first_database.initialize()
         first_session = first_database.session()
         try:
-            first_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=first_session),
+            first_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=first_session),
                 vault_path=str(vault_path),
                 alexandria_root="Alexandria",
             )
-            skill = await first_service.save_note(
+            skill = await first_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Browser Verification Skill",
                     body=(
@@ -1494,7 +1540,7 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
                     },
                 )
             )
-            prompt = await first_service.save_note(
+            prompt = await first_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Release Review Prompt",
                     body=(
@@ -1523,13 +1569,13 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
         await rebuild_database.initialize()
         rebuild_session = rebuild_database.session()
         try:
-            rebuilt_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=rebuild_session),
+            rebuilt_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=rebuild_session),
                 vault_path=str(vault_path),
                 alexandria_root="Alexandria",
             )
-            reindex = await rebuilt_service.reindex()
-            memory_hits = await rebuilt_service.search(
+            reindex = await rebuilt_service.vault.reindex()
+            memory_hits = await rebuilt_service.notes.search(
                 ObsidianSearchQuery(
                     query="canonical memory survives",
                     alexandria_type=AlexandriaNoteType.MEMORY_COMPACT,
@@ -1537,27 +1583,27 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
                 ),
                 refresh=False,
             )
-            skill_hits = await rebuilt_service.search(
+            skill_hits = await rebuilt_service.notes.search(
                 ObsidianSearchQuery(
                     query="deterministic browser checks",
                     alexandria_type=AlexandriaNoteType.SKILL,
                 ),
                 refresh=False,
             )
-            prompt_hits = await rebuilt_service.search(
+            prompt_hits = await rebuilt_service.notes.search(
                 ObsidianSearchQuery(
                     query="rollback notes before release",
                     alexandria_type=AlexandriaNoteType.PROMPT,
                 ),
                 refresh=False,
             )
-            memory_note = await rebuilt_service.read_note_by_path(
+            memory_note = await rebuilt_service.notes.reader.read_note_by_path(
                 "Alexandria/Memory Compacts/"
                 f"{compact.created_at.year:04d}/{compact.created_at.month:02d}/"
                 f"{compact.id}.md"
             )
-            skill_note = await rebuilt_service.read_note(skill.note_id)
-            prompt_note = await rebuilt_service.read_note(prompt.note_id)
+            skill_note = await rebuilt_service.notes.reader.read_note(skill.note_id)
+            prompt_note = await rebuilt_service.notes.reader.read_note(prompt.note_id)
         finally:
             await rebuild_session.close()
             await rebuild_database.shutdown()
@@ -1580,7 +1626,7 @@ def test_obsidian_save_existing_default_path_reuses_note_id(tmp_path: Path) -> N
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            first = await service.save_note(
+            first = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Repeatable Smoke",
                     body="# Repeatable Smoke\n\nfirst body",
@@ -1588,7 +1634,7 @@ def test_obsidian_save_existing_default_path_reuses_note_id(tmp_path: Path) -> N
                     tags=["smoke-test"],
                 )
             )
-            second = await service.save_note(
+            second = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Repeatable Smoke",
                     body="# Repeatable Smoke\n\nsecond body",
@@ -1615,7 +1661,7 @@ def test_explicit_note_write_updates_by_id_and_preserves_history(
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            created = await service.write_note(
+            created = await service.notes.write_note(
                 ObsidianWriteNote(
                     write_mode=ObsidianWriteMode.CREATE,
                     match_by=ObsidianWriteMatchBy.PATH,
@@ -1637,7 +1683,7 @@ def test_explicit_note_write_updates_by_id_and_preserves_history(
                     ),
                 )
             )
-            generated_path_peer = await service.save_note(
+            generated_path_peer = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="History Contract",
                     body="# Generated Path Peer\n\nmust remain separate",
@@ -1645,7 +1691,7 @@ def test_explicit_note_write_updates_by_id_and_preserves_history(
                     note_id="skill_history_generated_peer",
                 )
             )
-            updated = await service.write_note(
+            updated = await service.notes.write_note(
                 ObsidianWriteNote(
                     write_mode=ObsidianWriteMode.UPDATE,
                     match_by=ObsidianWriteMatchBy.NOTE_ID,
@@ -1660,7 +1706,7 @@ def test_explicit_note_write_updates_by_id_and_preserves_history(
                     ),
                 )
             )
-            unchanged = await service.write_note(
+            unchanged = await service.notes.write_note(
                 ObsidianWriteNote(
                     write_mode=ObsidianWriteMode.UPDATE,
                     match_by=ObsidianWriteMatchBy.NOTE_ID,
@@ -1674,7 +1720,9 @@ def test_explicit_note_write_updates_by_id_and_preserves_history(
                     ),
                 )
             )
-            peer_after = await service.read_note(generated_path_peer.note_id)
+            peer_after = await service.notes.reader.read_note(
+                generated_path_peer.note_id
+            )
         finally:
             await session.close()
             await database.shutdown()
@@ -1719,7 +1767,7 @@ def test_explicit_note_write_rejects_identity_conflict_before_mutation(
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            first = await service.save_note(
+            first = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="First Identity",
                     body="# First\n\nretained first",
@@ -1728,7 +1776,7 @@ def test_explicit_note_write_rejects_identity_conflict_before_mutation(
                     relative_path="Alexandria/Skills/Drafts/first.md",
                 )
             )
-            second = await service.save_note(
+            second = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Second Identity",
                     body="# Second\n\nretained second",
@@ -1738,7 +1786,7 @@ def test_explicit_note_write_rejects_identity_conflict_before_mutation(
                 )
             )
             with pytest.raises(ObsidianIdentityConflictError) as caught:
-                await service.write_note(
+                await service.notes.write_note(
                     ObsidianWriteNote(
                         write_mode=ObsidianWriteMode.UPDATE,
                         match_by=ObsidianWriteMatchBy.NOTE_ID,
@@ -1751,8 +1799,8 @@ def test_explicit_note_write_rejects_identity_conflict_before_mutation(
                         ),
                     )
                 )
-            first_after = await service.read_note(first.note_id)
-            second_after = await service.read_note(second.note_id)
+            first_after = await service.notes.reader.read_note(first.note_id)
+            second_after = await service.notes.reader.read_note(second.note_id)
         finally:
             await session.close()
             await database.shutdown()
@@ -1773,7 +1821,7 @@ def test_explicit_update_requires_existing_exact_target(tmp_path: Path) -> None:
         database, session, service = await _service(tmp_path)
         try:
             with pytest.raises(ObsidianWriteTargetNotFoundError):
-                await service.write_note(
+                await service.notes.write_note(
                     ObsidianWriteNote(
                         write_mode=ObsidianWriteMode.UPDATE,
                         match_by=ObsidianWriteMatchBy.NOTE_ID,
@@ -1798,7 +1846,7 @@ def test_explicit_update_preserves_omitted_optional_fields(tmp_path: Path) -> No
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            created = await service.save_note(
+            created = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Presence Contract",
                     body="# Presence Contract\n\nfirst",
@@ -1811,7 +1859,7 @@ def test_explicit_update_preserves_omitted_optional_fields(tmp_path: Path) -> No
                     source="human",
                 )
             )
-            updated = await service.write_note(
+            updated = await service.notes.write_note(
                 ObsidianWriteNote(
                     write_mode=ObsidianWriteMode.UPDATE,
                     match_by=ObsidianWriteMatchBy.NOTE_ID,
@@ -1857,7 +1905,7 @@ def test_explicit_create_requires_its_exact_selector(
         database, session, service = await _service(tmp_path)
         try:
             with pytest.raises(ObsidianValidationError):
-                await service.write_note(
+                await service.notes.write_note(
                     ObsidianWriteNote(
                         write_mode=ObsidianWriteMode.CREATE,
                         match_by=match_by,
@@ -1884,7 +1932,7 @@ def test_obsidian_read_rejects_indexed_note_missing_frontmatter(tmp_path: Path) 
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Canonical Note",
                     body="# Canonical Note\n\nOriginal source.",
@@ -1898,7 +1946,7 @@ def test_obsidian_read_rejects_indexed_note_missing_frontmatter(tmp_path: Path) 
                 "# Canonical Note\n\nfrontmatter removed", encoding="utf-8"
             )
             try:
-                await service.read_note("ctx_canonical")
+                await service.notes.reader.read_note("ctx_canonical")
             except ObsidianValidationError as exc:
                 message = str(exc)
             else:
@@ -1920,7 +1968,7 @@ def test_obsidian_save_note_redacts_secret_like_frontmatter_values(
     async def scenario() -> None:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Frontmatter Redaction",
                     body="# Frontmatter Redaction\n\nSafe body.",
@@ -1956,7 +2004,7 @@ def test_obsidian_vault_inventory_and_path_search(
     async def scenario() -> tuple[list[str], list[str], list[str]]:
         database, session, service = await _service(tmp_path)
         try:
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Loose Project Context",
                     body="# Loose Project Context\n\nInventory marker.",
@@ -1969,7 +2017,7 @@ def test_obsidian_vault_inventory_and_path_search(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            inventory = await service.inventory_vault(
+            inventory = await service.inventory.inventory(
                 ObsidianVaultInventoryRequest(scope_path="Alexandria/Contexts/Projects")
             )
             invalid_path = (
@@ -1981,10 +2029,10 @@ def test_obsidian_vault_inventory_and_path_search(
                 / "Invalid.md"
             )
             invalid_path.write_text("# Missing frontmatter\n", encoding="utf-8")
-            source_snapshot = await service.raw_source_snapshot()
+            source_snapshot = await service.inventory.raw_source_snapshot()
             assert source_snapshot.complete is True
             managed_paths = [source.relative_path for source in source_snapshot.files]
-            matches = await service.search_vault_paths(
+            matches = await service.inventory.search_paths(
                 query="Loose Project",
                 scope_path="Alexandria/Contexts/Projects",
             )
@@ -2041,7 +2089,7 @@ def test_obsidian_vault_inventory_accepts_implementation_history(
                 "- Evidence and validation commands are preserved here.\n",
                 encoding="utf-8",
             )
-            inventory = await service.inventory_vault(
+            inventory = await service.inventory.inventory(
                 ObsidianVaultInventoryRequest(
                     scope_path=(
                         "Alexandria/Contexts/Projects/heterarchy-alexandria/dev-size/"
@@ -2049,7 +2097,7 @@ def test_obsidian_vault_inventory_accepts_implementation_history(
                     )
                 )
             )
-            matches = await service.search_vault_paths(
+            matches = await service.inventory.search_paths(
                 query="PRD implementation",
                 scope_path=(
                     "Alexandria/Contexts/Projects/heterarchy-alexandria/dev-size/"
@@ -2090,7 +2138,7 @@ def test_obsidian_vault_move_plan_blocks_overwrite(
     async def scenario() -> tuple[str, str, bool]:
         database, session, service = await _service(tmp_path)
         try:
-            source = await service.save_note(
+            source = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Move Source",
                     body="# Move Source\n\nSource body.",
@@ -2100,7 +2148,7 @@ def test_obsidian_vault_move_plan_blocks_overwrite(
                     frontmatter={"scope": "GLOBAL"},
                 )
             )
-            destination = await service.save_note(
+            destination = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Move Destination",
                     body="# Move Destination\n\nDestination body.",
@@ -2112,7 +2160,7 @@ def test_obsidian_vault_move_plan_blocks_overwrite(
                     frontmatter={"scope": "GLOBAL"},
                 )
             )
-            plan = await service.plan_vault_moves(
+            plan = await service.moves.plan(
                 ObsidianVaultMovePlanRequest(
                     moves=[
                         ObsidianVaultMoveRequest(
@@ -2144,7 +2192,7 @@ def test_obsidian_vault_apply_moves_writes_reports_and_reindexes(
     async def scenario() -> tuple[str, str, str, bool, bool, bool, int]:
         database, session, service = await _service(tmp_path)
         try:
-            source = await service.save_note(
+            source = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Apply Source",
                     body="# Apply Source\n\nverification move marker.",
@@ -2155,7 +2203,7 @@ def test_obsidian_vault_apply_moves_writes_reports_and_reindexes(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            report = await service.apply_vault_moves(
+            report = await service.moves.apply(
                 ObsidianVaultMoveApplyRequest(
                     moves=[
                         ObsidianVaultMoveRequest(
@@ -2170,7 +2218,7 @@ def test_obsidian_vault_apply_moves_writes_reports_and_reindexes(
                     verification_query="verification move marker",
                 )
             )
-            moved_note = await service.read_note_by_path(
+            moved_note = await service.notes.reader.read_note_by_path(
                 report.moved[0].destination_path
             )
             report_json = loads_json(
@@ -2217,7 +2265,7 @@ def test_obsidian_vault_apply_preflights_report_before_moves(
     async def scenario() -> tuple[bool, bool]:
         database, session, service = await _service(tmp_path)
         try:
-            source = await service.save_note(
+            source = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Preflight Source",
                     body="# Preflight Source\n\nmust stay put.",
@@ -2240,7 +2288,7 @@ def test_obsidian_vault_apply_preflights_report_before_moves(
             report_path.write_text("existing report", encoding="utf-8")
 
             try:
-                await service.apply_vault_moves(
+                await service.moves.apply(
                     ObsidianVaultMoveApplyRequest(
                         moves=[
                             ObsidianVaultMoveRequest(
@@ -2315,8 +2363,8 @@ def test_obsidian_reindex_accepts_legacy_project_context_type(
                 encoding="utf-8",
             )
 
-            result = await service.reindex()
-            response = await service.search(
+            result = await service.vault.reindex()
+            response = await service.notes.search(
                 ObsidianSearchQuery(
                     query="command catalog consolidation",
                     project="omx-agent-adapter",

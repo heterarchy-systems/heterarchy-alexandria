@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import anyio
 import pytest
+
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
+    IndexWriteProcessLock,
 )
 from app.shared.exceptions.common_exceptions import IndexMaintenanceConflictError
 
@@ -20,6 +23,23 @@ class _RecordingProcessLock:
     @asynccontextmanager
     async def operation(self, *, wait: bool, shared: bool) -> AsyncIterator[None]:
         self.calls.append((wait, shared))
+        yield
+
+
+class _SequencedProcessLock(IndexWriteProcessLock):
+    def __init__(self) -> None:
+        self.calls: list[tuple[bool, bool]] = []
+        self.blocked = anyio.Event()
+        self.release = anyio.Event()
+
+    @asynccontextmanager
+    async def operation(self, wait: bool, shared: bool) -> AsyncIterator[None]:
+        self.calls.append((wait, shared))
+        if len(self.calls) == 1:
+            raise BlockingIOError("another process owns the lock")
+        if len(self.calls) == 2:
+            self.blocked.set()
+            await self.release.wait()
         yield
 
 
@@ -206,6 +226,166 @@ def test_waiting_maintenance_prevents_new_writer_starvation() -> None:
         "maintenance-released",
         "writer-b-entered",
     ]
+
+
+def test_cancelling_last_waiting_maintenance_wakes_shared_writers() -> None:
+    """All queued shared writers proceed when the last exclusive waiter cancels."""
+
+    async def scenario() -> tuple[int, str | None]:
+        coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+        first_shared_entered = anyio.Event()
+        release_first_shared = anyio.Event()
+        exclusive_started = anyio.Event()
+        later_shared_a_started = anyio.Event()
+        later_shared_b_started = anyio.Event()
+        later_shared_a_entered = anyio.Event()
+        later_shared_b_entered = anyio.Event()
+        release_later_shared_a = anyio.Event()
+        release_later_shared_b = anyio.Event()
+        entered_before_release = 0
+
+        async def scheduling_barrier() -> None:
+            loop = asyncio.get_running_loop()
+            barrier: asyncio.Future[None] = loop.create_future()
+            loop.call_soon(barrier.set_result, None)
+            await barrier
+
+        async def first_shared() -> None:
+            async with coordinator.write_operation("first-shared"):
+                first_shared_entered.set()
+                await release_first_shared.wait()
+
+        async def exclusive() -> None:
+            exclusive_started.set()
+            async with coordinator.operation("maintenance", wait=True):
+                raise AssertionError("exclusive operation unexpectedly entered")
+
+        async def later_shared(
+            name: str,
+            started: anyio.Event,
+            entered: anyio.Event,
+            release: anyio.Event,
+        ) -> None:
+            started.set()
+            async with coordinator.write_operation(name):
+                entered.set()
+                await release.wait()
+
+        async with asyncio.TaskGroup() as group:
+            try:
+                group.create_task(first_shared())
+                await first_shared_entered.wait()
+                exclusive_task = group.create_task(exclusive())
+                await exclusive_started.wait()
+                await scheduling_barrier()
+                group.create_task(
+                    later_shared(
+                        "later-shared-a",
+                        later_shared_a_started,
+                        later_shared_a_entered,
+                        release_later_shared_a,
+                    )
+                )
+                await later_shared_a_started.wait()
+                await scheduling_barrier()
+                group.create_task(
+                    later_shared(
+                        "later-shared-b",
+                        later_shared_b_started,
+                        later_shared_b_entered,
+                        release_later_shared_b,
+                    )
+                )
+                await later_shared_b_started.wait()
+                await scheduling_barrier()
+                assert not later_shared_a_entered.is_set()
+                assert not later_shared_b_entered.is_set()
+
+                exclusive_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await exclusive_task
+                await scheduling_barrier()
+                await scheduling_barrier()
+                entered_before_release = sum(
+                    (
+                        later_shared_a_entered.is_set(),
+                        later_shared_b_entered.is_set(),
+                    )
+                )
+            finally:
+                release_first_shared.set()
+                release_later_shared_a.set()
+                release_later_shared_b.set()
+
+        assert entered_before_release == 2
+        return entered_before_release, coordinator.active_operation
+
+    entered_before_release, active = anyio.run(scenario)
+
+    assert entered_before_release == 2
+    assert active is None
+
+
+def test_process_lock_busy_and_cancellation_release_local_lease() -> None:
+    """External lock failure and cancellation leave the local lease reusable."""
+
+    async def scenario() -> tuple[list[tuple[bool, bool]], str | None]:
+        process_lock = _SequencedProcessLock()
+        coordinator = IndexMaintenanceCoordinator(process_lock=process_lock)
+
+        with pytest.raises(IndexMaintenanceConflictError) as busy_info:
+            async with coordinator.operation("busy", wait=False):
+                raise AssertionError("busy external lock unexpectedly entered")
+        assert isinstance(busy_info.value.__cause__, BlockingIOError)
+        assert coordinator.active_operation is None
+
+        async def cancelled_operation() -> None:
+            async with coordinator.operation("cancelled", wait=True):
+                raise AssertionError("cancelled external lock unexpectedly entered")
+
+        async with asyncio.TaskGroup() as group:
+            cancelled_task = group.create_task(cancelled_operation())
+            try:
+                await process_lock.blocked.wait()
+                cancelled_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled_task
+                assert coordinator.active_operation is None
+
+                async with coordinator.operation("after-cancel", wait=False):
+                    assert coordinator.active_operation == "after-cancel"
+            finally:
+                process_lock.release.set()
+
+        return process_lock.calls, coordinator.active_operation
+
+    calls, active = anyio.run(scenario)
+
+    assert calls == [(False, False), (True, False), (False, False)]
+    assert active is None
+
+
+def test_process_lock_does_not_relabel_body_blocking_io_error() -> None:
+    """A caller's BlockingIOError is not a process-lock acquisition failure."""
+
+    async def scenario() -> tuple[BlockingIOError, str | None]:
+        coordinator = IndexMaintenanceCoordinator(process_lock=_RecordingProcessLock())
+        body_error = BlockingIOError("operation body failed")
+
+        with pytest.raises(BlockingIOError) as exc_info:
+            async with coordinator.operation("body", wait=False):
+                raise body_error
+
+        assert exc_info.value is body_error
+        assert coordinator.active_operation is None
+        async with coordinator.operation("after-body-error", wait=False):
+            assert coordinator.active_operation == "after-body-error"
+        return exc_info.value, coordinator.active_operation
+
+    body_error, active = anyio.run(scenario)
+
+    assert str(body_error) == "operation body failed"
+    assert active is None
 
 
 def test_shared_writer_cannot_upgrade_to_exclusive_maintenance() -> None:

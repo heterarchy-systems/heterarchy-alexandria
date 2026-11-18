@@ -11,7 +11,7 @@ import pytest
 from app.obsidian.application.service.notes.obsidian_legacy_metadata_repair_service import (
     ObsidianLegacyMetadataRepairService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.entities.obsidian_note import ObsidianReindexResult
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
@@ -20,7 +20,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.infrastructure.database import Database
@@ -69,27 +69,25 @@ def test_legacy_metadata_repair_is_dry_run_hash_locked_and_body_preserving(
         )
         await database.initialize()
         session = database.session()
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session=session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(vault),
             alexandria_root="Alexandria",
         )
         try:
-            plan = await service.plan_legacy_metadata_repairs()
+            plan = await service.legacy_metadata.plan()
             dry_run_bytes = note_path.read_bytes()
 
             note_path.write_text(f"{original}\nDrift\n", encoding="utf-8")
             drift_rejected = False
             try:
-                await service.apply_legacy_metadata_repairs(
-                    expected_plan_hash=plan.plan_hash
-                )
+                await service.legacy_metadata.apply(expected_plan_hash=plan.plan_hash)
             except ObsidianValidationError:
                 drift_rejected = True
 
             note_path.write_text(original, encoding="utf-8")
-            current_plan = await service.plan_legacy_metadata_repairs()
-            report = await service.apply_legacy_metadata_repairs(
+            current_plan = await service.legacy_metadata.plan()
+            report = await service.legacy_metadata.apply(
                 expected_plan_hash=current_plan.plan_hash
             )
             repaired = note_path.read_text(encoding="utf-8")
@@ -195,18 +193,16 @@ def test_legacy_metadata_repair_reports_unsafe_repr_for_manual_review(
         )
         await database.initialize()
         session = database.session()
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session=session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(vault),
             alexandria_root="Alexandria",
         )
         try:
-            plan = await service.plan_legacy_metadata_repairs()
+            plan = await service.legacy_metadata.plan()
             apply_rejected = False
             try:
-                await service.apply_legacy_metadata_repairs(
-                    expected_plan_hash=plan.plan_hash
-                )
+                await service.legacy_metadata.apply(expected_plan_hash=plan.plan_hash)
             except ObsidianValidationError:
                 apply_rejected = True
             return (

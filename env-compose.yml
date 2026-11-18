@@ -20,7 +20,7 @@ services:
       - ./backend/data:/app/data
       - embedding-model-cache:/app/cache/embeddings
       - ${ALEXANDRIA_HOST_OBSIDIAN_VAULT_PATH}:/vault
-    stop_grace_period: 30s
+    stop_grace_period: 120s
     restart: unless-stopped
     networks:
       - alexandria-network

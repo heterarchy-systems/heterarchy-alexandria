@@ -18,7 +18,9 @@ from app.mcp_server.local_oauth.contracts import (
     LocalOAuthAuthorizationRequestRecord,
     LocalOAuthPairingCode,
 )
-from app.mcp_server.local_oauth.repository import LocalMcpOAuthRepository
+from app.mcp_server.local_oauth.persistence.local_oauth_authorization_repository import (
+    LocalOAuthAuthorizationRepository,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,20 +30,26 @@ class LocalOAuthApprovalError(Exception):
     status_code: int
     detail: str
 
+    def __post_init__(self) -> None:
+        """Initialize base exception arguments for both constructor forms."""
+        Exception.__init__(self, self.status_code, self.detail)
+
 
 class LocalMcpOAuthApprovalService:
     """Own browser approval and single-use pairing-code transitions."""
 
     def __init__(
-        self, repository: LocalMcpOAuthRepository, settings: LocalMcpOAuthSettings
+        self,
+        authorizations: LocalOAuthAuthorizationRepository,
+        settings: LocalMcpOAuthSettings,
     ) -> None:
         """Initialize approval state dependencies.
 
         Args:
-            repository: Durable local OAuth aggregate repository.
+            authorizations: Durable local approval request store.
             settings: Local approval and token lifetime policy.
         """
-        self._repository = repository
+        self._authorizations = authorizations
         self._settings = settings
 
     async def pending_authorization(
@@ -54,17 +62,19 @@ class LocalMcpOAuthApprovalService:
             request_id: Value supplied to pending_authorization.
         Returns:
             LocalOAuthAuthorizationRequestRecord: Value produced by pending_authorization."""
-        record = await self._repository.get_authorization_request(request_id)
+        record = await self._authorizations.get_authorization_request(
+            request_id=request_id
+        )
         now = current_epoch_seconds()
         if record is None or record.consumed_at is not None or record.expires_at <= now:
             raise LocalOAuthApprovalError(
-                HTTPStatus.BAD_REQUEST,
-                "OAuth approval request is invalid or expired",
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail="OAuth approval request is invalid or expired",
             )
         if record.approval_attempts >= self._settings.max_approval_attempts:
             raise LocalOAuthApprovalError(
-                HTTPStatus.TOO_MANY_REQUESTS,
-                "OAuth approval request is locked",
+                status_code=HTTPStatus.TOO_MANY_REQUESTS,
+                detail="OAuth approval request is locked",
             )
         return record
 
@@ -77,7 +87,7 @@ class LocalMcpOAuthApprovalService:
         code = _pairing_code()
         now = current_epoch_seconds()
         expires_at = now + self._settings.pairing_code_ttl_seconds
-        await self._repository.create_pairing_code(
+        await self._authorizations.create_pairing_code(
             code_hash=hash_opaque_value(code),
             expires_at=expires_at,
             now=now,
@@ -100,7 +110,7 @@ class LocalMcpOAuthApprovalService:
         pairing_code_hash = self._pairing_code_hash(approval_code)
         code = new_opaque_value()
         now = current_epoch_seconds()
-        issued = await self._repository.approve_authorization_request(
+        issued = await self._authorizations.approve_authorization_request(
             request_id=request_id,
             code=code,
             code_hash=hash_opaque_value(code),
@@ -112,7 +122,7 @@ class LocalMcpOAuthApprovalService:
         if issued is None:
             await self._raise_failed_approval(request_id)
         return construct_redirect_uri(
-            record.redirect_uri,
+            redirect_uri_base=record.redirect_uri,
             code=code,
             state=record.state,
         )
@@ -130,16 +140,16 @@ class LocalMcpOAuthApprovalService:
         Returns:
             str: Value produced by deny_authorization."""
         record = await self.pending_authorization(request_id)
-        denied = await self._repository.deny_authorization_request(
-            request_id,
-            current_epoch_seconds(),
+        denied = await self._authorizations.deny_authorization_request(
+            request_id=request_id,
+            now=current_epoch_seconds(),
             max_approval_attempts=self._settings.max_approval_attempts,
             pairing_code_hash=self._pairing_code_hash(approval_code),
         )
         if not denied:
             await self._raise_failed_approval(request_id)
         return construct_redirect_uri(
-            record.redirect_uri,
+            redirect_uri_base=record.redirect_uri,
             error="access_denied",
             error_description="Local operator denied MCP access",
             state=record.state,
@@ -167,24 +177,24 @@ class LocalMcpOAuthApprovalService:
         Args:
             request_id: Identifier for request.
         """
-        attempts = await self._repository.record_failed_approval(
-            request_id,
-            current_epoch_seconds(),
+        attempts = await self._authorizations.record_failed_approval(
+            request_id=request_id,
+            now=current_epoch_seconds(),
             max_approval_attempts=self._settings.max_approval_attempts,
         )
         if attempts == 0:
             raise LocalOAuthApprovalError(
-                HTTPStatus.BAD_REQUEST,
-                "OAuth approval request is no longer available",
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail="OAuth approval request is no longer available",
             )
         if attempts >= self._settings.max_approval_attempts:
             raise LocalOAuthApprovalError(
-                HTTPStatus.TOO_MANY_REQUESTS,
-                "OAuth approval request is locked",
+                status_code=HTTPStatus.TOO_MANY_REQUESTS,
+                detail="OAuth approval request is locked",
             )
         raise LocalOAuthApprovalError(
-            HTTPStatus.FORBIDDEN,
-            "OAuth pairing code is invalid",
+            status_code=HTTPStatus.FORBIDDEN,
+            detail="OAuth pairing code is invalid",
         )
 
 

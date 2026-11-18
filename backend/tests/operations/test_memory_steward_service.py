@@ -134,10 +134,11 @@ def _readiness_service(
         retrieval_canary_service=OperationalRetrievalCanaryService(
             context_service, query="Alexandria readiness canary", limit=3
         ),
-        obsidian_service=_HealthyVaultObsidianService(tmp_path),
+        obsidian_vault=_HealthyVaultObsidianService(tmp_path),
         reconciliation_service=None,
         readiness_cache=NoopOperationalReadinessCache(),
         graph_projection_service=HealthyGraphProjectionService(),
+        obsidian_data_integrity=None,
     )
     return service, database
 

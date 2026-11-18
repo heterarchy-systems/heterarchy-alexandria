@@ -23,12 +23,32 @@ from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionStatusReport,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianEdge, ObsidianNote
+from app.obsidian.domain.contracts.obsidian_contracts import (
+    ObsidianCompiledDocumentState,
+    ObsidianContextDuplicateQuery,
+    ObsidianNoteIndex,
+    ObsidianSearchQuery,
+)
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianEdge,
+    ObsidianIndexError,
+    ObsidianNote,
+    ObsidianSearchHit,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
     ObsidianIndexStatus,
     ObsidianRelationType,
+)
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexErrorRepository,
+    IObsidianIndexNoteRepository,
+    IObsidianIndexSearchRepository,
+    IObsidianIndexStateRepository,
+    IObsidianIndexWriteRepository,
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
@@ -109,7 +129,7 @@ def _edge(
     )
 
 
-class _Repository:
+class _Repository(IObsidianIndexNoteRepository):
     def __init__(self, notes: tuple[ObsidianNote, ...]) -> None:
         self._by_id = {note.note_id: note for note in notes}
         self._by_path = {note.relative_path: note for note in notes}
@@ -119,6 +139,86 @@ class _Repository:
 
     async def get_by_path(self, relative_path: str) -> ObsidianNote | None:
         return self._by_path.get(relative_path)
+
+    async def get_by_ids(self, note_ids: tuple[str, ...]) -> tuple[ObsidianNote, ...]:
+        return tuple(
+            self._by_id[note_id] for note_id in note_ids if note_id in self._by_id
+        )
+
+    async def find_context_duplicate(
+        self,
+        query: ObsidianContextDuplicateQuery,
+    ) -> ObsidianNote | None:
+        del query
+        raise AssertionError("graph diagnostics do not detect Context duplicates")
+
+
+class _UnusedIndexCapabilities(
+    IObsidianIndexSearchRepository,
+    IObsidianIndexStateRepository,
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexWriteRepository,
+    IObsidianIndexErrorRepository,
+):
+    """Fail if note graph diagnostics use another index capability."""
+
+    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+        del query
+        raise AssertionError("note graph diagnostics do not search the index")
+
+    async def count_by_status(self) -> tuple[int, int, int]:
+        raise AssertionError("note graph diagnostics do not count index state")
+
+    async def list_indexed_notes(self) -> tuple[ObsidianNote, ...]:
+        raise AssertionError("note graph diagnostics do not inventory the index")
+
+    async def projection_source_revision(self) -> str:
+        raise AssertionError("note graph diagnostics do not read source revision")
+
+    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
+        raise AssertionError("note graph diagnostics do not compile index identifiers")
+
+    async def list_compiled_document_states(
+        self,
+    ) -> tuple[ObsidianCompiledDocumentState, ...]:
+        raise AssertionError("note graph diagnostics do not compile document state")
+
+    async def read_compiled_embedding_fingerprint_key(self) -> str | None:
+        raise AssertionError("note graph diagnostics do not read embedding state")
+
+    async def upsert_note(self, payload: ObsidianNoteIndex) -> ObsidianNote:
+        del payload
+        raise AssertionError("validation-only graph diagnostics do not write notes")
+
+    async def mark_documents_stale(self, paths: tuple[str, ...]) -> int:
+        del paths
+        raise AssertionError("validation-only graph diagnostics do not stale notes")
+
+    async def record_index_error(self, error: ObsidianIndexError) -> None:
+        del error
+        raise AssertionError("note graph diagnostics do not record index errors")
+
+    async def clear_index_error(self, note_path: str) -> None:
+        del note_path
+        raise AssertionError("note graph diagnostics do not clear index errors")
+
+    async def list_index_errors(self, limit: int = 20) -> list[ObsidianIndexError]:
+        del limit
+        raise AssertionError("note graph diagnostics do not list index errors")
+
+
+def _index_capabilities(
+    notes: IObsidianIndexNoteRepository,
+) -> ObsidianIndexRepositories:
+    unused = _UnusedIndexCapabilities()
+    return ObsidianIndexRepositories(
+        notes=notes,
+        search=unused,
+        state=unused,
+        compilation=unused,
+        writes=unused,
+        errors=unused,
+    )
 
 
 class _LookupObservingRepository(_Repository):
@@ -187,7 +287,7 @@ async def _validate_fixture() -> object:
         _edge("edge-other", source_note_id="other", target_path="Alexandria/Nope.md"),
     )
     service = ObsidianGraphNoteDiagnosticsService(
-        repository=_Repository(notes),
+        repository=_index_capabilities(_Repository(notes)),
         source=_Source(notes, edges),
         projection_service=_ProjectionStatusService(),
     )
@@ -230,7 +330,7 @@ def test_validate_note_links_reports_missing_note_without_error() -> None:
 
     async def scenario() -> object:
         service = ObsidianGraphNoteDiagnosticsService(
-            repository=_Repository(()),
+            repository=_index_capabilities(_Repository(())),
             source=_Source((), ()),
             projection_service=_ProjectionStatusService(),
         )
@@ -257,7 +357,7 @@ def test_validate_note_links_does_not_mask_missing_explicit_id_with_path() -> No
             target_path="Alexandria/Target.md",
         )
         service = ObsidianGraphNoteDiagnosticsService(
-            repository=_Repository(notes),
+            repository=_index_capabilities(_Repository(notes)),
             source=_Source(notes, (edge,)),
             projection_service=_ProjectionStatusService(),
         )
@@ -302,7 +402,7 @@ def test_rebuild_note_graph_fails_fast_before_target_read_or_canonical_parse(
         observe_parse,
     )
     service = ObsidianGraphNoteDiagnosticsService(
-        repository=repository,
+        repository=_index_capabilities(repository),
         source=_Source((), ()),
         projection_service=_ProjectionStatusService(),
         vault_config_store=store,
@@ -370,7 +470,7 @@ def test_rebuild_keeps_lease_until_blocking_parse_finishes_after_cancel(
         block_parse,
     )
     service = ObsidianGraphNoteDiagnosticsService(
-        repository=repository,
+        repository=_index_capabilities(repository),
         source=_Source((), ()),
         projection_service=_ProjectionStatusService(),
         vault_config_store=store,

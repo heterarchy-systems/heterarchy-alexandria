@@ -69,6 +69,6 @@ def test_postgres_restore_drill_never_targets_the_live_database() -> None:
     assert "temporary restore database still exists after drop" in script
     assert 'SOURCE_DATABASE="' in script
     assert '--dbname="$SOURCE_DATABASE"' not in script
-    assert script.index("drop_drill_database\nif docker exec") < script.index(
+    assert script.index("drop_drill_database\nif postgres_exec") < script.index(
         '"temporary_database_removed": True'
     )

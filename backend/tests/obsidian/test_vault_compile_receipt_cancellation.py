@@ -5,23 +5,33 @@ from __future__ import annotations
 import asyncio
 import threading
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.obsidian.application.vault.vault_lifecycle_service import (
     ObsidianVaultLifecycleService,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianCompiledDocumentState,
+    ObsidianNoteIndex,
     ObsidianSaveNote,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexWriteRepository,
+)
 from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
     ObsidianReportBundleRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
+)
+from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
+    create_obsidian_index_repositories,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -29,14 +39,23 @@ from app.shared.application.index_maintenance_coordinator import (
 from app.shared.types.extra_types import JSONObject
 
 
-class _EmptyIndex:
+class _EmptyIndex(IObsidianIndexCompilationRepository, IObsidianIndexWriteRepository):
+    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
+        return ()
+
     async def list_compiled_document_states(
         self,
     ) -> tuple[ObsidianCompiledDocumentState, ...]:
         return ()
 
-    async def mark_documents_stale(self, paths: tuple[str, ...]) -> int:
-        assert paths == ()
+    async def read_compiled_embedding_fingerprint_key(self) -> str | None:
+        return None
+
+    async def upsert_note(self, payload: ObsidianNoteIndex) -> ObsidianNote:
+        raise AssertionError("An empty reindex must not index a source note")
+
+    async def mark_documents_stale(self, relative_paths: tuple[str, ...]) -> int:
+        assert relative_paths == ()
         return 0
 
 
@@ -66,9 +85,11 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
         original_save = ObsidianReportBundleRunStore.save
 
         def gated_save(
-            store: ObsidianReportBundleRunStore, key: str, payload: JSONObject
+            store: ObsidianReportBundleRunStore,
+            idempotency_key: str,
+            record: JSONObject,
         ) -> None:
-            if key == "compile-receipt:latest":
+            if idempotency_key == "compile-receipt:latest":
                 assert threading.get_ident() != loop_thread, (
                     "compile receipt save ran on the event-loop thread"
                 )
@@ -76,7 +97,11 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
                 assert release.wait(timeout=5), (
                     "Compile receipt worker was not released"
                 )
-            original_save(store, key, payload)
+            original_save(
+                self=store,
+                idempotency_key=idempotency_key,
+                record=record,
+            )
 
         monkeypatch.setattr(ObsidianReportBundleRunStore, "save", gated_save)
         config = ObsidianVaultConfigStore(
@@ -85,8 +110,15 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
             config_path=None,
         )
         coordinator = IndexMaintenanceCoordinator()
+        session = AsyncSession()
+        empty_index = _EmptyIndex()
+        repositories = replace(
+            create_obsidian_index_repositories(session=session),
+            compilation=empty_index,
+            writes=empty_index,
+        )
         service = ObsidianVaultLifecycleService(
-            repository=_EmptyIndex(),
+            repository=repositories,
             vault_config_store=config,
             save_note=_unexpected_save,
             read_note_by_path=_unexpected_read,
@@ -155,5 +187,6 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
             for task in tasks:
                 with suppress(asyncio.CancelledError, Exception):
                     await task
+            await session.close()
 
     asyncio.run(scenario())

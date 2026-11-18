@@ -7,11 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_job_queue import (
-    MaintenanceJobSubmitter,
+    MaintenanceDeadLetterReader,
+    MaintenanceDeadLetterWriter,
     MaintenanceQueueUnavailableError,
 )
 from app.operations.interface.routers.maintenance.dependencies import (
-    _required_submitter,
+    _required_dead_letter_reader,
+    _required_dead_letter_writer,
 )
 from app.operations.interface.schemas.operations.maintenance.dead_letter_inspection_schema import (
     MaintenanceDeadLetterListResponse,
@@ -23,7 +25,7 @@ router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
 
 
 @router.get(
-    "/dead-letters",
+    path="/dead-letters",
     response_model=MaintenanceDeadLetterListResponse,
     status_code=status.HTTP_200_OK,
     summary="List dead-letter maintenance jobs",
@@ -34,24 +36,24 @@ router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
 )
 @inject
 async def list_maintenance_dead_letters(
-    submitter: Annotated[
-        MaintenanceJobSubmitter | None,
-        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
+    dead_letter_reader: Annotated[
+        MaintenanceDeadLetterReader | None,
+        Depends(Provide[ApplicationContainer.maintenance_dead_letter_reader]),
     ],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> MaintenanceDeadLetterListResponse:
     """Return the newest dead-letter entries.
 
     Args:
-        submitter: Injected maintenance queue query port.
+        dead_letter_reader: Injected maintenance DLQ reader port.
         limit: Maximum number of entries to return.
 
     Returns:
         Operator-visible bounded dead-letter listing response.
     """
-    queue = _required_submitter(submitter)
+    reader = _required_dead_letter_reader(dead_letter_reader)
     try:
-        entries = await queue.list_dead_letters(limit)
+        entries = await reader.list_dead_letters(limit)
     except MaintenanceQueueUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -65,7 +67,7 @@ async def list_maintenance_dead_letters(
 
 
 @router.delete(
-    "/dead-letters",
+    path="/dead-letters",
     response_model=MaintenanceDeadLetterPurgeResponse,
     status_code=status.HTTP_200_OK,
     summary="Administrative bulk retention purge of dead-letter jobs",
@@ -73,22 +75,22 @@ async def list_maintenance_dead_letters(
 )
 @inject
 async def purge_maintenance_dead_letters(
-    submitter: Annotated[
-        MaintenanceJobSubmitter | None,
-        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
+    dead_letter_writer: Annotated[
+        MaintenanceDeadLetterWriter | None,
+        Depends(Provide[ApplicationContainer.maintenance_dead_letter_writer]),
     ],
 ) -> MaintenanceDeadLetterPurgeResponse:
     """Perform an explicit administrative bulk retention purge.
 
     Args:
-        submitter: Injected maintenance queue query port.
+        dead_letter_writer: Injected maintenance DLQ writer port.
 
     Returns:
         Count of dead-letter entries removed by the purge.
     """
-    queue = _required_submitter(submitter)
+    writer = _required_dead_letter_writer(dead_letter_writer)
     try:
-        purged = await queue.purge_dead_letters()
+        purged = await writer.purge_dead_letters()
     except MaintenanceQueueUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

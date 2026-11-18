@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import anyio
-import httpx
+from tests.mcp.client_helpers import make_mcp_client as _client
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
 from app.mcp_server.tools.operations.maintenance_backend_gateway import (
     alexandria_maintenance_dlq_inspect,
@@ -13,24 +12,7 @@ from app.mcp_server.tools.operations.maintenance_backend_gateway import (
     alexandria_maintenance_dlq_retire,
     alexandria_maintenance_dlq_retry,
 )
-from app.platform.config.mcp_config import McpApiConfig
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
-
-
-def _client() -> tuple[AlexandriaApiClient, list[httpx.Request]]:
-    calls: list[httpx.Request] = []
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json({"ok": True}))
-
-    return (
-        AlexandriaApiClient(
-            McpApiConfig(base_url="http://backend:8000", timeout=12.0),
-            transport=httpx.MockTransport(fake_transport),
-        ),
-        calls,
-    )
+from app.shared.serialization.orjson_codec import loads_json
 
 
 def test_dlq_inspect_reconcile_and_retry_keep_entry_id_in_one_path_segment() -> None:

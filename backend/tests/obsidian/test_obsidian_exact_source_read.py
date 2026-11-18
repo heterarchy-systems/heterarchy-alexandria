@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 
 import anyio
 import pytest
@@ -20,9 +19,17 @@ from app.obsidian.application.service.notes.obsidian_note_service import (
 from app.obsidian.application.service.vault.obsidian_vault_inventory_service import (
     ObsidianVaultInventoryService,
 )
+from app.obsidian.domain.contracts.obsidian_contracts import (
+    ObsidianCompiledDocumentState,
+    ObsidianContextDuplicateQuery,
+    ObsidianNoteIndex,
+    ObsidianSearchQuery,
+)
 from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianIndexError,
     ObsidianNote,
     ObsidianReindexResult,
+    ObsidianSearchHit,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
@@ -31,8 +38,14 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     DEFAULT_SOURCE_SCAN_LIMIT,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexErrorRepository,
+    IObsidianIndexNoteRepository,
+    IObsidianIndexSearchRepository,
+    IObsidianIndexStateRepository,
+    IObsidianIndexWriteRepository,
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -46,7 +59,7 @@ from app.shared.exceptions.obsidian_exceptions import (
 )
 
 
-class _Repository:
+class _Repository(IObsidianIndexNoteRepository):
     """Minimal read boundary fake; all mutation methods remain unused."""
 
     def __init__(
@@ -69,6 +82,63 @@ class _Repository:
         if self._failure is not None:
             raise self._failure
         return self._by_path
+
+    async def get_by_ids(self, _note_ids: tuple[str, ...]) -> tuple[ObsidianNote, ...]:
+        raise AssertionError("exact source reads must not use bulk indexed lookup")
+
+    async def find_context_duplicate(
+        self,
+        _query: ObsidianContextDuplicateQuery,
+    ) -> ObsidianNote | None:
+        raise AssertionError("exact source reads must not use duplicate detection")
+
+
+class _UnusedIndexCapabilities(
+    IObsidianIndexSearchRepository,
+    IObsidianIndexStateRepository,
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexWriteRepository,
+    IObsidianIndexErrorRepository,
+):
+    """Fail if source-read tests cross into unrelated index capabilities."""
+
+    async def search(self, _query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+        raise AssertionError("exact source reads must not search the index")
+
+    async def count_by_status(self) -> tuple[int, int, int]:
+        raise AssertionError("exact source reads must not count index state")
+
+    async def list_indexed_notes(self) -> tuple[ObsidianNote, ...]:
+        raise AssertionError("exact source reads must not list indexed notes")
+
+    async def projection_source_revision(self) -> str:
+        raise AssertionError("exact source reads must not inspect projection revision")
+
+    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
+        raise AssertionError("exact source reads must not compile index identifiers")
+
+    async def list_compiled_document_states(
+        self,
+    ) -> tuple[ObsidianCompiledDocumentState, ...]:
+        raise AssertionError("exact source reads must not compile document state")
+
+    async def read_compiled_embedding_fingerprint_key(self) -> str | None:
+        raise AssertionError("exact source reads must not compile embedding state")
+
+    async def upsert_note(self, _payload: ObsidianNoteIndex) -> ObsidianNote:
+        raise AssertionError("exact source reads must not write the index")
+
+    async def mark_documents_stale(self, _relative_paths: tuple[str, ...]) -> int:
+        raise AssertionError("exact source reads must not stale index documents")
+
+    async def record_index_error(self, _error: ObsidianIndexError) -> None:
+        raise AssertionError("exact source reads must not record index errors")
+
+    async def clear_index_error(self, _note_path: str) -> None:
+        raise AssertionError("exact source reads must not clear index errors")
+
+    async def list_index_errors(self, _limit: int = 20) -> list[ObsidianIndexError]:
+        raise AssertionError("exact source reads must not list index errors")
 
 
 def _markdown(note_id: str, title: str, body: str) -> str:
@@ -114,7 +184,7 @@ def _indexed_row(note_id: str, relative_path: str, content_hash: str) -> Obsidia
 
 def _service(
     tmp_path: Path,
-    repository: _Repository,
+    repository: IObsidianIndexNoteRepository,
     *,
     source_scan_limit: int = DEFAULT_SOURCE_SCAN_LIMIT,
 ) -> tuple[ObsidianNoteReader, list[int]]:
@@ -141,8 +211,16 @@ def _service(
     async def mark_context_superseded(**_: str) -> None:
         return None
 
+    unused_capabilities = _UnusedIndexCapabilities()
     service = ObsidianNoteService(
-        repository=cast(IObsidianIndexRepository, repository),
+        repository=ObsidianIndexRepositories(
+            notes=repository,
+            search=unused_capabilities,
+            state=unused_capabilities,
+            compilation=unused_capabilities,
+            writes=unused_capabilities,
+            errors=unused_capabilities,
+        ),
         vault_config_store=config_store,
         reindex=reindex,
         mark_context_superseded=mark_context_superseded,

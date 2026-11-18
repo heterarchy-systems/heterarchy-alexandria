@@ -1,4 +1,4 @@
-"""Read persistence port for the rebuildable Obsidian note index."""
+"""Indexed note lookup and Context duplicate detection."""
 
 from __future__ import annotations
 
@@ -6,16 +6,14 @@ from abc import ABC, abstractmethod
 
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianContextDuplicateQuery,
-    ObsidianSearchQuery,
 )
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
-    ObsidianSearchHit,
 )
 
 
-class IObsidianIndexQueryRepository(ABC):
-    """Read and search the rebuildable PostgreSQL Obsidian index."""
+class IObsidianIndexNoteRepository(ABC):
+    """Indexed note lookup and Context duplicate detection."""
 
     @abstractmethod
     async def get_by_id(self, note_id: str) -> ObsidianNote | None:
@@ -62,39 +60,4 @@ class IObsidianIndexQueryRepository(ABC):
 
         Returns:
             Existing duplicate Context when found.
-        """
-
-    @abstractmethod
-    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
-        """Search indexed notes using the PostgreSQL FTS index.
-
-        Args:
-            query: Search filters and query text.
-
-        Returns:
-            Ranked search hits.
-        """
-
-    @abstractmethod
-    async def count_by_status(self) -> tuple[int, int, int]:
-        """Return indexed, stale, and error note counts.
-
-        Returns:
-            Tuple of indexed, stale, and error note counts.
-        """
-
-    @abstractmethod
-    async def list_indexed_notes(self) -> tuple[ObsidianNote, ...]:
-        """Return all currently indexed managed notes in deterministic order.
-
-        Returns:
-            Immutable sequence of indexed notes ordered for repeatable scans.
-        """
-
-    @abstractmethod
-    async def projection_source_revision(self) -> str:
-        """Return a cheap revision token for the current indexed-note source.
-
-        Returns:
-            Deterministic revision token derived from indexed projection inputs.
         """

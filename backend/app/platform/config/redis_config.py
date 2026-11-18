@@ -1,4 +1,4 @@
-"""Optional Redis cache and rate-limit settings."""
+"""Redis client, status cache, and maintenance queue settings."""
 
 from __future__ import annotations
 
@@ -47,21 +47,6 @@ class RedisConfig(BaseSettings):
             description="Embedding health TTL seconds for this Redis config.",
             ge=1,
             le=60,
-        ),
-    ]
-
-    external_api_rate_limit: Annotated[
-        int,
-        Field(
-            description="External API rate limit for this Redis config.", ge=1, le=10000
-        ),
-    ]
-    external_api_rate_window_seconds: Annotated[
-        int,
-        Field(
-            description="External API rate window seconds for this Redis config.",
-            ge=1,
-            le=3600,
         ),
     ]
 

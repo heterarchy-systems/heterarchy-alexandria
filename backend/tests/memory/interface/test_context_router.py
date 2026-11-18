@@ -20,11 +20,11 @@ from app.memory.infrastructure.models.context_models import (
     ContextChunkORM,
     ContextORM,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.infrastructure.database import Database
 from fastapi.testclient import TestClient
@@ -355,12 +355,12 @@ def test_context_api_gets_and_archives_source_qualified_obsidian_context(
 
     async def seed_note() -> None:
         async with _database_session() as session:
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
                 alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Router Canonical Context",
                     body="# Canonical\n\nrouter canonical context",
@@ -386,12 +386,12 @@ def test_context_api_gets_and_archives_source_qualified_obsidian_context(
 
     async def read_note_status() -> str:
         async with _database_session() as session:
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
                 alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
             )
-            note = await obsidian_service.read_note("ctx_router_canonical")
+            note = await obsidian_service.notes.reader.read_note("ctx_router_canonical")
             return note.status
 
     anyio.run(seed_note)
@@ -431,8 +431,8 @@ def test_context_api_supersedes_existing_canonical_contexts(tmp_path: Path) -> N
 
     async def seed_notes() -> None:
         async with _database_session() as session:
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
                 alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
             )
@@ -440,7 +440,7 @@ def test_context_api_supersedes_existing_canonical_contexts(tmp_path: Path) -> N
                 ("ctx_api_old", "API Old", "# Old\n\nold body remains"),
                 ("ctx_api_new", "API New", "# New\n\nnew body remains"),
             ):
-                await obsidian_service.save_note(
+                await obsidian_service.notes.save_note(
                     ObsidianSaveNote(
                         title=title,
                         body=body,
@@ -455,12 +455,12 @@ def test_context_api_supersedes_existing_canonical_contexts(tmp_path: Path) -> N
 
     async def read_note_body(note_id: str) -> str:
         async with _database_session() as session:
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
                 alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
             )
-            note = await obsidian_service.read_note(note_id)
+            note = await obsidian_service.notes.reader.read_note(note_id)
             return note.body
 
     anyio.run(seed_notes)

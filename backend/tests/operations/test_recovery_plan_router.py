@@ -4,11 +4,22 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import cast
 
 import anyio
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianReadPort,
+    ObsidianReadinessPort,
+    ObsidianRecoveryPort,
+    ObsidianRevalidationPort,
+    ObsidianSearchPort,
+)
 from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
+from app.operations.application.recovery.execution.recovery_run_contracts import (
+    ObsidianRecoverySources,
+)
 from app.operations.interface.routers.recovery_plan_router import recovery_plan
 from app.operations.interface.schemas.operations.recovery_plan_schema import (
     RecoveryPlanRequestSchema,
@@ -46,6 +57,18 @@ class _FakeObsidianService:
         )
 
 
+def _recovery_sources(
+    vault: _FakeObsidianService,
+) -> ObsidianRecoverySources:
+    return ObsidianRecoverySources(
+        vault=cast(ObsidianRecoveryPort, vault),
+        reader=cast(ObsidianReadPort, vault),
+        search=cast(ObsidianSearchPort, vault),
+        revalidation=ObsidianRevalidationPort(),
+        data_integrity=None,
+    )
+
+
 def test_recovery_plan_route_returns_read_only_plan_payload(tmp_path: Path) -> None:
     """POST handler should expose recovery dry-run plan contract."""
 
@@ -58,7 +81,9 @@ def test_recovery_plan_route_returns_read_only_plan_payload(tmp_path: Path) -> N
             request=RecoveryPlanRequestSchema(idempotency_key="route-key"),
             database=database,
             context_service=_FakeContextService(),
-            obsidian_service=_FakeObsidianService(tmp_path / "vault"),
+            obsidian_recovery_sources=_recovery_sources(
+                _FakeObsidianService(tmp_path / "vault")
+            ),
             reconciliation_service=None,
             callbacks=None,
         )

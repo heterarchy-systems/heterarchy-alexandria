@@ -6,15 +6,17 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, status
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+    ContextEmbeddingMaintenanceService,
+)
 from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
     MemoryReconciliationReadinessService,
 )
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.operations.application.recovery.execution.recovery_run_contracts import (
+    ObsidianRecoverySources,
     RecoveryCallbacks,
 )
 from app.operations.application.recovery.planning.recovery_plan_service import (
@@ -41,11 +43,12 @@ async def recovery_plan(
     request: RecoveryPlanRequestSchema,
     database: Annotated[Database, Depends(Provide[ApplicationContainer.database])],
     context_service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
-    obsidian_service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+    obsidian_recovery_sources: Annotated[
+        ObsidianRecoverySources,
+        Depends(Provide[ApplicationContainer.obsidian.recovery_sources]),
     ],
     reconciliation_service: Annotated[
         MemoryReconciliationReadinessService | None,
@@ -70,7 +73,7 @@ async def recovery_plan(
         request: Recovery plan request payload.
         database: Shared database coordinator.
         context_service: Context/RAG service.
-        obsidian_service: Obsidian vault service.
+        obsidian_recovery_sources: Fresh Obsidian recovery source capabilities.
         reconciliation_service: Memory reconciliation diagnostics service.
         graph_projection_service: Graph projection status service.
 
@@ -80,7 +83,8 @@ async def recovery_plan(
     service = RecoveryPlanService(
         database=database,
         context_service=context_service,
-        obsidian_service=obsidian_service,
+        obsidian_vault=obsidian_recovery_sources.vault,
+        obsidian_data_integrity=obsidian_recovery_sources.data_integrity,
         reconciliation_service=reconciliation_service,
         graph_projection_service=graph_projection_service,
         embedding_recovery_callback=None if callbacks is None else callbacks.embedding,

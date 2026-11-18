@@ -218,7 +218,7 @@ fn matching_path_edge<'projection>(
                 .iter()
                 .any(|relation| relation == &edge.relation)
     };
-    let mut matches = projection
+    projection
         .edges
         .iter()
         .filter(|edge| relation_allowed(edge))
@@ -238,16 +238,14 @@ fn matching_path_edge<'projection>(
             }?;
             Some((edge, direction))
         })
-        .collect::<Vec<_>>();
-    matches.sort_by(
-        |(left_edge, left_direction), (right_edge, right_direction)| {
-            (left_edge.edge_id.as_str(), direction_order(*left_direction)).cmp(&(
-                right_edge.edge_id.as_str(),
-                direction_order(*right_direction),
-            ))
-        },
-    );
-    matches.into_iter().next()
+        .min_by(
+            |(left_edge, left_direction), (right_edge, right_direction)| {
+                (left_edge.edge_id.as_str(), direction_order(*left_direction)).cmp(&(
+                    right_edge.edge_id.as_str(),
+                    direction_order(*right_direction),
+                ))
+            },
+        )
 }
 
 fn direction_order(direction: TraversalDirection) -> u8 {

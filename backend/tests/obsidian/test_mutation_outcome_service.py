@@ -21,7 +21,7 @@ from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_ser
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
@@ -49,7 +49,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.obsidian.interface.schemas.obsidian.obsidian_mutation_outcome_schema import (
     ObsidianMutationOutcomeRequestSchema,
@@ -89,11 +89,11 @@ def _fixtures(
 ) -> tuple[
     ObsidianVerifiedUpsertService,
     ObsidianMutationOutcomeService,
-    ObsidianService,
+    ObsidianRuntime,
     ObsidianReportBundleRunStore,
 ]:
     """Assemble the real write service and its read-only receipt reader."""
-    repository = SqlAlchemyObsidianIndexRepository(session=session)
+    repository = create_obsidian_index_repositories(session=session)
     store = ObsidianVaultConfigStore(
         default_vault_path=str(vault_path),
         default_alexandria_root="Alexandria",
@@ -105,15 +105,16 @@ def _fixtures(
             namespace="heterarchy-alexandria:test-mutation-outcome",
         )
     )
-    obsidian = ObsidianService(
+    obsidian = create_obsidian_runtime(
         repository=repository,
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
     )
     service = ObsidianVerifiedUpsertService(
-        obsidian_service=obsidian,
+        note_service=obsidian.notes,
         canonical_identity_service=ObsidianCanonicalIdentityService(
-            obsidian_service=obsidian,
+            reader=obsidian.notes.reader,
+            inventory=obsidian.inventory,
             vault_config_store=store,
         ),
         vault_config_store=store,
@@ -122,7 +123,7 @@ def _fixtures(
         rollback_projection=session.rollback,
     )
     outcome = ObsidianMutationOutcomeService(
-        obsidian_service=obsidian,
+        reader=obsidian.notes.reader,
         vault_config_store=store,
     )
     run_store = ObsidianReportBundleRunStore(vault_path=store.current().vault_path)
@@ -175,7 +176,7 @@ def test_mutation_outcome_covers_committed_not_committed_conflicted_unknown(
             assert not_committed.status.value == "NOT_COMMITTED"
             assert not_committed.evidence == ("checkpoint_absent",)
 
-            note = await _obsidian.read_note(first.note_id)
+            note = await _obsidian.notes.reader.read_note(first.note_id)
             _save_checkpoint(
                 run_store,
                 "verified-upsert:receipt-drift",
@@ -257,7 +258,7 @@ def test_relate_mutation_outcome_reports_committed_and_unknown(tmp_path: Path) -
             assert unknown.status.value == "UNKNOWN"
             assert unknown.evidence == ("no_relate_fence_recorded",)
 
-            source = await obsidian.save_note(
+            source = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Harness",
                     body="# Harness\n",
@@ -266,7 +267,7 @@ def test_relate_mutation_outcome_reports_committed_and_unknown(tmp_path: Path) -
                     relative_path="Alexandria/Indexes/Harness.md",
                 )
             )
-            target = await obsidian.save_note(
+            target = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Engineering Harness",
                     body="# Engineering Harness\n",
@@ -275,7 +276,7 @@ def test_relate_mutation_outcome_reports_committed_and_unknown(tmp_path: Path) -
                     relative_path="Alexandria/Indexes/Engineering Harness.md",
                 )
             )
-            related_source = await obsidian.save_note(
+            related_source = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Harness",
                     body="# Harness\n",

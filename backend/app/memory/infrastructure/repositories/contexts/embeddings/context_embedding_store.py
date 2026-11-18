@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from collections.abc import Sequence
 
 from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.domain.entities.context_read_models import (
@@ -10,6 +10,9 @@ from app.memory.domain.entities.context_read_models import (
     ContextEmbeddingSourceStatus,
 )
 from app.memory.domain.event_enum.context_enums import RagHealthState
+from app.memory.infrastructure.repositories.contexts.context_session import (
+    ContextSession,
+)
 from app.memory.infrastructure.repositories.contexts.embeddings.embedding_reindex import (
     chunks_missing_embeddings,
     embedding_index_status,
@@ -19,16 +22,8 @@ from app.memory.infrastructure.repositories.contexts.embeddings.embedding_reinde
 from app.shared.types.extra_types import JSONObject
 
 
-class ContextEmbeddingStore:
+class ContextEmbeddingStore(ContextSession):
     """Own embedding work queues, fingerprint status, and vector updates."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        """Create the Context embedding store.
-
-        Args:
-            session: Active async database session.
-        """
-        self._session = session
 
     async def chunks_missing_embeddings(
         self,
@@ -36,7 +31,8 @@ class ContextEmbeddingStore:
         dimensions: int,
         fingerprint_key: str,
         limit: int,
-        force: bool,
+        force: bool = False,
+        note_ids: Sequence[str] | None = None,
     ) -> list[ContextChunkRecord]:
         """Return chunks needing embedding work.
 
@@ -46,6 +42,7 @@ class ContextEmbeddingStore:
             fingerprint_key: Current embedding pipeline fingerprint.
             limit: Maximum chunks to return.
             force: Whether matching embeddings may be rebuilt.
+            note_ids: Vault note IDs apply only to the Markdown embedding source.
 
         Returns:
             Context chunks that require embedding work.

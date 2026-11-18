@@ -27,7 +27,7 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexStatus,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
-from app.obsidian.domain.repositories.obsidian_index_write_repository import (
+from app.obsidian.domain.repositories.index import (
     IObsidianIndexWriteRepository,
 )
 from app.obsidian.infrastructure.markdown.atomic_markdown_write import (

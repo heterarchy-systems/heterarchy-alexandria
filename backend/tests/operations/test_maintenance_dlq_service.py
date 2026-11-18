@@ -24,6 +24,7 @@ from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterContext,
     MaintenanceDeadLetterEntry,
     MaintenanceDeadLetterInspection,
+    MaintenanceDeadLetterRetireResult,
     MaintenanceJobRequest,
     MaintenanceJobSnapshot,
 )
@@ -36,10 +37,16 @@ from app.shared.types.extra_types import JSONValue
 
 
 class _FakeQueue:
-    def __init__(self, context: MaintenanceDeadLetterContext) -> None:
+    def __init__(
+        self,
+        context: MaintenanceDeadLetterContext,
+        *,
+        fail_finalize_once: bool = False,
+    ) -> None:
         self.context: MaintenanceDeadLetterContext | None = context
         self.retry_calls: list[tuple[str, str]] = []
         self.finalize_calls: list[tuple[str, str, str | None]] = []
+        self.fail_finalize_once = fail_finalize_once
 
     async def get_dead_letter(
         self, _entry_id: str
@@ -107,6 +114,9 @@ class _FakeQueue:
         self, entry_id: str, source_stream_id: str, job_id: str | None = None
     ) -> bool:
         self.finalize_calls.append((entry_id, source_stream_id, job_id))
+        if self.fail_finalize_once:
+            self.fail_finalize_once = False
+            raise MaintenanceQueueUnavailableError("simulated cleanup interruption")
         self.context = None
         return True
 
@@ -158,7 +168,9 @@ def test_definitive_embedding_failure_supports_dry_run_and_same_id_retry() -> No
     async def scenario() -> tuple[bool, MaintenanceJobSnapshot, list[tuple[str, str]]]:
         queue = _FakeQueue(_context())
         service = MaintenanceDeadLetterLifecycleService(
-            queue, archive_namespace="alexandria:maintenance:dead:v1"
+            reader=queue,
+            writer=queue,
+            archive_namespace="alexandria:maintenance:dead:v1",
         )
         preview = await service.retry("7-0", dry_run=True, reason="operator review")
         result = await service.retry("7-0", dry_run=False, reason="operator review")
@@ -199,7 +211,8 @@ def test_unknown_batch_outcome_blocks_blind_retry() -> None:
             )
 
         service = MaintenanceDeadLetterLifecycleService(
-            queue,
+            reader=queue,
+            writer=queue,
             archive_namespace="dead",
             payload_reader=payload_reader,
             note_outcome_reader=unknown,
@@ -240,7 +253,8 @@ def test_reconcile_preserves_already_committed_batch_item() -> None:
             )
 
         service = MaintenanceDeadLetterLifecycleService(
-            queue,
+            reader=queue,
+            writer=queue,
             archive_namespace="dead",
             payload_reader=payload_reader,
             note_outcome_reader=committed,
@@ -262,14 +276,17 @@ def test_retire_archives_provenance_before_exact_cleanup_and_inspect_reads_archi
         archives: dict[str, dict[str, object]] = {}
 
         async def write_archive(identity: str, body: dict[str, JSONValue]) -> bool:
-            archives.setdefault(identity, body)
-            return identity not in archives
+            if identity in archives:
+                return False
+            archives[identity] = body
+            return True
 
         async def read_archive(identity: str) -> dict[str, JSONValue] | None:
             return archives.get(identity)
 
         service = MaintenanceDeadLetterLifecycleService(
-            queue,
+            reader=queue,
+            writer=queue,
             archive_namespace="dead",
             archive_writer=write_archive,
             archive_reader=read_archive,
@@ -290,6 +307,209 @@ def test_retire_archives_provenance_before_exact_cleanup_and_inspect_reads_archi
     assert inspected.retirement_reason == "already reviewed"
 
 
+def test_concurrent_retirement_reports_first_persisted_archive_winner() -> None:
+    async def scenario() -> tuple[
+        list[MaintenanceDeadLetterRetireResult],
+        dict[str, dict[str, JSONValue]],
+        list[bool],
+        list[dict[str, JSONValue] | None],
+        list[tuple[str, str, str | None]],
+    ]:
+        queue = _FakeQueue(_context())
+        archives: dict[str, dict[str, JSONValue]] = {}
+        writer_started = anyio.Event()
+        allow_archive_commit = anyio.Event()
+        writer_results: list[bool] = []
+        archive_reads: list[dict[str, JSONValue] | None] = []
+        writer_calls = 0
+
+        async def write_archive(identity: str, body: dict[str, JSONValue]) -> bool:
+            nonlocal writer_calls
+            writer_calls += 1
+            if writer_calls == 2:
+                writer_started.set()
+            await allow_archive_commit.wait()
+            if identity in archives:
+                writer_results.append(False)
+                return False
+            archives[identity] = body
+            writer_results.append(True)
+            return True
+
+        async def read_archive(identity: str) -> dict[str, JSONValue] | None:
+            archive = archives.get(identity)
+            archive_reads.append(archive)
+            return archive
+
+        service = MaintenanceDeadLetterLifecycleService(
+            reader=queue,
+            writer=queue,
+            archive_namespace="dead",
+            archive_writer=write_archive,
+            archive_reader=read_archive,
+        )
+        results: list[MaintenanceDeadLetterRetireResult] = []
+
+        async def retire(
+            reason: str,
+            classification: MaintenanceDeadLetterRetirementClassification,
+            retired_by: str,
+        ) -> None:
+            result = await service.retire(
+                "7-0",
+                reason=reason,
+                classification=classification,
+                retired_by=retired_by,
+            )
+            results.append(result)
+
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(
+                retire,
+                "first request reason",
+                MaintenanceDeadLetterRetirementClassification.NON_RETRYABLE,
+                "first actor",
+            )
+            task_group.start_soon(
+                retire,
+                "second request reason",
+                MaintenanceDeadLetterRetirementClassification.HISTORICAL_RESIDUAL,
+                "second actor",
+            )
+            await writer_started.wait()
+            assert archive_reads == [None, None]
+            assert len(queue.finalize_calls) == 0
+            allow_archive_commit.set()
+
+        return results, archives, writer_results, archive_reads, queue.finalize_calls
+
+    results, archives, writer_results, archive_reads, finalize_calls = anyio.run(
+        scenario
+    )
+    assert len(results) == 2
+    assert sorted(writer_results) == [False, True]
+    assert archive_reads[:2] == [None, None]
+    assert len(finalize_calls) == 2
+    persisted = next(iter(archives.values()))
+    assert len(archives) == 1
+    retired_at = persisted["retired_at"]
+    assert isinstance(retired_at, str)
+    for result in results:
+        assert result.retired is True
+        assert result.pending_cleanup is False
+        assert result.entry_id == persisted["entry_id"]
+        assert result.job_id == persisted["job_id"]
+        assert result.retired_by == persisted["retired_by"]
+        assert result.reason == persisted["retirement_reason"]
+        assert result.classification.value == persisted["retirement_classification"]
+        assert result.retired_at == datetime.fromisoformat(retired_at)
+
+
+def test_pending_cleanup_resume_reports_the_persisted_archive_metadata() -> None:
+    async def scenario() -> tuple[
+        MaintenanceDeadLetterRetireResult,
+        MaintenanceDeadLetterRetireResult,
+        dict[str, JSONValue],
+        list[tuple[str, str, str | None]],
+    ]:
+        queue = _FakeQueue(_context(), fail_finalize_once=True)
+        archives: dict[str, dict[str, JSONValue]] = {}
+
+        async def write_archive(identity: str, body: dict[str, JSONValue]) -> bool:
+            if identity in archives:
+                return False
+            archives[identity] = body
+            return True
+
+        async def read_archive(identity: str) -> dict[str, JSONValue] | None:
+            return archives.get(identity)
+
+        service = MaintenanceDeadLetterLifecycleService(
+            reader=queue,
+            writer=queue,
+            archive_namespace="dead",
+            archive_writer=write_archive,
+            archive_reader=read_archive,
+        )
+        first = await service.retire(
+            "7-0",
+            reason="initial archive reason",
+            classification=MaintenanceDeadLetterRetirementClassification.NON_RETRYABLE,
+            retired_by="initial operator",
+        )
+        resumed = await service.retire(
+            "7-0",
+            reason="resume request reason",
+            classification=MaintenanceDeadLetterRetirementClassification.HISTORICAL_RESIDUAL,
+            retired_by="resume operator",
+        )
+        assert queue.context is None
+        assert first.archive_id == resumed.archive_id
+        return first, resumed, archives[first.archive_id], queue.finalize_calls
+
+    first, resumed, archive, finalize_calls = anyio.run(scenario)
+    assert first.retired is False
+    assert first.pending_cleanup is True
+    assert resumed.retired is True
+    assert resumed.pending_cleanup is False
+    assert first.entry_id == archive["entry_id"]
+    assert first.job_id == archive["job_id"]
+    assert first.retired_by == archive["retired_by"]
+    assert first.reason == archive["retirement_reason"]
+    assert first.classification.value == archive["retirement_classification"]
+    assert resumed.archive_id == first.archive_id
+    assert resumed.entry_id == archive["entry_id"]
+    assert resumed.job_id == archive["job_id"]
+    assert resumed.retired_by == archive["retired_by"]
+    assert resumed.reason == archive["retirement_reason"]
+    assert resumed.classification.value == archive["retirement_classification"]
+    retired_at = archive["retired_at"]
+    assert isinstance(retired_at, str)
+    assert first.retired_at == datetime.fromisoformat(retired_at)
+    assert resumed.retired_at == datetime.fromisoformat(retired_at)
+    assert len(finalize_calls) == 2
+
+
+@pytest.mark.parametrize("reader_mode", ["absent", "missing", "unreadable"])
+def test_archive_conflict_without_readable_winner_keeps_retirement_reserved(
+    reader_mode: str,
+) -> None:
+    async def scenario() -> tuple[str | None, list[tuple[str, str, str | None]]]:
+        queue = _FakeQueue(_context())
+        read_calls = 0
+
+        async def write_archive(_identity: str, _body: dict[str, JSONValue]) -> bool:
+            return False
+
+        async def read_archive(_identity: str) -> dict[str, JSONValue] | None:
+            nonlocal read_calls
+            read_calls += 1
+            if reader_mode == "unreadable" and read_calls > 1:
+                raise OSError("archive winner could not be read")
+            return None
+
+        service = MaintenanceDeadLetterLifecycleService(
+            reader=queue,
+            writer=queue,
+            archive_namespace="dead",
+            archive_writer=write_archive,
+            archive_reader=read_archive if reader_mode != "absent" else None,
+        )
+        with pytest.raises(MaintenanceQueueUnavailableError):
+            await service.retire(
+                "7-0",
+                reason="archive conflict",
+                classification=MaintenanceDeadLetterRetirementClassification.NON_RETRYABLE,
+                retired_by="operator",
+            )
+        lifecycle = None if queue.context is None else queue.context.entry.lifecycle
+        return lifecycle, queue.finalize_calls
+
+    lifecycle, finalize_calls = anyio.run(scenario)
+    assert lifecycle == "RETIRING"
+    assert finalize_calls == []
+
+
 def test_redis_unavailable_is_not_treated_as_an_alternate_authority() -> None:
     class UnavailableQueue:
         async def get_dead_letter(self, _entry_id: str) -> None:
@@ -297,7 +517,9 @@ def test_redis_unavailable_is_not_treated_as_an_alternate_authority() -> None:
 
     async def scenario() -> None:
         service = MaintenanceDeadLetterLifecycleService(
-            UnavailableQueue(), archive_namespace="dead"
+            reader=UnavailableQueue(),
+            writer=_FakeQueue(_context()),
+            archive_namespace="dead",
         )
         with pytest.raises(MaintenanceQueueUnavailableError):
             await service.inspect("7-0")

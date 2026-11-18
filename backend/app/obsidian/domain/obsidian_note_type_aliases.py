@@ -6,14 +6,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.shared.types.extra_types import JSONValue
 
 
-def alexandria_note_type_input(value: JSONValue) -> JSONValue:
-    """Normalize user/legacy note type aliases into public enum values."""
-    note_type = normalized_alexandria_note_type(value)
-    if note_type is None:
-        return value
-    return note_type.value
-
-
 def normalized_alexandria_note_type(
     value: JSONValue | AlexandriaNoteType,
 ) -> AlexandriaNoteType | None:

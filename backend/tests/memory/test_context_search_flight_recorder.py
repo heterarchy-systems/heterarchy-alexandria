@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import cast
 
@@ -20,9 +22,20 @@ from app.memory.application.contexts.embedding.context_embedding_service import 
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
-from app.memory.domain.contracts.context_recall_contracts import ContextFtsRecall
+from app.memory.application.retrieval.embeddings.embedding_fingerprint import (
+    EmbeddingFingerprint,
+)
+from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
+    FakeEmbeddingProvider,
+)
+from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
+from app.memory.domain.contracts.context_recall_contracts import (
+    ContextFtsRecall,
+    ContextVectorRecall,
+)
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
+    ContextEmbeddingSourceStatus,
     ContextPack,
     ContextRecord,
     ContextSearchMatch,
@@ -32,16 +45,14 @@ from app.memory.domain.event_enum.context_enums import (
     ContextContentFormat,
     ContextImportance,
     ContextKind,
+    ContextRecallLifecycleStatus,
     ContextRetrievalIntent,
     ContextScope,
     ContextSourceType,
     ContextStorageStatus,
+    MemoryFunction,
     RagHealthState,
     RagStrategy,
-)
-from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider import (
-    ContextGraphEnrichmentResult,
-    IContextGraphSignalProvider,
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextRetrievalMergeTraceResult,
@@ -50,7 +61,16 @@ from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider i
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
 )
+from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider import (
+    ContextGraphEnrichmentResult,
+    IContextGraphSignalProvider,
+)
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
+from app.platform.composition.memory import create_context_retrieval_runtime
+from app.shared.application.index_maintenance_coordinator import (
+    IndexMaintenanceCoordinator,
+)
+from app.shared.types.extra_types import JSONObject
 
 NOW = datetime(2026, 8, 25, tzinfo=UTC)
 
@@ -383,6 +403,198 @@ def test_auto_graph_lane_runs_only_for_explicit_graph_intent() -> None:
     assert graph.calls == 1
     assert graph_pack.strategy is RagStrategy.AUTO
     assert graph_pack.effective_strategy is RagStrategy.HYBRID
+
+
+def test_brief_and_canary_dispatch_through_search_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Brief and readiness entry points must use the current search method."""
+    service = _service(kernel=_RecordingKernel())
+    pack = ContextPack(
+        query="dispatched query",
+        strategy=RagStrategy.HYBRID,
+        effective_strategy=RagStrategy.HYBRID,
+        warnings=(),
+        recall_scopes=(),
+        matches=(),
+        context_pack="",
+    )
+    calls: list[tuple[str, RagStrategy, int, str | None]] = []
+
+    async def search(
+        query: str,
+        strategy: RagStrategy = RagStrategy.HYBRID,
+        limit: int = 5,
+        project: str | None = None,
+        kind: ContextKind | None = None,
+        include_scopes: list[ContextScope] | None = None,
+        workspace_id: str | None = None,
+        agent_id: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
+        prefer_memory_functions: list[MemoryFunction] | None = None,
+    ) -> ContextPack:
+        del kind, include_scopes, workspace_id, agent_id, user_id, session_id
+        del include_lifecycle_statuses, prefer_memory_functions
+        calls.append((query, strategy, limit, project))
+        return pack
+
+    monkeypatch.setattr(service, "search", search)
+
+    async def scenario():
+        brief = await service.context_brief(
+            query="brief query",
+            strategy=RagStrategy.FTS_ONLY,
+            limit=3,
+            project="brief-project",
+        )
+        canary = await service.readiness_canary(
+            query="canary query",
+            strategy=RagStrategy.HYBRID,
+            limit=2,
+        )
+        return brief, canary
+
+    _brief, canary = anyio.run(scenario)
+
+    assert calls == [
+        ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project"),
+        ("canary query", RagStrategy.HYBRID, 2, None),
+    ]
+    assert canary is pack
+
+
+class _RuntimeSearchSource(IContextSearchSource):
+    """Boundary fake recording search and embedding-index source calls."""
+
+    def __init__(self) -> None:
+        self.fts_calls = 0
+        self.missing_chunk_scans = 0
+        self.source_status_calls = 0
+
+    async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
+        self.fts_calls += 1
+        return []
+
+    async def search_vector(
+        self, recall: ContextVectorRecall
+    ) -> list[ContextSearchMatch]:
+        return []
+
+    async def chunks_missing_embeddings(
+        self,
+        *,
+        model_name: str,
+        dimensions: int,
+        fingerprint_key: str,
+        limit: int,
+        force: bool = False,
+        note_ids: Sequence[str] | None = None,
+    ) -> list[ContextChunkRecord]:
+        self.missing_chunk_scans += 1
+        return []
+
+    async def embedding_index_status(
+        self,
+        *,
+        model_name: str,
+        dimensions: int,
+        fingerprint_key: str,
+    ) -> RagHealthState:
+        return RagHealthState.HEALTHY
+
+    async def embedding_source_status(
+        self,
+        *,
+        model_name: str,
+        dimensions: int,
+        fingerprint_key: str,
+        current_fingerprint: JSONObject,
+    ) -> ContextEmbeddingSourceStatus:
+        self.source_status_calls += 1
+        return ContextEmbeddingSourceStatus(
+            source_name="runtime_test",
+            status=RagHealthState.HEALTHY,
+            total_rows=0,
+            current_rows=0,
+            stale_rows=0,
+            missing_rows=0,
+            current_fingerprint=current_fingerprint,
+            stored_fingerprints=(),
+        )
+
+    async def update_chunk_embeddings(
+        self,
+        updates: list[ContextChunkEmbeddingUpdate],
+    ) -> int:
+        return len(updates)
+
+
+class _FingerprintCountingProvider(FakeEmbeddingProvider):
+    def __init__(self) -> None:
+        super().__init__(model_name="runtime-test", dimensions=3)
+        self.fingerprint_calls = 0
+
+    def fingerprint(self) -> EmbeddingFingerprint:
+        self.fingerprint_calls += 1
+        return super().fingerprint()
+
+
+class _RecordingCoordinator(IndexMaintenanceCoordinator):
+    def __init__(self) -> None:
+        super().__init__()
+        self.operation_names: list[str] = []
+
+    @asynccontextmanager
+    async def operation(
+        self,
+        name: str,
+        wait: bool = False,
+    ) -> AsyncGenerator[None]:
+        self.operation_names.append(name)
+        async with super().operation(name=name, wait=wait):
+            yield
+
+
+def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
+    """Runtime owners share the engine/source and its single task-scoped lease."""
+    source = _RuntimeSearchSource()
+    provider = _FingerprintCountingProvider()
+    coordinator = _RecordingCoordinator()
+    runtime = create_context_retrieval_runtime(
+        repository=source,
+        retrieval_kernel_provider=create_test_context_retrieval_kernel_provider(),
+        embedding_provider=provider,
+        vector_retrieval_enabled=True,
+        index_maintenance_coordinator=coordinator,
+    )
+
+    fingerprint_key = runtime.embedding.embedding_fingerprint_key
+    assert fingerprint_key is not None
+    assert runtime.search.embedding_fingerprint_key == fingerprint_key
+    assert runtime.maintenance.embedding_fingerprint_key == fingerprint_key
+    assert provider.fingerprint_calls == 1
+
+    async def scenario() -> None:
+        await runtime.search.search(
+            query="runtime source identity",
+            strategy=RagStrategy.FTS_ONLY,
+            limit=1,
+        )
+        await runtime.maintenance.reindex_embeddings(limit=1)
+        await runtime.maintenance.soft_rebuild_embeddings(limit=1)
+
+    anyio.run(scenario)
+
+    assert source.fts_calls > 0
+    assert source.missing_chunk_scans > 0
+    assert source.source_status_calls > 0
+    assert coordinator.operation_names == [
+        "embedding_reindex",
+        "embedding_soft_rebuild",
+    ]
+    assert coordinator.active_operation is None
 
 
 def _service(

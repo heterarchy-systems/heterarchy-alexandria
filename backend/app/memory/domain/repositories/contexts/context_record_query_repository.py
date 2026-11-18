@@ -1,4 +1,4 @@
-"""Read persistence port for Context records and audit history."""
+"""Read persistence port for Context records, chunks, and changes."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from datetime import datetime
 
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
 from app.memory.domain.entities.context_read_models import (
-    ContextAccessEventRecord,
     ContextChunkRecord,
     ContextRecord,
 )
@@ -15,7 +14,7 @@ from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
 
 
 class IContextRecordQueryRepository(ABC):
-    """Read Context records, chunks, recent access events, and change deltas."""
+    """Read Context records, chunks, and change deltas."""
 
     @abstractmethod
     async def get(self, context_id: str) -> ContextRecord | None:
@@ -81,20 +80,6 @@ class IContextRecordQueryRepository(ABC):
 
         Returns:
             Stored chunks for the context.
-        """
-
-    @abstractmethod
-    async def access_events(
-        self, context_id: str, limit: int = 5
-    ) -> list[ContextAccessEventRecord]:
-        """List recent access events for one context.
-
-        Args:
-            context_id: Context identifier.
-            limit: Maximum events to return.
-
-        Returns:
-            Recent access events ordered newest first.
         """
 
     @abstractmethod

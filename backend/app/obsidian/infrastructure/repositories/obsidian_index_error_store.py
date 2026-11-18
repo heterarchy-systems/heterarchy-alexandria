@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import NotRequired
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from typing_extensions import TypedDict
 
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
@@ -11,6 +15,9 @@ from app.obsidian.domain.entities.obsidian_note import (
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexErrorCode,
     ObsidianIndexStatus,
+)
+from app.obsidian.domain.repositories.index.obsidian_index_error_repository import (
+    IObsidianIndexErrorRepository,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
@@ -20,10 +27,39 @@ from app.obsidian.infrastructure.repositories.obsidian_index_row_cleanup import 
     get_obsidian_file_by_path,
 )
 from app.shared.compute.native_text_hashing import hash_text
+from app.shared.types.extra_types import JSONValue
 from app.shared.types.types_convert_utils import aware_utc_datetime
 
 
-class ObsidianIndexErrorStore:
+class IndexErrorFrontmatterDict(TypedDict, closed=True):
+    """Known metadata fields stored for an index-error projection row."""
+
+    index_error_code: str
+    id: NotRequired[str]
+
+
+@dataclass(frozen=True, slots=True)
+class IndexErrorFrontmatter:
+    """Index error identity recorded without inventing an absent Context id."""
+
+    error_code: ObsidianIndexErrorCode
+    context_id: str | None
+
+    def to_dict(self) -> IndexErrorFrontmatterDict:
+        """Serialize diagnostic metadata with the original optional id shape.
+
+        Returns:
+            Error code and an id only when the source supplies one.
+        """
+        if self.context_id is None:
+            return IndexErrorFrontmatterDict(index_error_code=self.error_code.value)
+        return IndexErrorFrontmatterDict(
+            index_error_code=self.error_code.value,
+            id=self.context_id,
+        )
+
+
+class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
     """Record and read structured note indexing failures."""
 
     def __init__(self, session: AsyncSession) -> None:
@@ -40,11 +76,15 @@ class ObsidianIndexErrorStore:
         Args:
             error: Structured note indexing failure.
         """
-        path_model = await get_obsidian_file_by_path(self._session, error.note_path)
+        path_model = await get_obsidian_file_by_path(
+            session=self._session, relative_path=error.note_path
+        )
         note_id = f"index-error:{hash_text(error.note_path)[:32]}"
-        model = await self._session.get(ObsidianFileORM, note_id)
+        model = await self._session.get(entity=ObsidianFileORM, ident=note_id)
         if path_model is not None and path_model.note_id != note_id:
-            await discard_obsidian_note_index(self._session, path_model.note_id)
+            await discard_obsidian_note_index(
+                session=self._session, note_id=path_model.note_id
+            )
             await self._session.delete(path_model)
             await self._session.flush()
         if model is None:
@@ -58,9 +98,12 @@ class ObsidianIndexErrorStore:
         model.project = None
         model.source = "reindex"
         model.content_hash = hash_text(error.note_path)
-        model.frontmatter_json = {"index_error_code": error.error_code.value}
-        if error.context_id is not None:
-            model.frontmatter_json["id"] = error.context_id
+        model.frontmatter_json = dict[str, JSONValue](
+            **IndexErrorFrontmatter(
+                error_code=error.error_code,
+                context_id=error.context_id,
+            ).to_dict()
+        )
         model.body = ""
         model.index_status = ObsidianIndexStatus.ERROR.value
         model.error_message = error.error_message
@@ -75,10 +118,12 @@ class ObsidianIndexErrorStore:
         Args:
             note_path: Vault-relative Markdown path whose source is readable again.
         """
-        model = await get_obsidian_file_by_path(self._session, note_path)
+        model = await get_obsidian_file_by_path(
+            session=self._session, relative_path=note_path
+        )
         if model is None or model.index_status != ObsidianIndexStatus.ERROR.value:
             return
-        await discard_obsidian_note_index(self._session, model.note_id)
+        await discard_obsidian_note_index(session=self._session, note_id=model.note_id)
         await self._session.delete(model)
         await self._session.flush()
 

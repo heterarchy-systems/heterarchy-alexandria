@@ -22,8 +22,8 @@ from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_seed import seed_context
+from tests.memory.context_services import create_context_services
 
-from app.memory.application.contexts.records.context_service import ContextService
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
@@ -41,7 +41,11 @@ from app.memory.domain.event_enum.context_enums import (
     RagHealthState,
     RagStrategy,
 )
-from app.memory.infrastructure.models.context_models import ContextChunkORM, ContextORM
+from app.memory.infrastructure.models.context_models import (
+    ContextAccessEventORM,
+    ContextChunkORM,
+    ContextORM,
+)
 from app.memory.infrastructure.providers.native_context_retrieval_kernel_provider import (
     NativeContextRetrievalKernelProvider,
     NativeRetrievalKernelModule,
@@ -270,7 +274,7 @@ def test_context_repository_searches_accesses_and_archives_seeded_contexts(
             database.session() as session,
         ):
             repository = SqlAlchemyContextRepository(session=session)
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
             )
@@ -287,33 +291,51 @@ def test_context_repository_searches_accesses_and_archives_seeded_contexts(
             )
             await session.commit()
 
-            listed, total = await service.list_contexts(project="heterarchy-alexandria")
-            chunks = await service.chunks(saved.id)
-            pack = await service.search(
+            unfiltered, count = await repository.list_all(limit=1, offset=0)
+            assert count == 1 and unfiltered[0].id == saved.id
+            pending = await repository.chunks_missing_embeddings(
+                model_name="local-test",
+                dimensions=384,
+                fingerprint_key="fixture",
+                limit=1,
+                note_ids=("different-vault-note",),
+            )
+            assert pending[0].context_id == saved.id
+
+            listed, total = await service.queries.list_contexts(
+                project="heterarchy-alexandria"
+            )
+            chunks = await service.queries.chunks(saved.id)
+            pack = await service.retrieval.search(
                 query="local searchable memory",
                 limit=3,
                 project="heterarchy-alexandria",
             )
-            accessed = await service.access(
+            accessed = await service.lifecycle.record_access(
                 saved.id,
                 actor_name="Alexandria UI",
                 actor_type=ContextAccessActorType.UI,
                 access_method=ContextAccessMethod.DETAIL_VIEW,
                 source_surface="context-detail",
             )
-            await anyio.sleep(0.001)
-            await service.access(
+            await service.lifecycle.record_access(
                 saved.id,
                 actor_name="Hermes",
                 actor_type=ContextAccessActorType.AGENT,
                 access_method=ContextAccessMethod.RECALL,
                 source_surface="memory-recall",
             )
-            after_second_access = await service.get(saved.id)
-            recent_events = await service.access_events(saved.id, limit=5)
-            archived = await service.archive(saved.id)
+            after_second_access = await service.queries.get(saved.id)
+            access_event_rows = (
+                await session.scalars(
+                    select(ContextAccessEventORM)
+                    .where(ContextAccessEventORM.context_id == saved.id)
+                    .order_by(ContextAccessEventORM.actor_name.asc())
+                )
+            ).all()
+            archived = await service.lifecycle.archive(saved.id)
             await session.commit()
-            after_archive = await service.search(
+            after_archive = await service.retrieval.search(
                 query="local searchable memory",
                 limit=3,
                 project="heterarchy-alexandria",
@@ -328,12 +350,22 @@ def test_context_repository_searches_accesses_and_archives_seeded_contexts(
         assert accessed.access_count == 1
         assert accessed.last_accessed_at is not None
         assert after_second_access.access_count == 2
-        assert [event.actor_name for event in recent_events] == [
-            "Hermes",
+        assert [event.actor_name for event in access_event_rows] == [
             "Alexandria UI",
+            "Hermes",
         ]
-        assert recent_events[0].access_method is ContextAccessMethod.RECALL
-        assert recent_events[1].source_surface == "context-detail"
+        assert [event.actor_type for event in access_event_rows] == [
+            ContextAccessActorType.UI.value,
+            ContextAccessActorType.AGENT.value,
+        ]
+        assert [event.access_method for event in access_event_rows] == [
+            ContextAccessMethod.DETAIL_VIEW.value,
+            ContextAccessMethod.RECALL.value,
+        ]
+        assert [event.source_surface for event in access_event_rows] == [
+            "context-detail",
+            "memory-recall",
+        ]
         assert archived.is_archived is True
         assert after_archive.matches == ()
 
@@ -350,7 +382,7 @@ def test_context_repository_raises_not_found_when_archive_target_is_missing(
             _temporary_database(tmp_path / "missing-context.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -359,7 +391,7 @@ def test_context_repository_raises_not_found_when_archive_target_is_missing(
             with pytest.raises(
                 MemoryContextNotFoundError, match=f"Context not found: {missing_id}"
             ):
-                await service.archive(missing_id)
+                await service.lifecycle.archive(missing_id)
 
     anyio.run(scenario)
 
@@ -374,7 +406,7 @@ def test_context_rag_defaults_to_fts_only_when_vector_provider_is_degraded(
             _temporary_database(tmp_path / "rag-fallback.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -395,13 +427,13 @@ Vector retrieval may be unavailable while lexical retrieval remains healthy.
             )
             await session.commit()
 
-            health = service.rag_health()
-            pack = await service.search(
+            health = service.embedding.health()
+            pack = await service.retrieval.search(
                 query="vectors degrade",
                 strategy=RagStrategy.HYBRID,
                 limit=2,
             )
-            vector_only_pack = await service.search(
+            vector_only_pack = await service.retrieval.search(
                 query="vectors degrade",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=2,
@@ -428,7 +460,7 @@ def test_context_vector_search_returns_semantic_match_when_enabled(
             _temporary_database(tmp_path / "rag-vector.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -466,13 +498,13 @@ distractor should rank behind the semantic target.
             )
             await session.commit()
 
-            health = service.rag_health()
-            vector_pack = await service.search(
+            health = service.embedding.health()
+            vector_pack = await service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
             )
-            hybrid_pack = await service.search(
+            hybrid_pack = await service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.HYBRID,
                 limit=1,
@@ -534,13 +566,13 @@ def test_native_hybrid_fusion_matches_python_authority_on_real_postgresql_retrie
             )
             await session.commit()
 
-            python_service = ContextService(
+            python_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=embedding_provider,
                 vector_retrieval_enabled=True,
             )
-            native_service = ContextService(
+            native_service = create_context_services(
                 repository=repository,
                 embedding_provider=embedding_provider,
                 vector_retrieval_enabled=True,
@@ -556,10 +588,10 @@ def test_native_hybrid_fusion_matches_python_authority_on_real_postgresql_retrie
             python_results: list[tuple[str, list[str]]] = []
             native_results: list[tuple[str, list[str]]] = []
             for query, expected_id in cases:
-                python_pack = await python_service.search(
+                python_pack = await python_service.retrieval.search(
                     query=query, strategy=RagStrategy.HYBRID, limit=3
                 )
-                native_pack = await native_service.search(
+                native_pack = await native_service.retrieval.search(
                     query=query, strategy=RagStrategy.HYBRID, limit=3
                 )
                 python_ids = [match.context.id for match in python_pack.matches]
@@ -602,7 +634,7 @@ def test_context_fts_ranks_stronger_korean_match_first(tmp_path: Path) -> None:
             _temporary_database(tmp_path / "fts-korean-ranking.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -625,7 +657,7 @@ def test_context_fts_ranks_stronger_korean_match_first(tmp_path: Path) -> None:
             )
             await session.commit()
 
-            pack = await service.search(
+            pack = await service.retrieval.search(
                 query="검색 품질",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=2,
@@ -648,7 +680,7 @@ def test_context_recall_filters_each_requested_scope_by_its_own_identity(
             _temporary_database(tmp_path / "rag-scope-boundary.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -735,7 +767,7 @@ def test_context_recall_filters_each_requested_scope_by_its_own_identity(
 
             results: dict[RagStrategy, set[str]] = {}
             for strategy in RagStrategy.fixed():
-                pack = await service.search(
+                pack = await service.retrieval.search(
                     query="scope-boundary-token",
                     strategy=strategy,
                     limit=10,
@@ -785,13 +817,13 @@ def test_concurrent_agents_preserve_scope_isolation_across_all_strategies(
 
             async def recall(agent_id: str, strategy: RagStrategy) -> None:
                 async with database.session() as query_session:
-                    service = ContextService(
+                    service = create_context_services(
                         retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                         repository=SqlAlchemyContextRepository(session=query_session),
                         embedding_provider=KeywordEmbeddingProvider(),
                         vector_retrieval_enabled=True,
                     )
-                    pack = await service.search(
+                    pack = await service.retrieval.search(
                         query="concurrent-scope-token",
                         strategy=strategy,
                         limit=10,
@@ -851,7 +883,7 @@ semantic-target carries vector meaning.
             await session.commit()
 
             provider = BlockingEmbeddingProvider()
-            search_service = ContextService(
+            search_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=provider,
@@ -860,7 +892,7 @@ semantic-target carries vector meaning.
             packs: list[ContextPack] = []
 
             async def search_contexts() -> None:
-                pack = await search_service.search(
+                pack = await search_service.retrieval.search(
                     query="query-alias",
                     strategy=RagStrategy.VECTOR_ONLY,
                     limit=1,
@@ -895,7 +927,7 @@ def test_context_vector_search_binds_filter_values_when_project_looks_like_sql(
             _temporary_database(tmp_path / "rag-vector-injection.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -930,7 +962,7 @@ semantic-target belongs to another project.
             )
             await session.commit()
 
-            vector_pack = await service.search(
+            vector_pack = await service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 project=sql_like_project,
@@ -953,7 +985,7 @@ def test_context_fts_search_binds_filter_values_when_project_looks_like_sql(
             _temporary_database(tmp_path / "rag-fts-injection.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -984,7 +1016,7 @@ sharedmarker belongs to another project.
             )
             await session.commit()
 
-            pack = await service.search(
+            pack = await service.retrieval.search(
                 query="sharedmarker",
                 strategy=RagStrategy.FTS_ONLY,
                 project=sql_like_project,
@@ -1007,7 +1039,7 @@ def test_context_fts_search_treats_operator_words_as_literal_terms(
             _temporary_database(tmp_path / "rag-fts-operators.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -1024,17 +1056,17 @@ foo OR bar AND NOT secret should be literal terms.
             )
             await session.commit()
 
-            operator_pack = await service.search(
+            operator_pack = await service.retrieval.search(
                 query="foo OR bar",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
             )
-            not_pack = await service.search(
+            not_pack = await service.retrieval.search(
                 query="NOT secret",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
             )
-            punctuation_pack = await service.search(
+            punctuation_pack = await service.retrieval.search(
                 query="foo!!! OR??? bar",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -1075,19 +1107,19 @@ semantic-target was stored without an embedding.
             )
             await session.commit()
 
-            vector_service = ContextService(
+            vector_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
-            before = await vector_service.search(
+            before = await vector_service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
             )
-            result = await vector_service.reindex_embeddings(limit=10)
-            after = await vector_service.search(
+            result = await vector_service.maintenance.reindex_embeddings(limit=10)
+            after = await vector_service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
@@ -1133,14 +1165,14 @@ def test_rag_health_degrades_when_embedding_status_probe_hits_storage_error(
                 "embedding_source_status",
                 failing_embedding_source_status,
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
 
-            health = await service.rag_health_with_index_status()
+            health = await service.maintenance.rag_health_with_index_status()
 
         assert health.fts is RagHealthState.HEALTHY
         assert health.vector is RagHealthState.HEALTHY
@@ -1185,20 +1217,20 @@ semantic-target was embedded before the pooling change.
             assert before_chunk is not None
             assert before_chunk.embedding == tuple(_test_vector(2))
 
-            upgraded_service = ContextService(
+            upgraded_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=MeanPoolingUpgradeEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
-            health = await upgraded_service.rag_health_with_index_status()
-            pack = await upgraded_service.search(
+            health = await upgraded_service.maintenance.rag_health_with_index_status()
+            pack = await upgraded_service.retrieval.search(
                 query="semantic-target",
                 strategy=RagStrategy.HYBRID,
                 limit=1,
             )
-            rebuilt = await upgraded_service.reindex_embeddings(limit=10)
-            healthy = await upgraded_service.rag_health_with_index_status()
+            rebuilt = await upgraded_service.maintenance.reindex_embeddings(limit=10)
+            healthy = await upgraded_service.maintenance.rag_health_with_index_status()
             await session.refresh(before_chunk)
 
         assert health.embedding is RagHealthState.REINDEX_REQUIRED
@@ -1268,13 +1300,13 @@ semantic-target survives the soft rebuild.
             await session.commit()
 
             before_count = await session.scalar(select(func.count(ContextORM.id)))
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=MeanPoolingUpgradeEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
-            report = await service.soft_rebuild_embeddings(
+            report = await service.maintenance.soft_rebuild_embeddings(
                 limit=10,
                 verification_query="semantic-target",
             )
@@ -1351,7 +1383,7 @@ semantic-target batch {index} survives the soft rebuild.
                 )
             await session.commit()
 
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=MeanPoolingUpgradeEmbeddingProvider(),
@@ -1361,7 +1393,7 @@ semantic-target batch {index} survives the soft rebuild.
             updated_counts: list[int] = []
             statuses: list[str] = []
             for _ in range(int(total_chunks or 0)):
-                report = await service.soft_rebuild_embeddings(limit=1)
+                report = await service.maintenance.soft_rebuild_embeddings(limit=1)
                 updated_counts.append(report.reindex.updated)
                 statuses.append(report.after.embedding.value)
             refreshed_count = await session.scalar(
@@ -1387,7 +1419,7 @@ def test_context_list_filters_tags_by_exact_membership(tmp_path: Path) -> None:
             _temporary_database(tmp_path / "tags.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -1410,7 +1442,7 @@ def test_context_list_filters_tags_by_exact_membership(tmp_path: Path) -> None:
             )
             await session.commit()
 
-            listed, total = await service.list_contexts(tag="api")
+            listed, total = await service.queries.list_contexts(tag="api")
 
         assert total == 1
         assert [item.id for item in listed] == [exact.id]
@@ -1426,7 +1458,7 @@ def test_context_list_treats_sql_like_tag_filter_as_data(tmp_path: Path) -> None
             _temporary_database(tmp_path / "sql-like-tags.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -1449,7 +1481,7 @@ def test_context_list_treats_sql_like_tag_filter_as_data(tmp_path: Path) -> None
             )
             await session.commit()
 
-            listed, total = await service.list_contexts(tag=sql_like_tag)
+            listed, total = await service.queries.list_contexts(tag=sql_like_tag)
 
         assert total == 1
         assert [item.id for item in listed] == [exact.id]
@@ -1465,7 +1497,7 @@ def test_context_list_filters_created_and_updated_date_ranges(tmp_path: Path) ->
             _temporary_database(tmp_path / "date-filters.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -1511,11 +1543,11 @@ def test_context_list_filters_created_and_updated_date_ranges(tmp_path: Path) ->
                 model.updated_at = updated_at
             await session.commit()
 
-            created_listed, created_total = await service.list_contexts(
+            created_listed, created_total = await service.queries.list_contexts(
                 created_after=datetime(2026, 5, 18, 0, 0, tzinfo=UTC),
                 created_before=datetime(2026, 5, 18, 23, 59, 59, tzinfo=UTC),
             )
-            updated_listed, updated_total = await service.list_contexts(
+            updated_listed, updated_total = await service.queries.list_contexts(
                 updated_after=datetime(2026, 5, 18, 0, 0, tzinfo=UTC),
                 updated_before=datetime(2026, 5, 18, 23, 59, 59, tzinfo=UTC),
             )
@@ -1540,7 +1572,7 @@ def test_context_recall_isolates_legacy_and_named_workspaces(tmp_path: Path) -> 
             database.session() as session,
         ):
             provider = KeywordEmbeddingProvider()
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
@@ -1564,7 +1596,7 @@ def test_context_recall_isolates_legacy_and_named_workspaces(tmp_path: Path) -> 
             results: dict[tuple[RagStrategy, str | None], set[str]] = {}
             for strategy in RagStrategy.fixed():
                 for workspace_id in contexts:
-                    pack = await service.search(
+                    pack = await service.retrieval.search(
                         query="workspace-boundary-token",
                         strategy=strategy,
                         limit=10,

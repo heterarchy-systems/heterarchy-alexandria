@@ -8,7 +8,7 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
     ObsidianGraphProjectionRebuildReport,
     ObsidianGraphProjectionRebuildService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
 from app.obsidian.domain.entities.obsidian_note import ObsidianReindexResult
 
 
@@ -25,16 +25,16 @@ class ObsidianVaultReindexService:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        vault_service: ObsidianRecoveryPort,
         graph_projection_rebuild_service: ObsidianGraphProjectionRebuildService,
     ) -> None:
         """Create the public reindex orchestrator.
 
         Args:
-            obsidian_service: Canonical Markdown to PostgreSQL reindex service.
+            vault_service: Canonical vault lifecycle and reindex owner.
             graph_projection_rebuild_service: PostgreSQL graph projection rebuild service.
         """
-        self._obsidian_service = obsidian_service
+        self._vault_service = vault_service
         self._graph_projection_rebuild_service = graph_projection_rebuild_service
 
     async def rebuild(self) -> ObsidianVaultReindexReport:
@@ -47,7 +47,7 @@ class ObsidianVaultReindexService:
         Returns:
             Combined vault-index and graph-projection rebuild report.
         """
-        vault_index = await self._obsidian_service.reindex()
+        vault_index = await self._vault_service.reindex()
         graph_projection = await self._graph_projection_rebuild_service.rebuild()
         return ObsidianVaultReindexReport(
             vault_index=vault_index,

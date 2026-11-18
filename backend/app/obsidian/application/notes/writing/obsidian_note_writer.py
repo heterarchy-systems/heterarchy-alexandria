@@ -58,8 +58,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianFrontmatterMode,
     ObsidianIndexErrorCode,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (
     render_markdown_document,
@@ -103,7 +103,7 @@ class ObsidianNoteWriter:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: ObsidianIndexRepositories,
         vault_config_store: ObsidianVaultConfigStore,
         write_target_resolver: ObsidianWriteTargetResolver,
         mutation_receipts: NoteMutationReceipts,
@@ -170,7 +170,7 @@ class ObsidianNoteWriter:
         absolute = resolve_note_path(
             vault_path=config.vault_path, relative_path=safe_path
         )
-        indexed_note = await self._repository.get_by_path(safe_path)
+        indexed_note = await self._repository.notes.get_by_path(safe_path)
         self._write_target_resolver._validate_expected_content_hash(
             payload=payload,
             indexed_note=indexed_note,
@@ -197,7 +197,7 @@ class ObsidianNoteWriter:
             or self._write_target_resolver.note_id_from_existing_file(absolute)
             or new_uuid()
         )
-        id_match = await self._repository.get_by_id(note_id)
+        id_match = await self._repository.notes.get_by_id(note_id)
         if id_match is not None and id_match.relative_path != safe_path:
             raise ObsidianValidationError(
                 f"DUPLICATE_CONTEXT_ID: {note_id} is already used by "
@@ -269,7 +269,7 @@ class ObsidianNoteWriter:
                 note_id=note_id,
                 frontmatter=frontmatter,
                 body=body,
-                repository=self._repository,
+                repository=self._repository.notes,
             )
             if policy.duplicate is not None:
                 return NoteWriteCommit(
@@ -300,7 +300,7 @@ class ObsidianNoteWriter:
                 "saved note is missing Alexandria frontmatter"
             )
         try:
-            note = await self._repository.upsert_note(index_payload)
+            note = await self._repository.writes.upsert_note(index_payload)
         except ObsidianIndexWriteError as exc:
             try:
                 source_readback = await authoritative_note_from_path_async(

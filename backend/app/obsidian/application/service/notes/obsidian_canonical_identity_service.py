@@ -7,7 +7,10 @@ from datetime import date as calendar_date
 from app.obsidian.application.notes.lifecycle.obsidian_canonical_note_path import (
     canonical_managed_note_path,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
+from app.obsidian.application.service.vault.obsidian_vault_inventory_service import (
+    ObsidianVaultInventoryService,
+)
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
@@ -18,6 +21,7 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
     ObsidianVaultSourceSnapshot,
 )
+from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolution
 from app.obsidian.infrastructure.markdown.paths import safe_filename
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -35,16 +39,19 @@ class ObsidianCanonicalIdentityService:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        reader: ObsidianReadPort,
+        inventory: ObsidianVaultInventoryService,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
         """Initialize ObsidianCanonicalIdentityService state and dependencies.
 
         Args:
-            obsidian_service: Obsidian service dependency.
+            reader: Canonical note reader.
+            inventory: Bounded Markdown source inventory.
             vault_config_store: Vault config store used by this operation.
         """
-        self._obsidian_service = obsidian_service
+        self._reader = reader
+        self._inventory = inventory
         self._vault_config_store = vault_config_store
 
     async def check_path(self, path: str) -> ObsidianExactPathStatus:
@@ -56,9 +63,12 @@ class ObsidianCanonicalIdentityService:
         Returns:
             Result produced by check_path.
         """
-        canonical_path = self._canonical_path(path)
+        canonical_path = canonical_managed_note_path(
+            path=path,
+            alexandria_root=self._vault_config_store.current().alexandria_root,
+        )
         try:
-            note = await self._obsidian_service.read_note_by_path(canonical_path)
+            note = await self._reader.read_note_by_path(canonical_path)
         except ObsidianNotFoundError:
             return ObsidianExactPathStatus(
                 exists=False,
@@ -144,7 +154,7 @@ class ObsidianCanonicalIdentityService:
 
     async def _source_snapshot(self) -> ObsidianVaultSourceSnapshot:
         """Read one complete bounded source snapshot for identity resolution."""
-        snapshot = await self._obsidian_service.source_snapshot(max_notes=4096)
+        snapshot = await self._inventory.source_snapshot(max_notes=4096)
         if not snapshot.complete or snapshot.errors:
             raise ObsidianValidationError(
                 "SOURCE_SNAPSHOT_INCOMPLETE: canonical identity requires a "
@@ -174,7 +184,7 @@ class ObsidianCanonicalIdentityService:
                 continue
             aliases = _aliases(note)
             if _family_matches(
-                note,
+                note=note,
                 project=project,
                 family=family,
                 requested_report=report,
@@ -183,7 +193,7 @@ class ObsidianCanonicalIdentityService:
             ):
                 family_candidates.append(note)
             if _identity_matches(
-                note,
+                note=note,
                 project=project,
                 family=family,
                 requested_report=report,
@@ -203,7 +213,7 @@ class ObsidianCanonicalIdentityService:
                 canonical_path=note.relative_path,
                 existing_note_id=note.note_id,
                 aliases=aliases,
-                resolution="EXISTING_CANONICAL_FAMILY",
+                resolution=ObsidianIdentityResolution.EXISTING,
                 source_payload=(note if isinstance(note, ObsidianNoteIndex) else None),
             )
         generated_path = self._generated_path(
@@ -221,7 +231,7 @@ class ObsidianCanonicalIdentityService:
                 canonical_path=generated_path,
                 existing_note_id=None,
                 aliases=(),
-                resolution="AMBIGUOUS_CANONICAL_IDENTITY",
+                resolution=ObsidianIdentityResolution.AMBIGUOUS,
                 candidate_paths=tuple(item[0].relative_path for item in matches),
             )
         return ObsidianCanonicalIdentityResult(
@@ -230,21 +240,7 @@ class ObsidianCanonicalIdentityService:
             canonical_path=generated_path,
             existing_note_id=None,
             aliases=(),
-            resolution="NEW_CANONICAL_IDENTITY",
-        )
-
-    def _canonical_path(self, path: str) -> str:
-        """Execute canonical path.
-
-        Args:
-            path: Path used by this operation.
-
-        Returns:
-            str result produced by canonical path.
-        """
-        return canonical_managed_note_path(
-            path,
-            alexandria_root=self._vault_config_store.current().alexandria_root,
+            resolution=ObsidianIdentityResolution.NEW,
         )
 
     def _generated_path(
@@ -270,11 +266,14 @@ class ObsidianCanonicalIdentityService:
             str result produced by generated path.
         """
         inherited_path = _latest_inherited_path(
-            family_candidates,
+            candidates=family_candidates,
             target_date=parsed_date,
         )
         if inherited_path is not None:
-            return self._canonical_path(inherited_path)
+            return canonical_managed_note_path(
+                path=inherited_path,
+                alexandria_root=self._vault_config_store.current().alexandria_root,
+            )
 
         title_parts = [project, report, entity, parsed_date.isoformat()]
         if edition:
@@ -287,12 +286,13 @@ class ObsidianCanonicalIdentityService:
                 "Daily",
                 f"{parsed_date.year:04d}",
                 f"{parsed_date.month:02d}",
-                report,
-                entity,
                 safe_filename(" ".join(title_parts)),
             ]
         )
-        return self._canonical_path(relative)
+        return canonical_managed_note_path(
+            path=relative,
+            alexandria_root=self._vault_config_store.current().alexandria_root,
+        )
 
 
 def _family_matches(
@@ -447,7 +447,7 @@ def _identity_matches(
     return (
         (not active_only or status in {"active", "current"})
         and _family_matches(
-            note,
+            note=note,
             project=project,
             family=family,
             requested_report=requested_report,

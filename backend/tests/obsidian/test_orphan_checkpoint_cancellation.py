@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -71,17 +72,24 @@ def test_cancelled_orphan_save_finishes_before_lease_release(
         entered = asyncio.Event()
         release = threading.Event()
         finished = threading.Event()
-        original_fsync = ObsidianReportBundleRunStore._fsync_root
+        checkpoint_dir = tmp_path / ".alexandria" / "report-bundle-runs"
+        original_fsync = os.fsync
 
-        def gated_fsync(store: ObsidianReportBundleRunStore) -> None:
+        def gated_fsync(descriptor: int) -> None:
+            if not checkpoint_dir.exists() or not os.path.samestat(
+                os.fstat(descriptor), checkpoint_dir.stat()
+            ):
+                original_fsync(descriptor)
+                return
+
             loop.call_soon_threadsafe(entered.set)
             try:
                 assert release.wait(timeout=5), "Orphan write worker was not released"
-                original_fsync(store)
+                original_fsync(descriptor)
             finally:
                 finished.set()
 
-        monkeypatch.setattr(ObsidianReportBundleRunStore, "_fsync_root", gated_fsync)
+        monkeypatch.setattr(os, "fsync", gated_fsync)
         config = ObsidianVaultConfigStore(
             default_vault_path=str(tmp_path),
             default_alexandria_root="Alexandria",
@@ -89,7 +97,7 @@ def test_cancelled_orphan_save_finishes_before_lease_release(
         )
         coordinator = IndexMaintenanceCoordinator()
         service = ObsidianGraphOrphanCensusService(
-            graph_repository=_Projection(),
+            graph_reader=_Projection(),
             vault_config_store=config,
             compute_provider=create_native_obsidian_graph_diagnostics_compute_provider(),
             index_maintenance_coordinator=coordinator,

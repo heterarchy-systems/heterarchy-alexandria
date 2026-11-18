@@ -4,17 +4,54 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 from app.memory.application.contexts.records.context_service_ports import (
     ContextRecoveryPort,
 )
-from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianDataIntegrityPort,
+    ObsidianReadPort,
+    ObsidianRecoveryPort,
+    ObsidianRevalidationPort,
+    ObsidianSearchPort,
+)
 from app.shared.types.extra_types import JSONObject
 
 type RecoveryDiagnosticCallback = Callable[[], Awaitable[JSONObject]]
-type EmbeddingRecoveryCallback = Callable[
-    [ContextRecoveryPort, int, int], Awaitable[JSONObject]
-]
+
+
+# protocol-contract: structural-seam
+class EmbeddingRecoveryCallback(Protocol):
+    """Bounded embedding recovery callback with explicit parameter names."""
+
+    async def __call__(
+        self,
+        context: ContextRecoveryPort,
+        batch_size: int,
+        max_batches: int,
+    ) -> JSONObject:
+        """Run embedding recovery using the configured bounded batch owner.
+
+        Args:
+            context: Current Context reindex capability in the active session.
+            batch_size: Maximum records processed per batch.
+            max_batches: Maximum batches processed by this operation.
+
+        Returns:
+            Serialized recovery evidence from the callback owner.
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class ObsidianRecoverySources:
+    """Fresh-session source owners used by recovery planning and execution."""
+
+    vault: ObsidianRecoveryPort
+    reader: ObsidianReadPort
+    search: ObsidianSearchPort
+    revalidation: ObsidianRevalidationPort
+    data_integrity: ObsidianDataIntegrityPort | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,8 +70,8 @@ class RecoveryCallbacks:
 type ContextRecoveryPortFactory = Callable[
     [], ContextRecoveryPort | Awaitable[ContextRecoveryPort]
 ]
-type ObsidianRecoveryPortFactory = Callable[
-    [], ObsidianRecoveryPort | Awaitable[ObsidianRecoveryPort]
+type ObsidianRecoverySourcesFactory = Callable[
+    [], ObsidianRecoverySources | Awaitable[ObsidianRecoverySources]
 ]
 
 

@@ -70,6 +70,7 @@ COPY backend/pyproject.toml backend/uv.lock* ./
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/app ./app
 COPY backend/migrations ./migrations
+COPY --chmod=755 backend/swarm-entrypoint.sh /usr/local/bin/alexandria-swarm-app
 COPY --from=native-builder \
     /src/native/target/release/libheterarchy_alexandria_native.so \
     /tmp/heterarchy_alexandria_native.so

@@ -5,6 +5,24 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+class ObsidianIdentityResolution(StrEnum):
+    """Outcome of canonical report identity resolution."""
+
+    EXISTING = "EXISTING_CANONICAL_FAMILY"
+    AMBIGUOUS = "AMBIGUOUS_CANONICAL_IDENTITY"
+    NEW = "NEW_CANONICAL_IDENTITY"
+
+
+class TemporalCoverageState(StrEnum):
+    """Per-family coverage classification for one target date."""
+
+    OPEN = "OPEN"
+    NOT_EXPECTED = "NOT_EXPECTED"
+    MISSING = "MISSING"
+    BACKFILL = "BACKFILL"
+    COMPLETE = "COMPLETE"
+
+
 class AlexandriaNoteType(StrEnum):
     """Managed Alexandria Markdown note kinds."""
 

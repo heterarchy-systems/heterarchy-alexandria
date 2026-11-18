@@ -96,17 +96,21 @@ def _request_payload() -> dict[str, object]:
                 _node("noise", "Unrelated Archive"),
             ],
             "edges": [
-                _edge("e1", "seed", "middle"),
                 _edge("e2", "middle", "target"),
                 _edge("e3", "seed", "noise"),
+                _edge("z-edge", "seed", "middle"),
+                _edge("e1", "middle", "seed"),
+                _edge("e1", "seed", "middle"),
+                _edge("e1", "seed", "middle") | {"relation": "alias"},
+                _edge("e0", "seed", "middle") | {"relation": "excluded"},
             ],
         },
         "traversal_requests": [
             {
                 "request_id": "selection",
                 "start_note_id": "seed",
-                "direction": "outgoing",
-                "relations": ["wikilink"],
+                "direction": "both",
+                "relations": ["wikilink", "alias"],
                 "max_depth": 2,
                 "max_results": 50,
             }

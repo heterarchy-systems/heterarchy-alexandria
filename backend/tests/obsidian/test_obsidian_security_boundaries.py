@@ -12,7 +12,7 @@ from app.obsidian.application.notes.frontmatter.obsidian_frontmatter_redaction i
     frontmatter_contains_secret_field,
     redacted_frontmatter,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
     ObsidianSearchQuery,
@@ -22,20 +22,20 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexErrorCode,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.infrastructure.database import Database
 
 
-async def _service(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianService]:
+async def _service(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(
         database_url=os.environ["DATABASE_URL"],
         create_schema=True,
     )
     await database.initialize()
     session = database.session()
-    service = ObsidianService(
-        repository=SqlAlchemyObsidianIndexRepository(session=session),
+    service = create_obsidian_runtime(
+        repository=create_obsidian_index_repositories(session=session),
         vault_path=str(tmp_path / "vault"),
         alexandria_root="Alexandria",
     )
@@ -98,8 +98,8 @@ def test_reindex_rejects_symlinked_markdown_without_reading_external_content(
         managed.mkdir(parents=True)
         (managed / "Outside.md").symlink_to(external)
         try:
-            rebuilt = await service.reindex()
-            hits = await service.search(
+            rebuilt = await service.vault.reindex()
+            hits = await service.notes.search(
                 ObsidianSearchQuery(query="external-secret-marker", limit=5),
                 refresh=False,
             )
@@ -130,7 +130,7 @@ def test_unique_atomic_note_write_ignores_preplaced_predictable_temp_symlink(
         predictable_temp = directory / "Safe.md.tmp"
         predictable_temp.symlink_to(sentinel)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     note_id="ctx_atomic_safe",
                     title="Atomic Safe",
@@ -142,7 +142,7 @@ def test_unique_atomic_note_write_ignores_preplaced_predictable_temp_symlink(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await service.archive_context(saved.note_id)
+            await service.context_lifecycle.archive(saved.note_id)
             return sentinel.read_text(encoding="utf-8"), predictable_temp.read_text(
                 encoding="utf-8"
             )
@@ -164,7 +164,7 @@ def test_secret_named_frontmatter_is_removed_on_save_and_quarantined_on_reindex(
     async def scenario() -> tuple[str, list[ObsidianIndexErrorCode], list[str], str]:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     note_id="ctx_redacted_secret",
                     title="Redacted Secret",
@@ -183,12 +183,12 @@ def test_secret_named_frontmatter_is_removed_on_save_and_quarantined_on_reindex(
                 _raw_context("ctx_raw_secret", "token: abc123456789\n", "safe"),
                 encoding="utf-8",
             )
-            rebuilt = await service.reindex()
-            hits = await service.search(
+            rebuilt = await service.vault.reindex()
+            hits = await service.notes.search(
                 ObsidianSearchQuery(query="abc123456789", limit=5),
                 refresh=False,
             )
-            status = await service.status()
+            status = await service.vault.status()
             messages = " ".join(error.error_message for error in status.index_errors)
             return (
                 saved_text,
@@ -231,8 +231,8 @@ def test_duplicate_lifecycle_key_and_raw_invalid_enum_are_safely_quarantined(
             encoding="utf-8",
         )
         try:
-            rebuilt = await service.reindex()
-            status = await service.status()
+            rebuilt = await service.vault.reindex()
+            status = await service.vault.status()
             serialized_messages = " ".join(
                 error.error_message for error in status.index_errors
             )

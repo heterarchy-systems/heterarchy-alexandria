@@ -13,7 +13,9 @@ from fastapi import (
 )
 
 from app.container import ApplicationContainer
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianWriteMode
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
@@ -43,8 +45,8 @@ async def save_obsidian_note(
         Depends(model_validate_json_body(ObsidianSaveNoteRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteService,
+        Depends(Provide[ApplicationContainer.obsidian.note_service]),
     ],
 ) -> ObsidianNoteResponse:
     """Save one Obsidian Markdown note.
@@ -56,26 +58,26 @@ async def save_obsidian_note(
     Returns:
         Saved note response.
     """
-    note = await service.save_note(request.to_command())
+    note = await service.save_note(payload=request.to_command())
     return ObsidianNoteResponse.from_entity(note)
 
 
 async def _write_obsidian_note(
     request: ObsidianWriteNoteRequest,
-    service: ObsidianService,
+    note_service: ObsidianNoteService,
     write_mode: ObsidianWriteMode,
 ) -> ObsidianNoteWriteResponse:
     """Write obsidian note.
 
     Args:
         request: Validated request for this operation.
-        service: Application service used by this operation.
+        note_service: Canonical note mutation owner.
         write_mode: Write mode used by this operation.
 
     Returns:
         ObsidianNoteWriteResponse result produced by write obsidian note.
     """
-    result = await service.write_note(request.to_write_command(write_mode))
+    result = await note_service.write_note(command=request.to_write_command(write_mode))
     return ObsidianNoteWriteResponse.from_entity(result)
 
 
@@ -94,8 +96,8 @@ async def create_obsidian_note(
         Depends(model_validate_json_body(ObsidianWriteNoteRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteService,
+        Depends(Provide[ApplicationContainer.obsidian.note_service]),
     ],
 ) -> ObsidianNoteWriteResponse:
     """Create one canonical note with exact identity semantics.
@@ -107,7 +109,11 @@ async def create_obsidian_note(
     Returns:
         Result produced by create_obsidian_note.
     """
-    return await _write_obsidian_note(request, service, ObsidianWriteMode.CREATE)
+    return await _write_obsidian_note(
+        request=request,
+        note_service=service,
+        write_mode=ObsidianWriteMode.CREATE,
+    )
 
 
 @router.post(
@@ -125,8 +131,8 @@ async def update_obsidian_note(
         Depends(model_validate_json_body(ObsidianWriteNoteRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteService,
+        Depends(Provide[ApplicationContainer.obsidian.note_service]),
     ],
 ) -> ObsidianNoteWriteResponse:
     """Update one existing canonical note with exact identity semantics.
@@ -138,7 +144,11 @@ async def update_obsidian_note(
     Returns:
         Result produced by update_obsidian_note.
     """
-    return await _write_obsidian_note(request, service, ObsidianWriteMode.UPDATE)
+    return await _write_obsidian_note(
+        request=request,
+        note_service=service,
+        write_mode=ObsidianWriteMode.UPDATE,
+    )
 
 
 @router.post(
@@ -156,8 +166,8 @@ async def upsert_obsidian_note(
         Depends(model_validate_json_body(ObsidianWriteNoteRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteService,
+        Depends(Provide[ApplicationContainer.obsidian.note_service]),
     ],
 ) -> ObsidianNoteWriteResponse:
     """Create or update one canonical note without ambiguous identity fallback.
@@ -169,4 +179,8 @@ async def upsert_obsidian_note(
     Returns:
         Result produced by upsert_obsidian_note.
     """
-    return await _write_obsidian_note(request, service, ObsidianWriteMode.UPSERT)
+    return await _write_obsidian_note(
+        request=request,
+        note_service=service,
+        write_mode=ObsidianWriteMode.UPSERT,
+    )

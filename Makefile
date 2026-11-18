@@ -69,9 +69,14 @@ runtime_revision:
 
 runtime_rebuild:
 	@set -eu; \
+	worker_running="$$(docker inspect --format '{{.State.Running}}' alexandria-maintenance-worker 2>/dev/null || true)"; \
+	if [ "$$worker_running" = true ]; then \
+		printf '%s\n' 'Drain active maintenance jobs and stop the legacy alexandria-maintenance-worker before rebuilding.' >&2; \
+		exit 1; \
+	fi; \
 	revision="$$( $(MAKE) --no-print-directory runtime_revision )"; \
 	timestamp="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 	echo "runtime revision: $$revision"; \
 	ALEXANDRIA_BUILD_REVISION="$$revision" ALEXANDRIA_BUILD_TIMESTAMP="$$timestamp" \
-		docker compose build alexandria-backend alexandria-maintenance-worker; \
-	docker compose up -d --no-build --force-recreate alexandria-backend alexandria-maintenance-worker
+		docker compose build alexandria-backend; \
+	docker compose up -d --no-build --force-recreate alexandria-backend

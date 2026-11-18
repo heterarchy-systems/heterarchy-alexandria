@@ -15,7 +15,7 @@ from app.obsidian.domain.entities.obsidian_relation import ObsidianRelateIssue
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
 from app.obsidian.domain.event_enum.obsidian_graph_enums import ObsidianGraphDirection
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
 )
 
 
@@ -38,16 +38,16 @@ class GraphVerifier:
         self,
         *,
         graph_service: ObsidianGraphService,
-        graph_repository: IObsidianGraphProjectionRepository,
+        graph_reader: IObsidianGraphProjectionReader,
     ) -> None:
         """Create one verifier over the existing graph authorities.
 
         Args:
             graph_service: Existing relation traversal owner.
-            graph_repository: Existing active projection read authority.
+            graph_reader: Existing active projection read authority.
         """
         self._graph_service = graph_service
-        self._graph_repository = graph_repository
+        self._graph_reader = graph_reader
 
     async def verify(
         self,
@@ -68,7 +68,7 @@ class GraphVerifier:
         """
         warnings: list[ObsidianRelateIssue] = []
         try:
-            state = await self._graph_repository.state()
+            state = await self._graph_reader.state()
             edge = next(
                 (
                     item

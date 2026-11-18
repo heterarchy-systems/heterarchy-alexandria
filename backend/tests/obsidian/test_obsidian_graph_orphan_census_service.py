@@ -11,6 +11,12 @@ import pytest
 from app.obsidian.application.graph.diagnostics.obsidian_graph_orphan_census_service import (
     ObsidianGraphOrphanCensusService,
 )
+from app.obsidian.domain.contracts.obsidian_contracts import (
+    ObsidianCompiledDocumentState,
+    ObsidianContextDuplicateQuery,
+    ObsidianNoteIndex,
+    ObsidianSearchQuery,
+)
 from app.obsidian.domain.contracts.obsidian_graph_diagnostics_contracts import (
     ObsidianGraphDiagnosticsResult,
     ObsidianGraphOrphanDiagnostic,
@@ -22,12 +28,25 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionNode,
     ObsidianGraphProjectionState,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianNote
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianIndexError,
+    ObsidianNote,
+    ObsidianSearchHit,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
     ObsidianIndexStatus,
     ObsidianRelationType,
+)
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexErrorRepository,
+    IObsidianIndexNoteRepository,
+    IObsidianIndexSearchRepository,
+    IObsidianIndexStateRepository,
+    IObsidianIndexWriteRepository,
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -101,7 +120,7 @@ class _GraphRepository:
         )
 
 
-class _IndexRepository:
+class _IndexRepository(IObsidianIndexNoteRepository, IObsidianIndexStateRepository):
     def __init__(self, notes: tuple[ObsidianNote, ...]) -> None:
         self._notes = notes
 
@@ -113,6 +132,83 @@ class _IndexRepository:
 
     async def get_by_path(self, path: str) -> ObsidianNote | None:
         return next((note for note in self._notes if note.relative_path == path), None)
+
+    async def get_by_ids(self, note_ids: tuple[str, ...]) -> tuple[ObsidianNote, ...]:
+        indexed_by_id = {note.note_id: note for note in self._notes}
+        return tuple(
+            indexed_by_id[note_id] for note_id in note_ids if note_id in indexed_by_id
+        )
+
+    async def find_context_duplicate(
+        self,
+        query: ObsidianContextDuplicateQuery,
+    ) -> ObsidianNote | None:
+        del query
+        raise AssertionError("relation suggestions do not detect Context duplicates")
+
+    async def count_by_status(self) -> tuple[int, int, int]:
+        raise AssertionError("relation suggestions do not count index state")
+
+    async def projection_source_revision(self) -> str:
+        raise AssertionError("relation suggestions do not read projection revision")
+
+
+class _UnusedIndexCapabilities(
+    IObsidianIndexSearchRepository,
+    IObsidianIndexCompilationRepository,
+    IObsidianIndexWriteRepository,
+    IObsidianIndexErrorRepository,
+):
+    """Fail if relation suggestions use unrelated index capabilities."""
+
+    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+        del query
+        raise AssertionError("relation suggestions do not search the index")
+
+    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
+        raise AssertionError("relation suggestions do not compile index identifiers")
+
+    async def list_compiled_document_states(
+        self,
+    ) -> tuple[ObsidianCompiledDocumentState, ...]:
+        raise AssertionError("relation suggestions do not compile document state")
+
+    async def read_compiled_embedding_fingerprint_key(self) -> str | None:
+        raise AssertionError("relation suggestions do not read embedding state")
+
+    async def upsert_note(self, payload: ObsidianNoteIndex) -> ObsidianNote:
+        del payload
+        raise AssertionError("relation suggestions do not write notes")
+
+    async def mark_documents_stale(self, paths: tuple[str, ...]) -> int:
+        del paths
+        raise AssertionError("relation suggestions do not stale notes")
+
+    async def record_index_error(self, error: ObsidianIndexError) -> None:
+        del error
+        raise AssertionError("relation suggestions do not record index errors")
+
+    async def clear_index_error(self, note_path: str) -> None:
+        del note_path
+        raise AssertionError("relation suggestions do not clear index errors")
+
+    async def list_index_errors(self, limit: int = 20) -> list[ObsidianIndexError]:
+        del limit
+        raise AssertionError("relation suggestions do not list index errors")
+
+
+def _index_capabilities(
+    index: _IndexRepository,
+) -> ObsidianIndexRepositories:
+    unused = _UnusedIndexCapabilities()
+    return ObsidianIndexRepositories(
+        notes=index,
+        search=unused,
+        state=index,
+        compilation=unused,
+        writes=unused,
+        errors=unused,
+    )
 
 
 class _SourceReader:
@@ -216,7 +312,7 @@ def _note(note_id: str, path: str, tags: tuple[str, ...] = ()) -> ObsidianNote:
 
 def _service(tmp_path: Path, provider: _Provider) -> ObsidianGraphOrphanCensusService:
     return ObsidianGraphOrphanCensusService(
-        graph_repository=_GraphRepository(),
+        graph_reader=_GraphRepository(),
         vault_config_store=ObsidianVaultConfigStore(
             default_vault_path=str(tmp_path),
             default_alexandria_root="Alexandria",
@@ -239,7 +335,7 @@ def _service_with_graph(
 ) -> tuple[ObsidianGraphOrphanCensusService, _GraphRepository]:
     graph = _GraphRepository()
     service = ObsidianGraphOrphanCensusService(
-        graph_repository=graph,
+        graph_reader=graph,
         vault_config_store=ObsidianVaultConfigStore(
             default_vault_path=str(tmp_path),
             default_alexandria_root="Alexandria",
@@ -347,7 +443,9 @@ def test_suggestions_require_canonical_seed_and_candidate_reads(tmp_path: Path) 
             )
         )
         return await service.suggest_relations(
-            note_id="seed", limit=5, index_repository=index
+            note_id="seed",
+            limit=5,
+            index_repository=_index_capabilities(index),
         )
 
     result = anyio.run(scenario)

@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from typing_extensions import TypedDict
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+    ContextEmbeddingMaintenanceService,
+)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
@@ -187,8 +189,9 @@ async def create_memory_compact(
         MemoryCompactService,
         Depends(Provide[ApplicationContainer.memory.memory_compact_service]),
     ],
-    context_service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+    maintenance_service: Annotated[
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
 ) -> MemoryCompactResponse:
     """Create a Memory Compact artifact.
@@ -196,7 +199,7 @@ async def create_memory_compact(
     Args:
         request: Public Memory Compact creation payload.
         service: Memory Compact application service.
-        context_service: Context/RAG service for the CURRENT healthy gate.
+        maintenance_service: Context/RAG service for the CURRENT healthy gate.
 
     Returns:
         Created Memory Compact response.
@@ -204,7 +207,7 @@ async def create_memory_compact(
     rag_gate = None
     if request.status == MemoryCompactStatus.CURRENT:
         rag_gate = await _CurrentCompactRagGuard.ensure_rag_healthy_for_current(
-            context_service
+            maintenance_service
         )
     compact = await service.create(request.to_create())
     return MemoryCompactResponse.from_entity(compact, rag_gate=rag_gate)
@@ -229,8 +232,9 @@ async def mark_memory_compact_current(
         MemoryCompactService,
         Depends(Provide[ApplicationContainer.memory.memory_compact_service]),
     ],
-    context_service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+    maintenance_service: Annotated[
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
 ) -> MemoryCompactResponse:
     """Mark one compact as current.
@@ -239,13 +243,13 @@ async def mark_memory_compact_current(
         compact_id: Memory Compact identifier.
         request: Optional reviewed-receipt fence for the promotion.
         service: Memory Compact application service.
-        context_service: Context/RAG service for the CURRENT healthy gate.
+        maintenance_service: Context/RAG service for the CURRENT healthy gate.
 
     Returns:
         Updated current Memory Compact response.
     """
     rag_gate = await _CurrentCompactRagGuard.ensure_rag_healthy_for_current(
-        context_service
+        maintenance_service
     )
     compact = await service.mark_current(
         compact_id,
@@ -385,12 +389,12 @@ class _CurrentCompactRagGuard:
     @classmethod
     async def ensure_rag_healthy_for_current(
         cls,
-        context_service: ContextService,
+        maintenance_service: ContextEmbeddingMaintenanceService,
     ) -> MemoryCompactRagGateResponse:
         """Verify RAG subsystem health before creating or promoting a CURRENT compact.
 
         Args:
-            context_service: Context and RAG application service dependency.
+            maintenance_service: Context embedding readiness service dependency.
 
         Returns:
             Passed RAG health gate summary attached to the compact response.
@@ -399,7 +403,7 @@ class _CurrentCompactRagGuard:
             HTTPException: If RAG status cannot be inspected or any component is unhealthy.
         """
         try:
-            health = await context_service.rag_health_with_index_status()
+            health = await maintenance_service.rag_health_with_index_status()
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

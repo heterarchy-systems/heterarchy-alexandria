@@ -16,7 +16,11 @@ from tests.config_test_data import (
     maintenance_configuration as maintenance_configuration,
 )
 
-from app.operations.application.maintenance_job_queue import MaintenanceJobDelivery
+from app.operations.application.maintenance_job_queue import (
+    MaintenanceDeadLetterLifecycleConflictError,
+    MaintenanceJobDelivery,
+    MaintenanceQueueUnavailableError,
+)
 from app.operations.domain.entities.maintenance_job import (
     EmbeddingReindexJobResult,
     MaintenanceJobAttempt,
@@ -33,11 +37,20 @@ from app.operations.infrastructure.maintenance_codec.history import (
 from app.operations.infrastructure.maintenance_codec.results import (
     MaintenanceResultCodec,
 )
+from app.operations.infrastructure.maintenance_queue.mutations import (
+    RedisDeadLetterWriter,
+)
+from app.operations.infrastructure.maintenance_queue.sources import (
+    RedisDeadLetterReader,
+)
 from app.operations.infrastructure.redis_maintenance_job_consumer import (
     RedisMaintenanceJobConsumer,
 )
 from app.operations.infrastructure.redis_maintenance_job_queue import (
     RedisMaintenanceJobSubmitter,
+)
+from app.operations.infrastructure.redis_maintenance_job_scripts import (
+    FINALIZE_MAINTENANCE_DEAD_LETTER_SCRIPT,
 )
 from app.platform.config.redis_config import MaintenanceQueueConfig
 
@@ -99,6 +112,32 @@ def _resources(
     return client, config, submitter, consumer
 
 
+def _reader(
+    client: Redis,
+    config: MaintenanceQueueConfig,
+    submitter: RedisMaintenanceJobSubmitter,
+) -> RedisDeadLetterReader:
+    return RedisDeadLetterReader(
+        client=client,
+        config=config,
+        submitter=submitter,
+    )
+
+
+def _writer(
+    client: Redis,
+    config: MaintenanceQueueConfig,
+    submitter: RedisMaintenanceJobSubmitter,
+    reader: RedisDeadLetterReader,
+) -> RedisDeadLetterWriter:
+    return RedisDeadLetterWriter(
+        client=client,
+        config=config,
+        submitter=submitter,
+        reader=reader,
+    )
+
+
 def _request(source_id: str = "fixture") -> MaintenanceJobRequest:
     return MaintenanceJobRequest(
         kind=MaintenanceJobKind.EMBEDDING_REINDEX,
@@ -150,6 +189,79 @@ async def _snapshot(
     snapshot = await submitter.get(job_id)
     assert snapshot is not None
     return snapshot
+
+
+def test_bounded_batch_lookup_preserves_mixed_states_and_failures(
+    isolated_redis_url: str,
+) -> None:
+    """Redis batch reads preserve requested states and translate Redis errors."""
+
+    async def scenario() -> None:
+        client, config, submitter, consumer = _resources(isolated_redis_url)
+        try:
+            running = await submitter.enqueue(_request("running"))
+            succeeded = await submitter.enqueue(_request("succeeded"))
+            queued = await submitter.enqueue(_request("queued"))
+
+            running_delivery = await consumer.receive("worker-a")
+            assert running_delivery is not None
+            assert running_delivery.job.job_id == running.job_id
+            running_attempt = await consumer.mark_running(running_delivery)
+            assert isinstance(running_attempt, int)
+
+            succeeded_delivery = await consumer.receive("worker-a")
+            assert succeeded_delivery is not None
+            assert succeeded_delivery.job.job_id == succeeded.job_id
+            succeeded_attempt = await consumer.mark_running(succeeded_delivery)
+            assert isinstance(succeeded_attempt, int)
+            assert await consumer.mark_succeeded(
+                succeeded_delivery,
+                succeeded_attempt,
+                EmbeddingReindexJobResult(scanned=5, updated=4, skipped=1),
+            )
+
+            requested_ids = (
+                running.job_id,
+                "missing-job",
+                succeeded.job_id,
+                queued.job_id,
+                running.job_id,
+            )
+            snapshots = await submitter.get_many(requested_ids)
+            assert [
+                snapshot.status if snapshot else None for snapshot in snapshots
+            ] == [
+                MaintenanceJobStatus.RUNNING,
+                None,
+                MaintenanceJobStatus.SUCCEEDED,
+                MaintenanceJobStatus.QUEUED,
+                MaintenanceJobStatus.RUNNING,
+            ]
+            assert [snapshot.job_id for snapshot in snapshots if snapshot] == [
+                running.job_id,
+                succeeded.job_id,
+                queued.job_id,
+                running.job_id,
+            ]
+
+            with pytest.raises(ValueError, match=r"1\.\.50"):
+                await submitter.get_many(())
+            with pytest.raises(ValueError, match=r"1\.\.50"):
+                await submitter.get_many(tuple("q" for _ in range(51)))
+
+            wrong_type_job_id = "wrong-type"
+            await client.set(
+                f"{config.status_key_prefix}:{wrong_type_job_id}", "not-a-hash"
+            )
+            with pytest.raises(
+                MaintenanceQueueUnavailableError,
+                match="Redis maintenance batch status lookup failed",
+            ):
+                await submitter.get_many((wrong_type_job_id,))
+        finally:
+            await _close(client)
+
+    anyio.run(scenario)
 
 
 def test_concurrent_admission_has_one_executor(isolated_redis_url: str) -> None:
@@ -289,6 +401,7 @@ def test_lost_terminal_failure_response_repairs_dlq_and_ack(
             isolated_redis_url,
             max_attempts=1,
         )
+        reader = _reader(client, config, submitter)
         try:
             submitted = await submitter.enqueue(_request())
             delivery = await consumer.receive("worker-a")
@@ -313,13 +426,129 @@ def test_lost_terminal_failure_response_repairs_dlq_and_ack(
                 "terminal failure",
             )
             snapshot = await _snapshot(submitter, submitted.job_id)
-            dead_letters = await submitter.list_dead_letters(10)
+            dead_letters = await reader.list_dead_letters(10)
             assert terminal is True
             assert reply_lost is True
             assert snapshot.status is MaintenanceJobStatus.FAILED
             assert len(dead_letters) == 1
             assert dead_letters[0].source_stream_id == delivery.stream_id
             assert await _pending_count(client, config) == 0
+        finally:
+            await _close(client)
+
+    anyio.run(scenario)
+
+
+def test_dead_letter_retirement_reserves_and_finalizes_exact_pair_idempotently(
+    isolated_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RETIRING fences retry and finalize deletes only its paired entries."""
+
+    async def scenario() -> None:
+        client, config, submitter, consumer = _resources(
+            isolated_redis_url,
+            max_attempts=1,
+        )
+        reader = _reader(client, config, submitter)
+        writer = _writer(client, config, submitter, reader)
+        finalize_replies: list[object] = []
+        original_eval = client.eval
+
+        async def record_eval(*args: object, **kwargs: object) -> object:
+            result = await original_eval(*args, **kwargs)
+            if args[0] == FINALIZE_MAINTENANCE_DEAD_LETTER_SCRIPT:
+                finalize_replies.append(result)
+            return result
+
+        monkeypatch.setattr(client, "eval", record_eval)
+
+        async def fail_job(source_id: str) -> tuple[str, str, str]:
+            submitted = await submitter.enqueue(_request(source_id))
+            delivery = await consumer.receive(f"worker-{source_id}")
+            assert delivery is not None
+            assert delivery.job.job_id == submitted.job_id
+            attempt = await consumer.mark_running(delivery)
+            assert isinstance(attempt, int)
+            assert (
+                await consumer.mark_failed(delivery, attempt, "terminal failure")
+                is True
+            )
+            dead_letters = await reader.list_dead_letters(10)
+            matching = [
+                entry for entry in dead_letters if entry.job_id == submitted.job_id
+            ]
+            assert len(matching) == 1
+            return matching[0].entry_id, delivery.stream_id, submitted.job_id
+
+        try:
+            target_entry_id, target_source_id, target_job_id = await fail_job(
+                "retirement-target"
+            )
+            other_entry_id, other_source_id, other_job_id = await fail_job(
+                "unrelated-entry"
+            )
+
+            reserved = await writer.reserve_dead_letter_retirement(target_entry_id)
+            assert reserved.entry.lifecycle == "RETIRING"
+            reserved_again = await writer.reserve_dead_letter_retirement(
+                target_entry_id
+            )
+            assert reserved_again.entry.lifecycle == "RETIRING"
+            with pytest.raises(MaintenanceDeadLetterLifecycleConflictError):
+                await writer.retry_dead_letter(target_entry_id, "retry during retire")
+
+            assert (
+                await writer.finalize_dead_letter_retirement(
+                    target_entry_id,
+                    target_source_id,
+                    target_job_id,
+                )
+                is True
+            )
+            assert (
+                await writer.finalize_dead_letter_retirement(
+                    target_entry_id,
+                    target_source_id,
+                    target_job_id,
+                )
+                is True
+            )
+
+            def text_response(value: object) -> str:
+                return value.decode() if isinstance(value, bytes) else str(value)
+
+            assert [
+                tuple(text_response(value) for value in response)
+                for response in finalize_replies
+                if isinstance(response, list)
+            ] == [("RETIRED", "1", "1"), ("ALREADY_RETIRED", "0", "0")]
+            assert await reader.get_dead_letter(target_entry_id) is None
+            unrelated = await reader.get_dead_letter(other_entry_id)
+            assert unrelated is not None
+            assert unrelated.entry.lifecycle != "RETIRED"
+            assert unrelated.entry.job_id == other_job_id
+            assert await submitter.get(target_job_id) is not None
+            assert await submitter.get(other_job_id) is not None
+            assert await client.xlen(config.dead_letter_stream_name) == 1
+            assert (
+                await client.xrange(
+                    config.stream_name,
+                    min=target_source_id,
+                    max=target_source_id,
+                )
+                == []
+            )
+            assert await client.xrange(
+                config.stream_name,
+                min=other_source_id,
+                max=other_source_id,
+            )
+            assert await client.xrange(
+                config.dead_letter_stream_name,
+                min=other_entry_id,
+                max=other_entry_id,
+            )
         finally:
             await _close(client)
 
@@ -411,6 +640,7 @@ def test_terminal_failure_replay_repairs_one_evidence_preserving_dlq_entry(
             isolated_redis_url,
             max_attempts=1,
         )
+        reader = _reader(client, config, submitter)
         try:
             submitted = await submitter.enqueue(_request())
             delivery = await consumer.receive("worker-a")
@@ -445,7 +675,7 @@ def test_terminal_failure_replay_repairs_one_evidence_preserving_dlq_entry(
             await consumer.mark_running(
                 MaintenanceJobDelivery(stream_id=delivery.stream_id, job=terminal)
             )
-            entries = await submitter.list_dead_letters(10)
+            entries = await reader.list_dead_letters(10)
             assert len(entries) == 1
             assert entries[0].source_stream_id == delivery.stream_id
             assert entries[0].attempt_history == terminal.attempt_history
@@ -453,7 +683,7 @@ def test_terminal_failure_replay_repairs_one_evidence_preserving_dlq_entry(
             assert 0 < await client.ttl(status_key) <= config.status_ttl_seconds
             replay = MaintenanceJobDelivery(stream_id=delivery.stream_id, job=terminal)
             await consumer.mark_running(replay)
-            assert len(await submitter.list_dead_letters(10)) == 1
+            assert len(await reader.list_dead_letters(10)) == 1
         finally:
             await _close(client)
 
@@ -470,6 +700,8 @@ def test_stale_generation_after_same_id_retry_cannot_admit_or_publish(
             isolated_redis_url,
             max_attempts=1,
         )
+        reader = _reader(client, config, submitter)
+        writer = _writer(client, config, submitter, reader)
         try:
             submitted = await submitter.enqueue(_request())
             first_delivery = await consumer.receive("worker-a")
@@ -485,9 +717,9 @@ def test_stale_generation_after_same_id_retry_cannot_admit_or_publish(
                 is True
             )
             failed = await _snapshot(submitter, submitted.job_id)
-            dead_letters = await submitter.list_dead_letters(10)
+            dead_letters = await reader.list_dead_letters(10)
             assert len(dead_letters) == 1
-            retried = await submitter.retry_dead_letter(
+            retried = await writer.retry_dead_letter(
                 dead_letters[0].entry_id,
                 "operator-approved retry",
             )

@@ -18,8 +18,8 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.domain.repositories.obsidian_index_query_repository import (
-    IObsidianIndexQueryRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexNoteRepository,
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.types.extra_types import JSONObject
@@ -39,7 +39,7 @@ async def apply_context_save_policy(
     note_id: str,
     frontmatter: JSONObject,
     body: str,
-    repository: IObsidianIndexQueryRepository,
+    repository: IObsidianIndexNoteRepository,
 ) -> ContextSavePolicyResult:
     """Validate Context identity, relations, and duplicate content.
 
@@ -94,7 +94,7 @@ async def apply_context_save_policy(
 async def _validate_supersede_relations(
     identity: ObsidianContextIdentity,
     note_id: str,
-    repository: IObsidianIndexQueryRepository,
+    repository: IObsidianIndexNoteRepository,
 ) -> None:
     """Validate supersede relations.
 

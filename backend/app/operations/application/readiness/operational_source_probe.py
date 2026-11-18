@@ -71,13 +71,13 @@ def vault_snapshot_from_probe(
 
 
 async def probe_vault_source(
-    obsidian_service: ObsidianReadinessPort,
+    obsidian_vault: ObsidianReadinessPort,
     vault_status: ObsidianVaultStatus | None,
 ) -> tuple[OperationalVaultSnapshot, tuple[ObsidianIndexError, ...], str | None]:
     """Probe the configured vault source directory and build a vault snapshot.
 
     Args:
-        obsidian_service: Obsidian readiness port providing vault location.
+        obsidian_vault: Obsidian readiness port providing vault location.
         vault_status: Optional indexed vault status when reachable.
 
     Returns:
@@ -85,7 +85,7 @@ async def probe_vault_source(
     """
     if vault_status is None:
         try:
-            source_location = obsidian_service.vault_location()
+            source_location = obsidian_vault.vault_location()
         except ObsidianDomainError, OSError, ValueError:
             source_probe = SourceProbe(
                 exists=False,
@@ -97,7 +97,7 @@ async def probe_vault_source(
         else:
             source_probe = await probe_source_location(source_location)
         return (
-            vault_snapshot_from_probe(source_location, source_probe),
+            vault_snapshot_from_probe(location=source_location, probe=source_probe),
             (),
             source_probe.warning,
         )

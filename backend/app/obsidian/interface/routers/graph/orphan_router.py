@@ -12,8 +12,8 @@ from app.obsidian.application.graph.diagnostics.obsidian_graph_orphan_census_ser
 from app.obsidian.domain.entities.obsidian_orphan_census import (
     ObsidianGraphOrphanEntry,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
 )
 from app.obsidian.interface.schemas.obsidian.obsidian_orphan_census_schema import (
     ObsidianGraphOrphanAcknowledgeRequest,
@@ -91,7 +91,7 @@ async def list_graph_orphans(
         Depends(Provide[ApplicationContainer.obsidian.graph_orphan_census_service]),
     ],
     index_repo: Annotated[
-        IObsidianIndexRepository,
+        ObsidianIndexRepositories,
         Depends(Provide[ApplicationContainer.obsidian.index_repo]),
     ],
 ) -> ObsidianGraphOrphanCensusResponse:
@@ -140,7 +140,7 @@ async def get_graph_orphan_status(
         Depends(Provide[ApplicationContainer.obsidian.graph_orphan_census_service]),
     ],
     index_repo: Annotated[
-        IObsidianIndexRepository,
+        ObsidianIndexRepositories,
         Depends(Provide[ApplicationContainer.obsidian.index_repo]),
     ],
 ) -> ObsidianGraphOrphanEntryResponse:
@@ -236,7 +236,7 @@ async def suggest_graph_relations(
         Depends(Provide[ApplicationContainer.obsidian.graph_orphan_census_service]),
     ],
     index_repo: Annotated[
-        IObsidianIndexRepository,
+        ObsidianIndexRepositories,
         Depends(Provide[ApplicationContainer.obsidian.index_repo]),
     ],
 ) -> ObsidianGraphRelationSuggestionsResponse:

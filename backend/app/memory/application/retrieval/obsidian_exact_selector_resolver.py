@@ -21,9 +21,15 @@ from app.obsidian.application.notes.lifecycle.obsidian_canonical_note_path impor
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianReadinessPort,
+    ObsidianReadPort,
+)
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
-from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexStatus
+from app.obsidian.domain.event_enum.obsidian_enums import (
+    ObsidianIdentityResolution,
+    ObsidianIndexStatus,
+)
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
@@ -36,16 +42,19 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        reader: ObsidianReadPort,
+        vault: ObsidianReadinessPort,
         canonical_identity_service: ObsidianCanonicalIdentityService,
     ) -> None:
         """Create the exact source resolver from existing Obsidian authorities.
 
         Args:
-            obsidian_service: Obsidian source note service.
+            reader: Canonical Obsidian note reader.
+            vault: Current vault location owner.
             canonical_identity_service: Canonical logical identity resolution service.
         """
-        self._obsidian_service = obsidian_service
+        self._reader = reader
+        self._vault = vault
         self._canonical_identity_service = canonical_identity_service
 
     async def resolve(
@@ -79,7 +88,7 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
     async def _read_selector(
         self, selector: RecallExactSelector
     ) -> ObsidianNote | None:
-        """Resolve selector precedence through the canonical source facade.
+        """Resolve selector precedence through canonical source owners.
 
         Args:
             selector: Exact note id, path, or logical identity selector.
@@ -92,15 +101,15 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
                 identity resolution is ambiguous.
         """
         if selector.note_id is not None and selector.note_id.strip():
-            return await self._obsidian_service.read_note(
-                selector.note_id.strip().removeprefix("obsidian:")
+            return await self._reader.read_note(
+                note_id=selector.note_id.strip().removeprefix("obsidian:")
             )
         if selector.path is not None and selector.path.strip():
             canonical_path = canonical_managed_note_path(
-                selector.path.strip(),
-                alexandria_root=self._obsidian_service.vault_location().alexandria_root,
+                path=selector.path.strip(),
+                alexandria_root=self._vault.vault_location().alexandria_root,
             )
-            return await self._obsidian_service.read_note_by_path(canonical_path)
+            return await self._reader.read_note_by_path(relative_path=canonical_path)
         identity = selector.logical_identity
         if identity is None:
             raise MemoryContextValidationError(
@@ -109,13 +118,13 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
         resolved = await self._canonical_identity_service.resolve_logical_identity(
             identity
         )
-        if resolved.resolution == "AMBIGUOUS_CANONICAL_IDENTITY":
+        if resolved.resolution == ObsidianIdentityResolution.AMBIGUOUS:
             raise MemoryContextValidationError(
                 "AMBIGUOUS_CANONICAL_IDENTITY: exact logical identity has multiple matches"
             )
         if resolved.existing_note_id is None:
             return None
-        return await self._obsidian_service.read_note(resolved.existing_note_id)
+        return await self._reader.read_note(note_id=resolved.existing_note_id)
 
     def _match_from_note(self, note: ObsidianNote) -> ContextSearchMatch:
         """Build one exact match without claiming an index timestamp.
@@ -127,7 +136,7 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
             Synthesized ContextSearchMatch for the exact note.
         """
         context = context_record_from_obsidian_note(note)
-        chunks = chunk_markdown(note.title, note.body)
+        chunks = chunk_markdown(title=note.title, content=note.body)
         if chunks:
             source_chunk = chunks[0]
             chunk = ContextChunkRecord(

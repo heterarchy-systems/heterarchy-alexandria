@@ -30,14 +30,14 @@ from app.obsidian.domain.entities.obsidian_orphan_census import (
     OrphanDecision,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
+)
 from app.obsidian.domain.repositories.obsidian_graph_diagnostics_compute_provider import (
     IObsidianGraphDiagnosticsComputeProvider,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
-)
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+    IObsidianGraphProjectionReader,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -73,7 +73,7 @@ class ObsidianGraphOrphanCensusService:
 
     def __init__(
         self,
-        graph_repository: IObsidianGraphProjectionRepository,
+        graph_reader: IObsidianGraphProjectionReader,
         vault_config_store: ObsidianVaultConfigStore,
         compute_provider: IObsidianGraphDiagnosticsComputeProvider,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
@@ -82,14 +82,14 @@ class ObsidianGraphOrphanCensusService:
         """Initialize the bounded graph diagnostic census boundary.
 
         Args:
-            graph_repository: Graph projection snapshot reader.
+            graph_reader: Graph projection reader.
             vault_config_store: Vault location authority for the durable
                 acknowledgement store.
             compute_provider: Rust-owned graph diagnostics provider.
             index_maintenance_coordinator: Shared cross-process diagnostic lease.
             source_reader: Canonical Obsidian read port for exact suggestions.
         """
-        self._graph_repository = graph_repository
+        self._graph_reader = graph_reader
         self._checkpoints = OrphanCensusCheckpointStore(vault_config_store)
         self._compute_provider = compute_provider
         self._index_maintenance_coordinator = index_maintenance_coordinator
@@ -101,7 +101,7 @@ class ObsidianGraphOrphanCensusService:
         project: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
-        index_repository: IObsidianIndexRepository | None = None,
+        index_repository: ObsidianIndexRepositories | None = None,
     ) -> ObsidianGraphOrphanCensusResult:
         """Return one bounded, deterministically ordered orphan page.
 
@@ -109,7 +109,7 @@ class ObsidianGraphOrphanCensusService:
             project: Optional project filter.
             limit: Maximum orphans on this page (1..200).
             cursor: Last path from the previous page.
-            index_repository: Session-scoped index reader used to inspect each
+            index_repository: Session-scoped index capabilities used to inspect each
                 orphan's declared relation metadata; optional so the census
                 works without index metadata (declared-relation flags then
                 stay unknown-false).
@@ -124,7 +124,7 @@ class ObsidianGraphOrphanCensusService:
         async with self._index_maintenance_coordinator.operation(
             "obsidian_orphan_census", wait=True
         ):
-            state = await self._graph_repository.state()
+            state = await self._graph_reader.state()
             notes = tuple(
                 ObsidianGraphDiagnosticNote(
                     note_id=node.note_id,
@@ -165,7 +165,7 @@ class ObsidianGraphOrphanCensusService:
                     graph_run_id=state.run_id,
                 )
                 note = (
-                    await index_repository.get_by_id(orphan.note_id)
+                    await index_repository.notes.get_by_id(orphan.note_id)
                     if index_repository is not None
                     else None
                 )
@@ -208,13 +208,13 @@ class ObsidianGraphOrphanCensusService:
         self,
         *,
         note_id: str,
-        index_repository: IObsidianIndexRepository | None = None,
+        index_repository: ObsidianIndexRepositories | None = None,
     ) -> ObsidianGraphOrphanEntry:
         """Read exact current debt for one note through native diagnosis.
 
         Args:
             note_id: Stable identifier of the note to diagnose.
-            index_repository: Optional session-scoped index reader used to
+            index_repository: Optional session-scoped index capabilities used to
                 inspect declared relation metadata.
 
         Returns:
@@ -225,7 +225,7 @@ class ObsidianGraphOrphanCensusService:
         async with self._index_maintenance_coordinator.operation(
             "obsidian_orphan_status", wait=True
         ):
-            state = await self._graph_repository.state()
+            state = await self._graph_reader.state()
             if not state.initialized:
                 raise ObsidianValidationError(
                     "graph projection is uninitialized; orphan status unavailable"
@@ -286,7 +286,7 @@ class ObsidianGraphOrphanCensusService:
             acknowledgement = await self._checkpoints.load_acknowledgement(note_id)
             metadata = await self._checkpoints.load_census_metadata(note_id)
             note = (
-                await index_repository.get_by_id(note_id)
+                await index_repository.notes.get_by_id(note_id)
                 if index_repository is not None
                 else None
             )
@@ -380,7 +380,7 @@ class ObsidianGraphOrphanCensusService:
         note_id: str | None = None,
         path: str | None = None,
         limit: int = 10,
-        index_repository: IObsidianIndexRepository | None = None,
+        index_repository: ObsidianIndexRepositories | None = None,
     ) -> ObsidianGraphRelationSuggestionsResult:
         """Propose deterministic relation candidates for one seed note.
 
@@ -388,7 +388,7 @@ class ObsidianGraphOrphanCensusService:
             note_id: Seed note identifier.
             path: Seed note vault-relative path.
             limit: Maximum suggestions (1..50).
-            index_repository: Session-scoped index reader; required.
+            index_repository: Session-scoped index capabilities; required.
 
         Returns:
             Evidence-backed suggestions ordered by score then path.
@@ -400,9 +400,9 @@ class ObsidianGraphOrphanCensusService:
                 "relation suggestions require index metadata access"
             )
         note = (
-            await index_repository.get_by_id(note_id)
+            await index_repository.notes.get_by_id(note_id)
             if note_id is not None
-            else await index_repository.get_by_path(path or "")
+            else await index_repository.notes.get_by_path(path or "")
         )
         if note is None:
             raise ObsidianNotFoundError(f"Obsidian note not found: {note_id or path}")
@@ -417,8 +417,8 @@ class ObsidianGraphOrphanCensusService:
             raise ObsidianValidationError(
                 "canonical seed read did not match the requested note identity"
             )
-        projection = (await self._graph_repository.state()).projection
-        candidates = await index_repository.list_indexed_notes()
+        projection = (await self._graph_reader.state()).projection
+        candidates = await index_repository.state.list_indexed_notes()
         indexed_by_id = {candidate.note_id: candidate for candidate in candidates}
         notes = tuple(
             ObsidianGraphDiagnosticNote(

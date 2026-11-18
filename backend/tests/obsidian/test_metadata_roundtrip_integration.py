@@ -8,7 +8,7 @@ from pathlib import Path
 import anyio
 from sqlalchemy import select
 
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
     ObsidianSearchQuery,
@@ -19,7 +19,7 @@ from app.obsidian.infrastructure.models import (
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
@@ -42,13 +42,13 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
         )
         await database.initialize()
         session = database.session()
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session=session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(tmp_path / "vault"),
             alexandria_root="Alexandria",
         )
         try:
-            saved = await service.save_note(
+            saved = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Dogfood Metadata Round Trip",
                     body=(
@@ -86,7 +86,7 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
             assert indexed is not None
             indexed_metadata = dict(indexed.frontmatter_json)
 
-            tag_hits = await service.search(
+            tag_hits = await service.notes.search(
                 ObsidianSearchQuery(
                     query="Dogfood Metadata Round Trip",
                     project="Evidence Intelligence",
@@ -94,7 +94,7 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
                 ),
                 refresh=False,
             )
-            project_hits = await service.search(
+            project_hits = await service.notes.search(
                 ObsidianSearchQuery(
                     query="Dogfood Metadata Round Trip",
                     project="Evidence Intelligence",
@@ -102,8 +102,8 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
                 refresh=False,
             )
 
-            await service.reindex()
-            read_back = await service.read_note(saved.note_id)
+            await service.vault.reindex()
+            read_back = await service.notes.reader.read_note(saved.note_id)
             response_metadata = ObsidianNoteResponse.from_entity(
                 read_back
             ).model_dump()["frontmatter"]

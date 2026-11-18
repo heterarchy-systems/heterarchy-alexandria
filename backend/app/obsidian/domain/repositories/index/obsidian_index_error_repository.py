@@ -1,4 +1,4 @@
-"""Error persistence port for Obsidian index failures."""
+"""Structured indexing error persistence and diagnostics."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError
 
 
 class IObsidianIndexErrorRepository(ABC):
-    """Record and read structured Obsidian indexing failures."""
+    """Structured indexing error persistence and diagnostics."""
 
     @abstractmethod
     async def record_index_error(self, error: ObsidianIndexError) -> None:

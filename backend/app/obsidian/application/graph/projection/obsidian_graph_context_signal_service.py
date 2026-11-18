@@ -23,7 +23,7 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphContextEvidence,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
 )
 
 _MAX_GRAPH_EVIDENCE_PER_MATCH = 5
@@ -34,14 +34,14 @@ class ObsidianGraphContextSignalService(IContextGraphSignalProvider):
 
     def __init__(
         self,
-        repository: IObsidianGraphProjectionRepository | None,
+        reader: IObsidianGraphProjectionReader | None,
     ) -> None:
         """Initialize the optional projection reader.
 
         Args:
-            repository: Enabled projection repository, or None while disabled.
+            reader: Enabled projection reader, or None while disabled.
         """
-        self._repository = repository
+        self._reader = reader
 
     async def enrich(
         self,
@@ -55,13 +55,13 @@ class ObsidianGraphContextSignalService(IContextGraphSignalProvider):
         Returns:
             Matches with graph explanations and unchanged scores/order.
         """
-        if self._repository is None or not matches:
+        if self._reader is None or not matches:
             return ContextGraphEnrichmentResult(matches=tuple(matches))
 
         allowed_context_ids = tuple(
             canonical_context_id(match.context) for match in matches
         )
-        graph_evidence = await self._repository.context_evidence(
+        graph_evidence = await self._reader.context_evidence(
             note_ids=allowed_context_ids
         )
         edges_by_note_id: dict[str, list[ObsidianGraphContextEvidence]] = {}

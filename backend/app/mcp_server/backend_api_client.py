@@ -16,10 +16,6 @@ HttpHeaders = dict[str, str]
 type QueryParamValue = bool | float | int | str | None
 
 
-class AlexandriaApiConfigurationError(Exception):
-    """Invalid MCP backend API configuration."""
-
-
 class AlexandriaApiError(Exception):
     """Backend HTTP error surfaced to MCP tools."""
 

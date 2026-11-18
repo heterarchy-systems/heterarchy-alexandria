@@ -11,21 +11,25 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionState,
     ObsidianGraphRelatedNote,
 )
-from app.obsidian.domain.event_enum.obsidian_graph_enums import (
-    ObsidianGraphContextSignalType,
-    ObsidianGraphDirection,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianRelationType,
 )
+from app.obsidian.domain.event_enum.obsidian_graph_enums import (
+    ObsidianGraphContextSignalType,
+    ObsidianGraphDirection,
+)
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
+    IObsidianGraphProjectionWriter,
 )
 
 
-class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
-    """Store an isolated graph projection in memory for contract tests."""
+class FakeObsidianGraphProjectionRepository(
+    IObsidianGraphProjectionReader,
+    IObsidianGraphProjectionWriter,
+):
+    """Store an isolated graph projection for separate reader/writer test roles."""
 
     def __init__(self) -> None:
         self._nodes: dict[str, ObsidianGraphProjectionNode] = {}
@@ -37,7 +41,7 @@ class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
         self._staged_nodes: dict[str, dict[str, ObsidianGraphProjectionNode]] = {}
         self._staged_edges: dict[str, dict[str, ObsidianGraphProjectionEdge]] = {}
 
-    async def start_rebuild(self, *, run_id: str, projection_version: int) -> None:
+    async def start_rebuild(self, run_id: str, projection_version: int) -> None:
         """Prepare isolated in-memory staging maps for one rebuild.
 
         Args:
@@ -50,7 +54,6 @@ class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
 
     async def write_rebuild_batch(
         self,
-        *,
         run_id: str,
         projection_version: int,
         batch: ObsidianGraphProjection,
@@ -68,7 +71,6 @@ class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
 
     async def complete_rebuild(
         self,
-        *,
         run_id: str,
         projection_version: int,
         issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
@@ -86,7 +88,7 @@ class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
         self._projection_version = projection_version
         self._issue_counts = tuple(issue_counts)
 
-    async def abort_rebuild(self, *, run_id: str) -> None:
+    async def abort_rebuild(self, run_id: str) -> None:
         """Discard isolated staging state for one failed run.
 
         Args:
@@ -114,7 +116,6 @@ class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
 
     async def related_notes(
         self,
-        *,
         note_id: str,
         limit: int,
     ) -> tuple[ObsidianGraphRelatedNote, ...]:
@@ -164,7 +165,6 @@ class FakeObsidianGraphProjectionRepository(IObsidianGraphProjectionRepository):
 
     async def context_evidence(
         self,
-        *,
         note_ids: tuple[str, ...],
     ) -> tuple[ObsidianGraphContextEvidence, ...]:
         """Return stable active edges whose endpoints are both recalled.

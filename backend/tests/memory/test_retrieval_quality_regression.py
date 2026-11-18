@@ -8,21 +8,22 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
-from app.memory.application.contexts.records.context_service import ContextService
-from app.memory.domain.event_enum.context_enums import ContextKind, RagStrategy
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
-from app.shared.infrastructure.database import Database
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_seed import seed_context
+from tests.memory.context_services import create_context_services
 from tests.memory.retrieval_quality_metrics import (
     GoldenRetrievalResult,
     mean_reciprocal_rank,
     recall_at_k,
 )
+
+from app.memory.domain.event_enum.context_enums import ContextKind, RagStrategy
+from app.memory.infrastructure.repositories.context_repository import (
+    SqlAlchemyContextRepository,
+)
+from app.shared.infrastructure.database import Database
 
 
 @asynccontextmanager
@@ -45,7 +46,7 @@ def test_personal_memory_golden_queries_recall_expected_contexts(
             _temporary_database(tmp_path / "retrieval-quality.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -95,7 +96,7 @@ def test_personal_memory_golden_queries_recall_expected_contexts(
             )
             results: list[GoldenRetrievalResult] = []
             for query, expected_id in cases:
-                pack = await service.search(
+                pack = await service.retrieval.search(
                     query=query,
                     strategy=RagStrategy.FTS_ONLY,
                     limit=3,

@@ -13,7 +13,9 @@ import pytest
 from app.memory.application.contexts.diagnostics.context_search_trace import (
     ContextSearchExplainResult,
 )
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_service_ports import (
+    ContextSearchDiagnosticsPort,
+)
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -296,7 +298,7 @@ def _service(
         )
     )
     return RecallService(
-        cast(ContextService, search),
+        cast(ContextSearchDiagnosticsPort, search),
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal_service),
         exact_selector_resolver=_ExactEmpty(),
     )
@@ -479,7 +481,7 @@ def test_exact_source_survives_optional_temporal_projection_failure() -> None:
     match = _match("exact-source")
     search = _SearchFake(lambda _strategy, _project: [])
     service = RecallService(
-        cast(ContextService, search),
+        cast(ContextSearchDiagnosticsPort, search),
         temporal_recall_service=cast(MemoryTemporalRecallService, _TemporalFailure()),
         exact_selector_resolver=_ExactOne(match),
     )

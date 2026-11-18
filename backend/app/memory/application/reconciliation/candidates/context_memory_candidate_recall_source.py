@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_service_ports import (
+    ContextTemporalSearchPort,
+)
 from app.memory.domain.entities.context_read_models import ContextPack
 from app.memory.domain.entities.memory_reconciliation import MemoryCandidate
 from app.memory.domain.event_enum.context_enums import RagStrategy
@@ -14,7 +16,7 @@ from app.memory.domain.repositories.contexts.memory_candidate_recall_source impo
 class ContextMemoryCandidateRecallSource(IMemoryCandidateRecallSource):
     """Adapt the existing Context search service to reconciliation recall."""
 
-    def __init__(self, search_service: ContextService) -> None:
+    def __init__(self, search_service: ContextTemporalSearchPort) -> None:
         """Initialize ContextMemoryCandidateRecallSource state and dependencies.
 
         Args:

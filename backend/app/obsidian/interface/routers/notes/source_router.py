@@ -15,7 +15,13 @@ from fastapi import (
 )
 
 from app.container import ApplicationContainer
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.notes.reading.obsidian_note_reader import (
+    ObsidianNoteReader,
+)
+from app.obsidian.application.notes.writing import (
+    ObsidianNoteBodyPatcher,
+    ObsidianNoteRepair,
+)
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
 )
@@ -52,8 +58,8 @@ router = APIRouter()
 async def read_obsidian_note_raw(
     request: Request,
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteReader,
+        Depends(Provide[ApplicationContainer.obsidian.note_reader]),
     ],
     path: str | None = Query(default=None, min_length=1),
     note_id: str | None = Query(default=None, min_length=1),
@@ -92,8 +98,8 @@ async def repair_obsidian_note_raw(
         Depends(model_validate_json_body(ObsidianNoteRepairRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteRepair,
+        Depends(Provide[ApplicationContainer.obsidian.note_repair_service]),
     ],
 ) -> ObsidianNoteResponse:
     """Repair one note's raw source with CAS and parse guards.
@@ -132,8 +138,8 @@ async def repair_obsidian_note_frontmatter(
         Depends(model_validate_json_body(ObsidianFrontmatterRepairRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteRepair,
+        Depends(Provide[ApplicationContainer.obsidian.note_repair_service]),
     ],
 ) -> ObsidianFrontmatterRepairResponse:
     """Repair one note's frontmatter without touching durable body bytes."""
@@ -164,8 +170,8 @@ async def patch_obsidian_note_body(
         Depends(model_validate_json_body(ObsidianBodyPatchRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteBodyPatcher,
+        Depends(Provide[ApplicationContainer.obsidian.note_body_patcher]),
     ],
 ) -> ObsidianBodyPatchResponse:
     """Patch exact body spans without returning original or patched source."""

@@ -19,11 +19,11 @@ from app.obsidian.application.notes.obsidian_note_indexer import note_index_from
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexStatus
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
+)
 from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (
     IObsidianGraphProjectionSourceRepository,
-)
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
 )
 from app.obsidian.infrastructure.markdown.paths import (
     resolve_note_path,
@@ -46,7 +46,7 @@ class ObsidianGraphNoteDiagnosticsService:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: ObsidianIndexRepositories,
         source: IObsidianGraphProjectionSourceRepository,
         projection_service: ObsidianGraphProjectionRebuildService,
         vault_config_store: ObsidianVaultConfigStore | None = None,
@@ -55,7 +55,7 @@ class ObsidianGraphNoteDiagnosticsService:
         """Create per-note graph diagnostics service.
 
         Args:
-            repository: Indexed-note query and write repository.
+            repository: Caller-session note lookup and write capabilities.
             source: Read-only graph projection source rows.
             projection_service: Existing graph projection status provider.
             vault_config_store: Vault config store used by this operation.
@@ -180,7 +180,7 @@ class ObsidianGraphNoteDiagnosticsService:
                 raise ObsidianValidationError(
                     "Obsidian note is missing Alexandria frontmatter"
                 )
-            await self._repository.upsert_note(payload)
+            await self._repository.writes.upsert_note(payload)
         projection = await self._projection_service.rebuild(
             include_issue_details=True,
         )
@@ -207,12 +207,12 @@ class ObsidianGraphNoteDiagnosticsService:
             ObsidianNote | None result produced by selected note.
         """
         note_by_id = (
-            await self._repository.get_by_id(selector.note_id)
+            await self._repository.notes.get_by_id(selector.note_id)
             if selector.note_id is not None
             else None
         )
         note_by_path = (
-            await self._repository.get_by_path(selector.path)
+            await self._repository.notes.get_by_path(selector.path)
             if selector.path is not None
             else None
         )

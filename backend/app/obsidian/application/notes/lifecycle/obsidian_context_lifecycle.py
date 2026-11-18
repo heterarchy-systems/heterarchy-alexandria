@@ -11,8 +11,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexErrorCode,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
     atomic_write_markdown,
@@ -33,7 +33,7 @@ class ObsidianContextLifecycleCoordinator:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: ObsidianIndexRepositories,
         vault_path: Path,
         alexandria_root: str,
     ) -> None:
@@ -75,7 +75,7 @@ class ObsidianContextLifecycleCoordinator:
         Returns:
             Existing or updated superseded canonical Context note.
         """
-        superseded = await self._repository.get_by_id(superseded_context_id)
+        superseded = await self._repository.notes.get_by_id(superseded_context_id)
         if superseded is None:
             raise ObsidianValidationError(
                 "INVALID_SUPERSEDE: superseded Context disappeared during save"
@@ -196,9 +196,9 @@ class ObsidianContextLifecycleCoordinator:
         if payload is None:
             raise ObsidianValidationError("updated Context lost managed frontmatter")
         try:
-            return await self._repository.upsert_note(payload)
+            return await self._repository.writes.upsert_note(payload)
         except ObsidianIndexWriteError as exc:
-            await self._repository.record_index_error(
+            await self._repository.errors.record_index_error(
                 ObsidianIndexError(
                     note_path=note.relative_path,
                     context_id=note.note_id,

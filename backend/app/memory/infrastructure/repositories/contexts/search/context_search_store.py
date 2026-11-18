@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextFtsRecall,
     ContextVectorRecall,
 )
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
+from app.memory.infrastructure.repositories.contexts.context_session import (
+    ContextSession,
+)
 from app.memory.infrastructure.repositories.contexts.embeddings.vector_search import (
     search_context_vectors,
 )
@@ -17,16 +18,8 @@ from app.memory.infrastructure.repositories.contexts.search.fts_search import (
 )
 
 
-class ContextSearchStore:
+class ContextSearchStore(ContextSession):
     """Own SQL FTS and vector recall over Context chunks."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        """Create the Context search store.
-
-        Args:
-            session: Active async database session.
-        """
-        self._session = session
 
     async def search_fts(
         self,

@@ -2,20 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from functools import wraps
-from typing import Protocol, cast, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from fastapi import HTTPException
-
-from app.shared.exceptions.common_exceptions import (
-    RedisExceptionArgValue,
-    RedisExceptionAware,
-    RedisExceptionDecorator,
-    RedisExceptionHandler,
-    RedisExceptionPayload,
-    RedisExceptionPolicy,
-    RedisExceptionPolicyMap,
-    RedisExceptionResult,
-)
 
 type RouteExceptionStatusValue = int | tuple[int, str]
 type RouteExceptionStatusMapping = Mapping[type[Exception], RouteExceptionStatusValue]
@@ -38,101 +27,6 @@ class RouteExceptionWithDetail(Protocol):
         Returns:
             Result produced by route_detail.
         """
-
-
-def _resolve_redis_exception_policy(
-    error: Exception,
-    mapping: RedisExceptionPolicyMap,
-) -> RedisExceptionPolicy:
-    """Resolve redis exception policy.
-
-    Args:
-        error: Error being processed.
-        mapping: Typed mapping used by this operation.
-
-    Returns:
-        RedisExceptionPolicy result produced by resolve redis exception policy.
-    """
-    for exception_type, policy in mapping.items():
-        if isinstance(error, exception_type):
-            return policy
-    raise error
-
-
-def redis_exceptions(
-    mapping: RedisExceptionPolicyMap,
-    default_return: RedisExceptionResult = None,
-) -> RedisExceptionDecorator:
-    """Map shared stream exceptions to retry/drop handling.
-
-    Args:
-        mapping: 예외 타입별 스트림 처리 정책.
-        default_return: 예외를 정책 처리한 뒤 반환할 기본값.
-
-    Returns:
-        공통 Redis 예외 정책을 적용한 비동기 데코레이터.
-    """
-
-    def decorator(func: RedisExceptionHandler) -> RedisExceptionHandler:
-        """Execute decorator.
-
-        Args:
-            func: Callable wrapped by this decorator.
-
-        Returns:
-            RedisExceptionHandler result produced by decorator.
-        """
-
-        @wraps(func)
-        async def wrapper(
-            self: RedisExceptionAware,
-            *args: RedisExceptionArgValue,
-            **kwargs: RedisExceptionArgValue,
-        ) -> RedisExceptionResult:
-            """Execute wrapper.
-
-            Args:
-                args: Positional arguments forwarded to the wrapped callable.
-                kwargs: Keyword arguments forwarded to the wrapped callable.
-
-            Returns:
-                RedisExceptionResult result produced by wrapper.
-            """
-            try:
-                return await func(self, *args, **kwargs)
-            except Exception as error:
-                policy = _resolve_redis_exception_policy(
-                    error=error,
-                    mapping=mapping,
-                )
-                payload_kwargs = kwargs
-                message_id = cast(
-                    str,
-                    payload_kwargs.get("message_id", args[0] if args else ""),
-                )
-                payload = cast(
-                    RedisExceptionPayload | None,
-                    payload_kwargs.get("payload"),
-                )
-                retry_count = int(
-                    cast(
-                        int | str | bytes | None,
-                        payload_kwargs.get("retry_count", 0),
-                    )
-                    or 0
-                )
-                await self._apply_redis_exception_policy(
-                    error=error,
-                    policy=policy,
-                    message_id=message_id,
-                    payload=payload,
-                    retry_count=retry_count,
-                )
-                return default_return
-
-        return wrapper
-
-    return decorator
 
 
 def router_exception_status(

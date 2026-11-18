@@ -6,7 +6,15 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+    ContextEmbeddingMaintenanceService,
+)
+from app.memory.application.contexts.records.context_record_query_service import (
+    ContextRecordQueryService,
+)
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
+)
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
 from app.memory.domain.types.context_change_cursor import CONTEXT_CHANGE_LOG_SCOPE
 from app.memory.interface.schemas.context.context_brief_schema import (
@@ -30,6 +38,7 @@ from app.memory.interface.schemas.context.context_search_schema import (
     ContextPackResponse,
     ContextSearchRequest,
 )
+from app.platform.composition.memory import ContextRetrievalRuntime
 from app.platform.config.app_config import AppConfig
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.exceptions.route_exceptions import CONTEXT_ROUTE_EXCEPTION_MAPPING
@@ -53,7 +62,8 @@ async def search_contexts(
         ContextSearchRequest, Depends(model_validate_json_body(ContextSearchRequest))
     ],
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextSearchService,
+        Depends(Provide[ApplicationContainer.memory.context_search_service]),
     ],
 ) -> ContextPackResponse:
     """Search contexts for RAG.
@@ -101,7 +111,8 @@ async def build_context_brief_route(
         ContextBriefRequest, Depends(model_validate_json_body(ContextBriefRequest))
     ],
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextSearchService,
+        Depends(Provide[ApplicationContainer.memory.context_search_service]),
     ],
 ) -> ContextBriefResponse:
     """Build one budgeted, identity-free context brief.
@@ -145,22 +156,23 @@ async def build_context_brief_route(
 @inject
 async def rag_status(
     http_response: Response,
-    service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+    runtime: Annotated[
+        ContextRetrievalRuntime,
+        Depends(Provide[ApplicationContainer.memory.context_retrieval_runtime]),
     ],
 ) -> RagStatusResponse:
     """Return RAG dependency status.
 
     Args:
         http_response: Mutable HTTP response used for runtime provenance metadata.
-        service: Context application service.
+        runtime: Shared Context retrieval and maintenance runtime.
 
     Returns:
         RAG health response.
     """
-    health = await service.rag_health_with_index_status()
+    health = await runtime.maintenance.rag_health_with_index_status()
     http_response.headers["X-Alexandria-Retrieval-Kernel-Authority"] = (
-        service.retrieval_kernel_authority
+        runtime.search.retrieval_kernel_authority
     )
     response = RagStatusResponse.model_validate(health_payload(health))
     return response
@@ -217,7 +229,8 @@ async def reindex_context_embeddings(
 @inject
 async def soft_rebuild_context_embeddings(
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
     limit: int = Query(default=100, ge=1, le=1000),
     verification_query: str | None = Query(default=None),
@@ -284,7 +297,8 @@ def _delta_payload(page: ContextDeltaPage) -> JSONObject:
 async def read_context_changes(
     http_response: Response,
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordQueryService,
+        Depends(Provide[ApplicationContainer.memory.context_query_service]),
     ],
     cursor_token: str | None = Query(default=None),
     max_rows: int = Query(default=32, ge=1, le=64),
@@ -323,7 +337,8 @@ async def read_context_changes_by_body(
         ContextDeltaRequest, Depends(model_validate_json_body(ContextDeltaRequest))
     ],
     service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextRecordQueryService,
+        Depends(Provide[ApplicationContainer.memory.context_query_service]),
     ],
 ) -> ContextDeltaResponse:
     """Read one bounded Context change-log delta page from a strict body.

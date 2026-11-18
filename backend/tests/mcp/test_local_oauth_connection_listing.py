@@ -13,7 +13,7 @@ from app.mcp_server.local_oauth.local_oauth_enums import (
     LocalOAuthTokenKind,
 )
 from app.mcp_server.local_oauth.orm import McpOAuthClientORM, McpOAuthTokenORM
-from app.mcp_server.local_oauth.repository import LocalMcpOAuthRepository
+from app.mcp_server.local_oauth.repository import create_local_mcp_oauth_repositories
 
 _NOW = 1_000_000
 
@@ -204,9 +204,8 @@ def test_list_client_connections_groups_postgresql_tokens_per_client() -> None:
                     )
                 )
 
-            records = await LocalMcpOAuthRepository(sessions).list_client_connections(
-                now=_NOW
-            )
+            repositories = create_local_mcp_oauth_repositories(session_factory=sessions)
+            records = await repositories.clients.list_client_connections(now=_NOW)
             records_by_client = {
                 record.client_id: astuple(record) for record in records
             }

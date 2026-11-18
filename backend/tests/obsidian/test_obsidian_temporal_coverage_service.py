@@ -6,15 +6,33 @@ from datetime import date
 from pathlib import Path
 
 import anyio
+import httpx
 import pytest
+from pydantic import ValidationError
 
+from app.mcp_server.backend_api_client import AlexandriaApiClient
+from app.mcp_server.tools.obsidian.vault_maintenance_backend_gateway import (
+    alexandria_temporal_coverage,
+)
 from app.obsidian.application.service.vault.obsidian_temporal_coverage_service import (
     ObsidianTemporalCoverageError,
     ObsidianTemporalCoverageService,
 )
+from app.obsidian.domain.entities.obsidian_temporal_coverage import (
+    TemporalCoveragePayloadDict,
+)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
+from app.obsidian.interface.schemas.obsidian.obsidian_temporal_coverage_schema import (
+    ObsidianTemporalCoverageResponse,
+    TemporalBoundaryPolicyResponse,
+    TemporalLateBackfillResponse,
+    TemporalMissingSourceResponse,
+)
+from app.platform.config.mcp_config import McpApiConfig
+from app.shared.schemas.common_schemas import StrictSchemaModel
+from app.shared.serialization.orjson_codec import dumps_json
 
 
 def _packet(
@@ -49,6 +67,33 @@ def _service(tmp_path: Path, today: date) -> ObsidianTemporalCoverageService:
     return ObsidianTemporalCoverageService(store, today_provider=lambda: today)
 
 
+async def _assert_response_contract(payload: TemporalCoveragePayloadDict) -> None:
+    """Verify the produced evidence through HTTP and MCP response conversions."""
+    assert (
+        ObsidianTemporalCoverageResponse.from_payload(payload).model_dump(mode="json")
+        == payload
+    )
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/obsidian/vault/temporal-coverage"
+        return httpx.Response(200, content=dumps_json(dict(payload)))
+
+    client = AlexandriaApiClient(
+        McpApiConfig(base_url="http://backend:8000", timeout=12.0),
+        transport=httpx.MockTransport(transport),
+    )
+    response = await alexandria_temporal_coverage(
+        client,
+        payload={
+            "project": payload["project"],
+            "start_date": payload["start_date"],
+            "end_date": payload["end_date"],
+        },
+    )
+    assert response.model_dump(mode="json") == payload
+
+
 def test_backfill_missing_open_and_not_expected_states(tmp_path: Path) -> None:
     """BACKFILL, MISSING, OPEN, and NOT_EXPECTED are classified deterministically."""
 
@@ -80,6 +125,7 @@ def test_backfill_missing_open_and_not_expected_states(tmp_path: Path) -> None:
 
     payload = anyio.run(scenario)
 
+    anyio.run(_assert_response_contract, payload)
     by_date = {row["date"]: row for row in payload["matrix"]}
     assert by_date["2026-09-26"]["families"] == {
         "crypto": "NOT_EXPECTED",
@@ -300,6 +346,7 @@ def test_calendar_exclusion_is_explicit_and_ingestion_evidence_is_separate(
         )
 
     payload = anyio.run(scenario)
+    anyio.run(_assert_response_contract, payload)
     assert payload["matrix"][1]["families"] == {
         "stock_close": "NOT_EXPECTED",
         "crypto": "MISSING",
@@ -310,3 +357,96 @@ def test_calendar_exclusion_is_explicit_and_ingestion_evidence_is_separate(
     assert evidence["stock_close"]["source_created_at"] == "2026-09-25T00:30:00+09:00"
     assert evidence["crypto"]["source_created_at"] is None
     assert evidence["crypto"]["ingestion_date"] is None
+
+
+def test_duplicate_families_keep_source_selection_and_repeated_evidence(
+    tmp_path: Path,
+) -> None:
+    """Known earliest dates win; repeated families keep their missing/backfill rows."""
+
+    async def scenario() -> TemporalCoveragePayloadDict:
+        vault = tmp_path / "vault" / "Alexandria"
+        for name, created_at in (
+            ("a-unknown", "unavailable"),
+            ("b-late", "2026-09-16T09:00:00+09:00"),
+            ("c-earliest-date", "2026-09-15T09:00:00+09:00"),
+            ("d-same-date", "2026-09-15T08:00:00+09:00"),
+        ):
+            _packet(
+                vault / f"{name}.md",
+                family="crypto",
+                packet_date="2026-09-14",
+                created_at=created_at,
+            )
+        return await _service(tmp_path, today=date(2026, 9, 17)).coverage(
+            project="crypto-intel",
+            start_date="2026-09-14",
+            end_date="2026-09-15",
+            families=("crypto", "crypto"),
+        )
+
+    payload = anyio.run(scenario)
+
+    assert payload["source_evidence"] == [
+        {
+            "family": "crypto",
+            "target_date": "2026-09-14",
+            "source_created_at": "2026-09-15T09:00:00+09:00",
+            "ingestion_date": "2026-09-15",
+        }
+    ]
+    assert (
+        payload["late_backfills"]
+        == [{"date": "2026-09-14", "family": "crypto", "created_date": "2026-09-15"}]
+        * 2
+    )
+    assert (
+        payload["missing_expected_sources"]
+        == [{"date": "2026-09-15", "family": "crypto"}] * 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "payload", "required_key"),
+    [
+        (
+            TemporalMissingSourceResponse,
+            {"date": "2026-09-28", "family": "crypto"},
+            "family",
+        ),
+        (
+            TemporalLateBackfillResponse,
+            {"date": "2026-09-27", "family": "crypto", "created_date": None},
+            "created_date",
+        ),
+        (
+            TemporalBoundaryPolicyResponse,
+            {
+                "target_date": "source_date_in_requested_timezone",
+                "open_day": "today_and_future",
+                "iso_week": "monday_through_sunday",
+                "ordinal_week": "month_day_groups_of_seven",
+                "calendar_exclusions": "caller_declared",
+                "complete": "durable_packet_presence_not_contemporaneous_observation",
+            },
+            "complete",
+        ),
+    ],
+)
+def test_coverage_response_records_require_known_fields(
+    model: type[StrictSchemaModel],
+    payload: dict[str, str | None],
+    required_key: str,
+) -> None:
+    """Closed response records preserve nulls and reject missing or extra keys."""
+    assert model.model_validate(payload).model_dump(mode="json") == payload
+
+    missing = dict(payload)
+    del missing[required_key]
+    with pytest.raises(ValidationError) as missing_error:
+        model.model_validate(missing)
+    assert missing_error.value.errors()[0]["type"] == "missing"
+
+    with pytest.raises(ValidationError) as extra_error:
+        model.model_validate({**payload, "unexpected": "value"})
+    assert extra_error.value.errors()[0]["type"] == "extra_forbidden"

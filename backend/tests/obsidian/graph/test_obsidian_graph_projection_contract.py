@@ -6,6 +6,10 @@ from dataclasses import FrozenInstanceError
 
 import anyio
 import pytest
+from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
+    FakeObsidianGraphProjectionRepository,
+)
+
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
     ObsidianGraphProjectionEdge,
@@ -17,10 +21,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianRelationType,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
-)
-from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
-    FakeObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
+    IObsidianGraphProjectionWriter,
 )
 
 
@@ -89,11 +91,12 @@ def test_projection_dtos_are_immutable() -> None:
         setattr(node, "title", "changed")  # noqa: B010 - exercise runtime freezing
 
 
-def test_in_memory_repository_implements_projection_repository_contract() -> None:
-    """The in-memory fake should satisfy the same port as future adapters."""
+def test_in_memory_fake_implements_both_projection_capabilities() -> None:
+    """The in-memory fake supports each role through its own graph capability."""
     repository = FakeObsidianGraphProjectionRepository()
 
-    assert isinstance(repository, IObsidianGraphProjectionRepository)
+    assert isinstance(repository, IObsidianGraphProjectionReader)
+    assert isinstance(repository, IObsidianGraphProjectionWriter)
 
 
 def test_in_memory_repository_returns_stable_ranked_one_hop_traversal() -> None:

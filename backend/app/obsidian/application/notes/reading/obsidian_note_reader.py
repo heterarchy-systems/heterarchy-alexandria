@@ -24,13 +24,14 @@ from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import
 from app.obsidian.application.notes.obsidian_note_indexer import (
     _read_source_text,
 )
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
     ObsidianNoteRawRead,
     ObsidianVaultSourceSnapshot,
 )
-from app.obsidian.domain.repositories.obsidian_index_query_repository import (
-    IObsidianIndexQueryRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexNoteRepository,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (
     frontmatter_json,
@@ -97,12 +98,12 @@ async def best_effort_index_lookup(
         return IndexMetadataLookup(note=None, unavailable=True)
 
 
-class ObsidianNoteReader:
+class ObsidianNoteReader(ObsidianReadPort):
     """Read canonical Markdown while treating the PostgreSQL index as a projection."""
 
     def __init__(
         self,
-        repository: IObsidianIndexQueryRepository,
+        repository: IObsidianIndexNoteRepository,
         vault_config_store: ObsidianVaultConfigStore,
         source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
@@ -187,12 +188,14 @@ class ObsidianNoteReader:
         else:
             raise ObsidianValidationError("path or note_id is required")
         config = self._vault_config_store.current()
-        absolute = resolve_note_path(config.vault_path, safe_path)
+        absolute = resolve_note_path(
+            vault_path=config.vault_path, relative_path=safe_path
+        )
         if not absolute.exists():
             raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
         try:
             text = await anyio.to_thread.run_sync(
-                partial(_read_source_text, absolute, max_source_bytes=None),
+                func=partial(_read_source_text, path=absolute, max_source_bytes=None),
                 limiter=anyio.to_thread.current_default_thread_limiter(),
             )
         except (OSError, UnicodeError) as exc:
@@ -294,10 +297,8 @@ class ObsidianNoteReader:
         if not matches:
             raise ObsidianNotFoundError(f"Obsidian note not found: {note_id}")
         return authoritative_note_from_index(
-            matches[0],
+            payload=matches[0],
             indexed=indexed,
-            index_error=(
-                "INDEX_METADATA_UNAVAILABLE" if metadata_unavailable else None
-            ),
+            index_error="INDEX_METADATA_UNAVAILABLE" if metadata_unavailable else None,
             expected_note_id=note_id,
         )

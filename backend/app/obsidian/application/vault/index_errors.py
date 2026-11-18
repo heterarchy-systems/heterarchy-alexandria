@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexErrorRepository,
 )
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
@@ -17,7 +17,7 @@ from app.shared.types.types_convert_utils import now_utc
 class VaultIndexDiagnostics:
     """Persist and collect the stable diagnostics produced by a vault reindex."""
 
-    def __init__(self, repository: IObsidianIndexRepository) -> None:
+    def __init__(self, repository: IObsidianIndexErrorRepository) -> None:
         """Bind the canonical index repository for diagnostic writes.
 
         Args:

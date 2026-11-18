@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphContextEvidence,
@@ -13,8 +14,8 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
 )
 
 
-class IObsidianGraphProjectionRepository(ABC):
-    """Persist and inspect an optional Obsidian graph read model."""
+class IObsidianGraphProjectionWriter(ABC):
+    """Stage and publish application-owned projection rebuilds."""
 
     @abstractmethod
     async def start_rebuild(self, run_id: str, projection_version: int) -> None:
@@ -63,6 +64,10 @@ class IObsidianGraphProjectionRepository(ABC):
             run_id: Stable application-owned run id to clean up.
         """
 
+
+class IObsidianGraphProjectionReader(ABC):
+    """Inspect the published graph projection through bounded reads."""
+
     @abstractmethod
     async def state(self) -> ObsidianGraphProjectionState:
         """Return active projection state and metadata.
@@ -108,3 +113,11 @@ class IObsidianGraphProjectionRepository(ABC):
             Current active nodes and edges ordered by stable identity.
         """
         return (await self.state()).projection
+
+
+@dataclass(frozen=True, slots=True)
+class ObsidianGraphProjectionRepositories:
+    """Reader and writer sharing one application-lifetime published projection."""
+
+    reader: IObsidianGraphProjectionReader
+    writer: IObsidianGraphProjectionWriter

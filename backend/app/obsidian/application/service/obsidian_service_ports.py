@@ -1,11 +1,10 @@
-"""Source-owned capability ports exposed by the Obsidian application facade."""
+"""Capabilities implemented by focused Obsidian source and lifecycle owners."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
 from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianSaveNote,
     ObsidianSearchQuery,
 )
 from app.obsidian.domain.entities.obsidian_note import (
@@ -107,10 +106,8 @@ class ObsidianReadPort(ABC):
         """
 
 
-class ObsidianRecoveryPort(
-    ObsidianReadinessPort, ObsidianSearchPort, ObsidianReadPort, ABC
-):
-    """Expose the Obsidian capabilities required by operational recovery."""
+class ObsidianRecoveryPort(ObsidianReadinessPort, ABC):
+    """Expose vault readiness and index rebuild admission for recovery."""
 
     @abstractmethod
     async def reindex(self) -> ObsidianReindexResult:
@@ -119,6 +116,10 @@ class ObsidianRecoveryPort(
         Returns:
             Obsidian reindex result.
         """
+
+
+class ObsidianRevalidationPort:
+    """Expose optional source-fenced single-note index repair."""
 
     async def revalidate_note_index(
         self, *, path: str, expected_source_hash: str | None = None
@@ -143,34 +144,3 @@ class ObsidianRecoveryPort(
         raise ObsidianValidationError(
             "NOTE_REVALIDATION_UNAVAILABLE: this source cannot revalidate single notes"
         )
-
-
-class ObsidianMutationPort(ObsidianReadPort, ABC):
-    """Expose canonical Obsidian Context mutation operations."""
-
-    @abstractmethod
-    async def save_note(self, payload: ObsidianSaveNote) -> ObsidianNote:
-        """Create or replace one Alexandria-managed note.
-
-        Args:
-            payload: Canonical note save request.
-
-        Returns:
-            Saved managed note.
-        """
-
-    @abstractmethod
-    async def supersede_context(
-        self,
-        note_id: str,
-        replacement_note_id: str,
-    ) -> tuple[ObsidianNote, ObsidianNote]:
-        """Supersede one canonical Context with an existing replacement.
-
-        Args:
-            note_id: Canonical Context note identifier to supersede.
-            replacement_note_id: Canonical replacement note identifier.
-
-        Returns:
-            Superseded and replacement canonical notes.
-        """

@@ -9,7 +9,12 @@ from unittest.mock import AsyncMock
 import anyio
 from test_high_level_recall import _match
 
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
+)
+from app.memory.application.contexts.records.context_service_ports import (
+    ContextSearchDiagnosticsPort,
+)
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -130,9 +135,9 @@ def test_historical_strict_project_cascade_stops_on_confident_related_match() ->
         related_match=related_match,
     )
     exact_resolver = _RecordingExactSelectorResolver()
-    current_context_service = AsyncMock(spec=ContextService)
+    current_context_service = AsyncMock(spec=ContextSearchService)
     service = RecallService(
-        cast(ContextService, current_context_service),
+        cast(ContextSearchDiagnosticsPort, current_context_service),
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
         exact_selector_resolver=cast(RecallExactSelectorResolver, exact_resolver),
     )

@@ -5,13 +5,6 @@ from __future__ import annotations
 from enum import StrEnum
 
 
-class ManagedSpecOperation(StrEnum):
-    """High-level managed-spec operation selected by the caller."""
-
-    PREPARE = "prepare"
-    COMPLETE = "complete"
-
-
 class ManagedSpecPrepareStatus(StrEnum):
     """Durable prepare outcomes."""
 

@@ -35,7 +35,7 @@ def test_rate_limited_replay_returns_retry_after_without_publishing_a_job() -> N
         api.include_router(router)
         queue = _RateLimitedReplay()
         container = main_app.state.container
-        with container.maintenance_job_submitter.override(providers.Object(queue)):
+        with container.maintenance_dead_letter_writer.override(providers.Object(queue)):
             async with AsyncClient(
                 transport=ASGITransport(app=api, raise_app_exceptions=False),
                 base_url="http://test",

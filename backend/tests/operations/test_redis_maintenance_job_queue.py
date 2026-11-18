@@ -39,9 +39,18 @@ from app.operations.infrastructure.maintenance_codec.snapshots import (
 from app.operations.infrastructure.maintenance_codec.streams import (
     RedisDeadLetterDecoder,
 )
+from app.operations.infrastructure.maintenance_queue.mutations import (
+    RedisDeadLetterWriter,
+)
+from app.operations.infrastructure.maintenance_queue.sources import (
+    RedisDeadLetterReader,
+)
 from app.operations.infrastructure.redis_maintenance_job_queue import (
     RedisMaintenanceJobSubmitter,
     create_maintenance_worker_client,
+)
+from app.operations.infrastructure.redis_maintenance_job_scripts import (
+    ENQUEUE_MAINTENANCE_JOB_SCRIPT,
 )
 from app.platform.config.redis_config import MaintenanceQueueConfig
 
@@ -55,35 +64,39 @@ class _FakeRedis:
         self.dead_letter_entries: list[tuple[str, dict[str, str]]] = []
         self.source_entries: list[tuple[str, dict[str, str]]] = []
         self.xtrim_calls: list[tuple[str, int, bool]] = []
+        self.calls: list[tuple[str, str]] = []
 
     async def eval(self, *_args: object) -> object:
+        self.calls.append(("eval", str(_args[0])))
         return self.eval_response
 
-    async def hgetall(self, _key: str) -> dict[str, str]:
+    async def hgetall(self, key: str) -> dict[str, str]:
+        self.calls.append(("hgetall", key))
         return dict(self.status_fields)
 
     async def xrevrange(
         self,
-        stream: str,
+        name: str,
         *,
         max: str,
         min: str,
         count: int | None,
     ) -> list[tuple[str, dict[str, str]]]:
-        entries = self.dead_letter_entries if stream.endswith("dead:v1") else []
+        entries = self.dead_letter_entries if name.endswith("dead:v1") else []
         selected = [(entry_id, dict(fields)) for entry_id, fields in reversed(entries)]
         return selected[:count] if count is not None else selected
 
     async def xrange(
         self,
-        stream: str,
+        name: str,
         *,
         min: str,
         max: str,
     ) -> list[tuple[str, dict[str, str]]]:
+        self.calls.append(("xrange", name))
         entries = (
             self.dead_letter_entries
-            if stream.endswith("dead:v1")
+            if name.endswith("dead:v1")
             else self.source_entries
         )
         return [
@@ -97,45 +110,15 @@ class _FakeRedis:
 
     async def xtrim(
         self,
-        stream: str,
+        name: str,
         *,
         maxlen: int,
         approximate: bool,
     ) -> int:
-        self.xtrim_calls.append((stream, maxlen, approximate))
+        self.xtrim_calls.append((name, maxlen, approximate))
         removed = len(self.dead_letter_entries)
         self.dead_letter_entries.clear()
         return removed
-
-
-def test_batch_lookup_preserves_mixed_states_missing_ids_and_request_order() -> None:
-    """One bounded read exposes mixed progress without enqueuing any work."""
-
-    class BatchRedis(_FakeRedis):
-        async def hgetall(self, key: str) -> dict[str, str]:
-            job_id = key.rsplit(":", maxsplit=1)[-1]
-            if job_id == "missing":
-                return {}
-            fields = _status_fields()
-            fields["job_id"] = job_id
-            fields["status"] = {"q": "QUEUED", "r": "RUNNING", "s": "SUCCEEDED"}[job_id]
-            return fields
-
-    async def scenario() -> tuple[MaintenanceJobSnapshot | None, ...]:
-        queue = _submitter(BatchRedis())
-        result = await queue.get_many(("r", "missing", "s", "q"))
-        with pytest.raises(ValueError, match=r"1\.\.50"):
-            await queue.get_many(tuple("q" for _ in range(51)))
-        return result
-
-    snapshots = anyio.run(scenario)
-    assert [snapshot.status.value if snapshot else None for snapshot in snapshots] == [
-        "RUNNING",
-        None,
-        "SUCCEEDED",
-        "QUEUED",
-    ]
-    assert [snapshot.job_id for snapshot in snapshots if snapshot] == ["r", "s", "q"]
 
 
 def test_enqueue_returns_queued_snapshot() -> None:
@@ -247,8 +230,8 @@ def test_list_dead_letters_returns_newest_entries_bounded() -> None:
             _dead_letter_entry("1-0"),
             _dead_letter_entry("3-0"),
         ]
-        queue = _submitter(fake)
-        entries = await queue.list_dead_letters(50)
+        reader = _reader(fake)
+        entries = await reader.list_dead_letters(50)
         first = entries[0]
         return first.entry_id, first.job_id, first.attempts
 
@@ -266,8 +249,8 @@ def test_purge_dead_letters_reports_prior_length_and_trims() -> None:
             _dead_letter_entry("1-0"),
             _dead_letter_entry("2-0"),
         ]
-        queue = _submitter(fake)
-        purged = await queue.purge_dead_letters()
+        writer = _writer(fake)
+        purged = await writer.purge_dead_letters()
         return purged, fake
 
     purged, fake = anyio.run(scenario)
@@ -284,8 +267,16 @@ def test_replay_dead_letter_enqueues_fresh_job_from_source_request() -> None:
         fake = _FakeRedis()
         fake.dead_letter_entries = [_dead_letter_entry("5-0")]
         fake.source_entries = [_source_entry("1-0")]
-        queue = _submitter(fake)
-        return await queue.replay_dead_letter("5-0")
+        writer = _writer(fake)
+        snapshot = await writer.replay_dead_letter("5-0")
+        config = _config()
+        assert fake.calls == [
+            ("xrange", config.dead_letter_stream_name),
+            ("xrange", config.stream_name),
+            ("eval", ENQUEUE_MAINTENANCE_JOB_SCRIPT),
+            ("hgetall", f"{config.status_key_prefix}:job-1"),
+        ]
+        return snapshot
 
     snapshot = anyio.run(scenario)
 
@@ -298,9 +289,9 @@ def test_replay_dead_letter_unknown_entry_raises_not_found() -> None:
 
     async def scenario() -> None:
         fake = _FakeRedis()
-        queue = _submitter(fake)
+        writer = _writer(fake)
         with pytest.raises(MaintenanceDeadLetterNotFoundError):
-            await queue.replay_dead_letter("404-0")
+            await writer.replay_dead_letter("404-0")
 
     anyio.run(scenario)
 
@@ -311,9 +302,9 @@ def test_replay_dead_letter_trimmed_source_raises_source_gone() -> None:
     async def scenario() -> None:
         fake = _FakeRedis()
         fake.dead_letter_entries = [_dead_letter_entry("5-0")]
-        queue = _submitter(fake)
+        writer = _writer(fake)
         with pytest.raises(MaintenanceDeadLetterSourceGoneError):
-            await queue.replay_dead_letter("5-0")
+            await writer.replay_dead_letter("5-0")
 
     anyio.run(scenario)
 
@@ -361,6 +352,28 @@ def _submitter(fake: _FakeRedis) -> RedisMaintenanceJobSubmitter:
     return RedisMaintenanceJobSubmitter(
         client=cast(Redis, fake),
         config=_config(),
+    )
+
+
+def _reader(fake: _FakeRedis) -> RedisDeadLetterReader:
+    config = _config()
+    submitter = _submitter(fake)
+    return RedisDeadLetterReader(
+        client=cast(Redis, fake), config=config, submitter=submitter
+    )
+
+
+def _writer(fake: _FakeRedis) -> RedisDeadLetterWriter:
+    config = _config()
+    submitter = _submitter(fake)
+    reader = RedisDeadLetterReader(
+        client=cast(Redis, fake), config=config, submitter=submitter
+    )
+    return RedisDeadLetterWriter(
+        client=cast(Redis, fake),
+        config=config,
+        submitter=submitter,
+        reader=reader,
     )
 
 

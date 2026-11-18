@@ -10,7 +10,7 @@ import anyio
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import (
@@ -20,7 +20,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.infrastructure.database import Database
 
@@ -40,21 +40,22 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
+            repository = create_obsidian_index_repositories(session=session)
             store = ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
-            obsidian = ObsidianService(
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
             )
             service = ObsidianCanonicalIdentityService(
-                obsidian_service=obsidian,
+                reader=obsidian.notes.reader,
+                inventory=obsidian.inventory,
                 vault_config_store=store,
             )
-            note = await obsidian.save_note(
+            note = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Ripple Morning Read XRP 2026-08-03",
                     body="# Ripple Morning Read\n",
@@ -104,8 +105,9 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
         assert resolved.existing_note_id == note.note_id
         assert resolved.aliases == ("XRP Morning Read",)
         assert generated.resolution == "NEW_CANONICAL_IDENTITY"
-        assert generated.canonical_path.startswith(
+        assert generated.canonical_path == (
             "Alexandria/Contexts/Projects/Crypto Intelligence Trader/Daily/2026/08/"
+            "Crypto Intelligence Trader Ethereum Morning Read Ethereum 2026-08-04.md"
         )
 
     anyio.run(scenario)
@@ -124,17 +126,17 @@ def test_canonical_identity_matches_frontmatter_not_inventory_search_fields(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
+            repository = create_obsidian_index_repositories(session=session)
             store = ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
-            obsidian = ObsidianService(
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
             )
-            existing = await obsidian.save_note(
+            existing = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Opaque Record",
                     body="# Opaque Record\n",
@@ -151,7 +153,8 @@ def test_canonical_identity_matches_frontmatter_not_inventory_search_fields(
                 )
             )
             result = await ObsidianCanonicalIdentityService(
-                obsidian_service=obsidian,
+                reader=obsidian.notes.reader,
+                inventory=obsidian.inventory,
                 vault_config_store=store,
             ).resolve(
                 project="Crypto Intelligence Trader",

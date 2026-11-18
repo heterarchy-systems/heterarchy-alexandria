@@ -19,7 +19,6 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
     ObsidianGraphProjectionSourceBuilder,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (
@@ -35,8 +34,9 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -58,17 +58,17 @@ def test_rebuild_note_graph_replaces_cached_edges_and_activates_projection(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
+            repository = create_obsidian_index_repositories(session=session)
             store = ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
-            obsidian = ObsidianService(
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
             )
-            target = await obsidian.save_note(
+            target = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Graph Target",
                     body="# Graph Target",
@@ -77,7 +77,7 @@ def test_rebuild_note_graph_replaces_cached_edges_and_activates_projection(
                     relative_path="Alexandria/Indexes/Graph Target.md",
                 )
             )
-            owner = await obsidian.save_note(
+            owner = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Graph Owner",
                     body="# Graph Owner",
@@ -94,7 +94,8 @@ def test_rebuild_note_graph_replaces_cached_edges_and_activates_projection(
                     compute_provider=create_native_obsidian_graph_projection_compute_provider(),
                     source=source,
                 ),
-                repository=graph_repository,
+                reader=graph_repository,
+                writer=graph_repository,
                 index_maintenance_coordinator=coordinator,
                 run_id_factory=lambda: "note-rebuild-run",
             )

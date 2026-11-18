@@ -19,9 +19,9 @@ from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_seed import seed_context
+from tests.memory.context_services import create_context_services
 from tests.memory.test_context_repository import KeywordEmbeddingProvider
 
-from app.memory.application.contexts.records.context_service import ContextService
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -202,7 +202,7 @@ def test_real_postgres_recall_performance_fixture() -> None:
     async def scenario() -> dict[str, object]:
         provider = _CountingKeywordEmbeddingProvider()
         async with _database() as database, database.session() as session:
-            context_service = ContextService(
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
@@ -240,11 +240,11 @@ def test_real_postgres_recall_performance_fixture() -> None:
             )
             await session.commit()
             temporal_service = MemoryTemporalRecallService(
-                context_service=context_service,
+                context_service=context_service.retrieval,
                 repository=SqlAlchemyMemoryReconciliationRepository(session),
             )
             recall_service = RecallService(
-                context_service=context_service,
+                context_service=context_service.retrieval,
                 temporal_recall_service=temporal_service,
                 exact_selector_resolver=_ExactEmpty(),
             )
@@ -272,33 +272,35 @@ def test_real_postgres_recall_performance_fixture() -> None:
             )
             try:
                 baseline_operations: dict[str, Callable[[], Awaitable[object]]] = {
-                    "primary_match": lambda: context_service.search(
+                    "primary_match": lambda: context_service.retrieval.search(
                         query="Current architecture decision",
                         strategy=RagStrategy.FTS_ONLY,
                         limit=3,
                         project="alexandria",
                         include_scopes=[ContextScope.PROJECT, ContextScope.GLOBAL],
                     ),
-                    "semantic_paraphrase": lambda: context_service.search(
+                    "semantic_paraphrase": lambda: context_service.retrieval.search(
                         query="query-alias",
                         strategy=RagStrategy.HYBRID,
                         limit=3,
                         project="alexandria",
                         include_scopes=[ContextScope.PROJECT, ContextScope.GLOBAL],
                     ),
-                    "related_project": lambda: context_service.search(
+                    "related_project": lambda: context_service.retrieval.search(
                         query="query-alias",
                         strategy=RagStrategy.HYBRID,
                         limit=3,
                         project="forge",
                         include_scopes=[ContextScope.PROJECT, ContextScope.GLOBAL],
                     ),
-                    "related_global_exhaustion": lambda: context_service.search(
-                        query="no-such-memory-token",
-                        strategy=RagStrategy.HYBRID,
-                        limit=3,
-                        project="missing-primary",
-                        include_scopes=[ContextScope.PROJECT, ContextScope.GLOBAL],
+                    "related_global_exhaustion": lambda: (
+                        context_service.retrieval.search(
+                            query="no-such-memory-token",
+                            strategy=RagStrategy.HYBRID,
+                            limit=3,
+                            project="missing-primary",
+                            include_scopes=[ContextScope.PROJECT, ContextScope.GLOBAL],
+                        )
                     ),
                 }
                 high_level_operations: dict[str, Callable[[], Awaitable[object]]] = {

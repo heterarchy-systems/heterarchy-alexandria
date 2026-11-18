@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.mcp_server.local_oauth.contracts import (
     LocalMcpOAuthSettings,
     LocalOAuthAuthorizationCodeRecord,
+    LocalOAuthTokenRecord,
 )
 from app.mcp_server.local_oauth.local_oauth_enums import LocalOAuthTokenKind
 from app.mcp_server.local_oauth.orm import (
@@ -31,7 +32,7 @@ from app.mcp_server.local_oauth.provider_approval import (
     LocalOAuthApprovalError,
     hash_opaque_value,
 )
-from app.mcp_server.local_oauth.repository import LocalMcpOAuthRepository
+from app.mcp_server.local_oauth.repository import create_local_mcp_oauth_repositories
 
 _CLIENT_NAME = "oauth-race-client"
 _RESOURCE = "https://alexandria.example/mcp"
@@ -340,6 +341,111 @@ def test_concurrent_refresh_rotation_and_revocation_leave_no_active_tokens() -> 
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
 
+def test_client_delete_and_refresh_rotation_share_mutation_lock_across_stores() -> None:
+    """Client deletion and token rotation serialize across separate store objects."""
+
+    async def scenario(database_url: str) -> None:
+        engine, sessions, application_name = _session_factory(database_url)
+        now = int(time.time())
+        access_hash = hash_opaque_value("delete-versus-rotate-access")
+        refresh_hash = hash_opaque_value("delete-versus-rotate-refresh")
+        family_id = "family-delete-versus-rotate"
+        repositories = create_local_mcp_oauth_repositories(session_factory=sessions)
+        client_repository = repositories.clients
+        grant_repository = repositories.grants
+        assert client_repository is not grant_repository
+        blocker = sessions()
+        delete_task: asyncio.Task[bool] | None = None
+        rotation_task: asyncio.Task[LocalOAuthTokenRecord | None] | None = None
+        try:
+            await _seed_token_family(
+                sessions, access_hash, refresh_hash, family_id, now
+            )
+            await blocker.begin()
+            assert (
+                await blocker.scalar(
+                    select(McpOAuthClientORM)
+                    .where(McpOAuthClientORM.client_id == _CLIENT_NAME)
+                    .with_for_update()
+                )
+                is not None
+            )
+
+            delete_task = asyncio.create_task(
+                client_repository.delete_client(_CLIENT_NAME)
+            )
+            await _wait_for_lock_waiters(sessions, application_name, 1)
+            await _wait_for_advisory_locks(sessions, application_name, 1)
+
+            rotation_task = asyncio.create_task(
+                grant_repository.rotate_refresh_token(
+                    old_refresh_hash=refresh_hash,
+                    access_token_hash=hash_opaque_value(
+                        "delete-versus-rotate-new-access"
+                    ),
+                    refresh_token_hash=hash_opaque_value(
+                        "delete-versus-rotate-new-refresh"
+                    ),
+                    scopes=tuple(_SCOPES),
+                    access_expires_at=now + 300,
+                    refresh_expires_at=now + 600,
+                    now=now,
+                )
+            )
+            await _wait_for_lock_waiters(sessions, application_name, 2)
+            await _wait_for_advisory_locks(
+                sessions,
+                application_name,
+                expected=1,
+                expected_waiting=1,
+            )
+
+            await blocker.rollback()
+            assert delete_task is not None
+            assert rotation_task is not None
+            deleted, rotated = await asyncio.gather(delete_task, rotation_task)
+
+            assert deleted is True
+            assert rotated is None or (
+                isinstance(rotated, LocalOAuthTokenRecord)
+                and rotated.token_kind is LocalOAuthTokenKind.REFRESH
+                and rotated.client_id == _CLIENT_NAME
+                and rotated.scopes == tuple(_SCOPES)
+            )
+
+            async with sessions() as verification:
+                client = await verification.get(McpOAuthClientORM, _CLIENT_NAME)
+                token_rows = tuple(
+                    (
+                        await verification.scalars(
+                            select(McpOAuthTokenORM).where(
+                                McpOAuthTokenORM.client_id == _CLIENT_NAME
+                            )
+                        )
+                    ).all()
+                )
+            active_scopes = tuple(
+                row.scopes for row in token_rows if row.revoked_at is None
+            )
+            assert client is None
+            assert token_rows == ()
+            assert active_scopes == ()
+        finally:
+            if blocker.in_transaction():
+                await blocker.rollback()
+            await blocker.close()
+            tasks = [task for task in (delete_task, rotation_task) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await engine.dispose()
+
+    import os
+
+    asyncio.run(scenario(os.environ["DATABASE_URL"]))
+
+
 def test_oauth_mutation_rejects_non_read_committed_isolation() -> None:
     """Grant changes fail before reading or consuming state under repeatable read."""
 
@@ -383,25 +489,42 @@ async def _wait_for_advisory_locks(
     session_factory: async_sessionmaker[AsyncSession],
     application_name: str,
     expected: int,
+    expected_waiting: int | None = None,
 ) -> None:
-    """Wait until the named OAuth process holds the aggregate transaction lock."""
+    """Wait for the requested aggregate-lock holders and, optionally, waiters."""
     deadline = asyncio.get_running_loop().time() + _WAIT_TIMEOUT_SECONDS
     statement = text(
-        "SELECT count(*) FROM pg_locks AS locks "
+        "SELECT count(*) FILTER (WHERE locks.granted), "
+        "count(*) FILTER (WHERE NOT locks.granted), "
+        "count(DISTINCT (locks.database, locks.classid, locks.objid, locks.objsubid)) "
+        "FROM pg_locks AS locks "
         "JOIN pg_stat_activity AS activity ON activity.pid = locks.pid "
         "WHERE activity.application_name = :application_name "
-        "AND locks.locktype = 'advisory' AND locks.granted"
+        "AND locks.locktype = 'advisory'"
     )
     while asyncio.get_running_loop().time() < deadline:
         async with session_factory() as observer:
-            count = await observer.scalar(
+            result = await observer.execute(
                 statement, {"application_name": application_name}
             )
-        if count is not None and int(count) >= expected:
+        granted, waiting, lock_keys = result.one()
+        if expected_waiting is None and int(granted) >= expected:
+            return
+        if (
+            expected_waiting is not None
+            and int(granted) == expected
+            and int(waiting) == expected_waiting
+            and int(lock_keys) == 1
+        ):
             return
         await asyncio.sleep(0)
+    if expected_waiting is None:
+        raise AssertionError(
+            f"PostgreSQL did not expose {expected} OAuth advisory lock holders"
+        )
     raise AssertionError(
-        f"PostgreSQL did not expose {expected} OAuth advisory lock holders"
+        "PostgreSQL did not expose the expected OAuth advisory-lock state "
+        f"({expected} granted, {expected_waiting} waiting on one lock key)"
     )
 
 
@@ -438,7 +561,9 @@ def test_cancellation_releases_aggregate_lock_while_code_row_remains_blocked() -
         raw_code = "cancelled-authorisation-code"
         code_hash = hash_opaque_value(raw_code)
         now = int(time.time())
-        repository = LocalMcpOAuthRepository(sessions)
+        repositories = create_local_mcp_oauth_repositories(session_factory=sessions)
+        authorization_repository = repositories.authorizations
+        grant_repository = repositories.grants
         blocker = sessions()
         try:
             await _seed_authorization_code(sessions, code_hash, now)
@@ -453,7 +578,7 @@ def test_cancellation_releases_aggregate_lock_while_code_row_remains_blocked() -
             )
 
             async def exchange_code() -> object:
-                return await repository.exchange_authorization_code(
+                return await grant_repository.exchange_authorization_code(
                     code_hash=code_hash,
                     access_token_hash=hash_opaque_value("cancelled-access"),
                     refresh_token_hash=hash_opaque_value("cancelled-refresh"),
@@ -472,7 +597,7 @@ def test_cancellation_releases_aggregate_lock_while_code_row_remains_blocked() -
                 await asyncio.gather(exchange, return_exceptions=True)
 
             async with asyncio.timeout(_WAIT_TIMEOUT_SECONDS):
-                await repository.create_pairing_code(
+                await authorization_repository.create_pairing_code(
                     code_hash=hash_opaque_value("independent-pairing-code"),
                     expires_at=now + 300,
                     now=now,
@@ -523,7 +648,8 @@ def test_approval_rechecks_failed_attempt_limit_after_aggregate_lock_wait() -> N
             max_approval_attempts=1,
             approval_key="oauth-race-test-bootstrap-key",
         )
-        repository = LocalMcpOAuthRepository(sessions)
+        repositories = create_local_mcp_oauth_repositories(session_factory=sessions)
+        authorization_repository = repositories.authorizations
         failure_task: asyncio.Task[int] | None = None
         approval_task: asyncio.Task[str] | None = None
         blocker = sessions()
@@ -539,7 +665,7 @@ def test_approval_rechecks_failed_attempt_limit_after_aggregate_lock_wait() -> N
                 is not None
             )
             failure_task = asyncio.create_task(
-                repository.record_failed_approval(
+                authorization_repository.record_failed_approval(
                     request_id=request_id,
                     now=now,
                     max_approval_attempts=1,
@@ -548,7 +674,10 @@ def test_approval_rechecks_failed_attempt_limit_after_aggregate_lock_wait() -> N
             await _wait_for_lock_waiters(sessions, application_name, 1)
             await _wait_for_advisory_locks(sessions, application_name, 1)
 
-            approval_service = LocalMcpOAuthApprovalService(repository, settings)
+            approval_service = LocalMcpOAuthApprovalService(
+                authorizations=authorization_repository,
+                settings=settings,
+            )
             approval_task = asyncio.create_task(
                 approval_service.approve_authorization(
                     request_id,

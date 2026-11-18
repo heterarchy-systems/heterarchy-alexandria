@@ -5,9 +5,8 @@ from __future__ import annotations
 from inspect import iscoroutinefunction
 
 import anyio
-import httpx
+from tests.mcp.client_helpers import make_mcp_client as _client
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
 from app.mcp_server.tools.operations.maintenance_backend_gateway import (
     alexandria_get_maintenance_job,
@@ -17,25 +16,7 @@ from app.mcp_server.tools.operations.maintenance_backend_gateway import (
     alexandria_reindex_context_embeddings,
     alexandria_replay_maintenance_dead_letter,
 )
-from app.platform.config.mcp_config import McpApiConfig
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
-
-
-def _client() -> tuple[AlexandriaApiClient, list[httpx.Request]]:
-    calls: list[httpx.Request] = []
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json({"ok": True}))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-    return client, calls
+from app.shared.serialization.orjson_codec import loads_json
 
 
 def test_maintenance_mcp_gateways_are_async_http_boundaries() -> None:

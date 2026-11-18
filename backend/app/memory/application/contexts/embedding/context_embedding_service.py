@@ -52,6 +52,9 @@ class ContextEmbeddingService:
             retrieval_kernel_provider: Single authoritative retrieval-ranking provider.
             batch_transaction: Optional production transaction boundary per batch.
         """
+        self._embedding_fingerprint_key = (
+            provider.fingerprint().key() if provider is not None else None
+        )
         self._health_service = ContextEmbeddingHealthService(
             provider=provider,
             vector_retrieval_enabled=vector_retrieval_enabled,
@@ -68,6 +71,11 @@ class ContextEmbeddingService:
             search_sources=search_sources,
             retrieval_kernel_provider=retrieval_kernel_provider,
         )
+
+    @property
+    def embedding_fingerprint_key(self) -> str | None:
+        """Return the embedding fingerprint captured at engine construction."""
+        return self._embedding_fingerprint_key
 
     def health(self) -> RagDependencyHealth:
         """Return current embedding and vector dependency health.

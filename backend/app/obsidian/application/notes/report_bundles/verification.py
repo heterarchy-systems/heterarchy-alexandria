@@ -12,6 +12,9 @@ from app.obsidian.application.notes.report_bundles.report_bundle_enums import (
     ReportBundleMarker,
 )
 from app.obsidian.application.notes.report_bundles.results import operation_error
+from app.obsidian.application.service.vault.obsidian_vault_inventory_service import (
+    ObsidianVaultInventoryService,
+)
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianReportBundleRequest,
 )
@@ -32,7 +35,6 @@ if TYPE_CHECKING:
     from app.obsidian.application.graph.obsidian_graph_service import (
         ObsidianGraphService,
     )
-    from app.obsidian.application.service.obsidian_service import ObsidianService
 
 
 class ReportBundleVerifier:
@@ -40,16 +42,16 @@ class ReportBundleVerifier:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        inventory: ObsidianVaultInventoryService,
         graph_service: ObsidianGraphService,
     ) -> None:
         """Bind verification to canonical source and graph read services.
 
         Args:
-            obsidian_service: Canonical source snapshot owner.
+            inventory: Canonical Markdown inventory owner.
             graph_service: Existing graph read owner.
         """
-        self._obsidian_service = obsidian_service
+        self._inventory = inventory
         self._graph_service = graph_service
 
     async def duplicate_paths(
@@ -70,7 +72,7 @@ class ReportBundleVerifier:
         requested_path = request.source.relative_path
         if requested_path is not None and source.relative_path != requested_path:
             duplicates.add(source.relative_path)
-        snapshot = await self._obsidian_service.source_snapshot(
+        snapshot = await self._inventory.source_snapshot(
             max_notes=DEFAULT_SOURCE_SCAN_LIMIT
         )
         if not snapshot.complete or snapshot.errors:
@@ -81,7 +83,13 @@ class ReportBundleVerifier:
         for item in snapshot.notes:
             if item.note_id == source.note_id:
                 continue
-            if same_report_content(source, item) or same_report_identity(source, item):
+            if same_report_content(
+                left=source,
+                right=item,
+            ) or same_report_identity(
+                left=source,
+                right=item,
+            ):
                 duplicates.add(item.relative_path)
         return tuple(sorted(duplicates))
 
@@ -101,7 +109,7 @@ class ReportBundleVerifier:
         """
         try:
             related = await self._graph_service.related_notes(
-                source_note_id,
+                note_id=source_note_id,
                 limit=max(10, len(expected_owner_ids) * 4),
             )
         except ObsidianDomainError as exc:

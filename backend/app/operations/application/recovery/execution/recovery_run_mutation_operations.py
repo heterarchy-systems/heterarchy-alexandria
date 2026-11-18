@@ -7,17 +7,24 @@ from collections.abc import Mapping
 from app.memory.application.contexts.records.context_service_ports import (
     ContextRecoveryPort,
 )
-from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
 from app.operations.application.recovery.execution.recovery_run_contracts import (
     ContextRecoveryPortFactory,
     EmbeddingRecoveryCallback,
-    ObsidianRecoveryPortFactory,
+    ObsidianRecoverySources,
+    ObsidianRecoverySourcesFactory,
     RecoveryDiagnosticCallback,
     resolve_recovery_service,
 )
+from app.operations.application.recovery.execution.recovery_run_evidence import (
+    EmbeddingReindexSummaryEvidence,
+    ManualRepairErrorNoteEvidence,
+    RepairedErrorNoteEvidence,
+    RepairErrorNotesEvidence,
+    VaultReindexSummaryEvidence,
+)
 from app.shared.exceptions.obsidian_exceptions import ObsidianDomainError
 from app.shared.infrastructure.database import Database
-from app.shared.types.extra_types import JSONObject
+from app.shared.types.extra_types import JSONObject, JSONValue
 from app.shared.utils.secret_redaction import redact_secret_text
 
 
@@ -28,9 +35,9 @@ class RecoveryRunMutationOperations:
         self,
         database: Database,
         context_service: ContextRecoveryPort,
-        obsidian_service: ObsidianRecoveryPort,
+        obsidian_sources: ObsidianRecoverySources,
         context_service_factory: ContextRecoveryPortFactory | None = None,
-        obsidian_service_factory: ObsidianRecoveryPortFactory | None = None,
+        obsidian_sources_factory: ObsidianRecoverySourcesFactory | None = None,
         embedding_recovery_callback: EmbeddingRecoveryCallback | None = None,
         graph_rebuild_callback: RecoveryDiagnosticCallback | None = None,
         link_diagnostics_callback: RecoveryDiagnosticCallback | None = None,
@@ -43,9 +50,9 @@ class RecoveryRunMutationOperations:
         Args:
             database: Shared database coordinator.
             context_service: Context embedding recovery boundary.
-            obsidian_service: Obsidian index recovery boundary.
+            obsidian_sources: Current recovery source capabilities.
             context_service_factory: Optional factory that creates a request-scoped context service.
-            obsidian_service_factory: Optional factory that creates a request-scoped obsidian service.
+            obsidian_sources_factory: Optional factory that creates fresh source capabilities.
             embedding_recovery_callback: Optional bounded embedding recovery callback.
             graph_rebuild_callback: Optional callback rebuilding the PostgreSQL graph projection.
             link_diagnostics_callback: Optional callback reading bounded graph link diagnostics.
@@ -57,8 +64,8 @@ class RecoveryRunMutationOperations:
         self._context_service_factory = context_service_factory or (
             lambda: context_service
         )
-        self._obsidian_service_factory = obsidian_service_factory or (
-            lambda: obsidian_service
+        self._obsidian_sources_factory = obsidian_sources_factory or (
+            lambda: obsidian_sources
         )
         self._embedding_recovery_callback = embedding_recovery_callback
         self._graph_rebuild_callback = graph_rebuild_callback
@@ -78,23 +85,24 @@ class RecoveryRunMutationOperations:
         """
         async with self._database.request_session() as session:
             try:
-                service = await resolve_recovery_service(self._obsidian_service_factory)
-                result = await service.reindex()
+                sources = await resolve_recovery_service(self._obsidian_sources_factory)
+                result = await sources.vault.reindex()
             except Exception:
                 await session.rollback()
                 raise
             await session.commit()
-        return {
-            "files_seen": result.files_seen,
-            "files_indexed": result.files_indexed,
-            "files_skipped": result.files_skipped,
-            "stale_marked": result.stale_marked,
-            "errors": list(result.errors),
-            "plan_fingerprint": result.plan_fingerprint,
-            "policy_version": result.policy_version,
-            "embedding_invalidated_documents": result.embedding_invalidated_documents,
-            "diagnostic_count": result.diagnostic_count,
-        }
+        evidence = VaultReindexSummaryEvidence(
+            files_seen=result.files_seen,
+            files_indexed=result.files_indexed,
+            files_skipped=result.files_skipped,
+            stale_marked=result.stale_marked,
+            errors=result.errors,
+            plan_fingerprint=result.plan_fingerprint,
+            policy_version=result.policy_version,
+            embedding_invalidated_documents=result.embedding_invalidated_documents,
+            diagnostic_count=result.diagnostic_count,
+        )
+        return dict[str, JSONValue](**evidence.to_dict())
 
     async def repair_error_notes(
         self, paths: tuple[str, ...], source_manifest: Mapping[str, str] | None = None
@@ -113,15 +121,15 @@ class RecoveryRunMutationOperations:
         Returns:
             Repaired and requires-manual-repair evidence lists.
         """
-        repaired: list[JSONObject] = []
-        requires_manual_repair: list[JSONObject] = []
+        repaired: list[RepairedErrorNoteEvidence] = []
+        requires_manual_repair: list[ManualRepairErrorNoteEvidence] = []
         for note_path in paths:
             try:
                 # Independent source repairs keep independent transaction evidence;
                 # a failed note must not roll back earlier successful index repairs.
                 async with self._database.request_session() as session:
-                    service = await resolve_recovery_service(
-                        self._obsidian_service_factory
+                    sources = await resolve_recovery_service(
+                        self._obsidian_sources_factory
                     )
                     token = (
                         None
@@ -129,12 +137,14 @@ class RecoveryRunMutationOperations:
                         else source_manifest.get(note_path)
                     )
                     if token is not None and token.startswith("sha256:"):
-                        note = await service.revalidate_note_index(
+                        note = await sources.revalidation.revalidate_note_index(
                             path=note_path,
                             expected_source_hash=token.removeprefix("sha256:"),
                         )
                     else:
-                        note = await service.revalidate_note_index(path=note_path)
+                        note = await sources.revalidation.revalidate_note_index(
+                            path=note_path
+                        )
                     await session.commit()
             except Exception as exc:
                 diagnostic = (
@@ -143,25 +153,28 @@ class RecoveryRunMutationOperations:
                     else None
                 )
                 requires_manual_repair.append(
-                    {
-                        "path": note_path,
-                        "error": type(exc).__name__
-                        if diagnostic is None or diagnostic.blocked
-                        else diagnostic.redacted_content[:200],
-                    }
+                    ManualRepairErrorNoteEvidence(
+                        path=note_path,
+                        error=(
+                            type(exc).__name__
+                            if diagnostic is None or diagnostic.blocked
+                            else diagnostic.redacted_content[:200]
+                        ),
+                    )
                 )
                 continue
             repaired.append(
-                {
-                    "path": note_path,
-                    "note_id": note.note_id,
-                    "content_hash": note.content_hash,
-                }
+                RepairedErrorNoteEvidence(
+                    path=note_path,
+                    note_id=note.note_id,
+                    content_hash=note.content_hash,
+                )
             )
-        return {
-            "repaired": repaired,
-            "requires_manual_repair": requires_manual_repair,
-        }
+        evidence = RepairErrorNotesEvidence(
+            repaired=tuple(repaired),
+            requires_manual_repair=tuple(requires_manual_repair),
+        )
+        return dict[str, JSONValue](**evidence.to_dict())
 
     async def reindex_embeddings(self) -> JSONObject:
         """Reindex context embeddings.
@@ -178,9 +191,9 @@ class RecoveryRunMutationOperations:
                 service = await resolve_recovery_service(self._context_service_factory)
                 if self._embedding_recovery_callback is not None:
                     callback_result = await self._embedding_recovery_callback(
-                        service,
-                        self._embedding_batch_size,
-                        self._embedding_max_batches,
+                        context=service,
+                        batch_size=self._embedding_batch_size,
+                        max_batches=self._embedding_max_batches,
                     )
                     batches = callback_result.get("batches")
                     if not isinstance(batches, list):
@@ -201,12 +214,13 @@ class RecoveryRunMutationOperations:
             return callback_result
         if result is None:
             raise RuntimeError("EMBEDDING_REINDEX_EMPTY_RESULT")
-        return {
-            "scanned": result.scanned,
-            "updated": result.updated,
-            "skipped": result.skipped,
-            "warnings": list(result.warnings),
-        }
+        evidence = EmbeddingReindexSummaryEvidence(
+            scanned=result.scanned,
+            updated=result.updated,
+            skipped=result.skipped,
+            warnings=result.warnings,
+        )
+        return dict[str, JSONValue](**evidence.to_dict())
 
     async def revalidate_graph(self) -> JSONObject:
         """Rebuild the existing PostgreSQL graph projection owner.

@@ -1,0 +1,132 @@
+name: Container release
+
+on:
+  push:
+    tags:
+      - "container-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghcr-container-release
+  cancel-in-progress: false
+
+jobs:
+  backend-ci:
+    name: Canonical backend CI
+    uses: ./.github/workflows/backend.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Build, verify, and publish Linux ARM64 image
+    needs: backend-ci
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/heterarchy-systems/heterarchy-alexandria
+      OCI_SOURCE: https://github.com/heterarchy-systems/heterarchy-alexandria
+
+    steps:
+      - name: Check out tagged source and full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate version tag and main ancestry
+        id: release
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/container_release_version.py \
+            --reference "$GITHUB_REF" \
+            --project backend/pyproject.toml >> "$GITHUB_OUTPUT"
+          .github/scripts/verify_main_ancestry.sh "$GITHUB_SHA"
+          printf 'revision=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          printf 'timestamp=%s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Reject public packages and reused numeric tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: python3 .github/scripts/check_ghcr.py preflight --version "$VERSION"
+
+      - name: Build image locally for pre-publish verification
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          TIMESTAMP: ${{ steps.release.outputs.timestamp }}
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --platform linux/arm64 \
+            --load \
+            --build-arg "ALEXANDRIA_BUILD_REVISION=$REVISION" \
+            --build-arg "ALEXANDRIA_BUILD_TIMESTAMP=$TIMESTAMP" \
+            --label "org.opencontainers.image.source=$OCI_SOURCE" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --tag "$IMAGE:$VERSION" \
+            --file backend/Dockerfile \
+            .
+
+      - name: Verify OCI provenance and real native compute
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          TIMESTAMP: ${{ steps.release.outputs.timestamp }}
+        run: .github/scripts/smoke_container.sh "$IMAGE:$VERSION" "$VERSION" "$REVISION" "$TIMESTAMP"
+
+      - name: Smoke test the isolated backend and its maintenance consumer before publishing
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: ./deploy/smoke-image.sh "$IMAGE:$VERSION" "$VERSION"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish immutable version and latest tags
+        id: publish
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          digest="$(.github/scripts/push_ghcr.sh "$IMAGE" "$VERSION")"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Verify private package and same GHCR version record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: python3 .github/scripts/check_ghcr.py verify --version "$VERSION" --digest "$DIGEST"
+
+      - name: Pull the published digest with registry authentication
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: docker pull "$IMAGE@$DIGEST"
+
+      - name: Recheck OCI provenance and real native compute from published digest
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          TIMESTAMP: ${{ steps.release.outputs.timestamp }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: .github/scripts/smoke_container.sh "$IMAGE@$DIGEST" "$VERSION" "$REVISION" "$TIMESTAMP"
+
+      - name: Smoke test the isolated backend and its maintenance consumer from published digest
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: ./deploy/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION"

@@ -1,0 +1,123 @@
+version: "3.8"
+
+x-local-placement: &local-placement
+  placement:
+    constraints:
+      - node.id == ${ALEXANDRIA_SWARM_NODE_ID:?set the node that owns the data}
+  update_config:
+    order: stop-first
+    failure_action: rollback
+  rollback_config:
+    order: stop-first
+  restart_policy:
+    condition: any
+    delay: 5s
+
+x-app: &app
+  image: ${ALEXANDRIA_SWARM_APP_IMAGE:?set the application image}
+  entrypoint: ["/bin/sh", "-ec"]
+  init: true
+  stop_grace_period: 120s
+  volumes:
+    - ${ALEXANDRIA_SWARM_DATA_PATH:?set the application data path}:/app/data
+    - ${ALEXANDRIA_SWARM_VAULT_PATH:?set the Vault path}:/vault
+    - embedding-model-cache:/app/cache/embeddings
+  deploy:
+    <<: *local-placement
+    replicas: ${ALEXANDRIA_SWARM_APP_REPLICAS:-1}
+
+services:
+  alexandria-backend:
+    <<: *app
+    command:
+      - >-
+        . /run/secrets/settings;
+        /app/.venv/bin/alembic upgrade head &&
+        exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+    secrets:
+      - source: backend-settings
+        target: settings
+        mode: 0400
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      internal:
+        aliases: [alexandria-backend]
+
+  alexandria-postgres:
+    image: ${ALEXANDRIA_SWARM_POSTGRES_IMAGE:?set the PostgreSQL image}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - . /run/secrets/settings; exec /usr/local/bin/docker-entrypoint.sh postgres
+    stop_grace_period: 60s
+    secrets:
+      - source: postgres-settings
+        target: settings
+        mode: 0400
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", '. /run/secrets/settings; pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      internal:
+        aliases: [postgres, alexandria-postgres]
+    deploy: *local-placement
+
+  alexandria-redis:
+    image: ${ALEXANDRIA_SWARM_REDIS_IMAGE:?set the Redis image}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - . /run/secrets/settings; exec /bin/sh /usr/local/bin/alexandria-redis-start.sh
+    stop_grace_period: 60s
+    secrets:
+      - source: redis-settings
+        target: settings
+        mode: 0400
+    volumes:
+      - redis-data:/data
+      - ${ALEXANDRIA_SWARM_REDIS_START:?set the Redis start script path}:/usr/local/bin/alexandria-redis-start.sh:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks:
+      internal:
+        aliases: [alexandria-redis]
+    deploy: *local-placement
+
+volumes:
+  embedding-model-cache:
+    external: true
+    name: heterarchy-alexandria_embedding-model-cache-v2
+  postgres-data:
+    external: true
+    name: heterarchy-alexandria_postgres-data
+  redis-data:
+    external: true
+    name: heterarchy-alexandria_redis-data
+
+secrets:
+  backend-settings:
+    external: true
+    name: alexandria-backend-settings-${ALEXANDRIA_SWARM_SETTINGS_VERSION:?set the settings version}
+  postgres-settings:
+    external: true
+    name: alexandria-postgres-settings-${ALEXANDRIA_SWARM_SETTINGS_VERSION:?set the settings version}
+  redis-settings:
+    external: true
+    name: alexandria-redis-settings-${ALEXANDRIA_SWARM_SETTINGS_VERSION:?set the settings version}
+
+networks:
+  internal:
+    driver: overlay
+    attachable: true

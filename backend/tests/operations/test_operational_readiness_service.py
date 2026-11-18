@@ -167,8 +167,9 @@ def test_operational_readiness_reports_ready_when_all_dependencies_are_healthy(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -225,8 +226,9 @@ def test_operational_readiness_blocks_when_rag_strategy_is_not_hybrid(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_components_fts_only_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -264,8 +266,9 @@ def test_operational_readiness_blocks_when_rag_health_reports_warnings(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_components_warning_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -296,8 +299,9 @@ def test_operational_readiness_degrades_to_fts_only_when_embedding_reindex_requi
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_degraded_embedding_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -335,10 +339,11 @@ def test_operational_readiness_blocks_when_vault_has_index_errors(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
-                obsidian_service=_FakeObsidianService(
+                obsidian_vault=_FakeObsidianService(
                     _obsidian_status(tmp_path, stale=1, errors=1)
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -381,7 +386,7 @@ def test_operational_readiness_routes_frontmatter_errors_to_repair_planning(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
-                obsidian_service=_FakeObsidianService(
+                obsidian_vault=_FakeObsidianService(
                     _obsidian_status(
                         tmp_path,
                         errors=1,
@@ -389,6 +394,7 @@ def test_operational_readiness_routes_frontmatter_errors_to_repair_planning(
                     )
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
             return (await service.snapshot()).next_actions
         finally:
@@ -419,8 +425,9 @@ def test_operational_readiness_reports_active_recovery_lock(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -462,8 +469,9 @@ def test_operational_readiness_reports_unreadable_active_recovery_lock(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -514,8 +522,9 @@ def test_operational_readiness_reports_last_successful_recovery_run(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
-                obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+                obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()

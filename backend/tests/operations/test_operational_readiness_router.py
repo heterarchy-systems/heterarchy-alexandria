@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import anyio
 import pytest
@@ -23,12 +24,21 @@ from app.memory.domain.entities.memory_reconciliation_diagnostics import (
     MemoryReconciliationDiagnostics,
 )
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianReadPort,
+    ObsidianRecoveryPort,
+    ObsidianRevalidationPort,
+    ObsidianSearchPort,
+)
 from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
+)
+from app.operations.application.recovery.execution.recovery_run_contracts import (
+    ObsidianRecoverySources,
 )
 from app.operations.interface.routers.operational_readiness_router import (
     operational_capabilities,
@@ -44,7 +54,7 @@ _ROUTER_PACKAGES = [
 ]
 
 
-class _FakeContextService:
+class _FakeContextMaintenanceService:
     async def rag_health_with_index_status(self) -> RagDependencyHealth:
         return RagDependencyHealth(
             fts=RagHealthState.HEALTHY,
@@ -69,6 +79,8 @@ class _FakeContextService:
             ],
         )
 
+
+class _FakeContextSearchService:
     async def readiness_canary(
         self,
         query: str,
@@ -125,6 +137,17 @@ class _FakeObsidianService:
         )
 
 
+def _recovery_sources(vault: _FakeObsidianService) -> ObsidianRecoverySources:
+    unused = SimpleNamespace()
+    return ObsidianRecoverySources(
+        vault=cast(ObsidianRecoveryPort, vault),
+        reader=cast(ObsidianReadPort, unused),
+        search=cast(ObsidianSearchPort, unused),
+        revalidation=ObsidianRevalidationPort(),
+        data_integrity=None,
+    )
+
+
 class _BackupOnlyObsidianService:
     def __init__(self, tmp_path: Path) -> None:
         self._tmp_path = tmp_path
@@ -173,11 +196,12 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
         try:
             service = OperationalReadinessService(
                 database=database,
-                context_service=_FakeContextService(),
-                obsidian_service=_FakeObsidianService(tmp_path),
+                context_service=_FakeContextMaintenanceService(),
+                obsidian_vault=_FakeObsidianService(tmp_path),
                 reconciliation_service=None,
                 readiness_cache=NoopOperationalReadinessCache(),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
             response = await operational_readiness(service=service)
             return response.model_dump(mode="json")
@@ -228,11 +252,12 @@ def test_operational_capabilities_keep_core_ready_without_embeddings(
         try:
             service = OperationalReadinessService(
                 database=database,
-                context_service=_FakeContextService(),
-                obsidian_service=_FakeObsidianService(tmp_path),
+                context_service=_FakeContextMaintenanceService(),
+                obsidian_vault=_FakeObsidianService(tmp_path),
                 reconciliation_service=None,
                 readiness_cache=NoopOperationalReadinessCache(),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
             response = await operational_capabilities(service=service)
             return response.model_dump(mode="json")
@@ -274,11 +299,24 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
 
     try:
         with (
-            root_container.memory.context_service.override(
-                providers.Object(_FakeContextService())
+            root_container.memory.context_retrieval_runtime.override(
+                providers.Object(
+                    SimpleNamespace(
+                        maintenance=_FakeContextMaintenanceService(),
+                        search=_FakeContextSearchService(),
+                    )
+                )
             ),
-            root_container.obsidian.obsidian_service.override(
-                providers.Object(_FakeObsidianService(tmp_path))
+            root_container.obsidian.obsidian_runtime.override(
+                providers.Object(
+                    SimpleNamespace(
+                        vault=_FakeObsidianService(tmp_path),
+                        inventory=None,
+                    )
+                )
+            ),
+            root_container.obsidian.recovery_sources.override(
+                providers.Object(_recovery_sources(_FakeObsidianService(tmp_path)))
             ),
             root_container.memory.memory_reconciliation_readiness_service.override(
                 providers.Object(_FakeReconciliationService())

@@ -2,29 +2,37 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import ClassVar, cast
 
 import anyio
 import pytest
+from dependency_injector import providers
 from redis.asyncio import Redis
 
 import app.shared.infrastructure.redis_client as redis_client_module
 from app.container import (
-    create_external_api_rate_limiter,
+    ApplicationContainer,
     create_maintenance_job_submitter,
     create_operational_readiness_cache,
-)
-from app.operations.application.readiness.external_api_rate_limit import (
-    RedisExternalApiRateLimiter,
 )
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
 )
+from app.operations.infrastructure.maintenance_queue.mutations import (
+    RedisDeadLetterWriter,
+)
+from app.operations.infrastructure.maintenance_queue.sources import (
+    RedisDeadLetterReader,
+)
+from app.operations.infrastructure.redis_maintenance_job_queue import (
+    RedisMaintenanceJobSubmitter,
+)
 from app.operations.infrastructure.redis_operational_readiness_cache import (
     RedisOperationalReadinessCache,
 )
-from app.platform.config.redis_config import MaintenanceQueueConfig
-from app.platform.config.redis_config import RedisConfig
+from app.platform.config.redis_config import MaintenanceQueueConfig, RedisConfig
 from app.shared.infrastructure.redis_client import (
     create_redis_client,
     initialize_redis_client,
@@ -34,9 +42,48 @@ from app.shared.infrastructure.redis_client import (
 class _FakeRedisClient:
     def __init__(self) -> None:
         self.closed = False
+        self.close_calls = 0
 
     async def aclose(self) -> None:
         self.closed = True
+        self.close_calls += 1
+
+
+class _RedisClientBoundaryRecorder(_FakeRedisClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, str]] = []
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        self.calls.append(("hgetall", key))
+        return {}
+
+    async def xrevrange(
+        self,
+        name: str,
+        *,
+        max: str,
+        min: str,
+        count: int | None,
+    ) -> list[tuple[str, dict[str, str]]]:
+        del max, min, count
+        self.calls.append(("xrevrange", name))
+        return []
+
+    async def xlen(self, stream: str) -> int:
+        self.calls.append(("xlen", stream))
+        return 0
+
+    async def xtrim(
+        self,
+        name: str,
+        *,
+        maxlen: int,
+        approximate: bool,
+    ) -> int:
+        del maxlen, approximate
+        self.calls.append(("xtrim", name))
+        return 0
 
 
 class _RecordingRedisType:
@@ -147,8 +194,8 @@ def test_readiness_cache_reuses_the_shared_client() -> None:
     assert isinstance(cache, RedisOperationalReadinessCache)
 
 
-def test_disabled_maintenance_queue_preserves_shared_redis_adapters() -> None:
-    """Disabling maintenance delivery leaves Redis cache and rate limits active."""
+def test_disabled_maintenance_queue_preserves_readiness_cache() -> None:
+    """Readiness caching works independently of maintenance delivery."""
     client = cast(Redis, _FakeRedisClient())
     redis_config = RedisConfig(_env_file=None, url="redis://cache:6379/0")
     queue_config = MaintenanceQueueConfig(
@@ -162,7 +209,108 @@ def test_disabled_maintenance_queue_preserves_shared_redis_adapters() -> None:
         create_operational_readiness_cache(redis_config, client),
         RedisOperationalReadinessCache,
     )
-    assert isinstance(
-        create_external_api_rate_limiter(redis_config, client),
-        RedisExternalApiRateLimiter,
+
+
+@pytest.mark.parametrize(
+    ("queue_enabled", "client_present", "expected_submitter"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+    ids=["enabled", "queue-disabled", "client-absent"],
+)
+def test_root_maintenance_resource_reuses_lazy_redis_client(
+    queue_enabled: bool,
+    client_present: bool,
+    expected_submitter: bool,
+) -> None:
+    """All queue capabilities lazily share and close the Redis client once."""
+
+    async def scenario() -> tuple[
+        list[str], list[tuple[str, str]], int, bool, bool, bool
+    ]:
+        client = _RedisClientBoundaryRecorder()
+        resource_events: list[str] = []
+
+        @asynccontextmanager
+        async def shared_redis_resource() -> AsyncGenerator[Redis | None]:
+            resource_events.append("open")
+            try:
+                yield cast(Redis | None, client if client_present else None)
+            finally:
+                if client_present:
+                    await client.aclose()
+                resource_events.append("close")
+
+        url = "redis://cache:6379/0" if client_present else None
+        container = ApplicationContainer()
+        container.redis_config.override(
+            providers.Object(RedisConfig(_env_file=None, url=url))
+        )
+        container.maintenance_queue_config.override(
+            providers.Object(
+                MaintenanceQueueConfig(_env_file=None).model_copy(
+                    update={
+                        "redis_url": url,
+                        "queue_enabled": queue_enabled,
+                        "stream_name": "test:maintenance:stream",
+                        "dead_letter_stream_name": "test:maintenance:dead",
+                        "status_key_prefix": "test:maintenance:job",
+                    }
+                )
+            )
+        )
+        container.redis_client.override(providers.Resource(shared_redis_resource))
+
+        assert resource_events == []
+        assert client.calls == []
+        resolved = await container.maintenance_job_submitter()
+        reader = await container.maintenance_dead_letter_reader()
+        writer = await container.maintenance_dead_letter_writer()
+        assert resource_events == ["open"]
+        assert client.calls == []
+
+        if expected_submitter:
+            assert isinstance(resolved, RedisMaintenanceJobSubmitter)
+            assert isinstance(reader, RedisDeadLetterReader)
+            assert isinstance(writer, RedisDeadLetterWriter)
+            assert await resolved.get("not-present") is None
+            assert await reader.list_dead_letters(1) == ()
+            assert await writer.purge_dead_letters() == 0
+            assert client.calls == [
+                ("hgetall", "test:maintenance:job:not-present"),
+                ("xrevrange", "test:maintenance:dead"),
+                ("xlen", "test:maintenance:dead"),
+                ("xtrim", "test:maintenance:dead"),
+            ]
+        else:
+            assert resolved is None
+            assert reader is None
+            assert writer is None
+            assert client.calls == []
+
+        await container.shutdown_resources()
+        return (
+            resource_events,
+            client.calls,
+            client.close_calls,
+            resolved is not None,
+            reader is not None,
+            writer is not None,
+        )
+
+    events, calls, close_calls, submitter_created, reader_created, writer_created = (
+        anyio.run(scenario)
+    )
+    assert events == ["open", "close"]
+    assert close_calls == (1 if client_present else 0)
+    assert submitter_created is expected_submitter
+    assert reader_created is expected_submitter
+    assert writer_created is expected_submitter
+    assert calls == (
+        [
+            ("hgetall", "test:maintenance:job:not-present"),
+            ("xrevrange", "test:maintenance:dead"),
+            ("xlen", "test:maintenance:dead"),
+            ("xtrim", "test:maintenance:dead"),
+        ]
+        if expected_submitter
+        else []
     )

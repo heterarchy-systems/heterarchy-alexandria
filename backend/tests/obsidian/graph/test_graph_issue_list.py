@@ -18,7 +18,6 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
     ObsidianGraphProjectionSourceBuilder,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
     ObsidianGraphIssueListQuery,
@@ -28,12 +27,16 @@ from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (
     create_native_obsidian_graph_projection_compute_provider,
 )
+from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repository import (
+    create_postgresql_obsidian_graph_projection_repositories,
+)
 from app.obsidian.infrastructure.graph.sqlalchemy_obsidian_graph_projection_source import (
     SqlAlchemyObsidianGraphProjectionSource,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -62,27 +65,31 @@ def _save(title: str, note_id: str, body: str) -> ObsidianSaveNote:
 
 
 def _issue_services(
+    database: Database,
     session: AsyncSession,
-    repository: SqlAlchemyObsidianIndexRepository,
 ) -> tuple[ObsidianGraphIssueListService, ObsidianGraphProjectionRebuildService]:
     """Wire the issue list service with the real compute authority.
 
     Args:
+        database: Shared database lifecycle owner for the projection repository.
         session: Active session.
-        repository: Index repository.
-        vault_path: Temporary vault path.
 
     Returns:
         Issue list service and projection rebuild service.
     """
     compute = create_native_obsidian_graph_projection_compute_provider()
     source = SqlAlchemyObsidianGraphProjectionSource(session=session)
+    repositories = create_postgresql_obsidian_graph_projection_repositories(
+        database=database,
+        compute_provider=compute,
+    )
     rebuild = ObsidianGraphProjectionRebuildService(
         source_builder=ObsidianGraphProjectionSourceBuilder(
             source=source,
             compute_provider=compute,
         ),
-        repository=repository,
+        reader=repositories.reader,
+        writer=repositories.writer,
         index_maintenance_coordinator=IndexMaintenanceCoordinator(),
     )
     service = ObsidianGraphIssueListService(
@@ -103,24 +110,25 @@ def test_graph_issue_list_reports_exact_source_and_target(tmp_path: Path) -> Non
         vault_path = tmp_path / "issue-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            obsidian = ObsidianService(
+            repository = create_obsidian_index_repositories(session=session)
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_path=str(vault_path),
                 alexandria_root="Alexandria",
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 _save("Hub Note", "ctx_issue_hub", "Hub body with no links.")
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 _save(
                     "Broken Source",
                     "ctx_issue_source",
                     "See [[ctx_issue_missing]] for details.",
                 )
             )
-            service, rebuild = _issue_services(session, repository)
-            await rebuild.rebuild()
+            service, rebuild = _issue_services(database=database, session=session)
+            rebuild_report = await rebuild.rebuild()
+            assert rebuild_report.status == "completed"
             result = await service.list_issues(
                 ObsidianGraphIssueListQuery(code="missing_target_note", limit=50)
             )
@@ -150,18 +158,21 @@ def test_graph_issue_list_filters_and_paginates(tmp_path: Path) -> None:
         vault_path = tmp_path / "filter-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            obsidian = ObsidianService(
+            repository = create_obsidian_index_repositories(session=session)
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_path=str(vault_path),
                 alexandria_root="Alexandria",
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 _save("Filter Source", "ctx_filter_source", "See [[ctx_absent]].")
             )
-            await obsidian.save_note(_save("Quiet", "ctx_quiet", "No links here."))
-            service, rebuild = _issue_services(session, repository)
-            await rebuild.rebuild()
+            await obsidian.notes.save_note(
+                _save("Quiet", "ctx_quiet", "No links here.")
+            )
+            service, rebuild = _issue_services(database=database, session=session)
+            rebuild_report = await rebuild.rebuild()
+            assert rebuild_report.status == "completed"
             filtered = await service.list_issues(
                 ObsidianGraphIssueListQuery(code="ambiguous_target_note", limit=50)
             )

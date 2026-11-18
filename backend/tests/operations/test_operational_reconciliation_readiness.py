@@ -113,7 +113,7 @@ def test_readiness_surfaces_backfill_and_review_work_as_nonblocking_warnings(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_ContextService(),
-                obsidian_service=_ObsidianService(tmp_path),
+                obsidian_vault=_ObsidianService(tmp_path),
                 reconciliation_service=_ReconciliationService(
                     _diagnostics(
                         missing_temporal_states=3,
@@ -123,6 +123,7 @@ def test_readiness_surfaces_backfill_and_review_work_as_nonblocking_warnings(
                     )
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -159,7 +160,7 @@ def test_readiness_blocks_partial_failed_or_hard_delete_reconciliation_state(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_ContextService(),
-                obsidian_service=_ObsidianService(tmp_path),
+                obsidian_vault=_ObsidianService(tmp_path),
                 reconciliation_service=_ReconciliationService(
                     _diagnostics(
                         partial_apply_results=1,
@@ -168,6 +169,7 @@ def test_readiness_blocks_partial_failed_or_hard_delete_reconciliation_state(
                     )
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -199,9 +201,10 @@ def test_readiness_blocks_when_reconciliation_diagnostics_are_unreachable(
             service = OperationalReadinessService(
                 database=database,
                 context_service=_ContextService(),
-                obsidian_service=_ObsidianService(tmp_path),
+                obsidian_vault=_ObsidianService(tmp_path),
                 reconciliation_service=_UnavailableReconciliationService(),
                 graph_projection_service=HealthyGraphProjectionService(),
+                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()

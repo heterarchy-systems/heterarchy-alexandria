@@ -9,12 +9,12 @@ import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianValidationError,
@@ -27,12 +27,12 @@ _OBSIDIAN_MODELS_LOADED = _obsidian_index_models
 _UNICODE_BODY = "# 유니콘 바디\n\n보존되어야 하는 본문 — em-dash — and emoji 🛡️\n"
 
 
-async def _services(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianService]:
+async def _services(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
     await database.initialize()
     session = database.session()
-    repository = SqlAlchemyObsidianIndexRepository(session=session)
-    obsidian = ObsidianService(
+    repository = create_obsidian_index_repositories(session=session)
+    obsidian = create_obsidian_runtime(
         repository=repository,
         vault_path=str(tmp_path / "vault"),
         alexandria_root="Alexandria",
@@ -41,7 +41,7 @@ async def _services(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianSer
 
 
 async def _seed_note(
-    obsidian: ObsidianService,
+    obsidian: ObsidianRuntime,
     tmp_path: Path,
     *,
     text: str,
@@ -67,21 +67,21 @@ def test_bounded_revalidation_repairs_managed_hash_without_rewriting_body(
         )
         path = await _seed_note(obsidian, tmp_path, text=source)
         try:
-            raw = await obsidian.read_note_raw(path=path)
+            raw = await obsidian.notes.reader.read_note_raw(path=path)
             assert raw.content_hash is not None
             with pytest.raises(ObsidianWriteConflictError):
-                await obsidian.revalidate_note_index(
+                await obsidian.notes.revalidation.revalidate_note_index(
                     path=path, expected_source_hash="0" * 64
                 )
-            note = await obsidian.revalidate_note_index(
+            note = await obsidian.notes.revalidation.revalidate_note_index(
                 path=path, expected_source_hash=raw.content_hash
             )
             assert note.index_status.value == "indexed"
             assert (tmp_path / "vault" / path).read_bytes().endswith(body.encode())
             assert note.frontmatter["version"] == 7
-            new_raw = await obsidian.read_note_raw(path=path)
+            new_raw = await obsidian.notes.reader.read_note_raw(path=path)
             assert new_raw.parse_status == "OK"
-            again = await obsidian.revalidate_note_index(
+            again = await obsidian.notes.revalidation.revalidate_note_index(
                 path=path, expected_source_hash=new_raw.content_hash
             )
             assert again.content_hash == note.content_hash
@@ -109,7 +109,7 @@ def test_frontmatter_repair_preserves_unicode_body_bytes(
                 f"version: 3\ncontent_hash: {'a' * 64}\n---\n{body}"
             )
             vault_path = await _seed_note(obsidian, tmp_path, text=original)
-            raw = await obsidian.read_note_raw(path=vault_path)
+            raw = await obsidian.notes.reader.read_note_raw(path=vault_path)
             assert raw.byte_exact is True
             assert raw.content_hash is not None
             replacement = {
@@ -122,7 +122,7 @@ def test_frontmatter_repair_preserves_unicode_body_bytes(
                 "content_hash": "b" * 64,
             }
             with pytest.raises(ObsidianValidationError, match="SERVER_OWNED"):
-                await obsidian.repair_note_frontmatter(
+                await obsidian.notes.repairer.repair_note_frontmatter(
                     path=vault_path,
                     expected_content_hash=raw.content_hash,
                     replacement_frontmatter=replacement,
@@ -132,7 +132,7 @@ def test_frontmatter_repair_preserves_unicode_body_bytes(
             ).read_bytes() == original.encode("utf-8")
             del replacement["version"]
             del replacement["content_hash"]
-            result = await obsidian.repair_note_frontmatter(
+            result = await obsidian.notes.repairer.repair_note_frontmatter(
                 path=vault_path,
                 expected_content_hash=raw.content_hash,
                 replacement_frontmatter=replacement,
@@ -143,14 +143,14 @@ def test_frontmatter_repair_preserves_unicode_body_bytes(
             assert result.content_hash_after != result.content_hash_before
             assert result.removed_server_owned_fields == ("content_hash", "version")
             assert result.parse_status == "OK"
-            reread = await obsidian.read_note_raw(path=vault_path)
+            reread = await obsidian.notes.reader.read_note_raw(path=vault_path)
             assert (
                 (tmp_path / "vault" / "Alexandria" / "Stale.md")
                 .read_bytes()
                 .endswith(body.encode("utf-8"))
             )
             assert reread.parse_status == "OK"
-            note = await obsidian.read_note_by_path(vault_path)
+            note = await obsidian.notes.reader.read_note_by_path(vault_path)
             assert note.frontmatter.get("status") == "active"
             assert isinstance(note.frontmatter.get("version"), int)
         finally:
@@ -173,17 +173,17 @@ def test_frontmatter_repair_rejects_stale_cas_and_placeholders(
                 f"---\n{_UNICODE_BODY}"
             )
             vault_path = await _seed_note(obsidian, tmp_path, text=original)
-            raw = await obsidian.read_note_raw(path=vault_path)
+            raw = await obsidian.notes.reader.read_note_raw(path=vault_path)
             assert raw.content_hash is not None
             with pytest.raises(ObsidianWriteConflictError) as conflict:
-                await obsidian.repair_note_frontmatter(
+                await obsidian.notes.repairer.repair_note_frontmatter(
                     path=vault_path,
                     expected_content_hash="0" * 64,
                     replacement_frontmatter={"id": "ctx_stale"},
                 )
             assert conflict.value.current_content_hash == raw.content_hash
             with pytest.raises(ObsidianValidationError, match="PLACEHOLDER"):
-                await obsidian.repair_note_frontmatter(
+                await obsidian.notes.repairer.repair_note_frontmatter(
                     path=vault_path,
                     expected_content_hash=raw.content_hash,
                     replacement_frontmatter={
@@ -211,10 +211,10 @@ def test_repair_note_raw_rejects_placeholder_and_masked_payloads(
                 "---\nbody\n"
             )
             vault_path = await _seed_note(obsidian, tmp_path, text=original)
-            raw = await obsidian.read_note_raw(path=vault_path)
+            raw = await obsidian.notes.reader.read_note_raw(path=vault_path)
             assert raw.content_hash is not None
             with pytest.raises(ObsidianValidationError, match="PLACEHOLDER"):
-                await obsidian.repair_note_raw(
+                await obsidian.notes.repairer.repair_note_raw(
                     path=vault_path,
                     expected_content_hash=raw.content_hash,
                     raw_content=(
@@ -223,14 +223,14 @@ def test_repair_note_raw_rejects_placeholder_and_masked_payloads(
                     ),
                 )
             with pytest.raises(ObsidianValidationError, match="REDACTED"):
-                await obsidian.repair_note_raw(
+                await obsidian.notes.repairer.repair_note_raw(
                     path=vault_path,
                     expected_content_hash=raw.content_hash,
                     raw_content=(
                         "---\nid: ctx_stale\napi_key: Abcdef123456\n---\nbody\n"
                     ),
                 )
-            untouched = await obsidian.read_note_raw(path=vault_path)
+            untouched = await obsidian.notes.reader.read_note_raw(path=vault_path)
             assert untouched.content_hash == raw.content_hash
         finally:
             await session.close()
@@ -253,7 +253,9 @@ def test_read_note_raw_reports_suppressed_view_as_not_byte_exact(
                 "---\nid: ctx_secret\napi_key: supersecretvalue123\n---\nbody\n",
                 encoding="utf-8",
             )
-            read = await obsidian.read_note_raw(path="Alexandria/Secret.md")
+            read = await obsidian.notes.reader.read_note_raw(
+                path="Alexandria/Secret.md"
+            )
             return read.byte_exact, read.raw_text or "", read.parse_status
         finally:
             await session.close()

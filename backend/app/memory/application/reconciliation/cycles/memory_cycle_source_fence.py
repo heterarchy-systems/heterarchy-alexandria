@@ -211,7 +211,7 @@ class MemoryCycleSourceFence:
         canonical_path: str,
         expected_content_hash: str,
     ) -> MemoryCycleSourceSnapshot:
-        """Read and fence one SQL-owned Context through ContextService.get.
+        """Read and fence one SQL-owned Context through ContextRecordQueryService.get.
 
         Args:
             context_id: Identifier of the SQL-owned Context record.

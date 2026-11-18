@@ -108,8 +108,9 @@ async def _snapshot() -> OperationalReadinessSnapshot:
     service = OperationalReadinessService(
         database=cast(Database, _HealthyPostgresDatabase()),
         context_service=_HealthyContextService(),
-        obsidian_service=_HealthyObsidianService(),
+        obsidian_vault=_HealthyObsidianService(),
         graph_projection_service=HealthyGraphProjectionService(),
+        obsidian_data_integrity=None,
     )
     return await service.snapshot()
 

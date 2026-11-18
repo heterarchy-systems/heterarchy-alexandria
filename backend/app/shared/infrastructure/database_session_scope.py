@@ -70,12 +70,3 @@ class DatabaseSessionScope:
             Configured session maker.
         """
         return self._session_factory
-
-    async def get_session(self) -> AsyncGenerator[AsyncSession]:
-        """Yield a managed session for FastAPI dependency injection.
-
-        Yields:
-            Managed async SQLAlchemy session.
-        """
-        async with self._session_factory() as session:
-            yield session

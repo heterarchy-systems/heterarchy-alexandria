@@ -35,7 +35,7 @@ from app.obsidian.application.service.notes.obsidian_canonical_identity_service 
 from app.obsidian.application.service.notes.obsidian_write_target_resolver import (
     ObsidianWriteTargetResolver,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianEdgeIndex
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
@@ -59,7 +59,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -101,9 +101,9 @@ def _real_service(
     database: Database,
     session: AsyncSession,
     vault_path: Path,
-) -> tuple[ObsidianVerifiedUpsertService, ObsidianService]:
+) -> tuple[ObsidianVerifiedUpsertService, ObsidianRuntime]:
     """Assemble the real PostgreSQL/Markdown authority for one session."""
-    repository = SqlAlchemyObsidianIndexRepository(session=session)
+    repository = create_obsidian_index_repositories(session=session)
     store = ObsidianVaultConfigStore(
         default_vault_path=str(vault_path),
         default_alexandria_root="Alexandria",
@@ -115,15 +115,16 @@ def _real_service(
             namespace="heterarchy-alexandria:test-verified-upsert-acquisition",
         )
     )
-    obsidian = ObsidianService(
+    obsidian = create_obsidian_runtime(
         repository=repository,
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
     )
     service = ObsidianVerifiedUpsertService(
-        obsidian_service=obsidian,
+        note_service=obsidian.notes,
         canonical_identity_service=ObsidianCanonicalIdentityService(
-            obsidian_service=obsidian,
+            reader=obsidian.notes.reader,
+            inventory=obsidian.inventory,
             vault_config_store=store,
         ),
         vault_config_store=store,
@@ -426,7 +427,7 @@ def test_verified_snapshot_cannot_be_reused_for_another_path(tmp_path: Path) -> 
         try:
             _, obsidian = _real_service(database, session, vault)
             assert (
-                await obsidian.read_note_by_path_verified(
+                await obsidian.notes.readback.read_note_by_path_verified(
                     "Alexandria/Second.md", payload
                 )
                 is None
@@ -452,23 +453,27 @@ def test_verified_write_readback_rejects_changed_projection(tmp_path: Path) -> N
             created = await service.upsert(
                 _request(key="projection-drift", body="source body")
             )
-            note = await obsidian.read_note(created.note_id)
+            note = await obsidian.notes.reader.read_note(created.note_id)
             payload = note_index_from_path(
                 vault / note.relative_path, note.relative_path, "Alexandria"
             )
             assert payload is not None and payload.source_hash
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
-            await repository.upsert_note(replace(payload, body="stale indexed body"))
+            repository = create_obsidian_index_repositories(session=session)
+            await repository.writes.upsert_note(
+                replace(payload, body="stale indexed body")
+            )
             await session.commit()
             assert (
-                await obsidian.read_note_from_write_evidence(
+                await obsidian.notes.readback.read_note_from_write_evidence(
                     note.relative_path,
                     source_hash=payload.source_hash,
                     expected_note=note,
                 )
                 is None
             )
-            authoritative = await obsidian.read_note_by_path(note.relative_path)
+            authoritative = await obsidian.notes.reader.read_note_by_path(
+                note.relative_path
+            )
             assert authoritative.body == note.body
         finally:
             await session.close()

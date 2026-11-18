@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -12,7 +13,11 @@ import anyio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from mcp.server.auth.provider import AuthorizationParams, TokenError
+from mcp.server.auth.provider import (
+    AuthorizationParams,
+    OAuthAuthorizationServerProvider,
+    TokenError,
+)
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl
 from sqlalchemy import select
@@ -30,6 +35,7 @@ from app.mcp_server.local_oauth.orm import (
     McpOAuthPairingCodeORM,
     McpOAuthTokenORM,
 )
+from app.mcp_server.local_oauth.provider import LocalMcpOAuthProvider
 from app.mcp_server.local_oauth.provider_approval import LocalOAuthApprovalError
 from app.mcp_server.local_oauth.runtime import (
     LocalMcpOAuthRuntime,
@@ -109,6 +115,50 @@ async def _provider(tmp_path: Path) -> tuple[Database, LocalMcpOAuthRuntime]:
         config=config, database=database, secret_cipher=SecretCipher(key=b"x" * 32)
     )
     return database, runtime
+
+
+def test_local_oauth_provider_sdk_callback_contract() -> None:
+    """Pin the user-approved SDK callback surface and callable signatures."""
+    expected_callbacks = {
+        "get_client",
+        "register_client",
+        "authorize",
+        "load_authorization_code",
+        "exchange_authorization_code",
+        "load_refresh_token",
+        "exchange_refresh_token",
+        "load_access_token",
+        "revoke_token",
+    }
+    own_methods = {
+        name
+        for name, member in vars(LocalMcpOAuthProvider).items()
+        if not (name.startswith("__") and name.endswith("__"))
+        and (
+            inspect.isfunction(member) or isinstance(member, staticmethod | classmethod)
+        )
+    }
+    assert own_methods == expected_callbacks
+    for name in sorted(expected_callbacks):
+        callback = vars(LocalMcpOAuthProvider)[name]
+        sdk_callback = vars(OAuthAuthorizationServerProvider)[name]
+        assert inspect.isfunction(callback), name
+        assert inspect.iscoroutinefunction(callback), name
+        assert vars(callback).get("__override__") is True, name
+        actual_parameters = tuple(
+            (parameter.name, parameter.kind, parameter.default)
+            for parameter in inspect.signature(callback).parameters.values()
+        )
+        sdk_parameters = tuple(
+            (parameter.name, parameter.kind, parameter.default)
+            for parameter in inspect.signature(sdk_callback).parameters.values()
+        )
+        assert actual_parameters == sdk_parameters, name
+    assert "exchange_identity_assertion" not in vars(LocalMcpOAuthProvider)
+    assert (
+        LocalMcpOAuthProvider.exchange_identity_assertion
+        is OAuthAuthorizationServerProvider.exchange_identity_assertion
+    )
 
 
 def test_local_oauth_provider_issues_rotates_and_revokes_hashed_tokens(

@@ -5,9 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field
 
 from app.shared.schemas.common_schemas import StrictSchemaModel
+from app.shared.type_validation.payload_list_filters import (
+    OBJECT_LIST_ITEMS,
+    STRING_LIST_ITEMS,
+)
 from app.shared.types.extra_types import JSONValue
 
 
@@ -29,23 +33,10 @@ class RagStatusPayload(MemoryStewardReadinessPayload):
     vector: str | None = None
     embedding: str | None = None
     warnings: Annotated[
-        tuple[str, ...], Field(description="Warnings for this RAG status payload.")
+        tuple[str, ...],
+        Field(description="Warnings for this RAG status payload."),
+        STRING_LIST_ITEMS,
     ] = ()
-
-    @field_validator("warnings", mode="before")
-    @classmethod
-    def _filter_warning_strings(cls, value: JSONValue) -> JSONValue:
-        """Keep only string entries when warnings arrive as a JSON list.
-
-        Args:
-            value: Raw warnings field value.
-
-        Returns:
-            Tuple of string warning items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, str))
-        return value
 
 
 class CurrentCompactSourceRefPayload(MemoryStewardReadinessPayload):
@@ -79,42 +70,15 @@ class CurrentCompactPayload(MemoryStewardReadinessPayload):
     age_days: int | None = None
     max_age_days: int | None = None
     warnings: Annotated[
-        tuple[str, ...], Field(description="Warnings for this current compact payload.")
+        tuple[str, ...],
+        Field(description="Warnings for this current compact payload."),
+        STRING_LIST_ITEMS,
     ] = ()
     source_refs: Annotated[
         tuple[CurrentCompactSourceRefPayload, ...],
         Field(description="Source refs for this current compact payload."),
+        OBJECT_LIST_ITEMS,
     ] = ()
-
-    @field_validator("warnings", mode="before")
-    @classmethod
-    def _filter_warning_strings(cls, value: JSONValue) -> JSONValue:
-        """Keep only string entries when warnings arrive as a JSON list.
-
-        Args:
-            value: Raw warnings field value.
-
-        Returns:
-            Tuple of string warning items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, str))
-        return value
-
-    @field_validator("source_refs", mode="before")
-    @classmethod
-    def _filter_source_ref_objects(cls, value: JSONValue) -> JSONValue:
-        """Keep only dictionary entries when source_refs arrive as a JSON list.
-
-        Args:
-            value: Raw source_refs field value.
-
-        Returns:
-            Tuple of dictionary source-ref items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, dict))
-        return value
 
     def calculated_age_days(self) -> int | None:
         """Calculate compact age from updated_at when possible.
@@ -153,22 +117,8 @@ class CurrentCompactReviewScorePayload(MemoryStewardReadinessPayload):
     reasons: Annotated[
         tuple[str, ...],
         Field(description="Reasons for this current compact review score payload."),
+        STRING_LIST_ITEMS,
     ] = ()
-
-    @field_validator("reasons", mode="before")
-    @classmethod
-    def _filter_reason_strings(cls, value: JSONValue) -> JSONValue:
-        """Keep only string entries when rubric reasons arrive as a JSON list.
-
-        Args:
-            value: Raw reasons field value.
-
-        Returns:
-            Tuple of string reason items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, str))
-        return value
 
 
 class CurrentCompactReviewPayload(MemoryStewardReadinessPayload):
@@ -181,61 +131,30 @@ class CurrentCompactReviewPayload(MemoryStewardReadinessPayload):
     scores: Annotated[
         tuple[CurrentCompactReviewScorePayload, ...],
         Field(description="Scores for this current compact review payload."),
+        OBJECT_LIST_ITEMS,
     ] = ()
     missing_refs: Annotated[
         tuple[str, ...],
         Field(description="Missing refs for this current compact review payload."),
+        STRING_LIST_ITEMS,
     ] = ()
     contradictions: Annotated[
         tuple[str, ...],
         Field(description="Contradictions for this current compact review payload."),
+        STRING_LIST_ITEMS,
     ] = ()
     stale_reasons: Annotated[
         tuple[str, ...],
         Field(description="Stale reasons for this current compact review payload."),
+        STRING_LIST_ITEMS,
     ] = ()
     recommended_actions: Annotated[
         tuple[str, ...],
         Field(
             description="Recommended actions for this current compact review payload."
         ),
+        STRING_LIST_ITEMS,
     ] = ()
-
-    @field_validator(
-        "missing_refs",
-        "contradictions",
-        "stale_reasons",
-        "recommended_actions",
-        mode="before",
-    )
-    @classmethod
-    def _filter_strings(cls, value: JSONValue) -> JSONValue:
-        """Keep only string entries when review list fields arrive as a JSON list.
-
-        Args:
-            value: Raw review list field value.
-
-        Returns:
-            Tuple of string items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, str))
-        return value
-
-    @field_validator("scores", mode="before")
-    @classmethod
-    def _filter_score_objects(cls, value: JSONValue) -> JSONValue:
-        """Keep only dictionary entries when rubric scores arrive as a JSON list.
-
-        Args:
-            value: Raw scores field value.
-
-        Returns:
-            Tuple of score dictionary items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, dict))
-        return value
 
 
 class NextActionPayload(MemoryStewardReadinessPayload):
@@ -265,41 +184,13 @@ class ReadinessSummaryPayload(MemoryStewardReadinessPayload):
     warnings: Annotated[
         tuple[str, ...],
         Field(description="Warnings for this readiness summary payload."),
+        STRING_LIST_ITEMS,
     ] = ()
     next_actions: Annotated[
         tuple[NextActionPayload, ...],
         Field(description="Next actions for this readiness summary payload."),
+        OBJECT_LIST_ITEMS,
     ] = ()
-
-    @field_validator("warnings", mode="before")
-    @classmethod
-    def _filter_warning_strings(cls, value: JSONValue) -> JSONValue:
-        """Keep only string entries when warnings arrive as a JSON list.
-
-        Args:
-            value: Raw warnings field value.
-
-        Returns:
-            Tuple of string warning items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, str))
-        return value
-
-    @field_validator("next_actions", mode="before")
-    @classmethod
-    def _filter_next_action_objects(cls, value: JSONValue) -> JSONValue:
-        """Keep only dictionary entries when next_actions arrive as a JSON list.
-
-        Args:
-            value: Raw next_actions field value.
-
-        Returns:
-            Tuple of next-action dictionary items, or the original value if not a list.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, dict))
-        return value
 
 
 class CompactSourceRefPayload(MemoryStewardReadinessPayload):

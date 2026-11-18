@@ -56,8 +56,6 @@ _REDIS_CONFIG_VALUES: dict[str, object] = {
     "operational_readiness_ttl_seconds": 5,
     "graph_status_ttl_seconds": 5,
     "embedding_health_ttl_seconds": 10,
-    "external_api_rate_limit": 60,
-    "external_api_rate_window_seconds": 60,
 }
 
 _MAINTENANCE_QUEUE_CONFIG_VALUES: dict[str, object] = {

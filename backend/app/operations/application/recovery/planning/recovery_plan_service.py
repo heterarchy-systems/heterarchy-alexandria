@@ -19,6 +19,7 @@ from app.memory.application.reconciliation.runtime.memory_reconciliation_readine
     MemoryReconciliationReadinessPort,
 )
 from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianDataIntegrityPort,
     ObsidianReadinessPort,
 )
 from app.obsidian.infrastructure.markdown.paths import (
@@ -70,10 +71,11 @@ class RecoveryPlanService:
         self,
         database: Database,
         context_service: ContextReadinessPort,
-        obsidian_service: ObsidianReadinessPort,
+        obsidian_vault: ObsidianReadinessPort,
         reconciliation_service: MemoryReconciliationReadinessPort | None = None,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
+        obsidian_data_integrity: ObsidianDataIntegrityPort | None = None,
         embedding_recovery_callback: EmbeddingRecoveryCallback | None = None,
         graph_rebuild_callback: RecoveryDiagnosticCallback | None = None,
         link_diagnostics_callback: RecoveryDiagnosticCallback | None = None,
@@ -85,7 +87,8 @@ class RecoveryPlanService:
         Args:
             database: Shared database coordinator.
             context_service: Context/RAG service.
-            obsidian_service: Obsidian vault service.
+            obsidian_vault: Obsidian readiness owner.
+            obsidian_data_integrity: Optional canonical source inventory.
             reconciliation_service: Optional memory reconciliation diagnostics.
             graph_projection_service: Graph projection status boundary.
             embedding_recovery_callback: Existing bounded embedding recovery owner.
@@ -96,7 +99,8 @@ class RecoveryPlanService:
         """
         self._database = database
         self._context_service = context_service
-        self._obsidian_service = obsidian_service
+        self._obsidian_vault = obsidian_vault
+        self._obsidian_data_integrity = obsidian_data_integrity
         self._reconciliation_service = reconciliation_service
         self._graph_projection_service = graph_projection_service
         self._embedding_recovery_callback = embedding_recovery_callback
@@ -117,7 +121,8 @@ class RecoveryPlanService:
         readiness_service = OperationalReadinessService(
             database=self._database,
             context_service=self._context_service,
-            obsidian_service=self._obsidian_service,
+            obsidian_vault=self._obsidian_vault,
+            obsidian_data_integrity=self._obsidian_data_integrity,
             reconciliation_service=self._reconciliation_service,
             graph_projection_service=self._graph_projection_service,
         )
@@ -170,7 +175,7 @@ class RecoveryPlanService:
         )
         error_note_repairs: list[str] = []
         if readiness.database.reachable:
-            vault_status = await self._obsidian_service.status()
+            vault_status = await self._obsidian_vault.status()
             error_note_repairs = bounded_error_note_paths(
                 [error.note_path for error in vault_status.index_errors]
             )
@@ -180,9 +185,12 @@ class RecoveryPlanService:
         manifest = dict(source_snapshot.markdown_manifest)
         for path in error_note_repairs:
             absolute = validate_discovered_note_path(
-                Path(readiness.vault.vault_path),
-                readiness.vault.alexandria_root,
-                resolve_note_path(readiness.vault.vault_path, path),
+                vault_path=Path(readiness.vault.vault_path),
+                managed_root=readiness.vault.alexandria_root,
+                candidate=resolve_note_path(
+                    vault_path=readiness.vault.vault_path,
+                    relative_path=path,
+                ),
             )
             source_hash = await anyio.to_thread.run_sync(file_sha256, absolute)
             if source_hash is not None:

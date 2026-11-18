@@ -41,3 +41,23 @@ class MaintenanceDeadLetterRetirementClassification(StrEnum):
     MANUAL_RECONCILED = "MANUAL_RECONCILED"
     NON_RETRYABLE = "NON_RETRYABLE"
     HISTORICAL_RESIDUAL = "HISTORICAL_RESIDUAL"
+
+
+class MaintenanceDeadLetterRecommendedAction(StrEnum):
+    """Existing bounded recommendations produced by DLQ evidence readers."""
+
+    ALREADY_RETIRED = "already_retired"
+    OBSERVE_ACTIVE_JOB = "observe_active_job"
+    OBSERVE_ORIGINAL_JOB = "observe_original_job"
+    RECONCILE_BEFORE_RETRY = "reconcile_before_retry"
+    RECONCILE_MISSING_JOB = "reconcile_missing_job"
+    RECONCILE_UNKNOWN_ITEMS = "reconcile_unknown_items"
+    RETAIN_AND_RECONCILE_SOURCE = "retain_and_reconcile_source"
+    RETAIN_AND_REVIEW_SOURCE = "retain_and_review_source"
+    RETAIN_MISSING_PAYLOAD = "retain_missing_payload"
+    RETIRE_ALREADY_APPLIED = "retire_already_applied"
+    RETIRE_CONFLICTED_ITEMS = "retire_conflicted_items"
+    RETIRE_INVALID_SOURCE = "retire_invalid_source"
+    RETIRE_OBSOLETE_ENTRY = "retire_obsolete_entry"
+    RETRY_SAME_IDENTITY = "retry_same_identity"
+    WIRE_NOTE_RECEIPT_READER = "wire_note_receipt_reader"

@@ -1,4 +1,4 @@
-"""Source-owned capability ports exposed by the Context application facade."""
+"""Focused capability ports for Context application owners."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from app.memory.domain.event_enum.context_enums import (
 
 
 class ContextReadinessPort(ABC):
-    """Expose Context retrieval readiness without leaking facade internals."""
+    """Expose Context retrieval readiness to operational callers."""
 
     @abstractmethod
     async def rag_health_with_index_status(self) -> RagDependencyHealth:

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field
 
 from app.shared.schemas.common_schemas import StrictSchemaModel
+from app.shared.type_validation.payload_list_filters import (
+    OBJECT_LIST_ITEMS,
+    STRING_LIST_ITEMS,
+)
 from app.shared.type_validation.strict_json_value import model_validate_json_value
 from app.shared.types.extra_types import JSONObject, JSONValue
 
@@ -64,15 +68,8 @@ class CurrentCompactReviewPayload(CliPayloadSchema):
     recommended_actions: Annotated[
         tuple[str, ...],
         Field(description="Recommended actions for this compact review payload."),
+        STRING_LIST_ITEMS,
     ] = ()
-
-    @field_validator("recommended_actions", mode="before")
-    @classmethod
-    def _filter_recommended_actions(cls, value: JSONValue) -> JSONValue:
-        """Keep only string review actions at the CLI boundary."""
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, str))
-        return value
 
 
 class NextActionPayload(CliPayloadSchema):
@@ -100,15 +97,8 @@ class ReadinessPayload(CliPayloadSchema):
     next_actions: Annotated[
         tuple[NextActionPayload, ...],
         Field(description="Next actions for this readiness payload."),
+        OBJECT_LIST_ITEMS,
     ] = ()
-
-    @field_validator("next_actions", mode="before")
-    @classmethod
-    def _filter_next_action_objects(cls, value: JSONValue) -> JSONValue:
-        """Keep object-shaped next actions at the CLI boundary."""
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, dict))
-        return value
 
 
 class CreatedCompactPayload(CliPayloadSchema):

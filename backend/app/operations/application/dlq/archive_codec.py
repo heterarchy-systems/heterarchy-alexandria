@@ -8,6 +8,7 @@ from app.operations.domain.entities.maintenance_job import (
 )
 from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceDeadLetterOutcomeClass,
+    MaintenanceDeadLetterRecommendedAction,
     MaintenanceDeadLetterRetirementClassification,
 )
 from app.shared.serialization.model_codec import schema_payload
@@ -120,13 +121,21 @@ class ArchiveCodec:
     def decode_inspection(
         self, archive: dict[str, JSONValue], archive_id: str
     ) -> MaintenanceDeadLetterInspection:
-        """Decode an archive without rejecting historical partial records."""
+        """Decode historical archive evidence through the lenient reader.
+
+        Args:
+            archive: Retained archive body, including supported partial records.
+            archive_id: Stable persisted archive identifier.
+
+        Returns:
+            Historical inspection with existing compatibility defaults.
+        """
         entry = entry_from_archive(archive)
         job = job_from_archive(archive.get("original_job"))
         request = request_from_archive(archive.get("source_request"))
         outcome_value = archive_string(
-            archive.get("outcome_class"),
-            MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME.value,
+            value=archive.get("outcome_class"),
+            default=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME.value,
         )
         try:
             outcome_class = MaintenanceDeadLetterOutcomeClass(outcome_value)
@@ -152,11 +161,11 @@ class ArchiveCodec:
             idempotency_keys=archive_string_tuple(archive.get("idempotency_keys")),
             effect_identities=archive_string_tuple(archive.get("effect_identities")),
             source_identity=archive_string(
-                archive.get("source_identity"), "unavailable"
+                value=archive.get("source_identity"), default="unavailable"
             ),
             retryable=False,
             outcome_class=outcome_class,
-            recommended_action="already_retired",
+            recommended_action=MaintenanceDeadLetterRecommendedAction.ALREADY_RETIRED,
             error_history=archive_string_tuple(archive.get("error_history")),
             retired=True,
             archive_id=archive_id,
@@ -171,8 +180,8 @@ class ArchiveCodec:
     ) -> MaintenanceDeadLetterRetireResult:
         """Decode the retirement result with its historical timestamp fallback."""
         classification_raw = archive_string(
-            archive.get("retirement_classification"),
-            MaintenanceDeadLetterRetirementClassification.HISTORICAL_RESIDUAL.value,
+            value=archive.get("retirement_classification"),
+            default=MaintenanceDeadLetterRetirementClassification.HISTORICAL_RESIDUAL.value,
         )
         try:
             classification = MaintenanceDeadLetterRetirementClassification(
@@ -186,12 +195,12 @@ class ArchiveCodec:
             archive.get("retired_at")
         ) or datetime.now(UTC)
         return MaintenanceDeadLetterRetireResult(
-            entry_id=archive_string(archive.get("entry_id"), ""),
-            job_id=archive_string(archive.get("job_id"), ""),
+            entry_id=archive_string(value=archive.get("entry_id"), default=""),
+            job_id=archive_string(value=archive.get("job_id"), default=""),
             archive_id=archive_id,
-            retired_by=archive_string(archive.get("retired_by"), ""),
+            retired_by=archive_string(value=archive.get("retired_by"), default=""),
             retired_at=retired_at,
-            reason=archive_string(archive.get("retirement_reason"), ""),
+            reason=archive_string(value=archive.get("retirement_reason"), default=""),
             classification=classification,
             retired=True,
         )

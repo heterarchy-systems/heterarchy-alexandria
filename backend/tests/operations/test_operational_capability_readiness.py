@@ -184,9 +184,10 @@ def _service(
     return OperationalReadinessService(
         database=Database(database_url=os.environ["DATABASE_URL"], create_schema=True),
         context_service=_Context(health),
-        obsidian_service=obsidian,
+        obsidian_vault=obsidian,
         projection_integrity_service=projection,
         graph_projection_service=graph or _Graph("ready"),
+        obsidian_data_integrity=None,
     )
 
 
@@ -344,10 +345,11 @@ def test_database_failure_skips_all_database_dependent_readiness_probes(
     service = OperationalReadinessService(
         database=cast(Database, object()),
         context_service=context,
-        obsidian_service=obsidian,
+        obsidian_vault=obsidian,
         reconciliation_service=reconciliation,
         projection_integrity_service=projection,
         graph_projection_service=graph,
+        obsidian_data_integrity=None,
     )
 
     snapshot = anyio.run(service.snapshot)

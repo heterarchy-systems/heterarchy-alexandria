@@ -5,11 +5,14 @@ from __future__ import annotations
 from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import (
     authoritative_note_from_index,
 )
+from app.obsidian.application.notes.reading.obsidian_note_readback import (
+    ObsidianNoteReadback,
+)
 from app.obsidian.application.notes.verified_upsert.mapping import EvidenceMapper
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertSelector,
     ObsidianVerifiedUpsertVerification,
@@ -19,7 +22,10 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
     ObsidianNoteWriteResult,
 )
-from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexStatus
+from app.obsidian.domain.event_enum.obsidian_enums import (
+    ObsidianIdentityResolution,
+    ObsidianIndexStatus,
+)
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
     ObsidianValidationError,
@@ -31,12 +37,14 @@ class VerifiedUpsertReadback:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        reader: ObsidianReadPort,
+        readback: ObsidianNoteReadback,
         canonical_identity_service: ObsidianCanonicalIdentityService,
         mapper: EvidenceMapper,
     ) -> None:
         """Bind the canonical service boundaries and shared evidence mapper."""
-        self._obsidian_service = obsidian_service
+        self._reader = reader
+        self._readback = readback
         self._canonical_identity_service = canonical_identity_service
         self._mapper = mapper
 
@@ -60,7 +68,7 @@ class VerifiedUpsertReadback:
                     graph_current=None,
                     duplicate_safe=(
                         False
-                        if resolution.resolution == "AMBIGUOUS_CANONICAL_IDENTITY"
+                        if resolution.resolution == ObsidianIdentityResolution.AMBIGUOUS
                         else None
                     ),
                     temporal_authority_consistent=None,
@@ -70,18 +78,20 @@ class VerifiedUpsertReadback:
                     version=None,
                     warnings=("logical_identity_not_found",),
                 )
-            note = await self._obsidian_service.read_note(resolution.existing_note_id)
+            note = await self._reader.read_note(note_id=resolution.existing_note_id)
             duplicate_safe = len(resolution.candidate_paths) <= 1
-            canonical_resolved = resolution.resolution == "EXISTING_CANONICAL_FAMILY"
+            canonical_resolved = (
+                resolution.resolution == ObsidianIdentityResolution.EXISTING
+            )
         elif selector.note_id is not None:
-            note = await self._obsidian_service.read_note(selector.note_id)
+            note = await self._reader.read_note(note_id=selector.note_id)
             duplicate_safe = True
             canonical_resolved = True
         else:
             path = selector.path
             if path is None:
                 raise ObsidianValidationError("verified upsert selector is empty")
-            note = await self._obsidian_service.read_note_by_path(path)
+            note = await self._reader.read_note_by_path(relative_path=path)
             duplicate_safe = True
             canonical_resolved = True
         return ObsidianVerifiedUpsertVerification(
@@ -101,7 +111,7 @@ class VerifiedUpsertReadback:
     async def read_path_if_present(self, path: str) -> ObsidianNote | None:
         """Read one exact canonical path, preserving the not-found distinction."""
         try:
-            return await self._obsidian_service.read_note_by_path(path)
+            return await self._reader.read_note_by_path(relative_path=path)
         except ObsidianNotFoundError:
             return None
 
@@ -130,7 +140,7 @@ class VerifiedUpsertReadback:
         payload = resolution.source_payload
         if payload is None:
             return existing
-        verified = await self._obsidian_service.read_note_by_path_verified(
+        verified = await self._readback.read_note_by_path_verified(
             relative_path=resolution.canonical_path,
             payload=payload,
         )
@@ -150,7 +160,7 @@ class VerifiedUpsertReadback:
         """
         source_hash = write_result.source_hash
         if source_hash:
-            verified = await self._obsidian_service.read_note_from_write_evidence(
+            verified = await self._readback.read_note_from_write_evidence(
                 relative_path=write_result.note.relative_path,
                 source_hash=source_hash,
                 expected_note=write_result.note,

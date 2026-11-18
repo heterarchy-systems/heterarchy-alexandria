@@ -35,6 +35,7 @@ from app.obsidian.application.service.notes.obsidian_note_service_contracts impo
 from app.obsidian.application.service.notes.obsidian_write_target_resolver import (
     ObsidianWriteTargetResolver,
 )
+from app.obsidian.application.service.obsidian_service_ports import ObsidianSearchPort
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
     ObsidianSearchQuery,
@@ -55,8 +56,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
     ObsidianMutationOutcomeStatus,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -83,12 +84,12 @@ class NoteMutationAdmission:
     replay: ObsidianNote | None
 
 
-class ObsidianNoteService:
+class ObsidianNoteService(ObsidianSearchPort):
     """Own note mutations, Markdown persistence, and index write-through."""
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: ObsidianIndexRepositories,
         vault_config_store: ObsidianVaultConfigStore,
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
         mark_context_superseded: ObsidianNoteSupersedeHook,
@@ -115,22 +116,22 @@ class ObsidianNoteService:
         self._mark_context_superseded = mark_context_superseded
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._reader = ObsidianNoteReader(
-            repository=repository,
+            repository=repository.notes,
             vault_config_store=vault_config_store,
             source_snapshot=source_snapshot,
             source_scan_limit=source_scan_limit,
         )
         self._readback = ObsidianNoteReadback(
-            repository=repository, vault_config_store=vault_config_store
+            repository=repository.notes, vault_config_store=vault_config_store
         )
         self._mutation_receipts = NoteMutationReceipts(vault_config_store)
         self._skill_publication_policy = skill_publication_policy
         self._record_index_error = partial(
             record_index_error_best_effort,
-            repository=repository,
+            repository=repository.errors,
         )
         self._write_target_resolver = ObsidianWriteTargetResolver(
-            repository=repository,
+            repository=repository.notes,
             vault_config_store=vault_config_store,
             reindex=reindex,
         )
@@ -144,20 +145,20 @@ class ObsidianNoteService:
             record_index_error=self._record_index_error,
         )
         self._repairer = ObsidianNoteRepair(
-            repository=repository,
+            repository=repository.writes,
             vault_config_store=vault_config_store,
             index_maintenance_coordinator=index_maintenance_coordinator,
             record_index_error=self._record_index_error,
             skill_publication_policy=skill_publication_policy,
         )
         self._body_patcher = ObsidianNoteBodyPatcher(
-            repository=repository,
+            repository=repository.writes,
             vault_config_store=vault_config_store,
             index_maintenance_coordinator=index_maintenance_coordinator,
             record_index_error=self._record_index_error,
         )
         self._revalidation = ObsidianNoteRevalidation(
-            repository=repository,
+            repository=repository.writes,
             vault_config_store=vault_config_store,
             index_maintenance_coordinator=index_maintenance_coordinator,
             record_index_error=self._record_index_error,
@@ -213,7 +214,7 @@ class ObsidianNoteService:
         """Return the shared path and identity resolver.
 
         Returns:
-            Resolver shared by write orchestration and the facade's lifecycle callback.
+            Resolver shared by write orchestration and lifecycle callbacks.
         """
         return self._write_target_resolver
 
@@ -233,7 +234,7 @@ class ObsidianNoteService:
         """
         if refresh:
             await self._reindex()
-        return await self._repository.search(query)
+        return await self._repository.search.search(query)
 
     async def save_note(self, payload: ObsidianSaveNote) -> ObsidianNote:
         """Create or replace one Alexandria-managed Markdown note.
@@ -245,7 +246,7 @@ class ObsidianNoteService:
             Saved note loaded through the index.
         """
         async with self._index_maintenance_coordinator.operation(
-            "obsidian_note_mutation", wait=True
+            name="obsidian_note_mutation", wait=True
         ):
             admission = await self._admit_note_mutation(payload)
             receipt = admission.receipt
@@ -284,8 +285,7 @@ class ObsidianNoteService:
             Result produced by write_note.
         """
         async with self._index_maintenance_coordinator.operation(
-            "obsidian_explicit_note_write",
-            wait=True,
+            name="obsidian_explicit_note_write", wait=True
         ):
             admission = await self._admit_note_mutation(
                 payload=command.note, command=command

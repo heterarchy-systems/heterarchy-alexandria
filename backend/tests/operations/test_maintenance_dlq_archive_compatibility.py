@@ -87,7 +87,8 @@ def test_legacy_archive_inspection_and_retirement_stay_permissive(
         queue = _FakeQueue(_context())
         queue.context = None
         service = MaintenanceDeadLetterLifecycleService(
-            queue,
+            reader=queue,
+            writer=queue,
             archive_namespace="dead",
             archive_reader=read_archive,
         )

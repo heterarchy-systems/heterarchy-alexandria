@@ -13,7 +13,9 @@ from redis.exceptions import RedisError
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterLifecycleConflictError,
     MaintenanceDeadLetterNotFoundError,
+    MaintenanceDeadLetterReader,
     MaintenanceDeadLetterSourceGoneError,
+    MaintenanceDeadLetterWriter,
     MaintenanceJobSubmitter,
     MaintenanceQueueUnavailableError,
 )
@@ -34,6 +36,7 @@ from app.operations.infrastructure.maintenance_queue.keys import (
 from app.operations.infrastructure.maintenance_queue.queue_enums import (
     DeadLetterTransitionReply,
 )
+from app.operations.infrastructure.maintenance_queue.sources import _range_entry
 from app.operations.infrastructure.redis_maintenance_job_scripts import (
     FINALIZE_MAINTENANCE_DEAD_LETTER_SCRIPT,
     RESERVE_MAINTENANCE_DEAD_LETTER_SCRIPT,
@@ -43,11 +46,28 @@ from app.platform.config.redis_config import MaintenanceQueueConfig
 from app.shared.types.redis_types import RedisResponse
 
 
-class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
+class RedisDeadLetterWriter(MaintenanceDeadLetterWriter):
     """Apply existing Redis dead-letter purge, retry and retirement transitions."""
 
-    _client: Redis
-    _config: MaintenanceQueueConfig
+    def __init__(
+        self,
+        client: Redis,
+        config: MaintenanceQueueConfig,
+        submitter: MaintenanceJobSubmitter,
+        reader: MaintenanceDeadLetterReader,
+    ) -> None:
+        """Bind mutations to the existing client, job owner and retained evidence.
+
+        Args:
+            client: Shared asynchronous Redis client.
+            config: Queue stream and lifecycle settings.
+            submitter: Existing submission and job status owner.
+            reader: Existing dead-letter evidence reader.
+        """
+        self._client = client
+        self._config = config
+        self._submitter = submitter
+        self._reader = reader
 
     async def purge_dead_letters(self) -> int:
         """Drop every dead-letter entry and report the removed count.
@@ -63,7 +83,7 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
             await cast(
                 Awaitable[int],
                 self._client.xtrim(
-                    self._config.dead_letter_stream_name,
+                    name=self._config.dead_letter_stream_name,
                     maxlen=0,
                     approximate=False,
                 ),
@@ -72,7 +92,7 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
             raise MaintenanceQueueUnavailableError(
                 "Redis dead-letter purge failed"
             ) from exc
-        return RedisValueDecoder.integer(length_raw, "dead-letter length")
+        return RedisValueDecoder.integer(raw=length_raw, field="dead-letter length")
 
     async def retry_dead_letter(
         self, entry_id: str, reason: str
@@ -89,7 +109,7 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
         bounded_reason = reason.strip()[:500]
         if not bounded_reason:
             raise ValueError("dead-letter retry reason must not be blank")
-        context = await self.get_dead_letter(entry_id)
+        context = await self._reader.get_dead_letter(entry_id)
         if context is None:
             raise MaintenanceDeadLetterNotFoundError("dead-letter entry was not found")
         if context.source_request is None:
@@ -100,10 +120,10 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
             operation = self._client.eval(
                 RETRY_MAINTENANCE_DEAD_LETTER_SCRIPT,
                 4,
-                status_key(self._config, context.entry.job_id),
+                status_key(config=self._config, job_id=context.entry.job_id),
                 self._config.stream_name,
                 self._config.dead_letter_stream_name,
-                dead_letter_lifecycle_key(self._config, entry_id),
+                dead_letter_lifecycle_key(config=self._config, entry_id=entry_id),
                 entry_id,
                 self._config.max_stream_length,
                 bounded_reason,
@@ -135,7 +155,7 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
             raise MaintenanceQueueUnavailableError(
                 "Redis dead-letter retry transition returned an invalid state"
             )
-        snapshot = await self.get(job_id)
+        snapshot = await self._submitter.get(job_id)
         if snapshot is None:
             raise MaintenanceQueueUnavailableError(
                 "Redis retried maintenance job status was not persisted"
@@ -153,16 +173,16 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
         Returns:
             Dead-letter context updated with the reserved lifecycle state.
         """
-        context = await self.get_dead_letter(entry_id)
+        context = await self._reader.get_dead_letter(entry_id)
         if context is None:
             raise MaintenanceDeadLetterNotFoundError("dead-letter entry was not found")
         try:
             operation = self._client.eval(
                 RESERVE_MAINTENANCE_DEAD_LETTER_SCRIPT,
                 4,
-                status_key(self._config, context.entry.job_id),
+                status_key(config=self._config, job_id=context.entry.job_id),
                 self._config.dead_letter_stream_name,
-                dead_letter_lifecycle_key(self._config, entry_id),
+                dead_letter_lifecycle_key(config=self._config, entry_id=entry_id),
                 self._config.stream_name,
                 entry_id,
                 self._config.consumer_group,
@@ -203,7 +223,7 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
         Returns:
             True once the DLQ/source pair is removed and marked RETIRED.
         """
-        context = await self.get_dead_letter(entry_id)
+        context = await self._reader.get_dead_letter(entry_id)
         resolved_job_id = job_id or (
             context.entry.job_id if context is not None else None
         )
@@ -215,10 +235,10 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
             operation = self._client.eval(
                 FINALIZE_MAINTENANCE_DEAD_LETTER_SCRIPT,
                 4,
-                status_key(self._config, resolved_job_id),
+                status_key(config=self._config, job_id=resolved_job_id),
                 self._config.dead_letter_stream_name,
                 self._config.stream_name,
-                dead_letter_lifecycle_key(self._config, entry_id),
+                dead_letter_lifecycle_key(config=self._config, entry_id=entry_id),
                 entry_id,
                 source_stream_id,
             )
@@ -242,3 +262,33 @@ class RedisDeadLetterMutationOperations(MaintenanceJobSubmitter):
         raise MaintenanceQueueUnavailableError(
             "Redis dead-letter retirement cleanup returned an invalid state"
         )
+
+    async def replay_dead_letter(self, entry_id: str) -> MaintenanceJobSnapshot:
+        """Re-enqueue the request behind one dead-letter entry as a new job.
+
+        Args:
+            entry_id: Dead-letter stream entry identifier.
+
+        Returns:
+            Freshly queued replacement job snapshot.
+        """
+        letter_raw = await _range_entry(
+            client=self._client,
+            stream=self._config.dead_letter_stream_name,
+            entry_id=entry_id,
+        )
+        letters = RedisDeadLetterDecoder.decode_dead_letter_entries(letter_raw)
+        if not letters:
+            raise MaintenanceDeadLetterNotFoundError("dead-letter entry was not found")
+        letter = letters[0]
+        source_raw = await _range_entry(
+            client=self._client,
+            stream=self._config.stream_name,
+            entry_id=letter.source_stream_id,
+        )
+        request = RedisDeadLetterDecoder.decode_dead_letter_source_request(source_raw)
+        if request is None:
+            raise MaintenanceDeadLetterSourceGoneError(
+                "dead-letter source entry is no longer available for replay"
+            )
+        return await self._submitter.enqueue(request)

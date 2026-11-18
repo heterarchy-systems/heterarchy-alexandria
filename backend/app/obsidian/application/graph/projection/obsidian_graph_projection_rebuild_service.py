@@ -15,15 +15,20 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionIssueCount,
     ObsidianGraphProjectionSourceSnapshot,
 )
+from app.obsidian.domain.event_enum.obsidian_graph_enums import (
+    GraphProjectionOperationFailureCode,
+    GraphProjectionRebuildStatus,
+    GraphProjectionStatus,
+    ObsidianGraphProjectionIssueCode,
+)
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
+    IObsidianGraphProjectionWriter,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
 
-GraphProjectionRebuildStatus = Literal["completed", "failed"]
-GraphProjectionStatus = Literal["uninitialized", "ready", "unavailable"]
 PROJECTION_VERSION = 1
 
 
@@ -43,14 +48,14 @@ class ObsidianGraphProjectionSourceBuilderProtocol(ABC):
 class ObsidianGraphProjectionOperationError:
     """One non-secret graph projection operation diagnostic."""
 
-    code: str
+    code: GraphProjectionOperationFailureCode | ObsidianGraphProjectionIssueCode
     relative_path: str | None = None
     note_id: str | None = None
     edge_id: str | None = None
     detail: str | None = None
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianGraphProjectionRebuildReport:
     """Stable result contract for one explicit projection rebuild request."""
 
@@ -76,12 +81,12 @@ class ObsidianGraphProjectionRebuildReport:
 
     def __post_init__(self) -> None:
         """Normalize rebuild diagnostics to immutable tuples."""
-        self.errors = tuple(self.errors)
-        self.issues = tuple(self.issues)
-        self.issue_counts = tuple(self.issue_counts)
+        object.__setattr__(self, "errors", tuple(self.errors))
+        object.__setattr__(self, "issues", tuple(self.issues))
+        object.__setattr__(self, "issue_counts", tuple(self.issue_counts))
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianGraphProjectionStatusReport:
     """Stable status contract for the PostgreSQL graph projection."""
 
@@ -102,8 +107,10 @@ class ObsidianGraphProjectionStatusReport:
 
     def __post_init__(self) -> None:
         """Normalize status diagnostics to immutable tuples."""
-        self.errors = tuple(self.errors)
-        self.last_run_issue_counts = tuple(self.last_run_issue_counts)
+        object.__setattr__(self, "errors", tuple(self.errors))
+        object.__setattr__(
+            self, "last_run_issue_counts", tuple(self.last_run_issue_counts)
+        )
 
 
 class ObsidianGraphProjectionRebuildService:
@@ -112,7 +119,8 @@ class ObsidianGraphProjectionRebuildService:
     def __init__(
         self,
         source_builder: ObsidianGraphProjectionSourceBuilderProtocol,
-        repository: IObsidianGraphProjectionRepository,
+        reader: IObsidianGraphProjectionReader,
+        writer: IObsidianGraphProjectionWriter,
         run_id_factory: Callable[[], str] | None = None,
         monotonic_seconds: Callable[[], float] | None = None,
         index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
@@ -121,13 +129,15 @@ class ObsidianGraphProjectionRebuildService:
 
         Args:
             source_builder: Read-only builder over the current relational index/cache.
-            repository: Required PostgreSQL graph projection adapter.
+            reader: Published projection read capability.
+            writer: Projection staging and publication capability.
             run_id_factory: Optional deterministic run id source for tests.
             monotonic_seconds: Optional monotonic clock for duration measurement.
             index_maintenance_coordinator: Index maintenance coordinator used by this operation.
         """
         self._source_builder = source_builder
-        self._repository = repository
+        self._reader = reader
+        self._writer = writer
         self._run_id_factory = run_id_factory or (lambda: str(uuid4()))
         self._monotonic_seconds = monotonic_seconds or monotonic
         self._index_maintenance_coordinator = (
@@ -150,26 +160,22 @@ class ObsidianGraphProjectionRebuildService:
         """
         if issue_limit < 1:
             raise ValueError("issue_limit must be greater than zero")
-        repository = self._repository
         async with self._index_maintenance_coordinator.operation(
             "graph_projection_rebuild"
         ):
             return await self._rebuild_enabled(
-                repository=repository,
                 include_issue_details=include_issue_details,
                 issue_limit=issue_limit,
             )
 
     async def _rebuild_enabled(
         self,
-        repository: IObsidianGraphProjectionRepository,
         include_issue_details: bool,
         issue_limit: int,
     ) -> ObsidianGraphProjectionRebuildReport:
         """Build and activate one graph run while holding maintenance ownership.
 
         Args:
-            repository: Repository used by this operation.
             include_issue_details: Whether to include issue details.
             issue_limit: Issue limit used by this operation.
 
@@ -182,15 +188,22 @@ class ObsidianGraphProjectionRebuildService:
             source_snapshot = await self._source_builder.build()
         except Exception as exc:
             return ObsidianGraphProjectionRebuildReport(
-                status="failed",
+                status=GraphProjectionRebuildStatus.FAILED,
                 graph_read_model="postgresql",
                 run_id=run_id,
                 scanned=0,
                 indexed=0,
                 updated=0,
                 skipped=0,
-                errors=(_operation_failure("source_build_failed", exc),),
-                duration_seconds=_duration(started_at, self._monotonic_seconds()),
+                errors=(
+                    _operation_failure(
+                        code=GraphProjectionOperationFailureCode.SOURCE_BUILD_FAILED,
+                        exc=exc,
+                    ),
+                ),
+                duration_seconds=_duration(
+                    started_at=started_at, ended_at=self._monotonic_seconds()
+                ),
             )
         scanned = source_snapshot.metrics.scanned
         indexed = source_snapshot.metrics.indexed
@@ -207,32 +220,40 @@ class ObsidianGraphProjectionRebuildService:
         )
         issues_truncated = len(issues) < issue_total
         try:
-            await repository.start_rebuild(
+            await self._writer.start_rebuild(
                 run_id=run_id,
                 projection_version=PROJECTION_VERSION,
             )
             for batch in source_snapshot.batches:
-                await repository.write_rebuild_batch(
+                await self._writer.write_rebuild_batch(
                     run_id=run_id,
                     projection_version=PROJECTION_VERSION,
                     batch=batch.projection,
                 )
-            await repository.complete_rebuild(
+            await self._writer.complete_rebuild(
                 run_id=run_id,
                 projection_version=PROJECTION_VERSION,
                 issue_counts=issue_counts,
             )
         except Exception as exc:
-            failure_errors = (_operation_failure("adapter_write_failed", exc),)
+            failure_errors = (
+                _operation_failure(
+                    code=GraphProjectionOperationFailureCode.ADAPTER_WRITE_FAILED,
+                    exc=exc,
+                ),
+            )
             try:
-                await repository.abort_rebuild(run_id=run_id)
+                await self._writer.abort_rebuild(run_id=run_id)
             except Exception as abort_exc:
                 failure_errors = (
                     *failure_errors,
-                    _operation_failure("adapter_abort_failed", abort_exc),
+                    _operation_failure(
+                        code=GraphProjectionOperationFailureCode.ADAPTER_ABORT_FAILED,
+                        exc=abort_exc,
+                    ),
                 )
             return ObsidianGraphProjectionRebuildReport(
-                status="failed",
+                status=GraphProjectionRebuildStatus.FAILED,
                 graph_read_model="postgresql",
                 run_id=run_id,
                 scanned=scanned,
@@ -244,11 +265,13 @@ class ObsidianGraphProjectionRebuildService:
                 issues=issues,
                 issues_truncated=issues_truncated,
                 errors=failure_errors,
-                duration_seconds=_duration(started_at, self._monotonic_seconds()),
+                duration_seconds=_duration(
+                    started_at=started_at, ended_at=self._monotonic_seconds()
+                ),
             )
 
         return ObsidianGraphProjectionRebuildReport(
-            status="completed",
+            status=GraphProjectionRebuildStatus.COMPLETED,
             graph_read_model="postgresql",
             run_id=run_id,
             scanned=scanned,
@@ -259,7 +282,9 @@ class ObsidianGraphProjectionRebuildService:
             issue_counts=issue_counts,
             issues=issues,
             issues_truncated=issues_truncated,
-            duration_seconds=_duration(started_at, self._monotonic_seconds()),
+            duration_seconds=_duration(
+                started_at=started_at, ended_at=self._monotonic_seconds()
+            ),
         )
 
     async def status(self) -> ObsidianGraphProjectionStatusReport:
@@ -269,21 +294,26 @@ class ObsidianGraphProjectionRebuildService:
             Typed projection status report.
         """
         try:
-            state = await self._repository.state()
+            state = await self._reader.state()
         except Exception as exc:
             return ObsidianGraphProjectionStatusReport(
-                status="unavailable",
+                status=GraphProjectionStatus.UNAVAILABLE,
                 graph_read_model="postgresql",
                 enabled=True,
                 node_count=0,
                 edge_count=0,
                 run_id=None,
                 projection_version=None,
-                errors=(_operation_failure("adapter_status_failed", exc),),
+                errors=(
+                    _operation_failure(
+                        code=GraphProjectionOperationFailureCode.ADAPTER_STATUS_FAILED,
+                        exc=exc,
+                    ),
+                ),
             )
         if not state.initialized:
             return ObsidianGraphProjectionStatusReport(
-                status="uninitialized",
+                status=GraphProjectionStatus.UNINITIALIZED,
                 graph_read_model="postgresql",
                 enabled=True,
                 node_count=0,
@@ -293,7 +323,7 @@ class ObsidianGraphProjectionRebuildService:
                 errors=(),
             )
         return ObsidianGraphProjectionStatusReport(
-            status="ready",
+            status=GraphProjectionStatus.READY,
             graph_read_model="postgresql",
             enabled=True,
             node_count=len(state.projection.nodes),
@@ -320,7 +350,7 @@ def _duration(started_at: float, ended_at: float) -> float:
 
 
 def _operation_failure(
-    code: str,
+    code: GraphProjectionOperationFailureCode,
     exc: Exception,
 ) -> ObsidianGraphProjectionOperationError:
     """Execute operation failure.
@@ -350,7 +380,7 @@ def _operation_issue(
         ObsidianGraphProjectionOperationError result produced by operation issue.
     """
     return ObsidianGraphProjectionOperationError(
-        code=issue.code.value,
+        code=issue.code,
         relative_path=issue.relative_path,
         note_id=issue.note_id,
         edge_id=issue.edge_id,

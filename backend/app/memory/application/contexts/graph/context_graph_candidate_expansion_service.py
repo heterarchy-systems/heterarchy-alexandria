@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cmp_to_key
-from typing import Protocol
 
 from app.memory.domain.contracts.context_recall_contracts import ContextRecallFilter
 from app.memory.domain.entities.context_read_models import (
@@ -35,24 +34,15 @@ from app.obsidian.domain.event_enum.obsidian_graph_enums import (
 from app.obsidian.domain.repositories.obsidian_graph_candidate_selection_compute_provider import (
     IObsidianGraphCandidateSelectionComputeProvider,
 )
+from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
+    IObsidianGraphProjectionReader,
+)
 
 _GRAPH_SEED_LIMIT = 2
 _GRAPH_TRAVERSAL_MAX_RESULTS = 50
 _GRAPH_SELECTED_LIMIT = 3
 _GRAPH_MIN_SHARED_TRIGRAMS = 3
 _GRAPH_RELATIONS = ("wikilink",)
-
-
-# protocol-contract: structural-seam
-class GraphProjectionSnapshotSource(Protocol):
-    """Narrow active-projection snapshot dependency used by graph expansion."""
-
-    async def snapshot(self) -> ObsidianGraphProjection:
-        """Return the current active projection snapshot.
-
-        Returns:
-            Immutable active graph projection.
-        """
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,18 +58,18 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
 
     def __init__(
         self,
-        projection_source: GraphProjectionSnapshotSource,
+        projection_reader: IObsidianGraphProjectionReader,
         selector: IObsidianGraphCandidateSelectionComputeProvider,
         hydrator: IContextGraphCandidateHydrator,
     ) -> None:
         """Initialize graph expansion dependencies.
 
         Args:
-            projection_source: Active PostgreSQL/Rust projection snapshot source.
+            projection_reader: Active PostgreSQL/Rust projection reader.
             selector: Authoritative Rust graph candidate selector.
             hydrator: PostgreSQL-backed canonical Context candidate hydrator.
         """
-        self._projection_source = projection_source
+        self._projection_reader = projection_reader
         self._selector = selector
         self._hydrator = hydrator
 
@@ -118,7 +108,7 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
         seeds = tuple(dict.fromkeys(note_ids))[:_GRAPH_SEED_LIMIT]
         if not seeds:
             return ContextGraphCandidateExpansionResult(matches=tuple(matches[:limit]))
-        projection = await self._projection_source.snapshot()
+        projection = await self._projection_reader.snapshot()
         requests = tuple(
             ObsidianGraphTraversalRequest(
                 request_id=f"auto-graph:{index}:{seed}",

@@ -10,9 +10,9 @@ import anyio
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
+from tests.memory.context_services import create_context_services
 from tests.memory.test_context_obsidian_rag_source import KeywordEmbeddingProvider
 
-from app.memory.application.contexts.records.context_service import ContextService
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.infrastructure.repositories.context_repository import (
     SqlAlchemyContextRepository,
@@ -20,7 +20,7 @@ from app.memory.infrastructure.repositories.context_repository import (
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import obsidian_index_models as _models_loaded
@@ -29,7 +29,7 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.compute.native_text_hashing import hash_text
 from app.shared.infrastructure.database import Database
@@ -51,12 +51,12 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
         session = database.session()
         provider = KeywordEmbeddingProvider()
         try:
-            obsidian = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Implementation History Missing Scope",
                     body=(
@@ -69,7 +69,7 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
                     source="test",
                 )
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Global Job Plan Missing Scope",
                     body="# Global Job Plan Missing Scope\n\nglobalrecalltoken",
@@ -78,7 +78,7 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
                     source="test",
                 )
             )
-            await obsidian.save_note(
+            await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Private User Context",
                     body="# Private User Context\n\nprivateusertoken",
@@ -93,7 +93,7 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
                 )
             )
             await _insert_malformed_context(session, tmp_path)
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
@@ -102,32 +102,32 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            await service.reindex_embeddings(limit=50, force=True)
+            await service.maintenance.reindex_embeddings(limit=50, force=True)
             await session.commit()
-            project_fts = await service.search(
+            project_fts = await service.retrieval.search(
                 query="projectrecalltoken",
                 strategy=RagStrategy.FTS_ONLY,
                 project="heterarchy-alexandria",
                 limit=10,
             )
-            global_fts = await service.search(
+            global_fts = await service.retrieval.search(
                 query="globalrecalltoken",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
             )
-            project_hybrid = await service.search(
+            project_hybrid = await service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.HYBRID,
                 project="heterarchy-alexandria",
                 limit=10,
             )
-            leaked_user = await service.search(
+            leaked_user = await service.retrieval.search(
                 query="privateusertoken",
                 strategy=RagStrategy.FTS_ONLY,
                 project="heterarchy-alexandria",
                 limit=10,
             )
-            private_user = await service.search(
+            private_user = await service.retrieval.search(
                 query="privateusertoken",
                 strategy=RagStrategy.FTS_ONLY,
                 include_scopes=[ContextScope.USER],

@@ -27,7 +27,13 @@ from app.obsidian.application.notes.report_bundles.results import (
 from app.obsidian.application.notes.report_bundles.verification import (
     ReportBundleVerifier,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
+from app.obsidian.application.service.vault.obsidian_vault_inventory_service import (
+    ObsidianVaultInventoryService,
+)
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
 )
@@ -72,7 +78,9 @@ class ObsidianReportBundleService:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        note_service: ObsidianNoteService,
+        reader: ObsidianReadPort,
+        inventory: ObsidianVaultInventoryService,
         vault_reindex_service: ObsidianVaultReindexService,
         graph_service: ObsidianGraphService,
         vault_config_store: ObsidianVaultConfigStore,
@@ -81,22 +89,27 @@ class ObsidianReportBundleService:
         """Initialize ObsidianReportBundleService state and dependencies.
 
         Args:
-            obsidian_service: Obsidian service dependency.
+            note_service: Canonical note mutation owner.
+            reader: Canonical Markdown reader sharing the runtime source graph.
+            inventory: Canonical source inventory sharing the runtime source graph.
             vault_reindex_service: Vault reindex service dependency.
             graph_service: Graph service dependency.
             vault_config_store: Vault config store used by this operation.
             index_maintenance_coordinator: Index maintenance coordinator used by this operation.
         """
-        self._obsidian_service = obsidian_service
+        self._note_service = note_service
+        self._reader = reader
         self._vault_reindex_service = vault_reindex_service
         self._graph_service = graph_service
         self._vault_config_store = vault_config_store
         self._index_maintenance_coordinator = index_maintenance_coordinator
-        self._relation_mutation = ObsidianRelationMutationService(obsidian_service)
+        self._relation_mutation = ObsidianRelationMutationService(
+            note_service=note_service
+        )
         self._checkpoints = ReportBundleCheckpoints()
-        self._replay = ReportBundleReplay(obsidian_service)
+        self._replay = ReportBundleReplay(reader=reader)
         self._verifier = ReportBundleVerifier(
-            obsidian_service=obsidian_service,
+            inventory=inventory,
             graph_service=graph_service,
         )
 
@@ -147,13 +160,16 @@ class ObsidianReportBundleService:
         )
         if checkpoint is not None and checkpoint.get("request_hash") != request_hash:
             raise ObsidianIdempotencyConflictError
-        replay = await self._replay.completed_replay(normalized, checkpoint)
+        replay = await self._replay.completed_replay(
+            request=normalized,
+            checkpoint=checkpoint,
+        )
         if replay is not None:
             return replay
 
         try:
             owners = [
-                await self._obsidian_service.read_note_by_path(owner.path)
+                await self._reader.read_note_by_path(relative_path=owner.path)
                 for owner in normalized.graph_owners
             ]
         except ObsidianNotFoundError as exc:
@@ -172,7 +188,7 @@ class ObsidianReportBundleService:
             return result
 
         try:
-            source_result = await self._obsidian_service.write_note(
+            source_result = await self._note_service.write_note(
                 ObsidianWriteNote(
                     note=normalized.source,
                     write_mode=ObsidianWriteMode.UPSERT,
@@ -258,8 +274,8 @@ class ObsidianReportBundleService:
 
         try:
             reindex_report = await self._vault_reindex_service.rebuild()
-            source_note = await self._obsidian_service.read_note(
-                source_result.note.note_id
+            source_note = await self._reader.read_note(
+                note_id=source_result.note.note_id
             )
         except (
             OSError,
@@ -345,7 +361,10 @@ class ObsidianReportBundleService:
 
         source_result = replace(source_result, note=source_note)
         duplicates = (
-            await self._verifier.duplicate_paths(normalized, source_note)
+            await self._verifier.duplicate_paths(
+                request=normalized,
+                source=source_note,
+            )
             if normalized.verify.duplicates
             else ()
         )

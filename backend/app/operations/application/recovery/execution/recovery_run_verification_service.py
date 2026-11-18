@@ -10,7 +10,6 @@ import anyio.to_thread
 from app.memory.application.contexts.records.context_service_ports import (
     ContextRecoveryPort,
 )
-from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSearchQuery
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.operations.application.readiness.operational_readiness_service import (
@@ -19,11 +18,22 @@ from app.operations.application.readiness.operational_readiness_service import (
 )
 from app.operations.application.recovery.execution.recovery_run_contracts import (
     ContextRecoveryPortFactory,
-    ObsidianRecoveryPortFactory,
+    ObsidianRecoverySources,
+    ObsidianRecoverySourcesFactory,
     RecoveryDiagnosticCallback,
     resolve_recovery_service,
 )
+from app.operations.application.recovery.execution.recovery_run_evidence import (
+    CurrentCompactUnavailableEvidence,
+    RecoveryRunVerificationEvidence,
+    RepresentativeReadbackNoteEvidence,
+    RepresentativeSearchEvidence,
+    RepresentativeSearchFailureEvidence,
+    RepresentativeSearchMatchEvidence,
+    RepresentativeSearchSuccessEvidence,
+)
 from app.operations.application.recovery.execution.recovery_run_source_preservation import (
+    SourcePreservationResultDict,
     source_preservation_result,
 )
 from app.operations.domain.entities.recovery_plan import RecoveryPlan
@@ -41,9 +51,9 @@ class RecoveryRunVerificationService:
         self,
         database: Database,
         context_service: ContextRecoveryPort,
-        obsidian_service: ObsidianRecoveryPort,
+        obsidian_sources: ObsidianRecoverySources,
         context_service_factory: ContextRecoveryPortFactory | None = None,
-        obsidian_service_factory: ObsidianRecoveryPortFactory | None = None,
+        obsidian_sources_factory: ObsidianRecoverySourcesFactory | None = None,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
         current_compact_reader_callback: RecoveryDiagnosticCallback | None = None,
@@ -53,9 +63,9 @@ class RecoveryRunVerificationService:
         Args:
             database: Shared database coordinator.
             context_service: Context readiness boundary.
-            obsidian_service: Obsidian readiness, search, and read boundary.
+            obsidian_sources: Current recovery source capabilities.
             context_service_factory: Optional factory that creates a request-scoped context service.
-            obsidian_service_factory: Optional factory that creates a request-scoped obsidian service.
+            obsidian_sources_factory: Optional factory that creates fresh source capabilities.
             graph_projection_service: Graph projection status boundary.
             current_compact_reader_callback: Optional callback probing CURRENT compact availability.
         """
@@ -63,8 +73,8 @@ class RecoveryRunVerificationService:
         self._context_service_factory = context_service_factory or (
             lambda: context_service
         )
-        self._obsidian_service_factory = obsidian_service_factory or (
-            lambda: obsidian_service
+        self._obsidian_sources_factory = obsidian_sources_factory or (
+            lambda: obsidian_sources
         )
         self._graph_projection_service = graph_projection_service
         self._current_compact_reader_callback = current_compact_reader_callback
@@ -96,13 +106,14 @@ class RecoveryRunVerificationService:
                 context_service = await resolve_recovery_service(
                     self._context_service_factory
                 )
-                obsidian_service = await resolve_recovery_service(
-                    self._obsidian_service_factory
+                obsidian_sources = await resolve_recovery_service(
+                    self._obsidian_sources_factory
                 )
                 snapshot = await OperationalReadinessService(
                     database=self._database,
                     context_service=context_service,
-                    obsidian_service=obsidian_service,
+                    obsidian_vault=obsidian_sources.vault,
+                    obsidian_data_integrity=obsidian_sources.data_integrity,
                     ignore_active_recovery_run_id=plan.id,
                     graph_projection_service=self._graph_projection_service,
                     compile_receipt_required=compile_receipt_required,
@@ -117,21 +128,24 @@ class RecoveryRunVerificationService:
                         Path(source_path).relative_to(plan.source_snapshot.vault_path)
                     )
                 )
-                representative = await self.verify_representative_search(
-                    obsidian_service, relative_path
+                representative = await self._verify_representative_search_evidence(
+                    obsidian_sources=obsidian_sources,
+                    source_path=relative_path,
                 )
             except Exception:
                 await session.rollback()
                 raise
             await session.commit()
-        source_preservation = await anyio.to_thread.run_sync(
-            source_preservation_result,
-            plan.source_snapshot,
-            limiter=anyio.to_thread.current_default_thread_limiter(),
+        source_preservation: SourcePreservationResultDict = (
+            await anyio.to_thread.run_sync(
+                source_preservation_result,
+                plan.source_snapshot,
+                limiter=anyio.to_thread.current_default_thread_limiter(),
+            )
         )
         warnings = list(snapshot.warnings)
         blockers = list(snapshot.blockers)
-        if representative["matched"] is not True:
+        if representative.matched is not True:
             warnings.append(
                 RecoveryVerificationWarningCode.REPRESENTATIVE_SEARCH_MISSING.value
             )
@@ -145,106 +159,131 @@ class RecoveryRunVerificationService:
             blockers.append(
                 RecoveryVerificationWarningCode.SOURCE_MARKDOWN_CHANGED.value
             )
-        result: JSONObject = {
-            "status": snapshot.status.value,
-            "ready": (
-                snapshot.ready
-                and representative["matched"] is True
-                and source_preservation["preserved"] is True
-            ),
-            "warnings": warnings,
-            "blockers": blockers,
-            "source_preservation": dict[str, JSONValue](**source_preservation),
-            "representative_search": representative,
-        }
+        ready = (
+            snapshot.ready
+            and representative.matched is True
+            and source_preservation["preserved"] is True
+        )
+        current_compact_included = self._current_compact_reader_callback is not None
+        current_compact: JSONValue = None
         if self._current_compact_reader_callback is not None:
             try:
-                result[
-                    "current_compact"
-                ] = await self._current_compact_reader_callback()
+                current_compact = await self._current_compact_reader_callback()
             except Exception as exc:  # pragma: no cover - provider-specific errors
-                result["current_compact"] = {
-                    "available": False,
-                    "error": type(exc).__name__,
-                }
-                result["warnings"] = [
-                    *warnings,
+                current_compact = dict[str, JSONValue](
+                    **CurrentCompactUnavailableEvidence(
+                        error=type(exc).__name__
+                    ).to_dict()
+                )
+                warnings.append(
                     RecoveryVerificationWarningCode.CURRENT_COMPACT_UNAVAILABLE.value,
-                ]
-                result["blockers"] = [
-                    *blockers,
+                )
+                blockers.append(
                     RecoveryVerificationWarningCode.CURRENT_COMPACT_UNAVAILABLE.value,
-                ]
-                result["ready"] = False
-        return result
+                )
+                ready = False
+        evidence = RecoveryRunVerificationEvidence(
+            status=snapshot.status.value,
+            ready=ready,
+            warnings=tuple(warnings),
+            blockers=tuple(blockers),
+            source_preservation=source_preservation,
+            representative_search=representative,
+            current_compact_included=current_compact_included,
+            current_compact=current_compact,
+        )
+        return dict[str, JSONValue](**evidence.to_dict())
 
     async def verify_representative_search(
         self,
-        obsidian_service: ObsidianRecoveryPort,
+        obsidian_sources: ObsidianRecoverySources,
         source_path: str | None,
     ) -> JSONObject:
         """Verify actual admitted source retrieval and exact identity read-back.
 
         Args:
-            obsidian_service: Canonical search/read owner.
+            obsidian_sources: Current canonical read and search owners.
             source_path: Representative managed path from the admitted snapshot.
 
         Returns:
             Bounded search evidence and canonical id/path/body match.
         """
+        evidence = await self._verify_representative_search_evidence(
+            obsidian_sources=obsidian_sources,
+            source_path=source_path,
+        )
+        return dict[str, JSONValue](**evidence.to_dict())
+
+    async def _verify_representative_search_evidence(
+        self,
+        obsidian_sources: ObsidianRecoverySources,
+        source_path: str | None,
+    ) -> RepresentativeSearchEvidence:
+        """Build typed evidence for representative search and identity read-back.
+
+        Args:
+            obsidian_sources: Current canonical read and search owners.
+            source_path: Representative managed path from the admitted snapshot.
+
+        Returns:
+            Immutable success or failure evidence for representative verification.
+        """
         if source_path is None:
-            return {
-                "matched": False,
-                "matches": [],
-                "error": "representative_source_missing",
-            }
+            return RepresentativeSearchFailureEvidence(
+                error="representative_source_missing"
+            )
         try:
-            source = await obsidian_service.read_note_by_path(source_path)
-            hits = await obsidian_service.search(
-                ObsidianSearchQuery(query=source.title[:255], limit=5),
+            source = await obsidian_sources.reader.read_note_by_path(
+                relative_path=source_path
+            )
+            hits = await obsidian_sources.search.search(
+                query=ObsidianSearchQuery(query=source.title[:255], limit=5),
                 refresh=True,
             )
-            by_id = await obsidian_service.read_note(source.note_id)
+            by_id = await obsidian_sources.reader.read_note(note_id=source.note_id)
         except Exception as exc:
-            return {"matched": False, "matches": [], "error": type(exc).__name__}
-        return {
-            "query": source.title[:255],
-            "expected_id": source.note_id,
-            "expected_path": source_path,
-            "matched": any(
+            return RepresentativeSearchFailureEvidence(error=type(exc).__name__)
+        matched = (
+            any(
                 hit.note.note_id == source.note_id
                 and hit.note.relative_path == source_path
                 for hit in hits
             )
             and by_id.relative_path == source_path
-            and by_id.content_hash == source.content_hash,
-            "matches": [
-                {
-                    "id": hit.note.note_id,
-                    "path": hit.note.relative_path,
-                    "title": hit.note.title,
-                }
+            and by_id.content_hash == source.content_hash
+        )
+        return RepresentativeSearchSuccessEvidence(
+            query=source.title[:255],
+            expected_id=source.note_id,
+            expected_path=source_path,
+            matched=matched,
+            matches=tuple(
+                RepresentativeSearchMatchEvidence(
+                    id=hit.note.note_id,
+                    path=hit.note.relative_path,
+                    title=hit.note.title,
+                )
                 for hit in hits
-            ],
-            "readback": {
-                "id_read": _representative_readback_note_payload(by_id),
-                "path_read": _representative_readback_note_payload(source),
-            },
-        }
+            ),
+            id_read=_representative_readback_note_payload(by_id),
+            path_read=_representative_readback_note_payload(source),
+        )
 
 
-def _representative_readback_note_payload(note: ObsidianNote) -> JSONObject:
-    """Serialize exact canonical identity and body digest for verification.
+def _representative_readback_note_payload(
+    note: ObsidianNote,
+) -> RepresentativeReadbackNoteEvidence:
+    """Build immutable exact identity and body digest evidence.
 
     Args:
         note: Canonical note read by its owning service.
 
     Returns:
-        Bounded source identity evidence.
+        Bounded source identity evidence DTO.
     """
-    return {
-        "id": note.note_id,
-        "path": note.relative_path,
-        "title": note.title,
-        "content_hash": note.content_hash,
-    }
+    return RepresentativeReadbackNoteEvidence(
+        id=note.note_id,
+        path=note.relative_path,
+        title=note.title,
+        content_hash=note.content_hash,
+    )

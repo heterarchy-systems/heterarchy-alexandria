@@ -1,4 +1,4 @@
-"""Provider-mode regression contracts for Context service construction."""
+"""Provider-mode regression contracts for Context retrieval construction."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ from app.obsidian.application.graph.projection.obsidian_graph_context_signal_ser
     ObsidianGraphContextSignalService,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionRepository,
+    IObsidianGraphProjectionReader,
 )
 
 
-async def _exercise_synchronous_context_service_override() -> None:
-    provider = app.state.container.memory.context_service
+async def _exercise_synchronous_context_runtime_override() -> None:
+    provider = app.state.container.memory.context_retrieval_runtime
     replacement = object()
 
     assert provider.is_async_mode_enabled()
@@ -31,9 +31,9 @@ async def _exercise_synchronous_context_service_override() -> None:
     assert provider.is_async_mode_enabled()
 
 
-def test_context_service_provider_retains_async_mode_after_sync_override() -> None:
+def test_context_runtime_provider_retains_async_mode_after_sync_override() -> None:
     """A synchronous test override must not disable async dependency resolution."""
-    anyio.run(_exercise_synchronous_context_service_override)
+    anyio.run(_exercise_synchronous_context_runtime_override)
 
 
 def test_embedding_provider_is_process_scoped_singleton() -> None:
@@ -45,8 +45,8 @@ def test_embedding_provider_is_process_scoped_singleton() -> None:
 
 def test_graph_signal_provider_uses_postgresql_projection_repository() -> None:
     """Context graph evidence must use the canonical PostgreSQL projection."""
-    repository = cast(IObsidianGraphProjectionRepository, object())
+    reader = cast(IObsidianGraphProjectionReader, object())
 
-    provider = create_graph_signal_provider(repository=repository)
+    provider = create_graph_signal_provider(reader=reader)
 
     assert isinstance(provider, ObsidianGraphContextSignalService)

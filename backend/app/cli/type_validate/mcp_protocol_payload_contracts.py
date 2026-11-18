@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field
 
 from app.shared.schemas.common_schemas import StrictSchemaModel
 from app.shared.serialization.orjson_codec import loads_json
+from app.shared.type_validation.payload_list_filters import (
+    OBJECT_LIST_ITEMS,
+)
 from app.shared.type_validation.strict_json_value import model_validate_json_value
 from app.shared.types.extra_types import JSONObject, JSONValue
 
@@ -35,22 +38,8 @@ class McpToolsResultPayload(McpProtocolPayloadSchema):
     tools: Annotated[
         tuple[McpToolPayload, ...],
         Field(description="Tools for this MCP tools result payload."),
+        OBJECT_LIST_ITEMS,
     ] = ()
-
-    @field_validator("tools", mode="before")
-    @classmethod
-    def _filter_tool_objects(cls, value: JSONValue) -> JSONValue:
-        """Execute filter tool objects.
-
-        Args:
-            value: Value being processed.
-
-        Returns:
-            JSONValue result produced by filter tool objects.
-        """
-        if isinstance(value, list):
-            return tuple(item for item in value if isinstance(item, dict))
-        return value
 
 
 class McpToolsListResponsePayload(McpProtocolPayloadSchema):

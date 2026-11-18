@@ -16,7 +16,9 @@ from fastapi import (
 
 from app.container import ApplicationContainer
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.notes.reading.obsidian_note_reader import (
+    ObsidianNoteReader,
+)
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
 )
@@ -76,8 +78,8 @@ async def read_obsidian_note(
     note_id: str,
     request: Request,
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteReader,
+        Depends(Provide[ApplicationContainer.obsidian.note_reader]),
     ],
 ) -> ObsidianNoteResponse:
     """Read one Obsidian note by id.
@@ -91,5 +93,5 @@ async def read_obsidian_note(
         Note response.
     """
     mark_database_transaction_read_only(request)
-    note = await service.read_note(note_id)
+    note = await service.read_note(note_id=note_id)
     return ObsidianNoteResponse.from_entity(note)

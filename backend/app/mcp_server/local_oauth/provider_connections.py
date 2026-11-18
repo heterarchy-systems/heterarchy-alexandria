@@ -6,8 +6,10 @@ from app.mcp_server.local_oauth.contracts import (
     LocalMcpOAuthSettings,
     LocalOAuthClientConnectionRecord,
 )
+from app.mcp_server.local_oauth.persistence.local_oauth_client_repository import (
+    LocalOAuthClientRepository,
+)
 from app.mcp_server.local_oauth.provider_approval import current_epoch_seconds
-from app.mcp_server.local_oauth.repository import LocalMcpOAuthRepository
 
 
 class LocalMcpOAuthConnectionService:
@@ -15,16 +17,16 @@ class LocalMcpOAuthConnectionService:
 
     def __init__(
         self,
-        repository: LocalMcpOAuthRepository,
+        clients: LocalOAuthClientRepository,
         settings: LocalMcpOAuthSettings,
     ) -> None:
         """Create the local connection manager.
 
         Args:
-            repository: Shared durable OAuth aggregate repository.
+            clients: Durable client registration and connection store.
             settings: Local access and refresh token policy.
         """
-        self._repository = repository
+        self._clients = clients
         self._settings = settings
 
     async def list_client_connections(
@@ -35,7 +37,7 @@ class LocalMcpOAuthConnectionService:
         Returns:
             Public-safe client connection records.
         """
-        return await self._repository.list_client_connections(current_epoch_seconds())
+        return await self._clients.list_client_connections(now=current_epoch_seconds())
 
     async def extend_client_connection(
         self,
@@ -49,17 +51,17 @@ class LocalMcpOAuthConnectionService:
         Returns:
             Updated connection record, or None when it is inactive.
         """
-        if await self._repository.get_client(client_id) is None:
+        if await self._clients.get_client(client_id=client_id) is None:
             return None
         now = current_epoch_seconds()
-        extended_count = await self._repository.extend_client_refresh_tokens(
+        extended_count = await self._clients.extend_client_refresh_tokens(
             client_id=client_id,
             extension_seconds=self._settings.refresh_token_ttl_seconds,
             now=now,
         )
         if extended_count == 0:
             return None
-        return await self._client_connection(client_id)
+        return await self._client_connection(client_id=client_id)
 
     async def delete_client_connection(self, client_id: str) -> bool:
         """Delete one client and all related credential state.
@@ -70,7 +72,7 @@ class LocalMcpOAuthConnectionService:
         Returns:
             Whether the client aggregate existed and was deleted.
         """
-        return await self._repository.delete_client(client_id)
+        return await self._clients.delete_client(client_id=client_id)
 
     async def _client_connection(
         self,

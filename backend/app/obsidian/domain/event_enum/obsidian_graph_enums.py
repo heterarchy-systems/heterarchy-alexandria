@@ -37,3 +37,27 @@ class ObsidianGraphContextSignalType(StrEnum):
     SUPERSEDES_CANDIDATE = "supersedes_candidate"
     RESUME_PATH = "resume_path"
     IMPACT_ANALYSIS = "impact_analysis"
+
+
+class GraphProjectionRebuildStatus(StrEnum):
+    """Outcome of one explicit graph projection rebuild."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class GraphProjectionStatus(StrEnum):
+    """Availability of the published graph projection."""
+
+    UNINITIALIZED = "uninitialized"
+    READY = "ready"
+    UNAVAILABLE = "unavailable"
+
+
+class GraphProjectionOperationFailureCode(StrEnum):
+    """Failure boundaries reported by projection operations."""
+
+    SOURCE_BUILD_FAILED = "source_build_failed"
+    ADAPTER_WRITE_FAILED = "adapter_write_failed"
+    ADAPTER_ABORT_FAILED = "adapter_abort_failed"
+    ADAPTER_STATUS_FAILED = "adapter_status_failed"

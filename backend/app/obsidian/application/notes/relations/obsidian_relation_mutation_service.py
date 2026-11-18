@@ -32,15 +32,17 @@ from app.shared.exceptions.obsidian_relation_exceptions import (
 from app.shared.types.extra_types import JSONValue
 
 if TYPE_CHECKING:
-    from app.obsidian.application.service.obsidian_service import ObsidianService
+    from app.obsidian.application.service.notes.obsidian_note_service import (
+        ObsidianNoteService,
+    )
 
 
 class ObsidianRelationMutationService:
     """Own one typed relation mutation shared by high-level write composites."""
 
-    def __init__(self, obsidian_service: ObsidianService) -> None:
+    def __init__(self, note_service: ObsidianNoteService) -> None:
         """Create the relation mutation owner over canonical note writes."""
-        self._obsidian_service = obsidian_service
+        self._note_service = note_service
 
     async def relate(
         self,
@@ -92,7 +94,7 @@ class ObsidianRelationMutationService:
             frontmatter={field_name: values},
             expected_content_hash=source.content_hash,
         )
-        return await self._obsidian_service.write_note(
+        return await self._note_service.write_note(
             ObsidianWriteNote(
                 note=payload,
                 write_mode=ObsidianWriteMode.UPDATE,

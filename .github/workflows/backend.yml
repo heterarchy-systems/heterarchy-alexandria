@@ -1,6 +1,7 @@
 name: Backend
 
 on:
+  workflow_call:
   pull_request:
     paths:
       - "backend/**"
@@ -8,8 +9,16 @@ on:
       - ".cargo/**"
       - "Makefile"
       - "docker-compose.yml"
+      - "env-compose.yml"
+      - "runtime-performance.env"
+      - "module_setting_envs/**"
+      - "scripts/**"
+      - ".dockerignore"
       - ".pre-commit-config.yaml"
       - ".github/workflows/backend.yml"
+      - ".github/workflows/container-release.yml"
+      - ".github/scripts/**"
+      - "deploy/**"
   push:
     branches:
       - main
@@ -19,8 +28,16 @@ on:
       - ".cargo/**"
       - "Makefile"
       - "docker-compose.yml"
+      - "env-compose.yml"
+      - "runtime-performance.env"
+      - "module_setting_envs/**"
+      - "scripts/**"
+      - ".dockerignore"
       - ".pre-commit-config.yaml"
       - ".github/workflows/backend.yml"
+      - ".github/workflows/container-release.yml"
+      - ".github/scripts/**"
+      - "deploy/**"
 
 permissions:
   contents: read

@@ -7,12 +7,15 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+    ContextEmbeddingMaintenanceService,
+)
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.operations.application.recovery.execution.recovery_run_contracts import (
+    ObsidianRecoverySources,
+    ObsidianRecoverySourcesFactory,
     RecoveryCallbacks,
 )
 from app.operations.application.recovery.execution.recovery_run_errors import (
@@ -49,11 +52,12 @@ async def recovery_run(
     http_request: Request,
     database: Annotated[Database, Depends(Provide[ApplicationContainer.database])],
     context_service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
-    obsidian_service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+    obsidian_sources: Annotated[
+        ObsidianRecoverySources,
+        Depends(Provide[ApplicationContainer.obsidian.recovery_sources]),
     ],
     graph_projection_service: Annotated[
         ObsidianGraphProjectionRebuildService,
@@ -62,12 +66,18 @@ async def recovery_run(
         ),
     ],
     context_service_factory: Annotated[
-        Callable[[], ContextService | Awaitable[ContextService]],
-        Depends(Provide[ApplicationContainer.memory.context_service.provider]),
+        Callable[
+            [],
+            ContextEmbeddingMaintenanceService
+            | Awaitable[ContextEmbeddingMaintenanceService],
+        ],
+        Depends(
+            Provide[ApplicationContainer.memory.context_maintenance_service.provider]
+        ),
     ],
-    obsidian_service_factory: Annotated[
-        Callable[[], ObsidianService | Awaitable[ObsidianService]],
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service.provider]),
+    obsidian_sources_factory: Annotated[
+        ObsidianRecoverySourcesFactory,
+        Depends(Provide[ApplicationContainer.obsidian.recovery_sources.provider]),
     ],
     callbacks: Annotated[
         RecoveryCallbacks | None,
@@ -80,11 +90,11 @@ async def recovery_run(
         request: Recovery run request payload.
         database: Shared database coordinator.
         context_service: Context/RAG service.
-        obsidian_service: Obsidian vault service.
+        obsidian_sources: Fresh Obsidian recovery source capabilities.
 
         http_request: Http request used by this operation.
         context_service_factory: Factory that creates context service.
-        obsidian_service_factory: Factory that creates obsidian service.
+        obsidian_sources_factory: Factory that resolves fresh recovery source owners.
     Returns:
         Recovery run response.
     """
@@ -92,9 +102,9 @@ async def recovery_run(
     service = RecoveryRunService(
         database=database,
         context_service=context_service,
-        obsidian_service=obsidian_service,
+        obsidian_sources=obsidian_sources,
         context_service_factory=context_service_factory,
-        obsidian_service_factory=obsidian_service_factory,
+        obsidian_sources_factory=obsidian_sources_factory,
         graph_projection_service=graph_projection_service,
         embedding_recovery_callback=None if callbacks is None else callbacks.embedding,
         graph_rebuild_callback=None if callbacks is None else callbacks.graph,
@@ -138,11 +148,12 @@ async def retry_recovery_run(
     http_request: Request,
     database: Annotated[Database, Depends(Provide[ApplicationContainer.database])],
     context_service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
-    obsidian_service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+    obsidian_sources: Annotated[
+        ObsidianRecoverySources,
+        Depends(Provide[ApplicationContainer.obsidian.recovery_sources]),
     ],
     graph_projection_service: Annotated[
         ObsidianGraphProjectionRebuildService,
@@ -151,12 +162,18 @@ async def retry_recovery_run(
         ),
     ],
     context_service_factory: Annotated[
-        Callable[[], ContextService | Awaitable[ContextService]],
-        Depends(Provide[ApplicationContainer.memory.context_service.provider]),
+        Callable[
+            [],
+            ContextEmbeddingMaintenanceService
+            | Awaitable[ContextEmbeddingMaintenanceService],
+        ],
+        Depends(
+            Provide[ApplicationContainer.memory.context_maintenance_service.provider]
+        ),
     ],
-    obsidian_service_factory: Annotated[
-        Callable[[], ObsidianService | Awaitable[ObsidianService]],
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service.provider]),
+    obsidian_sources_factory: Annotated[
+        ObsidianRecoverySourcesFactory,
+        Depends(Provide[ApplicationContainer.obsidian.recovery_sources.provider]),
     ],
     callbacks: Annotated[
         RecoveryCallbacks | None,
@@ -170,11 +187,11 @@ async def retry_recovery_run(
         request: Retry recovery run request payload.
         database: Shared database coordinator.
         context_service: Context/RAG service.
-        obsidian_service: Obsidian vault service.
+        obsidian_sources: Fresh Obsidian recovery source capabilities.
 
         http_request: Http request used by this operation.
         context_service_factory: Factory that creates context service.
-        obsidian_service_factory: Factory that creates obsidian service.
+        obsidian_sources_factory: Factory that resolves fresh recovery source owners.
     Returns:
         Recovery run response.
     """
@@ -182,9 +199,9 @@ async def retry_recovery_run(
     service = RecoveryRunService(
         database=database,
         context_service=context_service,
-        obsidian_service=obsidian_service,
+        obsidian_sources=obsidian_sources,
         context_service_factory=context_service_factory,
-        obsidian_service_factory=obsidian_service_factory,
+        obsidian_sources_factory=obsidian_sources_factory,
         graph_projection_service=graph_projection_service,
         embedding_recovery_callback=None if callbacks is None else callbacks.embedding,
         graph_rebuild_callback=None if callbacks is None else callbacks.graph,
@@ -251,11 +268,12 @@ async def get_recovery_run(
     run_id: str,
     database: Annotated[Database, Depends(Provide[ApplicationContainer.database])],
     context_service: Annotated[
-        ContextService, Depends(Provide[ApplicationContainer.memory.context_service])
+        ContextEmbeddingMaintenanceService,
+        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
     ],
-    obsidian_service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+    obsidian_sources: Annotated[
+        ObsidianRecoverySources,
+        Depends(Provide[ApplicationContainer.obsidian.recovery_sources]),
     ],
     graph_projection_service: Annotated[
         ObsidianGraphProjectionRebuildService,
@@ -270,7 +288,7 @@ async def get_recovery_run(
         run_id: Recovery run identifier.
         database: Shared database coordinator.
         context_service: Context/RAG service.
-        obsidian_service: Obsidian vault service.
+        obsidian_sources: Fresh Obsidian recovery source capabilities.
 
     Returns:
         Recovery run response.
@@ -278,7 +296,7 @@ async def get_recovery_run(
     service = RecoveryRunService(
         database=database,
         context_service=context_service,
-        obsidian_service=obsidian_service,
+        obsidian_sources=obsidian_sources,
         graph_projection_service=graph_projection_service,
     )
     try:

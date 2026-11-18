@@ -136,7 +136,7 @@ class OperationalReadinessService:
         self,
         database: Database,
         context_service: ContextReadinessPort,
-        obsidian_service: ObsidianReadinessPort,
+        obsidian_vault: ObsidianReadinessPort,
         reconciliation_service: MemoryReconciliationReadinessPort | None = None,
         readiness_cache: OperationalReadinessCache | None = None,
         ignore_active_recovery_run_id: str | None = None,
@@ -145,6 +145,7 @@ class OperationalReadinessService:
         projection_integrity_service: ContextProjectionIntegrityService | None = None,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
+        obsidian_data_integrity: ObsidianDataIntegrityPort | None = None,
         compile_receipt_required: bool = False,
         expected_compile_policy_version: str | None = None,
         expected_compile_plan_fingerprint: str | None = None,
@@ -154,7 +155,8 @@ class OperationalReadinessService:
         Args:
             database: Shared database coordinator.
             context_service: Context/RAG service.
-            obsidian_service: Obsidian vault service.
+            obsidian_vault: Obsidian vault readiness owner.
+            obsidian_data_integrity: Optional canonical source inventory for integrity checks.
             reconciliation_service: Optional reconciliation diagnostics service.
             readiness_cache: Optional fail-open short-lived snapshot cache.
             ignore_active_recovery_run_id: Active run id to ignore for internal
@@ -171,7 +173,8 @@ class OperationalReadinessService:
         self._database = database
         self._database_probe = OperationalDatabaseProbe(database)
         self._context_service = context_service
-        self._obsidian_service = obsidian_service
+        self._obsidian_vault = obsidian_vault
+        self._obsidian_data_integrity = obsidian_data_integrity
         self._reconciliation_service = reconciliation_service
         self._readiness_cache = readiness_cache
         self._ignore_active_recovery_run_id = ignore_active_recovery_run_id
@@ -303,7 +306,7 @@ class OperationalReadinessService:
         vault_status = None
         if database.reachable:
             try:
-                vault_status = await self._obsidian_service.status()
+                vault_status = await self._obsidian_vault.status()
             except SQLAlchemyError, ObsidianDomainError, OSError, ValueError:
                 metadata_warning = _WarnCode.METADATA_INDEX_UNAVAILABLE.value
         else:
@@ -311,14 +314,15 @@ class OperationalReadinessService:
                 _WarnCode.METADATA_INDEX_SKIPPED_DATABASE_UNAVAILABLE.value
             )
         vault, index_errors, source_warning = await probe_vault_source(
-            self._obsidian_service, vault_status
+            obsidian_vault=self._obsidian_vault,
+            vault_status=vault_status,
         )
+        data_integrity_source = self._obsidian_data_integrity
         data_integrity = (
-            await OperationalDataIntegrityService(self._obsidian_service).snapshot(
+            await OperationalDataIntegrityService(data_integrity_source).snapshot(
                 vault_status
             )
-            if vault_status is not None
-            and isinstance(self._obsidian_service, ObsidianDataIntegrityPort)
+            if vault_status is not None and data_integrity_source is not None
             else unchecked_data_integrity_snapshot()
         )
         return (
@@ -429,7 +433,7 @@ class OperationalReadinessService:
             except MemoryContextDomainError, OSError, SQLAlchemyError:
                 pass
         try:
-            raw_receipt = await self._obsidian_service.latest_compile_receipt()
+            raw_receipt = await self._obsidian_vault.latest_compile_receipt()
             compile_receipt = compile_receipt_snapshot(
                 raw_receipt,
                 required=self._compile_receipt_required,

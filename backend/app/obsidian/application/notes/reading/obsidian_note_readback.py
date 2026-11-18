@@ -20,8 +20,8 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
 )
-from app.obsidian.domain.repositories.obsidian_index_query_repository import (
-    IObsidianIndexQueryRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexNoteRepository,
 )
 from app.obsidian.infrastructure.markdown.paths import (
     safe_relative_path,
@@ -36,7 +36,7 @@ class ObsidianNoteReadback:
 
     def __init__(
         self,
-        repository: IObsidianIndexQueryRepository,
+        repository: IObsidianIndexNoteRepository,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
         """Create readback verification over the shared index and vault.

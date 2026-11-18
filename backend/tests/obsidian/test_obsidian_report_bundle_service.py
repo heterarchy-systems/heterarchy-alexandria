@@ -22,7 +22,6 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_source_
 from app.obsidian.application.notes.report_bundles.obsidian_report_bundle_service import (
     ObsidianReportBundleService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
 )
@@ -53,8 +52,9 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -74,7 +74,6 @@ class _FailingActivationGraphRepository(FakeObsidianGraphProjectionRepository):
 
     async def complete_rebuild(
         self,
-        *,
         run_id: str,
         projection_version: int,
         issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
@@ -103,14 +102,14 @@ def test_report_bundle_is_idempotent_and_verifies_expected_owner_edges(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
+            repository = create_obsidian_index_repositories(session=session)
             store = ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
             coordinator = IndexMaintenanceCoordinator()
-            obsidian = ObsidianService(
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
                 index_maintenance_coordinator=coordinator,
@@ -121,24 +120,27 @@ def test_report_bundle_is_idempotent_and_verifies_expected_owner_edges(
                     compute_provider=create_native_obsidian_graph_projection_compute_provider(),
                     source=SqlAlchemyObsidianGraphProjectionSource(session=session),
                 ),
-                repository=graph_repository,
+                reader=graph_repository,
+                writer=graph_repository,
                 index_maintenance_coordinator=coordinator,
                 run_id_factory=lambda: "bundle-graph-run",
             )
             bundle = ObsidianReportBundleService(
-                obsidian_service=obsidian,
+                note_service=obsidian.notes,
+                reader=obsidian.notes.reader,
+                inventory=obsidian.inventory,
                 vault_reindex_service=ObsidianVaultReindexService(
-                    obsidian_service=obsidian,
+                    vault_service=obsidian.vault,
                     graph_projection_rebuild_service=graph_rebuild,
                 ),
                 graph_service=ObsidianGraphService(
-                    repository=repository,
-                    graph_repository=graph_repository,
+                    repository=repository.notes,
+                    graph_reader=graph_repository,
                 ),
                 vault_config_store=store,
                 index_maintenance_coordinator=coordinator,
             )
-            index = await obsidian.save_note(
+            index = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Ethereum Month Index",
                     body="# Ethereum Month Index\n",
@@ -147,7 +149,7 @@ def test_report_bundle_is_idempotent_and_verifies_expected_owner_edges(
                     relative_path="Alexandria/Indexes/Ethereum Month Index.md",
                 )
             )
-            hub = await obsidian.save_note(
+            hub = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Ethereum Entity Hub",
                     body="# Ethereum Entity Hub\n",
@@ -156,7 +158,7 @@ def test_report_bundle_is_idempotent_and_verifies_expected_owner_edges(
                     relative_path="Alexandria/Indexes/Ethereum Entity Hub.md",
                 )
             )
-            duplicate = await obsidian.save_note(
+            duplicate = await obsidian.notes.save_note(
                 ObsidianSaveNote(
                     title="Prior Ethereum Source",
                     body="# Prior Ethereum Source\n\ndifferent evidence",
@@ -200,8 +202,8 @@ def test_report_bundle_is_idempotent_and_verifies_expected_owner_edges(
 
             first = await bundle.upsert(request)
             replay = await bundle.upsert(request)
-            index_after = await obsidian.read_note(index.note_id)
-            hub_after = await obsidian.read_note(hub.note_id)
+            index_after = await obsidian.notes.reader.read_note(index.note_id)
+            hub_after = await obsidian.notes.reader.read_note(hub.note_id)
             related = await graph_repository.related_notes(
                 note_id=first.source.note.note_id if first.source else "missing",
                 limit=10,
@@ -283,14 +285,14 @@ def test_report_bundle_missing_owner_fails_before_source_mutation(
         await database.initialize()
         session = database.session()
         try:
-            repository = SqlAlchemyObsidianIndexRepository(session=session)
+            repository = create_obsidian_index_repositories(session=session)
             store = ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
             coordinator = IndexMaintenanceCoordinator()
-            obsidian = ObsidianService(
+            obsidian = create_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
                 index_maintenance_coordinator=coordinator,
@@ -301,18 +303,21 @@ def test_report_bundle_missing_owner_fails_before_source_mutation(
                     compute_provider=create_native_obsidian_graph_projection_compute_provider(),
                     source=SqlAlchemyObsidianGraphProjectionSource(session=session),
                 ),
-                repository=graph_repository,
+                reader=graph_repository,
+                writer=graph_repository,
                 index_maintenance_coordinator=coordinator,
             )
             bundle = ObsidianReportBundleService(
-                obsidian_service=obsidian,
+                note_service=obsidian.notes,
+                reader=obsidian.notes.reader,
+                inventory=obsidian.inventory,
                 vault_reindex_service=ObsidianVaultReindexService(
-                    obsidian_service=obsidian,
+                    vault_service=obsidian.vault,
                     graph_projection_rebuild_service=graph_rebuild,
                 ),
                 graph_service=ObsidianGraphService(
-                    repository=repository,
-                    graph_repository=graph_repository,
+                    repository=repository.notes,
+                    graph_reader=graph_repository,
                 ),
                 vault_config_store=store,
                 index_maintenance_coordinator=coordinator,
@@ -332,7 +337,9 @@ def test_report_bundle_missing_owner_fails_before_source_mutation(
                 )
             )
             with pytest.raises(ObsidianNotFoundError):
-                await obsidian.read_note_by_path("Alexandria/Jobs/must-not-exist.md")
+                await obsidian.notes.reader.read_note_by_path(
+                    "Alexandria/Jobs/must-not-exist.md"
+                )
         finally:
             await session.close()
             await database.shutdown()

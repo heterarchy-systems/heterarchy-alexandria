@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
 from app.memory.domain.entities.context_read_models import (
-    ContextAccessEventRecord,
     ContextChunkRecord,
     ContextRecord,
 )
@@ -19,8 +18,8 @@ from app.memory.infrastructure.repositories.contexts.change_log.context_change_l
     MAX_CONTEXT_DELTA_ROWS,
     read_context_delta,
 )
-from app.memory.infrastructure.repositories.contexts.records.access_events import (
-    list_context_access_events,
+from app.memory.infrastructure.repositories.contexts.context_session import (
+    ContextSession,
 )
 from app.memory.infrastructure.repositories.contexts.records.filters import (
     filtered_context_statement,
@@ -35,16 +34,8 @@ from app.shared.exceptions.memory_context_exceptions import (
 )
 
 
-class ContextRecordQueryStore:
-    """Read Context records, chunks, and access events from SQL storage."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        """Create the query store.
-
-        Args:
-            session: Active async database session.
-        """
-        self._session = session
+class ContextRecordQueryStore(ContextSession):
+    """Read Context records, chunks, and change deltas from SQL storage."""
 
     async def get(self, context_id: str) -> ContextRecord | None:
         """Read one Context by identifier.
@@ -62,20 +53,20 @@ class ContextRecordQueryStore:
         self,
         limit: int,
         offset: int,
-        kind: ContextKind | None,
-        project: str | None,
-        scope: ContextScope | None,
-        workspace_id: str | None,
-        agent_id: str | None,
-        user_id: str | None,
-        session_id: str | None,
-        source_agent: str | None,
-        tag: str | None,
-        created_after: datetime | None,
-        created_before: datetime | None,
-        updated_after: datetime | None,
-        updated_before: datetime | None,
-        include_archived: bool,
+        kind: ContextKind | None = None,
+        project: str | None = None,
+        scope: ContextScope | None = None,
+        workspace_id: str | None = None,
+        agent_id: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        source_agent: str | None = None,
+        tag: str | None = None,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        updated_after: datetime | None = None,
+        updated_before: datetime | None = None,
+        include_archived: bool = False,
     ) -> tuple[list[ContextRecord], int]:
         """List Contexts with repository filters and pagination.
 
@@ -140,27 +131,6 @@ class ContextRecordQueryStore:
             .order_by(ContextChunkORM.chunk_index)
         )
         return [map_chunk_row(row) for row in rows.scalars().all()]
-
-    async def access_events(
-        self,
-        context_id: str,
-        limit: int,
-    ) -> list[ContextAccessEventRecord]:
-        """Read recent access events for one Context.
-
-        Args:
-            context_id: Context identifier.
-            limit: Maximum events to return.
-
-        Returns:
-            Recent access events ordered newest first.
-        """
-        await require_context(self._session, context_id)
-        return await list_context_access_events(
-            session=self._session,
-            context_id=context_id,
-            limit=limit,
-        )
 
     async def context_delta(
         self,

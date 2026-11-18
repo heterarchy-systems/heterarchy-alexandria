@@ -25,8 +25,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexErrorCode,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexErrorRepository,
 )
 from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
     atomic_write_markdown,
@@ -69,7 +69,7 @@ class ObsidianIndexErrorRepairService:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: IObsidianIndexErrorRepository,
         vault_config_store: ObsidianVaultConfigStore,
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
         status: Callable[[], Awaitable[ObsidianVaultStatus]],

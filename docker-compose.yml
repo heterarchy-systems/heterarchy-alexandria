@@ -20,23 +20,6 @@ services:
       alexandria-redis:
         condition: service_healthy
 
-  # Reindexing is CPU-heavy and retryable. A dedicated process keeps bounded
-  # embedding work and Redis Streams retries outside HTTP/MCP request handling.
-  alexandria-maintenance-worker:
-    extends:
-      file: ./env-compose.yml
-      service: alexandria-app-base
-    container_name: alexandria-maintenance-worker
-    command:
-      - /app/.venv/bin/python
-      - -m
-      - app.operations.workers.redis_maintenance_worker
-    depends_on:
-      alexandria-backend:
-        condition: service_healthy
-      alexandria-redis:
-        condition: service_healthy
-
   alexandria-postgres:
     container_name: alexandria-postgres
     image: pgvector/pgvector:pg17

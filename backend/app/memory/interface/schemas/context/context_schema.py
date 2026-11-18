@@ -7,8 +7,6 @@ from typing import Annotated
 from pydantic import Field, StringConstraints, field_validator
 
 from app.memory.domain.event_enum.context_enums import (
-    ContextAccessActorType,
-    ContextAccessMethod,
     ContextContentFormat,
     ContextImportance,
     ContextKind,
@@ -284,63 +282,3 @@ class ContextChunkResponse(StrictSchemaModel):
 
 class ContextChunkResponseList(StrictRootSchemaModel[list[ContextChunkResponse]]):
     """Root response schema for context chunks."""
-
-
-class ContextAccessEventRequest(StrictSchemaModel):
-    """Payload for recording one Context Vault access event."""
-
-    actor_name: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1),
-        Field(description="Actor name for this context access event request."),
-    ] = "Alexandria UI"
-    actor_type: Annotated[
-        ContextAccessActorType,
-        Field(description="Actor type for this context access event request."),
-    ] = ContextAccessActorType.UI
-    access_method: Annotated[
-        ContextAccessMethod,
-        Field(description="Access method for this context access event request."),
-    ] = ContextAccessMethod.DETAIL_VIEW
-    source_surface: Annotated[
-        str | None,
-        Field(description="Source surface for this context access event request."),
-    ] = "context-detail"
-
-
-class ContextAccessEventResponse(StrictSchemaModel):
-    """Stored context access event response."""
-
-    id: Annotated[
-        str,
-        Field(description="Stable identifier for this context access event response."),
-    ]
-    context_id: Annotated[
-        str,
-        Field(description="Context identifier for this context access event response."),
-    ]
-    accessed_at: Annotated[
-        AwareTimestamp,
-        Field(description="Accessed at for this context access event response."),
-    ]
-    actor_name: Annotated[
-        str, Field(description="Actor name for this context access event response.")
-    ]
-    actor_type: Annotated[
-        ContextAccessActorType,
-        Field(description="Actor type for this context access event response."),
-    ]
-    access_method: Annotated[
-        ContextAccessMethod,
-        Field(description="Access method for this context access event response."),
-    ]
-    source_surface: Annotated[
-        str | None,
-        Field(description="Source surface for this context access event response."),
-    ]
-
-
-class ContextAccessEventResponseList(
-    StrictRootSchemaModel[list[ContextAccessEventResponse]]
-):
-    """Root response schema for context access event arrays."""

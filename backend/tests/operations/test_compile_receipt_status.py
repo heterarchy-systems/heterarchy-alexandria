@@ -117,9 +117,10 @@ def test_required_missing_receipt_never_reports_ready(tmp_path: Path) -> None:
         service = OperationalReadinessService(
             database=cast(Database, _HealthyPostgresDatabase()),
             context_service=_FakeContextService(_healthy_rag()),
-            obsidian_service=_FakeObsidianService(_obsidian_status(tmp_path)),
+            obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
             graph_projection_service=HealthyGraphProjectionService(),
             compile_receipt_required=True,
+            obsidian_data_integrity=None,
         )
         return await service.snapshot()
 
@@ -150,11 +151,12 @@ def test_required_readiness_rejects_stale_compile_plan_fingerprint(
         service = OperationalReadinessService(
             database=cast(Database, _HealthyPostgresDatabase()),
             context_service=_FakeContextService(_healthy_rag()),
-            obsidian_service=_StaleReceiptObsidian(_obsidian_status(tmp_path)),
+            obsidian_vault=_StaleReceiptObsidian(_obsidian_status(tmp_path)),
             graph_projection_service=HealthyGraphProjectionService(),
             compile_receipt_required=True,
             expected_compile_policy_version="policy-current",
             expected_compile_plan_fingerprint="b" * 64,
+            obsidian_data_integrity=None,
         )
         return await service.snapshot()
 
@@ -171,12 +173,12 @@ def test_receipt_reader_uses_the_canonical_compiler_run_store(tmp_path: Path) ->
     async def scenario():
         database, session, service = await _services(tmp_path)
         try:
-            assert await service.latest_compile_receipt() is None
+            assert await service.vault.latest_compile_receipt() is None
             receipt = {"plan_fingerprint": "a" * 64, "policy_version": "policy-current"}
             ObsidianReportBundleRunStore(vault_path=tmp_path / "vault").save(
                 "compile-receipt:latest", receipt
             )
-            assert await service.latest_compile_receipt() == receipt
+            assert await service.vault.latest_compile_receipt() == receipt
         finally:
             await session.close()
             await database.shutdown()

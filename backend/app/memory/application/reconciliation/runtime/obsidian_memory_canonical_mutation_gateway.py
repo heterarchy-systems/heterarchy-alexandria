@@ -21,7 +21,13 @@ from app.memory.domain.event_enum.reconciliation_enums import (
 from app.memory.domain.repositories.contexts.memory_canonical_mutation_gateway import (
     IMemoryCanonicalMutationGateway,
 )
-from app.obsidian.application.service.obsidian_service_ports import ObsidianMutationPort
+from app.obsidian.application.service.notes.obsidian_context_lifecycle_service import (
+    ObsidianContextLifecycleService,
+)
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
+from app.obsidian.application.vault.vault_lifecycle_service import (
+    ObsidianLifecycleSaveHook,
+)
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
@@ -47,13 +53,22 @@ _SOURCE_REFS_ADAPTER = TypeAdapter(tuple[MemorySourceReference, ...])
 class ObsidianMemoryCanonicalMutationGateway(IMemoryCanonicalMutationGateway):
     """Mutate reconciliation Contexts through the canonical Obsidian service."""
 
-    def __init__(self, service: ObsidianMutationPort) -> None:
+    def __init__(
+        self,
+        reader: ObsidianReadPort,
+        save_note: ObsidianLifecycleSaveHook,
+        context_lifecycle: ObsidianContextLifecycleService,
+    ) -> None:
         """Initialize ObsidianMemoryCanonicalMutationGateway state and dependencies.
 
         Args:
-            service: Application service used by this operation.
+            reader: Canonical Obsidian note reader.
+            save_note: Existing typed canonical note save callback.
+            context_lifecycle: Canonical Context lifecycle owner.
         """
-        self._service = service
+        self._reader = reader
+        self._save_note = save_note
+        self._context_lifecycle = context_lifecycle
 
     async def create_context(
         self,
@@ -84,15 +99,15 @@ class ObsidianMemoryCanonicalMutationGateway(IMemoryCanonicalMutationGateway):
             else None
         )
         frontmatter = _candidate_frontmatter(
-            candidate,
+            candidate=candidate,
             supersedes_context_id=supersedes_context_id,
             conflict_set_ids=conflict_set_ids,
             relation=relation,
             related_note=related_note,
         )
         try:
-            note = await self._service.save_note(
-                ObsidianSaveNote(
+            note = await self._save_note(
+                payload=ObsidianSaveNote(
                     note_id=candidate.candidate_id,
                     title=candidate.title,
                     body=candidate.body,
@@ -142,8 +157,8 @@ class ObsidianMemoryCanonicalMutationGateway(IMemoryCanonicalMutationGateway):
         version = note.frontmatter.get("version")
         frontmatter["version"] = version + 1 if isinstance(version, int) else 1
         try:
-            saved = await self._service.save_note(
-                ObsidianSaveNote(
+            saved = await self._save_note(
+                payload=ObsidianSaveNote(
                     note_id=note.note_id,
                     relative_path=note.relative_path,
                     title=note.title,
@@ -178,7 +193,10 @@ class ObsidianMemoryCanonicalMutationGateway(IMemoryCanonicalMutationGateway):
                 "Supersede requires source-qualified Obsidian Context identifiers"
             )
         try:
-            await self._service.supersede_context(note_id, replacement_note_id)
+            await self._context_lifecycle.supersede(
+                note_id=note_id,
+                replacement_note_id=replacement_note_id,
+            )
         except ObsidianNotFoundError as exc:
             raise MemoryContextNotFoundError(
                 "Superseded or replacement Context was not found"
@@ -214,7 +232,7 @@ class ObsidianMemoryCanonicalMutationGateway(IMemoryCanonicalMutationGateway):
         if note_id is None:
             raise MemoryContextNotFoundError(f"Context not found: {context_id}")
         try:
-            note = await self._service.read_note(note_id)
+            note = await self._reader.read_note(note_id=note_id)
         except ObsidianNotFoundError as exc:
             raise MemoryContextNotFoundError(
                 f"Context not found: {context_id}"

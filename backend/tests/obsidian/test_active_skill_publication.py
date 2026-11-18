@@ -6,16 +6,16 @@ import anyio
 import pytest
 from tests.obsidian.test_obsidian_frontmatter_repair import _services
 
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.operations.application.skill_contract.skill_publication_policy import (
     SkillPublicationPolicy,
 )
 from app.operations.domain.entities.skill_contract import SkillRuntimeContract
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 
 
@@ -37,8 +37,8 @@ def test_incompatible_active_skill_does_not_mutate_source(
         runtime = SkillRuntimeContract(
             ("alexandria_recall",), "a" * 64, "test-runtime", "test-source"
         )
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(tmp_path / "vault"),
             skill_publication_policy=SkillPublicationPolicy(lambda: runtime),
         )
@@ -46,7 +46,7 @@ def test_incompatible_active_skill_does_not_mutate_source(
             with pytest.raises(
                 ObsidianValidationError, match="SKILL_RUNTIME_INCOMPATIBLE"
             ):
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Active",
                         body=body,
@@ -73,13 +73,13 @@ def test_matching_active_skill_records_exact_runtime_and_body_receipt(
         runtime = SkillRuntimeContract(
             ("alexandria_recall",), "a" * 64, "test-runtime", "test-source"
         )
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(tmp_path / "vault"),
             skill_publication_policy=SkillPublicationPolicy(lambda: runtime),
         )
         try:
-            note = await service.save_note(
+            note = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Active",
                     body="<!-- historical -->Neo4j was used.<!-- /historical -->\nUse `alexandria_recall`.",
@@ -110,13 +110,13 @@ def test_draft_move_cannot_bypass_active_publication_gate(tmp_path: Path) -> Non
         runtime = SkillRuntimeContract(
             ("alexandria_recall",), "a" * 64, "test-runtime", "test-source"
         )
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(tmp_path / "vault"),
             skill_publication_policy=SkillPublicationPolicy(lambda: runtime),
         )
         try:
-            draft = await service.save_note(
+            draft = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Retired",
                     body="Neo4j owns traversal.",
@@ -127,7 +127,7 @@ def test_draft_move_cannot_bypass_active_publication_gate(tmp_path: Path) -> Non
             with pytest.raises(
                 ObsidianValidationError, match="SKILL_RUNTIME_INCOMPATIBLE"
             ):
-                await service.apply_vault_moves(
+                await service.moves.apply(
                     ObsidianVaultMoveApplyRequest(
                         moves=(
                             ObsidianVaultMoveRequest(

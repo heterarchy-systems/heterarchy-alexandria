@@ -35,7 +35,10 @@ from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
 from app.operations.application.maintenance_dlq_service import (
     MaintenanceDeadLetterLifecycleService,
 )
-from app.operations.application.maintenance_job_queue import MaintenanceJobSubmitter
+from app.operations.application.maintenance_job_queue import (
+    MaintenanceDeadLetterReader,
+    MaintenanceDeadLetterWriter,
+)
 from app.operations.application.recovery.execution.recovery_run_contracts import (
     RecoveryCallbacks,
     resolve_recovery_service,
@@ -62,7 +65,8 @@ from app.shared.types.extra_types import JSONObject, JSONValue
 
 def create_maintenance_dlq_service(
     database: Database,
-    queue: MaintenanceJobSubmitter | None,
+    reader: MaintenanceDeadLetterReader | None,
+    writer: MaintenanceDeadLetterWriter | None,
     archive_namespace: str,
     outcome_factory: Callable[
         [], ObsidianMutationOutcomeService | Awaitable[ObsidianMutationOutcomeService]
@@ -72,14 +76,15 @@ def create_maintenance_dlq_service(
 
     Args:
         database: Existing PostgreSQL transaction owner.
-        queue: Existing Redis queue, absent when disabled.
+        reader: Existing Redis DLQ reader, absent when disabled.
+        writer: Existing Redis DLQ writer, absent when disabled.
         archive_namespace: Configured DLQ stream identity.
         outcome_factory: Request-scoped canonical note receipt reader.
 
     Returns:
         Enabled lifecycle service or explicit disabled capability.
     """
-    if queue is None:
+    if reader is None or writer is None:
         return None
 
     async def read_payload(identity: str) -> dict[str, JSONValue] | None:
@@ -89,7 +94,7 @@ def create_maintenance_dlq_service(
     async def write_archive(identity: str, body: dict[str, JSONValue]) -> bool:
         async with database.request_session() as session:
             return await MaintenanceJobPayloadStore(session).save_if_absent(
-                identity, "maintenance_dlq_retirement", body
+                payload_id=identity, kind="maintenance_dlq_retirement", body=body
             )
 
     async def read_outcome(identity: str) -> ObsidianMutationOutcome:
@@ -98,7 +103,8 @@ def create_maintenance_dlq_service(
             return await service.note_write_outcome(identity)
 
     return MaintenanceDeadLetterLifecycleService(
-        queue,
+        reader=reader,
+        writer=writer,
         archive_namespace=archive_namespace,
         payload_reader=read_payload,
         archive_reader=read_payload,
@@ -122,7 +128,7 @@ def create_recovery_callbacks(
     compact_factory: Callable[
         [], MemoryCompactService | Awaitable[MemoryCompactService]
     ],
-    queue: MaintenanceJobSubmitter | None,
+    dead_letter_reader: MaintenanceDeadLetterReader | None,
     dlq_service: MaintenanceDeadLetterLifecycleService | None,
 ) -> RecoveryCallbacks:
     """Bind recovery to existing owners with independent transactions and bounded reads.
@@ -134,7 +140,7 @@ def create_recovery_callbacks(
         graph_factory: Session-bound graph rebuild provider.
         links_factory: Session-bound Rust graph diagnostics provider.
         compact_factory: Existing CURRENT source reader provider.
-        queue: Optional existing Redis maintenance queue.
+        dead_letter_reader: Optional existing Redis DLQ reader.
         dlq_service: Optional receipt-based DLQ reconciler.
 
     Returns:
@@ -150,7 +156,9 @@ def create_recovery_callbacks(
         ):
             raise ValueError("embedding recovery bounds differ from configured owner")
         batches: list[ContextReindexResult] = []
-        result = await embedding_owner.recover(context, batch_observer=batches.append)
+        result = await embedding_owner.recover(
+            context_service=context, batch_observer=batches.append
+        )
         batch_payloads = [
             dict[str, JSONValue](
                 **RecoveryEmbeddingBatchPayload(
@@ -186,7 +194,7 @@ def create_recovery_callbacks(
             return RecoveryPayloadMapper.graph_issue_list(result)
 
     async def dlq() -> JSONObject:
-        if queue is None or dlq_service is None:
+        if dead_letter_reader is None or dlq_service is None:
             payload = RecoveryDeadLetterPayload(
                 enabled=False,
                 ready=True,
@@ -194,7 +202,7 @@ def create_recovery_callbacks(
                 truncated=False,
             )
             return dict[str, JSONValue](**payload)
-        entries = await queue.list_dead_letters(51)
+        entries = await dead_letter_reader.list_dead_letters(51)
         results: list[RecoveryDeadLetterEntryPayload] = []
         ready = len(entries) <= 50
         for entry in entries[:50]:

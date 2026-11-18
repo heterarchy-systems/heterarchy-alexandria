@@ -13,10 +13,13 @@ from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_seed import seed_context
+from tests.memory.context_services import create_context_services
 from tests.memory.test_context_repository import KeywordEmbeddingProvider
 from tests.memory.test_high_level_recall import _ExactEmpty, _TemporalFake
 
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
+)
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -57,7 +60,7 @@ async def _database() -> AsyncIterator[Database]:
         await database.shutdown()
 
 
-def _recall_service(context_service: ContextService) -> RecallService:
+def _recall_service(context_service: ContextSearchService) -> RecallService:
     """Build the real Context retrieval path with inert unused temporal wiring."""
     temporal = _TemporalFake(
         MemoryTemporalRecallPack(
@@ -92,7 +95,7 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion() -> None
         provider = KeywordEmbeddingProvider()
         async with _database() as database, database.session() as session:
             repository = SqlAlchemyContextRepository(session=session)
-            context_service = ContextService(
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=provider,
@@ -120,7 +123,7 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion() -> None
             )
             await session.commit()
 
-            service = _recall_service(context_service)
+            service = _recall_service(context_service.retrieval)
             primary_result = await service.recall(
                 RecallRequest(
                     query="query-alias",
@@ -161,7 +164,7 @@ def test_real_postgres_current_recall_filters_superseded_context() -> None:
     async def scenario() -> tuple[tuple[str, ...], str]:
         provider = KeywordEmbeddingProvider()
         async with _database() as database, database.session() as session:
-            context_service = ContextService(
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
@@ -213,11 +216,11 @@ def test_real_postgres_current_recall_filters_superseded_context() -> None:
             )
             await session.commit()
             temporal_service = MemoryTemporalRecallService(
-                context_service=context_service,
+                context_service=context_service.retrieval,
                 repository=temporal_repository,
             )
             recall = RecallService(
-                context_service=context_service,
+                context_service=context_service.retrieval,
                 temporal_recall_service=temporal_service,
                 exact_selector_resolver=_ExactEmpty(),
             )

@@ -17,7 +17,10 @@ from app.memory.domain.event_enum.context_enums import ContextScope
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianReadPort,
+    ObsidianReadinessPort,
+)
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
 )
@@ -35,8 +38,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 NOW = datetime(2026, 9, 8, 12, 0, tzinfo=UTC)
 
 
-class _ObsidianFake:
-    """Source facade fake that exposes only the exact-read methods used here."""
+class _ReaderFake:
+    """Exact Markdown reader fake used by selector tests."""
 
     def __init__(self, note: ObsidianNote) -> None:
         self.note = note
@@ -50,6 +53,10 @@ class _ObsidianFake:
     async def read_note_by_path(self, relative_path: str) -> ObsidianNote:
         self.read_paths.append(relative_path)
         return self.note
+
+
+class _VaultFake:
+    """Readiness owner fake used for canonical path normalization."""
 
     def vault_location(self) -> ObsidianVaultLocation:
         return ObsidianVaultLocation(
@@ -114,13 +121,17 @@ def _note() -> ObsidianNote:
 
 def _resolver(
     note: ObsidianNote,
-) -> tuple[ObsidianExactSelectorResolver, _ObsidianFake]:
-    source = _ObsidianFake(note)
+) -> tuple[ObsidianExactSelectorResolver, _ReaderFake]:
+    reader = _ReaderFake(note)
     resolver = ObsidianExactSelectorResolver(
-        cast(ObsidianService, source),
-        cast(ObsidianCanonicalIdentityService, _IdentityFake(note)),
+        reader=cast(ObsidianReadPort, reader),
+        vault=cast(ObsidianReadinessPort, _VaultFake()),
+        canonical_identity_service=cast(
+            ObsidianCanonicalIdentityService,
+            _IdentityFake(note),
+        ),
     )
-    return resolver, source
+    return resolver, reader
 
 
 def _scope() -> ScopeIdentity:

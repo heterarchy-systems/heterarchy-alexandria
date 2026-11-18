@@ -223,7 +223,7 @@ def test_expansion_uses_measured_profile_and_reranks_bounded_union() -> None:
     selector = _RecordingSelector()
     hydrator = _RecordingHydrator()
     service = ContextGraphCandidateExpansionService(
-        projection_source=projection_source,
+        projection_reader=projection_source,
         selector=selector,
         hydrator=hydrator,
     )
@@ -289,7 +289,7 @@ def test_expansion_preserves_mixed_source_primary_without_native_or_hydration_ca
     selector = _FailIfCalledSelector()
     hydrator = _RecordingHydrator()
     service = ContextGraphCandidateExpansionService(
-        projection_source=projection_source,
+        projection_reader=projection_source,
         selector=selector,
         hydrator=hydrator,
     )

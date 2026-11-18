@@ -48,8 +48,8 @@ def test_create_response_loss_replay_update_and_conflict_receipts(
     async def scenario():
         database, session, service = await _services(tmp_path)
         outcomes = ObsidianMutationOutcomeService(
-            service,
-            ObsidianVaultConfigStore(
+            reader=service.notes.reader,
+            vault_config_store=ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
@@ -67,7 +67,7 @@ def test_create_response_loss_replay_update_and_conflict_receipts(
             match_by=ObsidianWriteMatchBy.PATH,
         )
         try:
-            await service.write_note(command)  # caller lost the response
+            await service.notes.write_note(command)  # caller lost the response
             await session.commit()
             outcome = await outcomes.note_write_outcome("create-one")
             assert outcome.status.value == "COMMITTED"
@@ -94,14 +94,14 @@ def test_create_response_loss_replay_update_and_conflict_receipts(
             assert command.note.relative_path is not None
             path = tmp_path / "vault" / command.note.relative_path
             original = path.read_bytes()
-            replay = await service.write_note(command)
+            replay = await service.notes.write_note(command)
             assert replay.operation.value == "unchanged"
             assert replay.note.mutation_receipt is not None
             assert replay.note.mutation_receipt.replayed is True
             assert path.read_bytes() == original
             assert len(list((tmp_path / "vault" / "Alexandria").rglob("*.md"))) == 1
             with pytest.raises(ObsidianIdempotencyConflictError):
-                await service.write_note(
+                await service.notes.write_note(
                     replace(command, note=replace(command.note, body="# Different"))
                 )
             update = replace(
@@ -114,13 +114,13 @@ def test_create_response_loss_replay_update_and_conflict_receipts(
                     expected_content_hash=outcome.content_hash,
                 ),
             )
-            updated = await service.write_note(update)
+            updated = await service.notes.write_note(update)
             await session.commit()
             assert (
                 await outcomes.note_write_outcome("update-one")
             ).content_hash == updated.note.content_hash
             with pytest.raises(ObsidianWriteConflictError):
-                await service.write_note(
+                await service.notes.write_note(
                     replace(
                         update,
                         note=replace(
@@ -159,7 +159,10 @@ def test_invalid_receipt_identity_and_started_evidence_fail_closed(
             config_path=None,
         )
         reader = NoteMutationReceiptReader(vault_store)
-        outcomes = ObsidianMutationOutcomeService(service, vault_store)
+        outcomes = ObsidianMutationOutcomeService(
+            reader=service.notes.reader,
+            vault_config_store=vault_store,
+        )
 
         def save_raw(key: str, record: JSONObject) -> None:
             store.save(
@@ -234,7 +237,7 @@ def test_invalid_receipt_identity_and_started_evidence_fail_closed(
                 match_by=ObsidianWriteMatchBy.PATH,
             )
             with pytest.raises(ObsidianCheckpointRecoveryRequiredError):
-                await service.write_note(command)
+                await service.notes.write_note(command)
             assert command.note.relative_path is not None
             assert not (vault / command.note.relative_path).exists()
 
@@ -266,8 +269,8 @@ def test_source_commit_with_pipeline_failure_is_read_back_once_and_never_rewritt
     async def scenario():
         database, session, service = await _services(tmp_path)
         outcomes = ObsidianMutationOutcomeService(
-            service,
-            ObsidianVaultConfigStore(
+            reader=service.notes.reader,
+            vault_config_store=ObsidianVaultConfigStore(
                 default_vault_path=str(tmp_path / "vault"),
                 default_alexandria_root="Alexandria",
                 config_path=None,
@@ -286,11 +289,11 @@ def test_source_commit_with_pipeline_failure_is_read_back_once_and_never_rewritt
         )
         try:
             with pytest.raises(OSError):
-                await service.write_note(command)
+                await service.notes.write_note(command)
             assert (
                 await outcomes.note_write_outcome("lost-one")
             ).status.value == "COMMITTED"
-            result = await service.write_note(command)
+            result = await service.notes.write_note(command)
             assert command.note.relative_path is not None
             assert result.storage_status == "unchanged"
             assert result.fts_status == "unknown"
@@ -302,7 +305,7 @@ def test_source_commit_with_pipeline_failure_is_read_back_once_and_never_rewritt
                 await outcomes.note_write_outcome("lost-one")
             ).status.value == "UNKNOWN"
             with pytest.raises(ObsidianCheckpointRecoveryRequiredError):
-                await service.write_note(command)
+                await service.notes.write_note(command)
             assert len(writes) == 1
         finally:
             await session.close()

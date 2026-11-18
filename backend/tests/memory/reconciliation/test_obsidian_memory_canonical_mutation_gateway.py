@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import cast
 
 import anyio
 from app.memory.application.reconciliation.runtime.obsidian_memory_canonical_mutation_gateway import (
@@ -21,13 +22,17 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexStatus,
 )
+from app.obsidian.application.service.notes.obsidian_context_lifecycle_service import (
+    ObsidianContextLifecycleService,
+)
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.shared.exceptions.obsidian_exceptions import ObsidianNotFoundError
 
 NOW = datetime(2026, 7, 25, tzinfo=UTC)
 
 
-class RecordingObsidianService:
-    """Record canonical note payloads while emulating read and supersede behavior."""
+class _RecordingCanonicalStore:
+    """Record canonical note effects at the injected reader/write/lifecycle seams."""
 
     def __init__(self) -> None:
         self.notes: dict[str, ObsidianNote] = {}
@@ -66,7 +71,7 @@ class RecordingObsidianService:
             raise ObsidianNotFoundError(f"Missing note: {note_id}")
         return note
 
-    async def supersede_context(
+    async def supersede(
         self,
         note_id: str,
         replacement_note_id: str,
@@ -136,9 +141,13 @@ def _context_note(note_id: str, title: str) -> ObsidianNote:
 
 def test_gateway_writes_temporal_claim_and_conflict_frontmatter() -> None:
     async def scenario() -> None:
-        service = RecordingObsidianService()
-        service.notes["context-old"] = _context_note("context-old", "Old")
-        gateway = ObsidianMemoryCanonicalMutationGateway(service)
+        store = _RecordingCanonicalStore()
+        store.notes["context-old"] = _context_note("context-old", "Old")
+        gateway = ObsidianMemoryCanonicalMutationGateway(
+            reader=cast(ObsidianReadPort, store),
+            save_note=store.save_note,
+            context_lifecycle=cast(ObsidianContextLifecycleService, store),
+        )
 
         context_id = await gateway.create_context(
             _candidate(),
@@ -150,7 +159,7 @@ def test_gateway_writes_temporal_claim_and_conflict_frontmatter() -> None:
         )
 
         assert context_id == "obsidian:candidate-1"
-        payload = service.saved_payloads[-1]
+        payload = store.saved_payloads[-1]
         assert payload.alexandria_type is AlexandriaNoteType.CONTEXT
         assert payload.status == "pending_review"
         assert payload.frontmatter["scope"] == "PROJECT"
@@ -172,8 +181,12 @@ def test_gateway_writes_temporal_claim_and_conflict_frontmatter() -> None:
 
 def test_gateway_merges_evidence_idempotently_and_preserves_note_identity() -> None:
     async def scenario() -> None:
-        service = RecordingObsidianService()
-        gateway = ObsidianMemoryCanonicalMutationGateway(service)
+        store = _RecordingCanonicalStore()
+        gateway = ObsidianMemoryCanonicalMutationGateway(
+            reader=cast(ObsidianReadPort, store),
+            save_note=store.save_note,
+            context_lifecycle=cast(ObsidianContextLifecycleService, store),
+        )
         context_id = await gateway.create_context(
             _candidate(),
             lifecycle_status="active",
@@ -189,7 +202,7 @@ def test_gateway_merges_evidence_idempotently_and_preserves_note_identity() -> N
         )
 
         assert merged_id == context_id
-        payload = service.saved_payloads[-1]
+        payload = store.saved_payloads[-1]
         assert payload.note_id == "candidate-1"
         assert payload.relative_path == "Alexandria/Contexts/candidate-1.md"
         assert payload.frontmatter["evidence_refs"] == [
@@ -205,10 +218,14 @@ def test_gateway_merges_evidence_idempotently_and_preserves_note_identity() -> N
 
 def test_gateway_translates_source_qualified_supersede_ids() -> None:
     async def scenario() -> None:
-        service = RecordingObsidianService()
+        store = _RecordingCanonicalStore()
         old = _candidate()
-        service.notes["context-old"] = _context_note("context-old", "Old")
-        gateway = ObsidianMemoryCanonicalMutationGateway(service)
+        store.notes["context-old"] = _context_note("context-old", "Old")
+        gateway = ObsidianMemoryCanonicalMutationGateway(
+            reader=cast(ObsidianReadPort, store),
+            save_note=store.save_note,
+            context_lifecycle=cast(ObsidianContextLifecycleService, store),
+        )
         await gateway.create_context(old, lifecycle_status="active")
 
         await gateway.supersede(
@@ -216,6 +233,6 @@ def test_gateway_translates_source_qualified_supersede_ids() -> None:
             "obsidian:candidate-1",
         )
 
-        assert service.superseded == [("context-old", "candidate-1")]
+        assert store.superseded == [("context-old", "candidate-1")]
 
     anyio.run(scenario)

@@ -18,7 +18,8 @@ from app.operations.application.readiness.operational_readiness_service import (
 from app.operations.application.recovery.execution.recovery_run_contracts import (
     ContextRecoveryPortFactory,
     EmbeddingRecoveryCallback,
-    ObsidianRecoveryPortFactory,
+    ObsidianRecoverySources,
+    ObsidianRecoverySourcesFactory,
     RecoveryDiagnosticCallback,
 )
 from app.operations.application.recovery.execution.recovery_run_errors import (
@@ -88,9 +89,9 @@ class RecoveryRunService:
         self,
         database: Database,
         context_service: ContextRecoveryPort,
-        obsidian_service: ObsidianRecoveryPort,
+        obsidian_sources: ObsidianRecoverySources,
         context_service_factory: ContextRecoveryPortFactory | None = None,
-        obsidian_service_factory: ObsidianRecoveryPortFactory | None = None,
+        obsidian_sources_factory: ObsidianRecoverySourcesFactory | None = None,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
         embedding_recovery_callback: EmbeddingRecoveryCallback | None = None,
@@ -106,9 +107,9 @@ class RecoveryRunService:
         Args:
             database: Shared database coordinator.
             context_service: Context/RAG service.
-            obsidian_service: Obsidian vault service.
+            obsidian_sources: Current recovery source capabilities.
             context_service_factory: Factory that creates context service.
-            obsidian_service_factory: Factory that creates obsidian service.
+            obsidian_sources_factory: Factory that creates fresh recovery sources.
             graph_projection_service: Graph projection status boundary.
             embedding_recovery_callback: Optional embedding recovery callback.
             graph_rebuild_callback: Optional graph projection rebuild callback.
@@ -120,13 +121,13 @@ class RecoveryRunService:
         """
         self._database = database
         self._context_service = context_service
-        self._obsidian_service = obsidian_service
+        self._obsidian_sources = obsidian_sources
         self._mutations = RecoveryRunMutationOperations(
             database=database,
             context_service=context_service,
-            obsidian_service=obsidian_service,
+            obsidian_sources=obsidian_sources,
             context_service_factory=context_service_factory,
-            obsidian_service_factory=obsidian_service_factory,
+            obsidian_sources_factory=obsidian_sources_factory,
             embedding_recovery_callback=embedding_recovery_callback,
             graph_rebuild_callback=graph_rebuild_callback,
             link_diagnostics_callback=link_diagnostics_callback,
@@ -138,9 +139,9 @@ class RecoveryRunService:
         self._verification = RecoveryRunVerificationService(
             database=database,
             context_service=context_service,
-            obsidian_service=obsidian_service,
+            obsidian_sources=obsidian_sources,
             context_service_factory=context_service_factory,
-            obsidian_service_factory=obsidian_service_factory,
+            obsidian_sources_factory=obsidian_sources_factory,
             graph_projection_service=graph_projection_service,
             current_compact_reader_callback=current_compact_reader_callback,
         )
@@ -162,7 +163,8 @@ class RecoveryRunService:
         plan = await RecoveryPlanService(
             database=self._database,
             context_service=self._context_service,
-            obsidian_service=self._obsidian_service,
+            obsidian_vault=self._obsidian_sources.vault,
+            obsidian_data_integrity=self._obsidian_sources.data_integrity,
             graph_projection_service=self._graph_projection_service,
             embedding_recovery_callback=self._embedding_recovery_callback,
             graph_rebuild_callback=self._graph_rebuild_callback,

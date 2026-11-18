@@ -319,7 +319,8 @@ def test_composed_healthy_plan_is_a_real_noop_with_readiness_check(
     service = RecoveryPlanService(
         database=cast(Database, database),
         context_service=_FakeContextService(_healthy_rag()),
-        obsidian_service=_FakeObsidianService(status),
+        obsidian_vault=_FakeObsidianService(status),
+        obsidian_data_integrity=None,
         graph_projection_service=HealthyGraphProjectionService(),
         current_compact_reader_callback=lambda: _healthy_compact_evidence(),
     )
@@ -356,7 +357,8 @@ def test_composed_embedding_recovery_without_owner_is_blocked(
     service = RecoveryPlanService(
         database=cast(Database, database),
         context_service=_FakeContextService(_healthy_rag()),
-        obsidian_service=_FakeObsidianService(status),
+        obsidian_vault=_FakeObsidianService(status),
+        obsidian_data_integrity=None,
         graph_projection_service=HealthyGraphProjectionService(),
         current_compact_reader_callback=lambda: _healthy_compact_evidence(),
     )

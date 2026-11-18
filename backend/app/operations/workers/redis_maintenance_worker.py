@@ -5,15 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import signal
 import socket
-from collections.abc import Awaitable
-from typing import cast
-
-from dependency_injector import providers
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.records.context_service import ContextService
+from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+    ContextEmbeddingMaintenanceService,
+)
 from app.obsidian.application.service.notes.obsidian_batch_note_service import (
     ObsidianBatchNoteService,
 )
@@ -24,6 +23,9 @@ from app.operations.application.maintenance_job_queue import (
     MaintenanceJobDelivery,
     MaintenanceJobNotAdmitted,
     MaintenanceQueueUnavailableError,
+)
+from app.operations.application.recovery.execution.recovery_run_contracts import (
+    resolve_recovery_service,
 )
 from app.operations.domain.entities.maintenance_job import (
     BatchNoteWriteJobItem,
@@ -41,34 +43,41 @@ from app.operations.infrastructure.redis_maintenance_job_queue import (
     RedisMaintenanceJobSubmitter,
     create_maintenance_worker_client,
 )
-from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.config.redis_config import MaintenanceQueueConfig
 from app.shared.infrastructure.database import Database
 
 logger = logging.getLogger(__name__)
 
 
-async def run_worker() -> None:
-    """Wait for shutdown when disabled; otherwise run bounded consumer loops."""
-    config = MaintenanceQueueConfig()
-    stop_event = asyncio.Event()
-    _install_signal_handlers(stop_event)
-    if not config.queue_enabled:
-        await stop_event.wait()
+@asynccontextmanager
+async def maintenance_worker_lifespan(
+    config: MaintenanceQueueConfig,
+    database: Database,
+    container: ApplicationContainer,
+) -> AsyncGenerator[None]:
+    """Run maintenance consumers within the backend's lifetime.
+
+    Args:
+        config: Redis queue settings and worker limits.
+        database: Backend-owned database with one session scope per job.
+        container: Backend providers for maintenance operations.
+
+    Yields:
+        Control while the consumers are running or the queue is disabled.
+    """
+    if not config.queue_enabled or config.redis_url is None:
+        yield
         return
 
+    stop_event = asyncio.Event()
     client = create_maintenance_worker_client(config)
-    submitter = RedisMaintenanceJobSubmitter(client, config)
-    consumer = RedisMaintenanceJobConsumer(client, config, submitter)
-    container = _create_worker_container(config)
     try:
-        database = await cast(Awaitable[Database], container.database())
-        await cast(Awaitable[bool], client.ping())
-        await consumer.ensure_consumer_group()
+        submitter = RedisMaintenanceJobSubmitter(client, config)
+        consumer = RedisMaintenanceJobConsumer(client, config, submitter)
         async with asyncio.TaskGroup() as task_group:
             for worker_index in range(config.worker_concurrency):
                 task_group.create_task(
-                    _consumer_loop(
+                    _supervise_consumer(
                         worker_index,
                         stop_event,
                         consumer,
@@ -77,36 +86,42 @@ async def run_worker() -> None:
                     ),
                     name=f"redis-maintenance-worker-{worker_index}",
                 )
-            await stop_event.wait()
+            try:
+                yield
+            finally:
+                stop_event.set()
     finally:
         await client.aclose()
-        await cast(Awaitable[None], container.shutdown_resources())
 
 
-def _create_worker_container(config: MaintenanceQueueConfig) -> ApplicationContainer:
-    """Create a lazy worker container without API-only Redis or graph resources.
-
-    Embedding reindexing uses the embedding service and index coordinator, but it
-    does not consume graph recall signals. Overriding that dependency prevents a
-    graph projection resources from being initialized for embedding-only work. Resource
-    initialization stays lazy so the worker does not also allocate the API Redis
-    pool or unrelated application resources.
+async def _supervise_consumer(
+    worker_index: int,
+    stop_event: asyncio.Event,
+    consumer: RedisMaintenanceJobConsumer,
+    database: Database,
+    container: ApplicationContainer,
+) -> None:
+    """Restart a failed consumer without interrupting the HTTP service.
 
     Args:
-        config: Typed configuration used by this operation.
-
-    Returns:
-        Created worker container.
+        worker_index: Index used to identify the consumer.
+        stop_event: Signal to stop accepting work.
+        consumer: Redis delivery and status adapter.
+        database: Shared database lifecycle owner.
+        container: Backend providers for maintenance job execution.
     """
-    container = ApplicationContainer()
-    container.embedding_config.override(
-        providers.Object(
-            EmbeddingConfig(rag_embedding_threads=config.embedding_threads),
-        )
-    )
-    container.graph_signal_provider.override(providers.Object(None))
-    container.memory.context_service.enable_async_mode()
-    return container
+    while not stop_event.is_set():
+        try:
+            await _consumer_loop(
+                worker_index, stop_event, consumer, database, container
+            )
+        except Exception:
+            logger.exception(
+                "maintenance consumer failed", extra={"worker": worker_index}
+            )
+            await _interruptible_sleep(stop_event, 2.0)
+        else:
+            return
 
 
 async def _consumer_loop(
@@ -128,11 +143,13 @@ async def _consumer_loop(
     consumer_name = f"{socket.gethostname()}-{os.getpid()}-{worker_index}"
     while not stop_event.is_set():
         try:
-            delivery = await consumer.receive(consumer_name)
+            delivery = await _receive_until_stopped(consumer, consumer_name, stop_event)
         except MaintenanceQueueUnavailableError:
             logger.exception("maintenance queue receive failed")
             await _interruptible_sleep(stop_event, 2.0)
             continue
+        if stop_event.is_set():
+            return
         if delivery is None:
             continue
         try:
@@ -140,6 +157,36 @@ async def _consumer_loop(
         except MaintenanceQueueUnavailableError:
             logger.exception("maintenance queue delivery transition failed")
             await _interruptible_sleep(stop_event, 2.0)
+
+
+async def _receive_until_stopped(
+    consumer: RedisMaintenanceJobConsumer,
+    consumer_name: str,
+    stop_event: asyncio.Event,
+) -> MaintenanceJobDelivery | None:
+    """Interrupt a blocking receive without cancelling admitted work.
+
+    Args:
+        consumer: Redis consumer waiting for a delivery.
+        consumer_name: Identity used for Redis pending entries.
+        stop_event: Backend shutdown signal.
+
+    Returns:
+        A delivery only while the worker is accepting new work.
+    """
+    receive_task = asyncio.create_task(consumer.receive(consumer_name))
+    stop_task = asyncio.create_task(stop_event.wait())
+    try:
+        await asyncio.wait(
+            (receive_task, stop_task), return_when=asyncio.FIRST_COMPLETED
+        )
+        if stop_event.is_set():
+            return None
+        return await receive_task
+    finally:
+        stop_task.cancel()
+        receive_task.cancel()
+        await asyncio.gather(stop_task, receive_task, return_exceptions=True)
 
 
 async def _process_delivery(
@@ -270,9 +317,8 @@ async def _execute_job(
     if delivery.job.kind is not MaintenanceJobKind.EMBEDDING_REINDEX:
         raise RuntimeError(f"unsupported maintenance job kind: {delivery.job.kind}")
     async with database.request_session():
-        service = await cast(
-            Awaitable[ContextService],
-            container.memory.context_service(),
+        service: ContextEmbeddingMaintenanceService = await resolve_recovery_service(
+            container.maintenance_memory.context_maintenance_service
         )
         result = await service.reindex_embeddings(
             limit=delivery.job.limit,
@@ -317,9 +363,8 @@ async def _execute_batch_note_write(
         BatchWriteOperation.from_payload(operation) for operation in raw_operations
     ]
     async with database.request_session():
-        batch_service = await cast(
-            Awaitable[ObsidianBatchNoteService],
-            container.obsidian.batch_note_service(),
+        batch_service: ObsidianBatchNoteService = await resolve_recovery_service(
+            container.obsidian.batch_note_service
         )
         result = await batch_service.batch_write(operations)
     job_result = BatchNoteWriteJobResult(
@@ -371,29 +416,3 @@ async def _interruptible_sleep(stop_event: asyncio.Event, seconds: float) -> Non
         await asyncio.wait_for(stop_event.wait(), timeout=seconds)
     except TimeoutError:
         return
-
-
-def _install_signal_handlers(stop_event: asyncio.Event) -> None:
-    """Execute install signal handlers.
-
-    Args:
-        stop_event: Stop event used by this operation.
-    """
-    loop = asyncio.get_running_loop()
-    for signal_name in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(signal_name, stop_event.set)
-        except NotImplementedError:
-            signal.signal(
-                signal_name,
-                lambda _signum, _frame: stop_event.set(),
-            )
-
-
-def main() -> None:
-    """CLI-compatible synchronous worker entrypoint."""
-    asyncio.run(run_worker())
-
-
-if __name__ == "__main__":
-    main()

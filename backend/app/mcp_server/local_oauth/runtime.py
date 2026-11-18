@@ -19,7 +19,9 @@ from app.mcp_server.local_oauth.provider_approval import (
 from app.mcp_server.local_oauth.provider_connections import (
     LocalMcpOAuthConnectionService,
 )
-from app.mcp_server.local_oauth.repository import LocalMcpOAuthRepository
+from app.mcp_server.local_oauth.repository import (
+    create_local_mcp_oauth_repositories,
+)
 from app.mcp_server.type_validate.oauth.config_contracts import (
     LocalMcpOAuthRuntimeConfig,
 )
@@ -29,7 +31,7 @@ from app.shared.security.secret_cipher import SecretCipher
 
 @dataclass(frozen=True, slots=True)
 class LocalMcpOAuthRuntime:
-    """Provider and FastMCP auth settings sharing one durable repository."""
+    """Provider and FastMCP auth settings over durable OAuth stores."""
 
     provider: LocalMcpOAuthProvider
     auth_settings: AuthSettings
@@ -57,7 +59,9 @@ def build_local_mcp_oauth_runtime(
     approval_key = config.mcp_local_approval_key_value()
     required_scopes = config.mcp_oauth_required_scopes()
     default_scopes = config.mcp_local_oauth_default_scopes()
-    repository = LocalMcpOAuthRepository(database.session_factory())
+    repositories = create_local_mcp_oauth_repositories(
+        session_factory=database.session_factory()
+    )
     settings = LocalMcpOAuthSettings(
         issuer_url=issuer,
         resource_url=resource,
@@ -74,16 +78,18 @@ def build_local_mcp_oauth_runtime(
         approval_key=approval_key,
     )
     provider = LocalMcpOAuthProvider(
-        repository=repository,
+        clients=repositories.clients,
+        authorizations=repositories.authorizations,
+        grants=repositories.grants,
         secret_cipher=secret_cipher,
         settings=settings,
     )
     approval_service = LocalMcpOAuthApprovalService(
-        repository=repository,
+        authorizations=repositories.authorizations,
         settings=settings,
     )
     connections_service = LocalMcpOAuthConnectionService(
-        repository=repository,
+        clients=repositories.clients,
         settings=settings,
     )
     auth_settings = AuthSettings(

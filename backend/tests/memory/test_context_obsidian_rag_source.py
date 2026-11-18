@@ -13,8 +13,8 @@ from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_seed import seed_context
+from tests.memory.context_services import create_context_services
 
-from app.memory.application.contexts.records.context_service import ContextService
 from app.memory.application.integration.obsidian_canonical_context_gateway import (
     ObsidianCanonicalContextGateway,
 )
@@ -40,7 +40,6 @@ from app.memory.infrastructure.repositories.context_repository import (
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianReindexResult,
@@ -55,8 +54,9 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.infrastructure.database import Database
 
@@ -138,12 +138,12 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
             _temporary_database(tmp_path / "obsidian-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            saved = await obsidian_service.save_note(
+            saved = await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Command Usage Handoff",
                     body=(
@@ -158,14 +158,14 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            pack = await service.search(
+            pack = await service.retrieval.search(
                 query="command usage",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -193,12 +193,12 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
             _temporary_database(tmp_path / "obsidian-rag-title-rank.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Alexandria Memory Steward Contract",
                     body="# Contract\n\nCanonical lifecycle policy.",
@@ -208,7 +208,7 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Memory Steward Daily Health",
                     body=(
@@ -221,14 +221,14 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            pack = await service.search(
+            pack = await service.retrieval.search(
                 query="Alexandria Memory Steward Contract",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=2,
@@ -248,13 +248,15 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
     async def scenario() -> tuple[int, int, int]:
         async with _temporary_database(tmp_path / "obsidian-rag-bulk.db") as database:
             async with database.session() as write_session:
-                obsidian_service = ObsidianService(
-                    repository=SqlAlchemyObsidianIndexRepository(session=write_session),
+                obsidian_service = create_obsidian_runtime(
+                    repository=create_obsidian_index_repositories(
+                        session=write_session
+                    ),
                     vault_path=str(tmp_path / "vault"),
                     alexandria_root="Alexandria",
                 )
                 for index in range(6):
-                    await obsidian_service.save_note(
+                    await obsidian_service.notes.save_note(
                         ObsidianSaveNote(
                             title=f"Bulk Recall Note {index}",
                             body=(
@@ -329,14 +331,16 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
             tmp_path / "obsidian-vector-bulk.db"
         ) as database:
             async with database.session() as write_session:
-                obsidian_service = ObsidianService(
-                    repository=SqlAlchemyObsidianIndexRepository(session=write_session),
+                obsidian_service = create_obsidian_runtime(
+                    repository=create_obsidian_index_repositories(
+                        session=write_session
+                    ),
                     vault_path=str(tmp_path / "vault"),
                     alexandria_root="Alexandria",
                 )
                 provider = KeywordEmbeddingProvider()
                 for index in range(6):
-                    await obsidian_service.save_note(
+                    await obsidian_service.notes.save_note(
                         ObsidianSaveNote(
                             title=f"Vector Recall Note {index}",
                             body=(
@@ -349,7 +353,7 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
                             frontmatter={"scope": "PROJECT"},
                         )
                     )
-                service = ContextService(
+                service = create_context_services(
                     retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                     repository=SqlAlchemyContextRepository(session=write_session),
                     embedding_provider=provider,
@@ -358,7 +362,7 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
                         SqlAlchemyObsidianContextSearchSource(session=write_session)
                     ],
                 )
-                await service.reindex_embeddings(limit=50, force=True)
+                await service.maintenance.reindex_embeddings(limit=50, force=True)
                 await write_session.commit()
 
             recall = ContextVectorRecall(
@@ -420,12 +424,12 @@ def test_obsidian_embedding_input_includes_title_heading_and_content(
             _temporary_database(tmp_path / "obsidian-embedding-input.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Metadata Embedding Note",
                     body=(
@@ -441,7 +445,7 @@ def test_obsidian_embedding_input_includes_title_heading_and_content(
                 )
             )
             provider = CapturingEmbeddingProvider()
-            context_service = ContextService(
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
@@ -450,7 +454,9 @@ def test_obsidian_embedding_input_includes_title_heading_and_content(
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            rebuilt = await context_service.reindex_embeddings(limit=20, force=True)
+            rebuilt = await context_service.maintenance.reindex_embeddings(
+                limit=20, force=True
+            )
             return rebuilt.updated, provider.document_texts
 
     updated, document_texts = anyio.run(scenario)
@@ -475,12 +481,12 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
             _temporary_database(tmp_path / "obsidian-rag-visibility.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Canonical Recall Policy",
                     body="# Canonical\n\nrecall-visibility-policy durable guidance.",
@@ -491,7 +497,7 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Operational Recall Noise",
                     body="# Operational\n\nrecall-visibility-policy operational transcript.",
@@ -503,7 +509,7 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Superseded Recall Policy",
                     body="# Superseded\n\nrecall-visibility-policy outdated draft.",
@@ -514,7 +520,7 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Archived Recall Policy",
                     body="# Archived\n\nrecall-visibility-policy archived note.",
@@ -525,14 +531,14 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            pack = await service.search(
+            pack = await service.retrieval.search(
                 query="recall-visibility-policy",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -562,8 +568,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
             _temporary_database(tmp_path / "obsidian-scope-round-trip.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
@@ -643,7 +649,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 ),
             ]
             for fixture in fixtures:
-                await obsidian_service.save_note(fixture)
+                await obsidian_service.notes.save_note(fixture)
 
             markdown_path = (
                 tmp_path
@@ -658,7 +664,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
             await session.execute(delete(ObsidianChunkORM))
             await session.execute(delete(ObsidianFileORM))
             await session.commit()
-            reindex = await obsidian_service.reindex()
+            reindex = await obsidian_service.vault.reindex()
 
             indexed_rows = await session.scalars(
                 select(ObsidianFileORM).order_by(ObsidianFileORM.note_id)
@@ -666,7 +672,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
             frontmatter_by_id = {
                 row.note_id: row.frontmatter_json for row in indexed_rows.all()
             }
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -675,9 +681,9 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            await service.reindex_embeddings(limit=20, force=True)
+            await service.maintenance.reindex_embeddings(limit=20, force=True)
 
-            agent_pack = await service.search(
+            agent_pack = await service.retrieval.search(
                 query="scope-round-trip-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -686,7 +692,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 workspace_id="default",
                 include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
             )
-            session_pack = await service.search(
+            session_pack = await service.retrieval.search(
                 query="scope-round-trip-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -694,7 +700,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 workspace_id="default",
                 include_scopes=[ContextScope.SESSION],
             )
-            vector_pack = await service.search(
+            vector_pack = await service.retrieval.search(
                 query="scope-round-trip-token",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=10,
@@ -703,7 +709,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 workspace_id="default",
                 include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
             )
-            hybrid_pack = await service.search(
+            hybrid_pack = await service.retrieval.search(
                 query="scope-round-trip-token",
                 strategy=RagStrategy.HYBRID,
                 limit=10,
@@ -794,13 +800,13 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
             _temporary_database(tmp_path / "obsidian-scope-candidates.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
             for index in range(12):
-                await obsidian_service.save_note(
+                await obsidian_service.notes.save_note(
                     ObsidianSaveNote(
                         title=f"Distractor Agent {index}",
                         body="# Distractor\n\nscope-candidate-token exact match.",
@@ -813,7 +819,7 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
                         },
                     )
                 )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Target Agent",
                     body="# Target\n\nscope-candidate-token exact match.",
@@ -826,7 +832,7 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
                     },
                 )
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -835,10 +841,10 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            await service.reindex_embeddings(limit=100, force=True)
+            await service.maintenance.reindex_embeddings(limit=100, force=True)
             results: dict[RagStrategy, list[str]] = {}
             for strategy in RagStrategy.fixed():
-                pack = await service.search(
+                pack = await service.retrieval.search(
                     query="scope-candidate-token",
                     strategy=strategy,
                     limit=1,
@@ -865,8 +871,8 @@ def test_obsidian_context_scope_identity_validation_blocks_invalid_save_and_rein
             _temporary_database(tmp_path / "obsidian-scope-validation.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
@@ -883,7 +889,7 @@ def test_obsidian_context_scope_identity_validation_blocks_invalid_save_and_rein
             )
             save_errors: list[str] = []
             try:
-                await obsidian_service.save_note(
+                await obsidian_service.notes.save_note(
                     ObsidianSaveNote(
                         title="Invalid Agent Context",
                         body="# Invalid\n\ninvalid-scope-token should not save.",
@@ -896,7 +902,7 @@ def test_obsidian_context_scope_identity_validation_blocks_invalid_save_and_rein
             except ObsidianValidationError as exc:
                 save_errors.append(str(exc))
             try:
-                await obsidian_service.save_note(
+                await obsidian_service.notes.save_note(
                     ObsidianSaveNote(
                         title="Invalid Project Context",
                         body="# Invalid\n\nmissing project should not save.",
@@ -980,7 +986,7 @@ def test_obsidian_context_scope_identity_validation_blocks_invalid_save_and_rein
                 ),
                 encoding="utf-8",
             )
-            result = await obsidian_service.reindex()
+            result = await obsidian_service.vault.reindex()
         return (
             save_errors,
             [invalid_agent_path.exists(), invalid_project_path.exists()],
@@ -1012,8 +1018,8 @@ def test_obsidian_reindex_persists_structured_error_and_clears_it_after_repair(
             _temporary_database(tmp_path / "obsidian-index-errors.db") as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
@@ -1042,8 +1048,8 @@ def test_obsidian_reindex_persists_structured_error_and_clears_it_after_repair(
                 ),
                 encoding="utf-8",
             )
-            failed_reindex = await service.reindex()
-            failed_status = await service.status()
+            failed_reindex = await service.vault.reindex()
+            failed_status = await service.vault.status()
 
             note_path.write_text(
                 "\n".join(
@@ -1062,8 +1068,8 @@ def test_obsidian_reindex_persists_structured_error_and_clears_it_after_repair(
                 ),
                 encoding="utf-8",
             )
-            repaired_reindex = await service.reindex()
-            repaired_status = await service.status()
+            repaired_reindex = await service.vault.reindex()
+            repaired_status = await service.vault.status()
         return failed_reindex, failed_status, (repaired_reindex, repaired_status)
 
     failed_reindex, failed_status, repaired = anyio.run(scenario)
@@ -1091,12 +1097,12 @@ def test_obsidian_index_error_does_not_overwrite_valid_duplicate_context_id(
             ) as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            valid = await service.save_note(
+            valid = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Valid Context",
                     body="# Valid Context\n\nvalid duplicate-id content",
@@ -1130,9 +1136,11 @@ def test_obsidian_index_error_does_not_overwrite_valid_duplicate_context_id(
                 ),
                 encoding="utf-8",
             )
-            await service.reindex()
-            valid_after = await service.read_note_by_path(valid.relative_path)
-            status = await service.status()
+            await service.vault.reindex()
+            valid_after = await service.notes.reader.read_note_by_path(
+                valid.relative_path
+            )
+            status = await service.vault.status()
         return (
             valid_after.note_id,
             status.index_errors[0].context_id,
@@ -1158,8 +1166,8 @@ def test_obsidian_reindex_reports_two_valid_paths_with_the_same_context_id(
             ) as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
@@ -1183,11 +1191,11 @@ def test_obsidian_reindex_reports_two_valid_paths_with_the_same_context_id(
                     ),
                     encoding="utf-8",
                 )
-            result = await service.reindex()
-            indexed = await service.read_note_by_path(
+            result = await service.vault.reindex()
+            indexed = await service.notes.reader.read_note_by_path(
                 "Alexandria/Contexts/Projects/A First.md"
             )
-            status = await service.status()
+            status = await service.vault.status()
         return (
             result.errors,
             [error.error_code for error in status.index_errors],
@@ -1211,12 +1219,12 @@ def test_obsidian_context_update_cannot_duplicate_another_context(
             _temporary_database(tmp_path / "obsidian-update-duplicate.db") as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="First Context",
                     body="# Shared\n\nduplicate update body",
@@ -1226,7 +1234,7 @@ def test_obsidian_context_update_cannot_duplicate_another_context(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            second = await service.save_note(
+            second = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Second Context",
                     body="# Distinct\n\noriginal second body",
@@ -1236,7 +1244,7 @@ def test_obsidian_context_update_cannot_duplicate_another_context(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            duplicate = await service.save_note(
+            duplicate = await service.notes.save_note(
                 ObsidianSaveNote(
                     title=second.title,
                     body="# Shared\n\nduplicate update body",
@@ -1247,7 +1255,9 @@ def test_obsidian_context_update_cannot_duplicate_another_context(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            second_after = await service.read_note_by_path(second.relative_path)
+            second_after = await service.notes.reader.read_note_by_path(
+                second.relative_path
+            )
         return duplicate.note_id, second_after.body
 
     duplicate_id, second_body = anyio.run(scenario)
@@ -1266,12 +1276,12 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
             _temporary_database(tmp_path / "obsidian-context-lifecycle.db") as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            old = await service.save_note(
+            old = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Original Decision",
                     body="# Original\n\ndurable-supersede-token original content.",
@@ -1282,7 +1292,7 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            duplicate = await service.save_note(
+            duplicate = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Duplicate Decision",
                     body="# Original\n\ndurable-supersede-token original content.",
@@ -1293,7 +1303,7 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            replacement = await service.save_note(
+            replacement = await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Replacement Decision",
                     body="# Replacement\n\ndurable-supersede-token replacement content.",
@@ -1307,15 +1317,17 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
                     },
                 )
             )
-            original_after = await service.read_note_by_path(old.relative_path)
-            context_service = ContextService(
+            original_after = await service.notes.reader.read_note_by_path(
+                old.relative_path
+            )
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            recall = await context_service.search(
+            recall = await context_service.retrieval.search(
                 query="durable-supersede-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -1360,12 +1372,12 @@ def test_explicit_supersede_excludes_old_context_from_default_recall(
             _temporary_database(tmp_path / "explicit-supersede-recall.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Explicit Recall Old",
                     body="# Old\n\nexplicit-recall-token old decision",
@@ -1376,7 +1388,7 @@ def test_explicit_supersede_excludes_old_context_from_default_recall(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Explicit Recall New",
                     body="# New\n\nexplicit-recall-token replacement decision",
@@ -1387,18 +1399,18 @@ def test_explicit_supersede_excludes_old_context_from_default_recall(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.supersede_context(
+            await obsidian_service.context_lifecycle.supersede(
                 "ctx_explicit_recall_old",
                 "ctx_explicit_recall_new",
             )
-            context_service = ContextService(
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            recall = await context_service.search(
+            recall = await context_service.retrieval.search(
                 query="explicit-recall-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -1422,8 +1434,8 @@ def test_obsidian_context_supersede_rejects_self_and_missing_target(
             _temporary_database(tmp_path / "obsidian-invalid-supersede.db") as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
@@ -1438,7 +1450,7 @@ def test_obsidian_context_supersede_rejects_self_and_missing_target(
                 strict=True,
             ):
                 try:
-                    await service.save_note(
+                    await service.notes.save_note(
                         ObsidianSaveNote(
                             title=title,
                             body=f"# {title}",
@@ -1484,12 +1496,12 @@ def test_obsidian_context_rejects_conflicting_replacement_before_writing(
             ) as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Original Context",
                     body="# Original\n\nconflict-safe content",
@@ -1499,7 +1511,7 @@ def test_obsidian_context_rejects_conflicting_replacement_before_writing(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="First Replacement",
                     body="# First Replacement\n\nfirst replacement",
@@ -1514,7 +1526,7 @@ def test_obsidian_context_rejects_conflicting_replacement_before_writing(
             )
             error = ""
             try:
-                await service.save_note(
+                await service.notes.save_note(
                     ObsidianSaveNote(
                         title="Second Replacement",
                         body="# Second Replacement\n\nsecond replacement",
@@ -1553,12 +1565,12 @@ def test_obsidian_context_supersede_exact_retry_is_idempotent(tmp_path: Path) ->
             _temporary_database(tmp_path / "obsidian-supersede-retry.db") as database,
             database.session() as session,
         ):
-            service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await service.save_note(
+            await service.notes.save_note(
                 ObsidianSaveNote(
                     title="Retry Original",
                     body="# Original\n\nretry original",
@@ -1579,10 +1591,10 @@ def test_obsidian_context_supersede_exact_retry_is_idempotent(tmp_path: Path) ->
                     "supersedes_context_id": "ctx_retry_original",
                 },
             )
-            await service.save_note(replacement)
-            first = await service.read_note("ctx_retry_original")
-            await service.save_note(replacement)
-            second = await service.read_note("ctx_retry_original")
+            await service.notes.save_note(replacement)
+            first = await service.notes.reader.read_note("ctx_retry_original")
+            await service.notes.save_note(replacement)
+            second = await service.notes.reader.read_note("ctx_retry_original")
         return int(first.frontmatter["version"]), int(second.frontmatter["version"])
 
     first_version, second_version = anyio.run(scenario)
@@ -1601,12 +1613,12 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
             _temporary_database(tmp_path / "obsidian-rag-dedupe.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Multi Chunk Recall Playbook",
                     body=(
@@ -1620,7 +1632,7 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Single Chunk Recall Playbook",
                     body="# Single\n\ncontext-dedupe-token separate guidance.",
@@ -1630,14 +1642,14 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            pack = await service.search(
+            pack = await service.retrieval.search(
                 query="context-dedupe-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -1662,12 +1674,12 @@ def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
             _temporary_database(tmp_path / "obsidian-vector-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Semantic Target Note",
                     body="# Semantic Target\n\nsemantic-target belongs to the vault.",
@@ -1677,7 +1689,7 @@ def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Distractor Note",
                     body="# Distractor\n\ndistractor belongs elsewhere.",
@@ -1687,7 +1699,7 @@ def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -1697,14 +1709,14 @@ def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
                 ],
             )
 
-            before = await service.search(
+            before = await service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
                 project="omx-agent-adapter",
             )
-            result = await service.reindex_embeddings(limit=10)
-            after = await service.search(
+            result = await service.maintenance.reindex_embeddings(limit=10)
+            after = await service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
@@ -1735,12 +1747,12 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
             _temporary_database(tmp_path / "obsidian-fingerprint-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Semantic Target Note",
                     body="# Semantic Target\n\nsemantic-target belongs to the vault.",
@@ -1750,7 +1762,7 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            old_service = ContextService(
+            old_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=KeywordEmbeddingProvider(),
@@ -1759,9 +1771,9 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            await old_service.reindex_embeddings(limit=10)
+            await old_service.maintenance.reindex_embeddings(limit=10)
 
-            upgraded_service = ContextService(
+            upgraded_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=UpgradedPoolingEmbeddingProvider(),
@@ -1770,15 +1782,15 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
                     SqlAlchemyObsidianContextSearchSource(session=session)
                 ],
             )
-            health = await upgraded_service.rag_health_with_index_status()
-            before = await upgraded_service.search(
+            health = await upgraded_service.maintenance.rag_health_with_index_status()
+            before = await upgraded_service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
                 project="omx-agent-adapter",
             )
-            rebuilt = await upgraded_service.reindex_embeddings(limit=10)
-            after = await upgraded_service.search(
+            rebuilt = await upgraded_service.maintenance.reindex_embeddings(limit=10)
+            after = await upgraded_service.retrieval.search(
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
@@ -1824,12 +1836,12 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
         ):
             repository = SqlAlchemyContextRepository(session=session)
             obsidian_source = SqlAlchemyObsidianContextSearchSource(session=session)
-            obsidian_service = ObsidianService(
-                repository=SqlAlchemyObsidianIndexRepository(session=session),
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Stale Obsidian Target",
                     body="# Semantic Target\n\nsemantic-target belongs to the vault.",
@@ -1839,14 +1851,14 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            old_service = ContextService(
+            old_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
                 extra_search_sources=[obsidian_source],
             )
-            await old_service.reindex_embeddings(limit=10)
+            await old_service.maintenance.reindex_embeddings(limit=10)
 
             await seed_context(
                 session,
@@ -1859,14 +1871,14 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
             )
             await session.commit()
 
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=repository,
                 embedding_provider=UpgradedPoolingEmbeddingProvider(),
                 vector_retrieval_enabled=True,
                 extra_search_sources=[obsidian_source],
             )
-            report = await service.soft_rebuild_embeddings(limit=1)
+            report = await service.maintenance.soft_rebuild_embeddings(limit=1)
             context_chunks = await session.scalars(select(ContextChunkORM))
             obsidian_chunks = await session.scalars(
                 select(ObsidianChunkORM).where(
@@ -1926,13 +1938,13 @@ def test_context_service_get_and_archive_source_qualified_obsidian_context(
             _temporary_database(tmp_path / "obsidian-canonical-context.db") as database,
             database.session() as session,
         ):
-            index_repository = SqlAlchemyObsidianIndexRepository(session=session)
-            obsidian_service = ObsidianService(
+            index_repository = create_obsidian_index_repositories(session=session)
+            obsidian_service = create_obsidian_runtime(
                 repository=index_repository,
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.save_note(
+            await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
                     title="Canonical Context",
                     body="# Canonical\n\nsource-qualified-context-token",
@@ -1943,8 +1955,11 @@ def test_context_service_get_and_archive_source_qualified_obsidian_context(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            canonical_repository = ObsidianCanonicalContextGateway(obsidian_service)
-            context_service = ContextService(
+            canonical_repository = ObsidianCanonicalContextGateway(
+                reader=obsidian_service.notes.reader,
+                context_lifecycle=obsidian_service.context_lifecycle,
+            )
+            context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
                 extra_search_sources=[
@@ -1952,10 +1967,10 @@ def test_context_service_get_and_archive_source_qualified_obsidian_context(
                 ],
                 canonical_context_repository=canonical_repository,
             )
-            fetched = await context_service.get("obsidian:ctx_canonical")
-            archived = await context_service.archive("obsidian:ctx_canonical")
-            canonical = await obsidian_service.read_note("ctx_canonical")
-            recall = await context_service.search(
+            fetched = await context_service.queries.get("obsidian:ctx_canonical")
+            archived = await context_service.lifecycle.archive("obsidian:ctx_canonical")
+            canonical = await obsidian_service.notes.reader.read_note("ctx_canonical")
+            recall = await context_service.retrieval.search(
                 query="source-qualified-context-token",
                 strategy=RagStrategy.FTS_ONLY,
                 project="agent-platform",

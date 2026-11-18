@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.memory.domain.contracts.context_contracts import ContextAccessCreate
-from app.memory.domain.entities.context_read_models import (
-    ContextAccessEventRecord,
-    ContextRecord,
-)
+from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.infrastructure.models.context_models import (
     ContextAccessEventORM,
     ContextORM,
 )
 from app.memory.infrastructure.repositories.contexts.records.mapping import (
-    map_access_event_row,
     map_context_row,
 )
 
@@ -56,28 +52,3 @@ async def record_context_access(
     await session.refresh(model)
     context = map_context_row(model)
     return context
-
-
-async def list_context_access_events(
-    session: AsyncSession,
-    context_id: str,
-    limit: int,
-) -> list[ContextAccessEventRecord]:
-    """Return newest access events for one context.
-
-    Args:
-        session: Active async session.
-        context_id: Context identifier.
-        limit: Maximum event rows to return.
-
-    Returns:
-        Recent context access events, newest first.
-    """
-    rows = await session.execute(
-        select(ContextAccessEventORM)
-        .where(ContextAccessEventORM.context_id == context_id)
-        .order_by(ContextAccessEventORM.accessed_at.desc())
-        .limit(limit)
-    )
-    events = [map_access_event_row(row) for row in rows.scalars().all()]
-    return events

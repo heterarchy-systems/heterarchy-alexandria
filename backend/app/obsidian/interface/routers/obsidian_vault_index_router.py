@@ -6,9 +6,17 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, status
 
 from app.container import ApplicationContainer
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_index_error_repair_service import (
+    ObsidianIndexErrorRepairService,
+)
+from app.obsidian.application.service.notes.obsidian_legacy_metadata_repair_service import (
+    ObsidianLegacyMetadataRepairService,
+)
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
+)
+from app.obsidian.application.vault.vault_lifecycle_service import (
+    ObsidianVaultLifecycleService,
 )
 from app.obsidian.interface.schemas.obsidian.maintenance.obsidian_index_error_repair_schema import (
     ObsidianIndexErrorRepairApplyRequest,
@@ -47,8 +55,8 @@ router = APIRouter()
 @inject
 async def obsidian_status(
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianVaultLifecycleService,
+        Depends(Provide[ApplicationContainer.obsidian.vault_lifecycle_service]),
     ],
 ) -> ObsidianStatusResponse:
     """Return Obsidian vault/index status.
@@ -74,8 +82,8 @@ async def obsidian_status(
 @inject
 async def initialize_obsidian_vault(
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianVaultLifecycleService,
+        Depends(Provide[ApplicationContainer.obsidian.vault_lifecycle_service]),
     ],
 ) -> ObsidianNoteResponse:
     """Initialize the managed Obsidian vault layout.
@@ -86,7 +94,7 @@ async def initialize_obsidian_vault(
     Returns:
         START_HERE note response.
     """
-    note = await service.initialize_vault()
+    note = await service.initialize()
     return ObsidianNoteResponse.from_entity(note)
 
 
@@ -134,8 +142,8 @@ async def reindex_obsidian_vault(
 @inject
 async def plan_obsidian_index_error_repairs(
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianIndexErrorRepairService,
+        Depends(Provide[ApplicationContainer.obsidian.index_error_repair_service]),
     ],
 ) -> ObsidianIndexErrorRepairPlanResponse:
     """Return a dry-run plan bound to the current Markdown bytes.
@@ -146,7 +154,7 @@ async def plan_obsidian_index_error_repairs(
     Returns:
         HTTP repair-plan response.
     """
-    plan = await service.plan_index_error_repairs()
+    plan = await service.plan()
     return ObsidianIndexErrorRepairPlanResponse.from_entity(plan)
 
 
@@ -168,8 +176,8 @@ async def apply_obsidian_index_error_repairs(
         Depends(model_validate_json_body(ObsidianIndexErrorRepairApplyRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianIndexErrorRepairService,
+        Depends(Provide[ApplicationContainer.obsidian.index_error_repair_service]),
     ],
 ) -> ObsidianIndexErrorRepairReportResponse:
     """Apply an unchanged repair plan after writing verified backups.
@@ -181,9 +189,7 @@ async def apply_obsidian_index_error_repairs(
     Returns:
         HTTP repair evidence response.
     """
-    report = await service.apply_index_error_repairs(
-        expected_plan_hash=request.expected_plan_hash
-    )
+    report = await service.apply(expected_plan_hash=request.expected_plan_hash)
     return ObsidianIndexErrorRepairReportResponse.from_entity(report)
 
 
@@ -201,8 +207,8 @@ async def apply_obsidian_index_error_repairs(
 @inject
 async def plan_obsidian_legacy_metadata_repairs(
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianLegacyMetadataRepairService,
+        Depends(Provide[ApplicationContainer.obsidian.legacy_metadata_repair_service]),
     ],
 ) -> ObsidianLegacyMetadataRepairPlanResponse:
     """Return a non-mutating, source-hash-bound metadata repair plan.
@@ -213,7 +219,7 @@ async def plan_obsidian_legacy_metadata_repairs(
     Returns:
         HTTP repair-plan response.
     """
-    plan = await service.plan_legacy_metadata_repairs()
+    plan = await service.plan()
     return ObsidianLegacyMetadataRepairPlanResponse.from_entity(plan)
 
 
@@ -235,8 +241,8 @@ async def apply_obsidian_legacy_metadata_repairs(
         Depends(model_validate_json_body(ObsidianLegacyMetadataRepairApplyRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianLegacyMetadataRepairService,
+        Depends(Provide[ApplicationContainer.obsidian.legacy_metadata_repair_service]),
     ],
 ) -> ObsidianLegacyMetadataRepairReportResponse:
     """Apply the accepted repair plan and return per-document evidence.
@@ -248,7 +254,5 @@ async def apply_obsidian_legacy_metadata_repairs(
     Returns:
         HTTP repair report.
     """
-    report = await service.apply_legacy_metadata_repairs(
-        expected_plan_hash=request.expected_plan_hash
-    )
+    report = await service.apply(expected_plan_hash=request.expected_plan_hash)
     return ObsidianLegacyMetadataRepairReportResponse.from_entity(report)

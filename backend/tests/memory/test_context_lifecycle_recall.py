@@ -13,8 +13,8 @@ from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_seed import seed_context
+from tests.memory.context_services import create_context_services
 
-from app.memory.application.contexts.records.context_service import ContextService
 from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
     ContextScope,
@@ -57,7 +57,7 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
             _temporary_database(tmp_path / "lifecycle.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -72,22 +72,22 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
                 project="beta",
             )
             await session.commit()
-            await service.archive(alpha.id)
-            await service.archive(beta.id)
+            await service.lifecycle.archive(alpha.id)
+            await service.lifecycle.archive(beta.id)
             await session.commit()
 
-            default_pack = await service.search(
+            default_pack = await service.retrieval.search(
                 query="administrative archived recall",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
             )
-            archived_pack = await service.search(
+            archived_pack = await service.retrieval.search(
                 query="administrative archived recall",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
                 include_lifecycle_statuses=[ContextRecallLifecycleStatus.ARCHIVED],
             )
-            scoped_pack = await service.search(
+            scoped_pack = await service.retrieval.search(
                 query="administrative archived recall",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -116,7 +116,7 @@ def test_explicit_pending_review_recall_keeps_saved_default_compatibility(
             _temporary_database(tmp_path / "pending.db") as database,
             database.session() as session,
         ):
-            service = ContextService(
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
                 repository=SqlAlchemyContextRepository(session=session),
             )
@@ -130,12 +130,12 @@ def test_explicit_pending_review_recall_keeps_saved_default_compatibility(
                 status=ContextStorageStatus.PENDING_REVIEW,
             )
             await session.commit()
-            default_pack = await service.search(
+            default_pack = await service.retrieval.search(
                 query="lifecycle compatibility",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
             )
-            pending_pack = await service.search(
+            pending_pack = await service.retrieval.search(
                 query="lifecycle compatibility",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,

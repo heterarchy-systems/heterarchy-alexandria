@@ -10,12 +10,12 @@ import anyio
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
     context_content_hash,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.infrastructure.database import Database
@@ -104,14 +104,14 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
         )
         await database.initialize()
         session = database.session()
-        service = ObsidianService(
-            repository=SqlAlchemyObsidianIndexRepository(session=session),
+        service = create_obsidian_runtime(
+            repository=create_obsidian_index_repositories(session=session),
             vault_path=str(vault),
             alexandria_root="Alexandria",
         )
         try:
-            initial = await service.reindex()
-            plan = await service.plan_index_error_repairs()
+            initial = await service.vault.reindex()
+            plan = await service.index_errors.plan()
             unchanged = all(
                 (vault / path).read_bytes() == raw for path, raw in sources.items()
             )
@@ -123,19 +123,17 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
             )
             drift_rejected = False
             try:
-                await service.apply_index_error_repairs(
-                    expected_plan_hash=plan.plan_hash
-                )
+                await service.index_errors.apply(expected_plan_hash=plan.plan_hash)
             except ObsidianValidationError:
                 drift_rejected = True
 
             current_sources = {path: (vault / path).read_bytes() for path in sources}
-            current_plan = await service.plan_index_error_repairs()
-            report = await service.apply_index_error_repairs(
+            current_plan = await service.index_errors.plan()
+            report = await service.index_errors.apply(
                 expected_plan_hash=current_plan.plan_hash
             )
-            final_status = await service.status()
-            second_reindex = await service.reindex()
+            final_status = await service.vault.status()
+            second_reindex = await service.vault.reindex()
             backup_matches = all(
                 (vault / report.backup_root / f"{relative_path}.original").read_bytes()
                 == raw

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp_types import Tool
 from tests.config_test_data import application_container
+from tests.mcp.client_helpers import make_mcp_client as _client
 
 from app.main import app as default_app, create_app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
@@ -85,23 +86,6 @@ _ROUTER_PACKAGES = [
     "app.obsidian.interface.routers",
     "app.operations.interface.routers",
 ]
-
-
-def _client() -> tuple[AlexandriaApiClient, list[RecordedCall]]:
-    calls: list[RecordedCall] = []
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json({"ok": True}))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-    return client, calls
 
 
 def _client_with_payload(

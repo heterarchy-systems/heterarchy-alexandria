@@ -10,7 +10,10 @@ from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.repositories.contexts.canonical_context_repository import (
     ICanonicalContextRepository,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_context_lifecycle_service import (
+    ObsidianContextLifecycleService,
+)
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexStatus,
@@ -28,13 +31,19 @@ from app.shared.exceptions.obsidian_exceptions import (
 class ObsidianCanonicalContextGateway(ICanonicalContextRepository):
     """Expose source-qualified Obsidian Context lifecycle operations."""
 
-    def __init__(self, service: ObsidianService) -> None:
+    def __init__(
+        self,
+        reader: ObsidianReadPort,
+        context_lifecycle: ObsidianContextLifecycleService,
+    ) -> None:
         """Initialize ObsidianCanonicalContextGateway state and dependencies.
 
         Args:
-            service: Application service used by this operation.
+            reader: Canonical Obsidian note reader.
+            context_lifecycle: Canonical Context lifecycle owner.
         """
-        self._service = service
+        self._reader = reader
+        self._context_lifecycle = context_lifecycle
 
     def owns(self, context_id: str) -> bool:
         """Return whether the identifier selects the Obsidian canonical source.
@@ -60,7 +69,7 @@ class ObsidianCanonicalContextGateway(ICanonicalContextRepository):
         if note_id is None:
             return None
         try:
-            note = await self._service.read_note(note_id)
+            note = await self._reader.read_note(note_id=note_id)
         except ObsidianNotFoundError:
             return None
         if (
@@ -83,7 +92,7 @@ class ObsidianCanonicalContextGateway(ICanonicalContextRepository):
         if note_id is None:
             raise MemoryContextNotFoundError(f"Context not found: {context_id}")
         try:
-            note = await self._service.archive_context(note_id)
+            note = await self._context_lifecycle.archive(note_id=note_id)
         except ObsidianNotFoundError as exc:
             raise MemoryContextNotFoundError(
                 f"Context not found: {context_id}"
@@ -113,9 +122,9 @@ class ObsidianCanonicalContextGateway(ICanonicalContextRepository):
                 "Supersede requires source-qualified Obsidian Context identifiers"
             )
         try:
-            superseded, replacement = await self._service.supersede_context(
-                note_id,
-                replacement_note_id,
+            superseded, replacement = await self._context_lifecycle.supersede(
+                note_id=note_id,
+                replacement_note_id=replacement_note_id,
             )
         except ObsidianNotFoundError as exc:
             raise MemoryContextNotFoundError(

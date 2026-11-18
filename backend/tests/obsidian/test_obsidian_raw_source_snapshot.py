@@ -20,9 +20,6 @@ from app.obsidian.application.service.vault import (
 from app.obsidian.application.service.vault.obsidian_vault_inventory_service import (
     ObsidianVaultInventoryService,
 )
-from app.obsidian.application.service.vault.obsidian_vault_operations import (
-    ObsidianVaultOperations,
-)
 from app.obsidian.domain.entities.obsidian_raw_source_snapshot import (
     ObsidianRawSourceSnapshot,
 )
@@ -89,10 +86,10 @@ def test_raw_snapshot_preserves_invalid_and_unindexed_source_text(
     }
 
 
-def test_vault_operations_forwards_the_raw_source_snapshot(
+def test_vault_inventory_provides_the_raw_source_snapshot(
     tmp_path: Path,
 ) -> None:
-    """The Obsidian source facade exposes the bounded raw inventory contract."""
+    """The inventory owner exposes the bounded raw source contract."""
     vault = tmp_path / "vault"
     expected_text = "---\ntags: invalid-scalar\n"
     _write_source(
@@ -102,12 +99,8 @@ def test_vault_operations_forwards_the_raw_source_snapshot(
     )
     inventory = _inventory(vault)
 
-    class _InventoryOperations(ObsidianVaultOperations):
-        def __init__(self) -> None:
-            self._vault_inventory_service = inventory
-
     async def scenario() -> ObsidianRawSourceSnapshot:
-        return await _InventoryOperations().raw_source_snapshot()
+        return await inventory.raw_source_snapshot()
 
     snapshot = anyio.run(scenario)
 

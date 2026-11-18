@@ -9,12 +9,12 @@ from app.container import ApplicationContainer
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterNotFoundError,
     MaintenanceDeadLetterSourceGoneError,
-    MaintenanceJobSubmitter,
+    MaintenanceDeadLetterWriter,
     MaintenanceQueueUnavailableError,
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.interface.routers.maintenance.dependencies import (
-    _required_submitter,
+    _required_dead_letter_writer,
 )
 from app.operations.interface.schemas.operations.maintenance.job_schema import (
     MaintenanceJobResponse,
@@ -24,7 +24,7 @@ router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
 
 
 @router.post(
-    "/dead-letters/{entry_id}/replay",
+    path="/dead-letters/{entry_id}/replay",
     response_model=MaintenanceJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Replay one dead-letter maintenance job",
@@ -36,23 +36,23 @@ router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
 @inject
 async def replay_maintenance_dead_letter(
     entry_id: str,
-    submitter: Annotated[
-        MaintenanceJobSubmitter | None,
-        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
+    dead_letter_writer: Annotated[
+        MaintenanceDeadLetterWriter | None,
+        Depends(Provide[ApplicationContainer.maintenance_dead_letter_writer]),
     ],
 ) -> MaintenanceJobResponse:
     """Replay one dead-letter entry as a fresh maintenance job.
 
     Args:
         entry_id: Dead-letter stream entry identifier to replay.
-        submitter: Injected maintenance queue submission port.
+        dead_letter_writer: Injected maintenance DLQ writer port.
 
     Returns:
         Freshly queued replacement maintenance job response.
     """
-    queue = _required_submitter(submitter)
+    writer = _required_dead_letter_writer(dead_letter_writer)
     try:
-        snapshot = await queue.replay_dead_letter(entry_id)
+        snapshot = await writer.replay_dead_letter(entry_id)
     except MaintenanceDeadLetterNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

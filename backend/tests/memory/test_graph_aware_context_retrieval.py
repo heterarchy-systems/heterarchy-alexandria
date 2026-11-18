@@ -46,12 +46,12 @@ from app.memory.domain.event_enum.context_enums import (
     RagHealthState,
     RagStrategy,
 )
+from app.memory.domain.repositories.contexts.context_search_source import (
+    IContextSearchSource,
+)
 from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider import (
     ContextGraphEnrichmentResult,
     IContextGraphSignalProvider,
-)
-from app.memory.domain.repositories.contexts.context_search_source import (
-    IContextSearchSource,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.memory.interface.schemas.context.context_mapping import match_payload
@@ -169,7 +169,7 @@ def test_hybrid_scores_and_order_survive_unavailable_graph_lane() -> None:
         _search,
         fts_matches,
         vector_matches,
-        ObsidianGraphContextSignalService(repository=None),
+        ObsidianGraphContextSignalService(reader=None),
     )
     degraded = anyio.run(
         _search,
@@ -200,7 +200,7 @@ def test_hybrid_scores_and_order_survive_unavailable_graph_lane() -> None:
 def test_available_graph_lane_explains_lineage_and_curation_evidence() -> None:
     repository = FakeObsidianGraphProjectionRepository()
     anyio.run(_replace_projection, repository, _projection())
-    provider = ObsidianGraphContextSignalService(repository=repository)
+    provider = ObsidianGraphContextSignalService(reader=repository)
     fts_matches = [_match("decision", score=0.9), _match("skill", score=0.8)]
     vector_matches = [_match("skill", score=0.95), _match("decision", score=0.7)]
 
@@ -239,7 +239,7 @@ def test_graph_lane_cannot_change_component_scores_or_primary_strategy() -> None
         _search,
         fts_matches,
         vector_matches,
-        ObsidianGraphContextSignalService(repository=None),
+        ObsidianGraphContextSignalService(reader=None),
     )
     pack = anyio.run(
         _search,
@@ -268,7 +268,7 @@ def test_graph_lane_cannot_change_component_scores_or_primary_strategy() -> None
 def test_graph_lane_derives_duplicate_impact_and_resume_curation_signals() -> None:
     repository = FakeObsidianGraphProjectionRepository()
     anyio.run(_replace_projection, repository, _curation_projection())
-    provider = ObsidianGraphContextSignalService(repository=repository)
+    provider = ObsidianGraphContextSignalService(reader=repository)
 
     result = anyio.run(
         provider.enrich,
@@ -312,7 +312,7 @@ def test_graph_lane_does_not_disclose_outside_result_target_metadata() -> None:
     anyio.run(_replace_projection, repository, projection)
 
     result = anyio.run(
-        ObsidianGraphContextSignalService(repository=repository).enrich,
+        ObsidianGraphContextSignalService(reader=repository).enrich,
         [_match("decision", score=0.9)],
     )
 
@@ -340,7 +340,7 @@ def test_graph_lane_cannot_reintroduce_cross_project_match_after_scope_filter() 
         edges=(_edge("decision", "foreign", ObsidianRelationType.DERIVED_FROM),),
     )
     anyio.run(_replace_projection, repository, projection)
-    provider = ObsidianGraphContextSignalService(repository=repository)
+    provider = ObsidianGraphContextSignalService(reader=repository)
     foreign = _match("foreign", score=0.95, project="other-project")
 
     pack = anyio.run(
@@ -383,7 +383,7 @@ def test_directional_curation_relations_preserve_both_endpoint_semantics(
     )
 
     result = anyio.run(
-        ObsidianGraphContextSignalService(repository=repository).enrich,
+        ObsidianGraphContextSignalService(reader=repository).enrich,
         [_match("source", score=0.9), _match("target", score=0.8)],
     )
 

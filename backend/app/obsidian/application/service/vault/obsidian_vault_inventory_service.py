@@ -11,6 +11,9 @@ import anyio.to_thread
 from app.obsidian.application.notes.obsidian_note_indexer import (
     note_snapshot_payload_from_path,
 )
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianDataIntegrityPort,
+)
 from app.obsidian.application.service.vault.obsidian_raw_source_snapshot_reader import (
     read_raw_source_snapshot,
     source_validation_error_code,
@@ -46,7 +49,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 
 
-class ObsidianVaultInventoryService:
+class ObsidianVaultInventoryService(ObsidianDataIntegrityPort):
     """Inventory and search managed Markdown paths without using the PostgreSQL index."""
 
     def __init__(self, vault_config_store: ObsidianVaultConfigStore) -> None:
@@ -78,15 +81,19 @@ class ObsidianVaultInventoryService:
         if not scope.exists():
             return []
         items: list[ObsidianVaultInventoryItem] = []
-        managed_root = resolve_note_path(config.vault_path, config.alexandria_root)
-        for discovered in _markdown_paths(scope, managed_root=managed_root):
+        managed_root = resolve_note_path(
+            vault_path=config.vault_path, relative_path=config.alexandria_root
+        )
+        for discovered in _markdown_paths(scope=scope, managed_root=managed_root):
             path = validate_discovered_note_path(
-                config.vault_path,
-                config.alexandria_root,
-                discovered,
+                vault_path=config.vault_path,
+                managed_root=config.alexandria_root,
+                candidate=discovered,
             )
             relative_path = str(path.relative_to(config.vault_path))
-            payload = note_snapshot_payload_from_path(path, relative_path)
+            payload = note_snapshot_payload_from_path(
+                path=path, relative_path=relative_path
+            )
             if payload is None:
                 continue
             items.append(
@@ -118,9 +125,9 @@ class ObsidianVaultInventoryService:
         """
         config = self._vault_config_store.current()
         return await read_raw_source_snapshot(
-            config.vault_path,
-            config.alexandria_root,
-            policy,
+            vault_path=config.vault_path,
+            alexandria_root=config.alexandria_root,
+            policy=policy,
         )
 
     async def source_snapshot(
@@ -165,15 +172,15 @@ class ObsidianVaultInventoryService:
             )
         config = self._vault_config_store.current()
         return await anyio.to_thread.run_sync(
-            partial(
+            func=partial(
                 _source_snapshot_sync,
-                config.vault_path,
-                config.alexandria_root,
-                max_notes,
-                max_entries,
-                max_total_bytes,
-                max_file_bytes,
-                max_errors,
+                vault_path=config.vault_path,
+                alexandria_root=config.alexandria_root,
+                max_notes=max_notes,
+                max_entries=max_entries,
+                max_total_bytes=max_total_bytes,
+                max_file_bytes=max_file_bytes,
+                max_errors=max_errors,
             ),
             limiter=anyio.to_thread.current_default_thread_limiter(),
         )
@@ -198,7 +205,9 @@ class ObsidianVaultInventoryService:
         items = await self.inventory(
             ObsidianVaultInventoryRequest(scope_path=scope_path)
         )
-        return [item for item in items if _inventory_item_matches(item, needle)]
+        return [
+            item for item in items if _inventory_item_matches(item=item, needle=needle)
+        ]
 
 
 def _scope_path(
@@ -217,7 +226,7 @@ def _scope_path(
         Path result produced by scope path.
     """
     scope = alexandria_root if scope_path is None else scope_path
-    return resolve_note_path(vault_path, scope)
+    return resolve_note_path(vault_path=vault_path, relative_path=scope)
 
 
 def _markdown_paths(scope: Path, managed_root: Path) -> list[Path]:
@@ -230,7 +239,7 @@ def _markdown_paths(scope: Path, managed_root: Path) -> list[Path]:
     Returns:
         list[Path] result produced by markdown paths.
     """
-    return discover_managed_markdown_paths(scope, managed_root=managed_root)
+    return discover_managed_markdown_paths(scan_root=scope, managed_root=managed_root)
 
 
 def _source_snapshot_sync(
@@ -255,9 +264,11 @@ def _source_snapshot_sync(
             scanned_paths=0,
             errors=("SOURCE_UNAVAILABLE",),
         )
-    managed_root = resolve_note_path(vault_path, alexandria_root)
+    managed_root = resolve_note_path(
+        vault_path=vault_path, relative_path=alexandria_root
+    )
     scan = scan_managed_markdown_paths(
-        root,
+        scan_root=root,
         managed_root=managed_root,
         max_entries=max_entries,
         max_files=max_notes,
@@ -271,31 +282,33 @@ def _source_snapshot_sync(
     for discovered in bounded_paths:
         try:
             path = validate_discovered_note_path(
-                vault_path,
-                alexandria_root,
-                discovered,
+                vault_path=vault_path,
+                managed_root=alexandria_root,
+                candidate=discovered,
             )
             relative_path = str(path.relative_to(vault_path))
             payload = note_snapshot_payload_from_path(
-                path,
-                relative_path,
-                max_source_bytes=max_file_bytes,
+                path=path, relative_path=relative_path, max_source_bytes=max_file_bytes
             )
         except ObsidianValidationError as exc:
-            _append_source_error(errors, source_validation_error_code(exc), max_errors)
+            _append_source_error(
+                errors=errors,
+                error=source_validation_error_code(exc),
+                max_errors=max_errors,
+            )
             continue
         except OSError, UnicodeError:
-            _append_source_error(errors, "SOURCE_READ_FAILED", max_errors)
+            _append_source_error(
+                errors=errors, error="SOURCE_READ_FAILED", max_errors=max_errors
+            )
             continue
         except ValueError as exc:
             _append_source_error(
-                errors,
-                (
-                    "SOURCE_SCAN_LIMIT_EXCEEDED"
-                    if "SOURCE_SCAN_LIMIT_EXCEEDED" in str(exc)
-                    else "FRONTMATTER_PARSE_ERROR"
-                ),
-                max_errors,
+                errors=errors,
+                error="SOURCE_SCAN_LIMIT_EXCEEDED"
+                if "SOURCE_SCAN_LIMIT_EXCEEDED" in str(exc)
+                else "FRONTMATTER_PARSE_ERROR",
+                max_errors=max_errors,
             )
             continue
         if payload is not None:

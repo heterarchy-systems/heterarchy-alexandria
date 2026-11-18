@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
-
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import anyio
+from sqlalchemy import event
+
 from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
     MemoryReconciliationReadinessService,
 )
@@ -202,8 +203,39 @@ def test_sql_readiness_repository_aggregates_reconciliation_tables(
                 await session.flush()
 
                 repository = SqlAlchemyMemoryReconciliationReadinessRepository(session)
-                snapshot = await repository.snapshot()
+                select_count = 0
 
+                def count_selects(
+                    _connection: object,
+                    _cursor: object,
+                    statement: str,
+                    _parameters: object,
+                    _context: object,
+                    _executemany: bool,
+                ) -> None:
+                    nonlocal select_count
+                    if statement.lstrip().casefold().startswith("select"):
+                        select_count += 1
+
+                event.listen(
+                    database.engine.sync_engine,
+                    "before_cursor_execute",
+                    count_selects,
+                )
+                try:
+                    snapshot = await repository.snapshot()
+                finally:
+                    event.remove(
+                        database.engine.sync_engine,
+                        "before_cursor_execute",
+                        count_selects,
+                    )
+
+                assert select_count == 1, (
+                    f"snapshot emitted {select_count} SELECT statements"
+                )
+
+                assert snapshot.reachable is True
                 assert snapshot.total_plans == 3
                 assert snapshot.pending_review_plans == 1
                 assert snapshot.total_results == 2
@@ -215,6 +247,103 @@ def test_sql_readiness_repository_aggregates_reconciliation_tables(
                 assert snapshot.hard_delete_results == 1
                 assert snapshot.latest_failure_code == "PARTIAL_APPLY"
                 assert snapshot.latest_failure_at == NOW + timedelta(minutes=1)
+        finally:
+            await database.shutdown()
+
+    anyio.run(scenario)
+
+
+def test_sql_readiness_repository_returns_empty_snapshot_without_rows() -> None:
+    async def scenario() -> None:
+        database = Database(
+            database_url=os.environ["DATABASE_URL"],
+            create_schema=True,
+        )
+        await database.initialize()
+        try:
+            async with database.session() as session:
+                snapshot = await SqlAlchemyMemoryReconciliationReadinessRepository(
+                    session
+                ).snapshot()
+
+                assert snapshot.reachable is True
+                assert snapshot.total_plans == 0
+                assert snapshot.pending_review_plans == 0
+                assert snapshot.total_results == 0
+                assert snapshot.partial_apply_results == 0
+                assert snapshot.failed_results == 0
+                assert snapshot.open_conflicts == 0
+                assert snapshot.reviewing_conflicts == 0
+                assert snapshot.temporal_state_count == 0
+                assert snapshot.hard_delete_results == 0
+                assert snapshot.latest_failure_code is None
+                assert snapshot.latest_failure_at is None
+
+                session.add_all(
+                    [
+                        MemoryReconciliationPlanORM(
+                            id="plan-dated-failure",
+                            candidate_id="candidate-dated-failure",
+                            idempotency_key="key-dated-failure",
+                            primary_decision="UNKNOWN",
+                            status=MemoryReconciliationStatus.PLANNED.value,
+                            requires_review=False,
+                            payload={},
+                            created_at=NOW,
+                        ),
+                        MemoryReconciliationPlanORM(
+                            id="plan-null-completed",
+                            candidate_id="candidate-null-completed",
+                            idempotency_key="key-null-completed",
+                            primary_decision="UNKNOWN",
+                            status=MemoryReconciliationStatus.PLANNED.value,
+                            requires_review=False,
+                            payload={},
+                            created_at=NOW,
+                        ),
+                    ]
+                )
+                await session.flush()
+                session.add_all(
+                    [
+                        MemoryReconciliationResultORM(
+                            id="result-dated-failure",
+                            plan_id="plan-dated-failure",
+                            status=MemoryReconciliationStatus.FAILED.value,
+                            failure_code="DATED_FAILURE",
+                            hard_delete_performed=False,
+                            payload={},
+                            completed_at=NOW + timedelta(minutes=1),
+                        ),
+                        MemoryReconciliationResultORM(
+                            id="result-null-completed",
+                            plan_id="plan-null-completed",
+                            status=MemoryReconciliationStatus.PARTIAL_APPLY.value,
+                            failure_code="LEGACY_NULL_COMPLETED",
+                            hard_delete_performed=False,
+                            payload={},
+                            completed_at=None,
+                        ),
+                    ]
+                )
+                await session.flush()
+
+                snapshot = await SqlAlchemyMemoryReconciliationReadinessRepository(
+                    session
+                ).snapshot()
+
+                assert snapshot.reachable is True
+                assert snapshot.total_plans == 2
+                assert snapshot.pending_review_plans == 0
+                assert snapshot.total_results == 2
+                assert snapshot.partial_apply_results == 1
+                assert snapshot.failed_results == 1
+                assert snapshot.open_conflicts == 0
+                assert snapshot.reviewing_conflicts == 0
+                assert snapshot.temporal_state_count == 0
+                assert snapshot.hard_delete_results == 0
+                assert snapshot.latest_failure_code == "LEGACY_NULL_COMPLETED"
+                assert snapshot.latest_failure_at is None
         finally:
             await database.shutdown()
 

@@ -22,7 +22,6 @@ from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
 from app.obsidian.application.service.notes.obsidian_body_patch import (
     validate_body_patch_replacements,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexStatus
 from app.obsidian.infrastructure.markdown import atomic_markdown_write
 from app.obsidian.infrastructure.markdown.frontmatter import (
@@ -33,12 +32,13 @@ from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    SqlAlchemyObsidianIndexRepository,
+    create_obsidian_index_repositories,
 )
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_source_schema import (
     ObsidianBodyPatchRequest,
     ObsidianBodyPatchResponse,
 )
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
     ObsidianValidationError,
@@ -49,12 +49,12 @@ from app.shared.infrastructure.database import Database
 _OBSIDIAN_MODELS_LOADED = _obsidian_index_models
 
 
-async def _services(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianService]:
+async def _services(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
     await database.initialize()
     session = database.session()
-    repository = SqlAlchemyObsidianIndexRepository(session=session)
-    service = ObsidianService(
+    repository = create_obsidian_index_repositories(session=session)
+    service = create_obsidian_runtime(
         repository=repository,
         vault_path=str(tmp_path / "vault"),
         alexandria_root="Alexandria",
@@ -91,7 +91,9 @@ def test_body_patch_directory_fsync_failure_keeps_commit_unverified(
             original_sync(path)
 
         try:
-            raw = await service.read_note_raw(path="Alexandria/Durability.md")
+            raw = await service.notes.reader.read_note_raw(
+                path="Alexandria/Durability.md"
+            )
             assert raw.content_hash is not None
             with monkeypatch.context() as patcher:
                 patcher.setattr(
@@ -100,7 +102,7 @@ def test_body_patch_directory_fsync_failure_keeps_commit_unverified(
                 with pytest.raises(
                     ObsidianValidationError, match="BODY_PATCH_COMMIT_UNVERIFIED"
                 ):
-                    await service.patch_note_body(
+                    await service.notes.body_patcher.patch_note_body(
                         path="Alexandria/Durability.md",
                         expected_content_hash=raw.content_hash,
                         replacements=(
@@ -156,11 +158,13 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                 b"---\r\n" + body_bytes
             )
             source_path.write_bytes(original_bytes)
-            raw = await service.read_note_raw(path="Alexandria/Synthetic.md")
+            raw = await service.notes.reader.read_note_raw(
+                path="Alexandria/Synthetic.md"
+            )
             assert raw.content_hash is not None
 
             with pytest.raises(ObsidianWriteConflictError):
-                await service.patch_note_body(
+                await service.notes.body_patcher.patch_note_body(
                     path="Alexandria/Synthetic.md",
                     expected_content_hash="0" * 64,
                     replacements=(("covered-through21", "stale attempt"),),
@@ -185,7 +189,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                     drift_before_persist,
                 )
                 with pytest.raises(ObsidianWriteConflictError):
-                    await service.patch_note_body(
+                    await service.notes.body_patcher.patch_note_body(
                         path="Alexandria/Synthetic.md",
                         expected_content_hash=raw.content_hash,
                         replacements=(("covered-through21", "stale attempt"),),
@@ -198,7 +202,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                 b"third-party readback drift remains durable.",
                 1,
             )
-            original_upsert = service._repository.upsert_note
+            original_upsert = service.notes._repository.writes.upsert_note
             upsert_called = False
 
             async def capture_unexpected_upsert(payload):
@@ -218,12 +222,12 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                     drift_after_index,
                 )
                 patcher.setattr(
-                    service._repository,
+                    service.notes._repository.writes,
                     "upsert_note",
                     capture_unexpected_upsert,
                 )
                 with pytest.raises(ObsidianWriteConflictError):
-                    await service.patch_note_body(
+                    await service.notes.body_patcher.patch_note_body(
                         path="Alexandria/Synthetic.md",
                         expected_content_hash=raw.content_hash,
                         replacements=(("covered-through21", "readback drift attempt"),),
@@ -236,7 +240,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                 replacements: tuple[tuple[str, str], ...],
             ) -> None:
                 with pytest.raises(ObsidianValidationError):
-                    await service.patch_note_body(
+                    await service.notes.body_patcher.patch_note_body(
                         path="Alexandria/Synthetic.md",
                         expected_content_hash=raw.content_hash,
                         replacements=replacements,
@@ -281,7 +285,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                 ("patch-seven", "patched-seven"),
             )
 
-            result = await service.patch_note_body(
+            result = await service.notes.body_patcher.patch_note_body(
                 path="Alexandria/Synthetic.md",
                 expected_content_hash=raw.content_hash,
                 replacements=replacements,
@@ -311,7 +315,9 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
             durable_bytes = source_path.read_bytes()
             parsed = parse_markdown_document(durable_bytes.decode("utf-8"))
             parsed_frontmatter = frontmatter_json(parsed.frontmatter)
-            indexed = await service.read_note_by_path("Alexandria/Synthetic.md")
+            indexed = await service.notes.reader.read_note_by_path(
+                "Alexandria/Synthetic.md"
+            )
 
             assert result.note_id == "ctx_synthetic_patch"
             assert result.relative_path == "Alexandria/Synthetic.md"
@@ -353,7 +359,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
             with pytest.raises(
                 ObsidianValidationError, match="PATH_SECURITY_VIOLATION"
             ):
-                await service.patch_note_body(
+                await service.notes.body_patcher.patch_note_body(
                     path="Alexandria/Projects/Active Alias.md",
                     expected_content_hash=raw.content_hash,
                     replacements=(("covered-through21", "alias attempt"),),
@@ -362,7 +368,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                 ObsidianValidationError,
                 match="BODY_PATCH_SKILL_PATH_UNSUPPORTED",
             ):
-                await service.patch_note_body(
+                await service.notes.body_patcher.patch_note_body(
                     path="Alexandria/Skills/Active/synthetic-active.md",
                     expected_content_hash=raw.content_hash,
                     replacements=(("covered-through21", "skill attempt"),),
@@ -370,15 +376,17 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
             assert active_target.read_bytes() == original_bytes
             assert alias_path.is_symlink()
 
-            current_raw = await service.read_note_raw(path="Alexandria/Synthetic.md")
+            current_raw = await service.notes.reader.read_note_raw(
+                path="Alexandria/Synthetic.md"
+            )
             assert current_raw.content_hash is not None
-            repository = service._repository
+            repository = service.notes._repository
 
             async def fail_index(_payload) -> None:
                 raise ObsidianIndexWriteError("synthetic index failure")
 
-            monkeypatch.setattr(repository, "upsert_note", fail_index)
-            failed_index_result = await service.patch_note_body(
+            monkeypatch.setattr(repository.writes, "upsert_note", fail_index)
+            failed_index_result = await service.notes.body_patcher.patch_note_body(
                 path="Alexandria/Synthetic.md",
                 expected_content_hash=current_raw.content_hash,
                 replacements=(("bounded patch", "persisted despite index error"),),

@@ -119,7 +119,7 @@ def test_memory_compact_api_hard_deletes_obsidian_note(tmp_path: Path) -> None:
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -155,7 +155,7 @@ def test_memory_compact_api_exposes_current_archive_lifecycle(tmp_path: Path) ->
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -206,7 +206,7 @@ def test_memory_compact_api_marks_duplicate_signature_response(
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -238,7 +238,7 @@ def test_current_memory_compact_response_warns_when_stale(tmp_path: Path) -> Non
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -275,7 +275,7 @@ def test_current_memory_compact_response_warns_when_timestamp_missing(
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -325,7 +325,7 @@ def test_memory_compact_api_reviews_quality_rubric(tmp_path: Path) -> None:
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -364,7 +364,7 @@ def test_memory_compact_api_filters_by_dates_when_requested(tmp_path: Path) -> N
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -418,7 +418,7 @@ def test_memory_compact_api_rejects_non_iso_datetime_without_server_error(
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
-            "context_service", _FakeContextService(RagHealthState.HEALTHY)
+            "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
@@ -494,7 +494,7 @@ def test_create_current_route_rejects_missing_required_sections(
             await create_memory_compact(
                 request=_request(payload),
                 service=service,
-                context_service=_FakeContextService(RagHealthState.HEALTHY),
+                maintenance_service=_FakeContextService(RagHealthState.HEALTHY),
             )
         _items, total = await service.list_compacts(project="heterarchy-alexandria")
         return raised.value.status_code, raised.value.detail, total
@@ -519,7 +519,9 @@ def test_create_current_route_blocks_when_rag_unhealthy(tmp_path: Path) -> None:
             await create_memory_compact(
                 request=_request(_payload("CURRENT")),
                 service=service,
-                context_service=_FakeContextService(RagHealthState.REINDEX_REQUIRED),
+                maintenance_service=_FakeContextService(
+                    RagHealthState.REINDEX_REQUIRED
+                ),
             )
         items, total = await service.list_compacts(project="heterarchy-alexandria")
         assert items == []
@@ -550,7 +552,7 @@ def test_create_current_route_blocks_when_rag_status_lookup_fails(
             await create_memory_compact(
                 request=_request(_payload("CURRENT")),
                 service=service,
-                context_service=_FailingContextService(),
+                maintenance_service=_FailingContextService(),
             )
         items, total = await service.list_compacts(project="heterarchy-alexandria")
         assert items == []
@@ -581,7 +583,7 @@ def test_create_current_route_blocks_when_rag_health_has_warnings(
             await create_memory_compact(
                 request=_request(_payload("CURRENT")),
                 service=service,
-                context_service=_FakeContextService(
+                maintenance_service=_FakeContextService(
                     RagHealthState.HEALTHY,
                     warnings=["Vector retrieval degraded."],
                 ),
@@ -612,7 +614,7 @@ def test_create_current_route_allows_when_rag_healthy(tmp_path: Path) -> None:
         current = await create_memory_compact(
             request=_request(_payload("CURRENT")),
             service=service,
-            context_service=_FakeContextService(RagHealthState.HEALTHY),
+            maintenance_service=_FakeContextService(RagHealthState.HEALTHY),
         )
         gate = None if current.rag_gate is None else current.rag_gate.model_dump()
         return current.id, current.status, gate
@@ -638,7 +640,9 @@ def test_mark_current_route_blocks_when_rag_unhealthy(tmp_path: Path) -> None:
                 compact_id=created.id,
                 request=None,
                 service=service,
-                context_service=_FakeContextService(RagHealthState.REINDEX_REQUIRED),
+                maintenance_service=_FakeContextService(
+                    RagHealthState.REINDEX_REQUIRED
+                ),
             )
         loaded = await service.get(created.id)
         return raised.value.status_code, raised.value.detail, loaded.status
@@ -670,7 +674,7 @@ def test_mark_current_route_blocks_when_rag_status_lookup_fails(
                 compact_id=created.id,
                 request=None,
                 service=service,
-                context_service=_FailingContextService(),
+                maintenance_service=_FailingContextService(),
             )
         loaded = await service.get(created.id)
         return raised.value.status_code, raised.value.detail, loaded.status
@@ -699,7 +703,7 @@ def test_mark_current_route_allows_when_rag_healthy(tmp_path: Path) -> None:
             compact_id=created.id,
             request=None,
             service=service,
-            context_service=_FakeContextService(RagHealthState.HEALTHY),
+            maintenance_service=_FakeContextService(RagHealthState.HEALTHY),
         )
         gate = None if current.rag_gate is None else current.rag_gate.model_dump()
         return current.id, current.status, gate

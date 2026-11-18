@@ -4,34 +4,23 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Mapping, Sequence
-from typing import cast
+from dataclasses import dataclass
 
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
 from app.shared.serialization.orjson_codec import loads_json
-from app.shared.types.extra_types import JSONObject, JSONValue
 
 
+@dataclass(frozen=True, slots=True)
 class _RelationTarget:
-    def __init__(
-        self,
-        path: str | None,
-        note_id: str | None,
-        relation: ObsidianRelationType | None,
-    ) -> None:
-        """Initialize _RelationTarget state and dependencies.
+    """Immutable target extracted at the legacy frontmatter literal boundary."""
 
-        Args:
-            path: Path used by this operation.
-            note_id: Identifier for note.
-            relation: Relation used by this operation.
-        """
-        self.path = path
-        self.note_id = note_id
-        self.relation = relation
+    path: str | None
+    note_id: str | None
+    relation: ObsidianRelationType | None
 
 
 def _relation_targets(
-    value: JSONValue | None,
+    value: object,
     field_name: str | None = None,
 ) -> Iterable[_RelationTarget]:
     """Execute relation targets.
@@ -71,67 +60,65 @@ def _relation_targets(
                         _RelationTarget(path=item, note_id=None, relation=None)
                     )
             elif isinstance(item, Mapping):
-                targets.append(
-                    _target_from_mapping(cast(JSONObject, item), field_name=field_name)
-                )
+                targets.append(_target_from_mapping(item, field_name=field_name))
         return targets
     return ()
 
 
-def _target_mapping_from_string(value: str) -> Mapping[str, JSONValue] | None:
+def _target_mapping_from_string(value: str) -> Mapping[object, object] | None:
     """Execute target mapping from string.
 
     Args:
         value: Value being processed.
 
     Returns:
-        Mapping[str, JSONValue] | None result produced by target mapping from string.
+        Mapping found at the legacy literal boundary, when present.
     """
     if not value.lstrip().startswith("{"):
         return None
     parsed = _structured_value(value)
     if not isinstance(parsed, Mapping):
         return None
-    return cast(JSONObject, parsed)
+    return parsed
 
 
-def _target_sequence_from_string(value: str) -> Sequence[JSONValue] | None:
+def _target_sequence_from_string(value: str) -> Sequence[object] | None:
     """Execute target sequence from string.
 
     Args:
         value: Value being processed.
 
     Returns:
-        Sequence[JSONValue] | None result produced by target sequence from string.
+        Sequence found at the legacy literal boundary, when present.
     """
     if not value.lstrip().startswith("["):
         return None
     parsed = _structured_value(value)
     if not isinstance(parsed, Sequence) or isinstance(parsed, str):
         return None
-    return cast(Sequence[JSONValue], parsed)
+    return parsed
 
 
-def _structured_value(value: str) -> JSONValue | None:
-    """Execute structured value.
+def _structured_value(value: str) -> object:
+    """Parse JSON or a legacy Python literal for subsequent runtime narrowing.
 
     Args:
         value: Value being processed.
 
     Returns:
-        JSONValue | None result produced by structured value.
+        Literal result, including legacy non-JSON metadata, or None on parse failure.
     """
     try:
         return loads_json(value)
     except ValueError:
         try:
-            return cast(JSONValue, ast.literal_eval(value))
+            return ast.literal_eval(value)
         except SyntaxError, ValueError:
             return None
 
 
 def _target_from_mapping(
-    value: Mapping[str, JSONValue],
+    value: Mapping[object, object],
     field_name: str | None,
 ) -> _RelationTarget:
     """Execute target from mapping.
@@ -163,7 +150,7 @@ def _target_from_mapping(
     return _RelationTarget(path=path, note_id=note_id, relation=relation)
 
 
-def _string_field(value: Mapping[str, JSONValue], key: str) -> str | None:
+def _string_field(value: Mapping[object, object], key: str) -> str | None:
     """Execute string field.
 
     Args:
@@ -192,17 +179,3 @@ def _relation_or_none(value: str | None) -> ObsidianRelationType | None:
         return ObsidianRelationType(value)
     except ValueError:
         return None
-
-
-def source_refs_from_json(value: JSONValue | None) -> list[JSONObject]:
-    """Return relation objects from a dynamic JSON value.
-
-    Args:
-        value: Dynamic boundary value expected to contain source refs.
-
-    Returns:
-        JSON object refs with path/id when present.
-    """
-    if not isinstance(value, Sequence) or isinstance(value, str):
-        return []
-    return [dict(item) for item in value if isinstance(item, dict)]

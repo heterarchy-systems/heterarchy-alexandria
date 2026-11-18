@@ -1,5 +1,8 @@
 """Invalid durable checkpoints must never be treated as a fresh operation."""
 
+import errno
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,3 +59,62 @@ def test_unreadable_checkpoint_fails_closed(tmp_path: Path, body: str) -> None:
     with pytest.raises(ObsidianCheckpointRecoveryRequiredError):
         store.load_typed("existing", TypeAdapter(_Checkpoint))
     assert path.read_text() == body
+
+
+@pytest.mark.parametrize("failure_point", ["file", "directory"])
+def test_fsync_failures_preserve_the_atomic_replace_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+) -> None:
+    store = ObsidianReportBundleRunStore(tmp_path)
+    old_record = {"state": "previous"}
+    new_record = {"state": "replacement"}
+    store.save("same", old_record)
+
+    checkpoint_dir = tmp_path / ".alexandria" / "report-bundle-runs"
+    checkpoint_path = next(checkpoint_dir.glob("*.json"))
+    old_content = checkpoint_path.read_bytes()
+    original_fsync = os.fsync
+    failure = OSError(errno.EIO, f"{failure_point} fsync failed")
+    failed_descriptor: int | None = None
+    fsync_targets: list[str] = []
+
+    def failing_fsync(descriptor: int) -> None:
+        nonlocal failed_descriptor
+        descriptor_stat = os.fstat(descriptor)
+        if stat.S_ISREG(descriptor_stat.st_mode):
+            target = "file"
+        elif checkpoint_dir.exists() and os.path.samestat(
+            descriptor_stat, checkpoint_dir.stat()
+        ):
+            target = "directory"
+        else:
+            raise AssertionError("Unexpected checkpoint fsync descriptor")
+
+        fsync_targets.append(target)
+        if target == failure_point:
+            failed_descriptor = descriptor
+            raise failure
+        original_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    with pytest.raises(OSError) as caught:
+        store.save("same", new_record)
+
+    assert caught.value is failure
+    assert tuple(fsync_targets) == (
+        ("file",) if failure_point == "file" else ("file", "directory")
+    )
+    assert failed_descriptor is not None
+    with pytest.raises(OSError) as closed:
+        os.fstat(failed_descriptor)
+    assert closed.value.errno == errno.EBADF
+    assert tuple(checkpoint_dir.glob("*.tmp")) == ()
+
+    if failure_point == "file":
+        assert checkpoint_path.read_bytes() == old_content
+        assert store.load("same") == old_record
+    else:
+        assert checkpoint_path.read_bytes() != old_content
+        assert store.load("same") == new_record

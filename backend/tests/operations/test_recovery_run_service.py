@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event as ThreadEvent, Lock
 from types import SimpleNamespace
+from typing import cast
 
 import anyio
 import pytest
@@ -25,8 +26,17 @@ from app.operations.application.recovery.execution.recovery_run_manifest import 
     active_lock_path,
     manifest_path_by_id,
 )
+from app.operations.application.recovery.execution.recovery_run_contracts import (
+    ObsidianRecoverySources,
+)
 from app.operations.application.recovery.execution.recovery_run_service import (
     RecoveryRunService,
+)
+from app.obsidian.application.service.obsidian_service_ports import (
+    ObsidianReadPort,
+    ObsidianRecoveryPort,
+    ObsidianRevalidationPort,
+    ObsidianSearchPort,
 )
 from app.operations.application.recovery.planning.recovery_plan_contracts import (
     RecoveryPlanRequest,
@@ -188,10 +198,17 @@ def _service(
     obsidian_service: _FakeObsidianService | None = None,
     **callbacks,
 ) -> RecoveryRunService:
+    source = obsidian_service or _FakeObsidianService()
     return RecoveryRunService(
         database=_FakeDatabase(),
         context_service=_FakeContextService(),
-        obsidian_service=obsidian_service or _FakeObsidianService(),
+        obsidian_sources=ObsidianRecoverySources(
+            vault=cast(ObsidianRecoveryPort, source),
+            reader=cast(ObsidianReadPort, source),
+            search=cast(ObsidianSearchPort, source),
+            revalidation=cast(ObsidianRevalidationPort, source),
+            data_integrity=None,
+        ),
         graph_projection_service=HealthyGraphProjectionService(),
         **callbacks,
     )
@@ -385,8 +402,8 @@ def test_bounded_embedding_callback_result_is_recorded_without_silent_continuati
     monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
     captured: dict[str, int] = {}
 
-    async def embeddings(service, batch_size, max_batches):
-        del service
+    async def embeddings(context, batch_size, max_batches):
+        del context
         captured.update(batch_size=batch_size, max_batches=max_batches)
         return {
             "scanned": 2000,

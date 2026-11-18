@@ -55,8 +55,8 @@ def default_note_path(
         AlexandriaNoteType.MEMORY_COMPACT: "Memory Compacts",
         AlexandriaNoteType.SKILL: "Skills/Drafts",
         AlexandriaNoteType.PROMPT: "Prompts/Task Prompts",
-        AlexandriaNoteType.JOB_PLAN: "Jobs",
-        AlexandriaNoteType.IMPLEMENTATION_HISTORY: "Implementation History",
+        AlexandriaNoteType.JOB_PLAN: "Contexts/Plans",
+        AlexandriaNoteType.IMPLEMENTATION_HISTORY: "Contexts/Implementation History",
     }[note_type]
     return f"{root}/{folder}/{safe_filename(title)}"
 
@@ -66,12 +66,15 @@ def default_folders(root: str) -> tuple[str, ...]:
     return (
         root,
         f"{root}/Memory Compacts",
+        f"{root}/Harnesses",
+        f"{root}/_Ops/Runs",
         f"{root}/_Inbox/Captures",
         f"{root}/_Inbox/To Promote",
         f"{root}/_Inbox/Unsorted",
         f"{root}/Contexts/Decisions",
         f"{root}/Contexts/Handoffs",
         f"{root}/Contexts/Bug Root Causes",
+        f"{root}/Contexts/Implementation History",
         f"{root}/Contexts/Projects",
         f"{root}/Contexts/Research",
         f"{root}/Contexts/Plans",
@@ -82,10 +85,11 @@ def default_folders(root: str) -> tuple[str, ...]:
         f"{root}/Prompts/Agent Roles",
         f"{root}/Prompts/Task Prompts",
         f"{root}/Prompts/Eval Prompts",
-        f"{root}/Implementation History",
+        f"{root}/Wiki",
+        f"{root}/Schemas",
+        f"{root}/Sources",
         f"{root}/Indexes",
         f"{root}/Archive",
-        f"{root}/Jobs",
     )
 
 

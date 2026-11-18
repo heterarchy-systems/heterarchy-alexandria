@@ -3,7 +3,6 @@ set -euo pipefail
 IFS=$'\n\t'
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-POSTGRES_CONTAINER="${ALEXANDRIA_POSTGRES_CONTAINER:-alexandria-postgres}"
 BACKUP_ROOT="${ALEXANDRIA_POSTGRES_BACKUP_ROOT:-${ROOT_DIR}/backups/postgres}"
 BACKUP_PASSPHRASE="${ALEXANDRIA_POSTGRES_BACKUP_PASSPHRASE:-}"
 BACKUP_REFERENCE="${1:-}"
@@ -16,6 +15,8 @@ fail() {
 [[ -n "${BACKUP_REFERENCE}" ]] || fail "pass a backup id or backup directory"
 [[ -n "${BACKUP_PASSPHRASE}" ]] || fail "set ALEXANDRIA_POSTGRES_BACKUP_PASSPHRASE"
 command -v docker >/dev/null 2>&1 || fail "docker is required"
+source "${ROOT_DIR}/scripts/postgres-runtime.sh"
+POSTGRES_CONTAINER="$(resolve_postgres_container)"
 command -v openssl >/dev/null 2>&1 || fail "openssl is required"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 
@@ -87,7 +88,7 @@ DRILL_DATABASE="alexandria_restore_drill_$(date -u +%Y%m%d%H%M%S)_$$"
 DRILL_CREATED=0
 
 drop_drill_database() {
-  docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+  postgres_exec sh -eu -c '
     database_user="${POSTGRES_USER:-postgres}"
     PGPASSWORD="$POSTGRES_PASSWORD" exec dropdb \
       --if-exists \
@@ -117,7 +118,7 @@ ACTUAL_PLAINTEXT_SHA256="$(shasum -a 256 "${TEMPORARY_ARCHIVE}" | awk '{print $1
 docker exec -i "${POSTGRES_CONTAINER}" pg_restore --list \
   <"${TEMPORARY_ARCHIVE}" >/dev/null
 
-docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec createdb \
     --template=template0 \
@@ -127,7 +128,7 @@ docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
 ' sh "${DRILL_DATABASE}"
 DRILL_CREATED=1
 
-docker exec -i "${POSTGRES_CONTAINER}" sh -eu -c '
+postgres_exec -i sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec pg_restore \
     --exit-on-error \
@@ -137,7 +138,7 @@ docker exec -i "${POSTGRES_CONTAINER}" sh -eu -c '
     --dbname="$1"
 ' sh "${DRILL_DATABASE}" <"${TEMPORARY_ARCHIVE}"
 
-REVISION="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+REVISION="$(postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \
     --no-psqlrc \
@@ -147,7 +148,7 @@ REVISION="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
     --dbname="$1" \
     --command="SELECT version_num FROM alembic_version"
 ' sh "${DRILL_DATABASE}")"
-TABLE_COUNT="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+TABLE_COUNT="$(postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \
     --no-psqlrc \
@@ -157,7 +158,7 @@ TABLE_COUNT="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
     --dbname="$1" \
     --command="SELECT count(*) FROM information_schema.tables WHERE table_schema = '\''public'\''"
 ' sh "${DRILL_DATABASE}")"
-VECTOR_EXTENSION="$(docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+VECTOR_EXTENSION="$(postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \
     --no-psqlrc \
@@ -187,7 +188,7 @@ if [[ "${EXPECTED_VECTOR_EXTENSION}" == "true" ]]; then
 fi
 
 drop_drill_database
-if docker exec "${POSTGRES_CONTAINER}" sh -eu -c '
+if postgres_exec sh -eu -c '
   database_user="${POSTGRES_USER:-postgres}"
   database_name="${POSTGRES_DB:-$database_user}"
   PGPASSWORD="$POSTGRES_PASSWORD" exec psql \

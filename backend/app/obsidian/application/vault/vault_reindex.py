@@ -21,8 +21,8 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
     ObsidianReindexResult,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.markdown.paths import (
     canonical_relative_path,
@@ -78,7 +78,7 @@ class VaultReindexExecutor:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: ObsidianIndexRepositories,
         vault_config_store: ObsidianVaultConfigStore,
         note_id_from_existing_file: Callable[[Path], str | None],
         mark_context_superseded: ObsidianMarkSupersededHook,
@@ -89,7 +89,7 @@ class VaultReindexExecutor:
         """Bind the existing repositories, hooks, and pure compile mapper.
 
         Args:
-            repository: Rebuildable PostgreSQL index repository.
+            repository: Caller-session Obsidian index capabilities.
             vault_config_store: Runtime vault location provider.
             note_id_from_existing_file: Safe frontmatter identifier reader.
             mark_context_superseded: Context lifecycle reconciliation callback.
@@ -105,7 +105,7 @@ class VaultReindexExecutor:
         self._embedding_fingerprint_key = embedding_fingerprint_key
         self._root_path = root_path
         self._compile_inputs = VaultCompileInputMapper()
-        self._index_diagnostics = VaultIndexDiagnostics(repository)
+        self._index_diagnostics = VaultIndexDiagnostics(repository.errors)
 
     async def run(self) -> ObsidianReindexResult:
         """Run one vault scan while the shared maintenance lease is held.
@@ -116,12 +116,12 @@ class VaultReindexExecutor:
         config = self._vault_config_store.current()
         root = self._root_path(config)
         if not root.exists():
-            indexed = await self._repository.list_indexed_note_identifiers()
+            indexed = await self._repository.compilation.list_indexed_note_identifiers()
             return ObsidianReindexResult(
                 files_seen=0,
                 files_indexed=0,
                 files_skipped=0,
-                stale_marked=await self._repository.mark_documents_stale(
+                stale_marked=await self._repository.writes.mark_documents_stale(
                     tuple(path for _, path in indexed)
                 ),
                 errors=("Alexandria Obsidian root does not exist",),
@@ -149,30 +149,30 @@ class VaultReindexExecutor:
             logical_relative_path = canonical_relative_path(relative_path)
             if logical_relative_path in colliding_paths:
                 await self._index_diagnostics.record(
-                    relative_path,
-                    self._note_id_from_existing_file(path),
-                    ObsidianValidationError(
+                    relative_path=relative_path,
+                    context_id=self._note_id_from_existing_file(path),
+                    error=ObsidianValidationError(
                         "CANONICAL_PATH_COLLISION: multiple physical Markdown "
                         f"paths normalize to {relative_path}"
                     ),
-                    diagnostics.errors,
-                    diagnostics.details,
+                    errors=diagnostics.errors,
+                    details=diagnostics.details,
                 )
                 continue
             seen_paths.add(relative_path)
             try:
                 validated_path = validate_discovered_note_path(
-                    config.vault_path,
-                    config.alexandria_root,
-                    path,
+                    vault_path=config.vault_path,
+                    managed_root=config.alexandria_root,
+                    candidate=path,
                 )
                 payload = note_index_from_path(
-                    validated_path,
-                    relative_path,
+                    path=validated_path,
+                    relative_path=relative_path,
                     alexandria_root=config.alexandria_root,
                 )
                 if payload is None:
-                    await self._repository.clear_index_error(relative_path)
+                    await self._repository.errors.clear_index_error(relative_path)
                     files_skipped += 1
                     skip_reasons["missing_alexandria_frontmatter"] = (
                         skip_reasons.get("missing_alexandria_frontmatter", 0) + 1
@@ -188,13 +188,15 @@ class VaultReindexExecutor:
                 ObsidianValidationError,
             ) as exc:
                 await self._index_diagnostics.record(
-                    relative_path,
-                    self._note_id_from_existing_file(path),
-                    exc,
-                    diagnostics.errors,
-                    diagnostics.details,
+                    relative_path=relative_path,
+                    context_id=self._note_id_from_existing_file(path),
+                    error=exc,
+                    errors=diagnostics.errors,
+                    details=diagnostics.details,
                 )
-        previous_states = await self._repository.list_compiled_document_states()
+        previous_states = (
+            await self._repository.compilation.list_compiled_document_states()
+        )
         current_embedding_fingerprint_key = (
             self._embedding_fingerprint_key or "__embedding_disabled__"
         )
@@ -202,7 +204,7 @@ class VaultReindexExecutor:
             current_embedding_fingerprint_key
             if self._embedding_fingerprint_key is None
             else (
-                await self._repository.read_compiled_embedding_fingerprint_key()
+                await self._repository.compilation.read_compiled_embedding_fingerprint_key()
                 or "__embedding_incomplete__"
             )
         )
@@ -212,8 +214,8 @@ class VaultReindexExecutor:
         ]
         compile_provider = create_native_compile_plan_provider()
         previous_snapshot = self._compile_inputs.previous_snapshot(
-            previous_states,
-            previous_embedding_fingerprint_key,
+            states=previous_states,
+            embedding_fingerprint_key=previous_embedding_fingerprint_key,
         )
         plan: CompilePlanResult = compile_provider.compile(
             policy=policy,
@@ -222,11 +224,11 @@ class VaultReindexExecutor:
         )
         for diagnostic in plan["diagnostics"]:
             await self._index_diagnostics.record(
-                diagnostic["relative_path"],
-                diagnostic["context_id"],
-                ValueError(diagnostic["message"]),
-                diagnostics.errors,
-                diagnostics.details,
+                relative_path=diagnostic["relative_path"],
+                context_id=diagnostic["context_id"],
+                error=ValueError(diagnostic["message"]),
+                errors=diagnostics.errors,
+                details=diagnostics.details,
             )
         payload_by_path = {
             candidate.payload.relative_path: candidate for candidate in candidates
@@ -261,15 +263,15 @@ class VaultReindexExecutor:
             )
             reconciled_candidate = replace(candidate, payload=payload)
             try:
-                await self._repository.upsert_note(reconciled_candidate.payload)
+                await self._repository.writes.upsert_note(reconciled_candidate.payload)
                 indexed_candidates.append(reconciled_candidate)
             except ObsidianIndexWriteError as exc:
                 await self._index_diagnostics.record(
-                    relative_path,
-                    candidate.payload.note_id,
-                    exc,
-                    diagnostics.errors,
-                    diagnostics.details,
+                    relative_path=relative_path,
+                    context_id=candidate.payload.note_id,
+                    error=exc,
+                    errors=diagnostics.errors,
+                    details=diagnostics.details,
                 )
         successfully_reconciled: list[ContextReindexCandidate] = []
         for candidate in indexed_candidates:
@@ -285,13 +287,13 @@ class VaultReindexExecutor:
                 successfully_reconciled.append(candidate)
             except (OSError, ObsidianValidationError) as exc:
                 await self._index_diagnostics.record(
-                    candidate.payload.relative_path,
-                    candidate.payload.note_id,
-                    exc,
-                    diagnostics.errors,
-                    diagnostics.details,
+                    relative_path=candidate.payload.relative_path,
+                    context_id=candidate.payload.note_id,
+                    error=exc,
+                    errors=diagnostics.errors,
+                    details=diagnostics.details,
                 )
-        stale_marked = await self._repository.mark_documents_stale(
+        stale_marked = await self._repository.writes.mark_documents_stale(
             tuple(
                 removal["relative_path"]
                 for removal in plan["removals"]
@@ -325,7 +327,7 @@ class VaultReindexExecutor:
             embedding_invalidated_documents=embedding_invalidated_documents,
             diagnostic_count=diagnostic_count,
         )
-        await save_compile_receipt(config.vault_path, receipt)
+        await save_compile_receipt(vault_path=config.vault_path, receipt=receipt)
         return ObsidianReindexResult(
             files_seen=files_seen,
             files_indexed=len(successfully_reconciled),
@@ -353,4 +355,6 @@ async def save_compile_receipt(
         receipt: Typed native compile result summary.
     """
     store = ObsidianReportBundleRunStore(vault_path=vault_path)
-    await run_critical_sync(partial(store.save, "compile-receipt:latest", receipt))
+    await run_critical_sync(
+        partial(store.save, idempotency_key="compile-receipt:latest", record=receipt)
+    )

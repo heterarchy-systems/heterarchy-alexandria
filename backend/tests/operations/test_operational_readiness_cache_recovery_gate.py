@@ -105,8 +105,9 @@ async def _fresh_snapshot() -> OperationalReadinessSnapshot:
     service = OperationalReadinessService(
         database=cast(Database, _HealthyPostgresDatabase()),
         context_service=_CountingContextService(),
-        obsidian_service=_CountingObsidianService(),
+        obsidian_vault=_CountingObsidianService(),
         graph_projection_service=HealthyGraphProjectionService(),
+        obsidian_data_integrity=None,
     )
     return await service.snapshot()
 
@@ -134,9 +135,10 @@ def test_active_recovery_bypasses_cached_ready_snapshot(
         service = OperationalReadinessService(
             database=cast(Database, _HealthyPostgresDatabase()),
             context_service=context_service,
-            obsidian_service=obsidian_service,
+            obsidian_vault=obsidian_service,
             readiness_cache=cache,
             graph_projection_service=HealthyGraphProjectionService(),
+            obsidian_data_integrity=None,
         )
 
         snapshot = await service.snapshot()
@@ -176,9 +178,10 @@ def test_cache_hit_still_checks_authoritative_recovery_state(
         service = OperationalReadinessService(
             database=cast(Database, _HealthyPostgresDatabase()),
             context_service=context_service,
-            obsidian_service=obsidian_service,
+            obsidian_vault=obsidian_service,
             readiness_cache=cache,
             graph_projection_service=HealthyGraphProjectionService(),
+            obsidian_data_integrity=None,
         )
 
         snapshot = await service.snapshot()

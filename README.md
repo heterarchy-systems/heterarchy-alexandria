@@ -99,6 +99,8 @@ Run the backend with Docker Compose:
 docker compose up --build
 ```
 
+For the local Swarm deployment, see [Swarm operations](deploy/README.md).
+
 ### PostgreSQL backup and restore drill
 
 PostgreSQL backup and restore use repository scripts outside the FastAPI
@@ -154,20 +156,18 @@ maintenance exclusion boundary. The local Compose Redis instance uses AOF
 `everysec`, a removable named volume, a 256 MiB cap, and `noeviction` so pending
 Streams jobs are never silently discarded under memory pressure.
 
-The first queued workload is embedding reindex: the API submits a deduplicated
-Redis Streams job, one separate worker consumes at concurrency `1`, each job is
-bounded to `250` chunks by default, and failures are retried up to `3` attempts
-before a dead-letter entry is recorded. Queue submission is limited to `6` new
+The first queued workload is embedding reindex. The API submits a deduplicated
+Redis Streams job, and each backend process runs bounded consumers from its
+application lifespan. Each backend process defaults to one consumer and each
+reindex job processes up to `250` chunks by default. After `3` failed attempts,
+the job is recorded in the dead-letter queue. Queue submission is limited to `6` new
 jobs per caller per `60` seconds, while identical manual/scheduler submissions
 reuse the existing job for a `60` second cooldown.
 
 Disposable status caches use the following TTLs: operational readiness `5`
 seconds, graph projection status `5` seconds, and embedding health `10` seconds.
-Direct outbound OpenAI calls consume a Redis fixed-window permit before network
-activity; the default budget is `60` calls per provider-call scope per `60`
-seconds. Redis failure disables queued maintenance and, by default, fails closed
-for outbound provider calls, while canonical Markdown and PostgreSQL-backed core
-memory remain independent.
+When Redis is unavailable, queued maintenance is unavailable. Core memory reads
+continue to use the Markdown vault and PostgreSQL.
 
 Graph retrieval remains backed by PostgreSQL `obsidian_files`/`obsidian_edges`
 and the Rust graph compute layer. Its process-local cache follows the lazy

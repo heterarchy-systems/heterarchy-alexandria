@@ -16,10 +16,15 @@ from fastapi import (
 
 from app.container import ApplicationContainer
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
+from app.obsidian.application.notes.reading.obsidian_note_reader import (
+    ObsidianNoteReader,
+)
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.notes.obsidian_note_service import (
+    ObsidianNoteService,
+)
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
 )
@@ -57,8 +62,8 @@ async def search_obsidian_notes(
         ObsidianSearchRequest, Depends(model_validate_json_body(ObsidianSearchRequest))
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteService,
+        Depends(Provide[ApplicationContainer.obsidian.note_service]),
     ],
 ) -> ObsidianSearchResponse:
     """Search indexed Obsidian notes.
@@ -70,7 +75,7 @@ async def search_obsidian_notes(
     Returns:
         Search result response.
     """
-    hits = await service.search(request.to_query(), refresh=request.refresh)
+    hits = await service.search(query=request.to_query(), refresh=request.refresh)
     items = [ObsidianSearchHitResponse.from_entity(hit) for hit in hits]
     return ObsidianSearchResponse(items=items, total=len(items))
 
@@ -119,8 +124,8 @@ async def related_obsidian_notes_by_path(
 async def read_obsidian_note_by_path(
     request: Request,
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianNoteReader,
+        Depends(Provide[ApplicationContainer.obsidian.note_reader]),
     ],
     path: str = Query(min_length=1),
 ) -> ObsidianNoteResponse:
@@ -135,7 +140,7 @@ async def read_obsidian_note_by_path(
         Note response.
     """
     mark_database_transaction_read_only(request)
-    note = await service.read_note_by_path(path)
+    note = await service.read_note_by_path(relative_path=path)
     return ObsidianNoteResponse.from_entity(note)
 
 

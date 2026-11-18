@@ -6,7 +6,9 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, status
 
 from app.container import ApplicationContainer
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.vault.vault_lifecycle_service import (
+    ObsidianVaultLifecycleService,
+)
 from app.obsidian.interface.schemas.obsidian.maintenance.obsidian_settings_schema import (
     ObsidianVaultSettingsUpdateRequest,
 )
@@ -41,8 +43,8 @@ async def configure_obsidian_vault_settings(
         Depends(model_validate_json_body(ObsidianVaultSettingsUpdateRequest)),
     ],
     service: Annotated[
-        ObsidianService,
-        Depends(Provide[ApplicationContainer.obsidian.obsidian_service]),
+        ObsidianVaultLifecycleService,
+        Depends(Provide[ApplicationContainer.obsidian.vault_lifecycle_service]),
     ],
 ) -> ObsidianStatusResponse:
     """Apply runtime Obsidian vault settings.
@@ -54,5 +56,5 @@ async def configure_obsidian_vault_settings(
     Returns:
         Current vault/index status response.
     """
-    result = await service.configure_vault_settings(request.to_command())
+    result = await service.configure(request.to_command())
     return ObsidianStatusResponse.from_entity(result)

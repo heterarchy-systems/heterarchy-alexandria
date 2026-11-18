@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from app.memory.application.contexts.records.context_service import (
-    ContextService,
+from app.memory.application.contexts.records.context_service_ports import (
+    ContextSearchDiagnosticsPort,
 )
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
@@ -46,7 +46,7 @@ class RecallService:
 
     def __init__(
         self,
-        context_service: ContextService,
+        context_service: ContextSearchDiagnosticsPort,
         temporal_recall_service: MemoryTemporalRecallService,
         exact_selector_resolver: RecallExactSelectorResolver,
     ) -> None:

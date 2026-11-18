@@ -23,8 +23,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianWriteMode,
     ObsidianWriteOperation,
 )
-from app.obsidian.domain.repositories.obsidian_index_repository import (
-    IObsidianIndexRepository,
+from app.obsidian.domain.repositories.index import (
+    IObsidianIndexNoteRepository,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (
     frontmatter_text,
@@ -52,7 +52,7 @@ class ObsidianWriteTargetResolver:
 
     def __init__(
         self,
-        repository: IObsidianIndexRepository,
+        repository: IObsidianIndexNoteRepository,
         vault_config_store: ObsidianVaultConfigStore,
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
     ) -> None:

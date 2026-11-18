@@ -9,7 +9,7 @@ import anyio
 import anyio.to_thread
 from pydantic import TypeAdapter
 
-from app.obsidian.application.service.obsidian_service import ObsidianService
+from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertCheckpoint,
 )
@@ -42,11 +42,11 @@ class OutcomeEvidenceReader:
 
     def __init__(
         self,
-        obsidian_service: ObsidianService,
+        reader: ObsidianReadPort,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
         """Initialize the read-only outcome boundary."""
-        self._obsidian_service = obsidian_service
+        self._reader = reader
         self._vault_config_store = vault_config_store
 
     async def load_verified_checkpoint(
@@ -83,7 +83,7 @@ class OutcomeEvidenceReader:
     ) -> ObsidianNote | OutcomeReadbackFailure | None:
         """Read one exact canonical path, distinguishing not-found from failure."""
         try:
-            return await self._obsidian_service.read_note_by_path(path)
+            return await self._reader.read_note_by_path(relative_path=path)
         except ObsidianNotFoundError:
             return None
         except (OSError, ObsidianDomainError) as exc:
