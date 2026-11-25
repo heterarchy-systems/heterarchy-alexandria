@@ -2,18 +2,63 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, override
 from urllib.parse import urlsplit
 
 from pydantic import Field, StringConstraints, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProviderName,
 )
 from app.shared.types.configuration_enums import SettingsModule
 from app.shared.utils.config import settings_model_config
+
+_ORT_LOAD_CONFIG_FROM_MODEL_ENV = "ORT_LOAD_CONFIG_FROM_MODEL"
+_ORT_LOAD_CONFIG_FROM_MODEL_KEYS = (
+    _ORT_LOAD_CONFIG_FROM_MODEL_ENV,
+    "ort_load_config_from_model",
+)
+_ORT_LOAD_CONFIG_FROM_MODEL_ERROR = "ORT_LOAD_CONFIG_FROM_MODEL must be unset or 0"
+
+
+class _LiteralOrtSwitchSource(PydanticBaseSettingsSource):
+    """Preserve explicit none-string tokens for ORT_LOAD_CONFIG_FROM_MODEL."""
+
+    def __init__(
+        self,
+        settings_cls: type[BaseSettings],
+        inner: PydanticBaseSettingsSource,
+    ) -> None:
+        super().__init__(settings_cls)
+        self._inner = inner
+
+    @override
+    def get_field_value(
+        self,
+        field: FieldInfo,
+        field_name: str,
+    ) -> tuple[object, str, bool]:
+        return self._inner.get_field_value(field, field_name)
+
+    @override
+    def __call__(self) -> dict[str, object]:
+        self._inner._set_current_state(self.current_state)
+        self._inner._set_settings_sources_data(self.settings_sources_data)
+        values = self._inner()
+        none_token = self.config.get("env_parse_none_str")
+        if none_token is not None:
+            for key in _ORT_LOAD_CONFIG_FROM_MODEL_KEYS:
+                if key in values and values[key] is None:
+                    values[key] = none_token
+        return values
 
 
 class EmbeddingConfig(BaseSettings):
@@ -99,13 +144,31 @@ class EmbeddingModelArtifactConfig(BaseSettings):
             validation_alias="ORT_LOAD_CONFIG_FROM_MODEL",
             repr=False,
         ),
-    ]
+    ] = None
     token_path: Annotated[
         Path,
         Field(
             description="Explicit read-only Hugging Face token file path.", repr=False
         ),
     ]
+
+    @classmethod
+    @override
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Keep literal none-string tokens intact for ORT_LOAD_CONFIG_FROM_MODEL."""
+        return (
+            init_settings,
+            _LiteralOrtSwitchSource(settings_cls, env_settings),
+            _LiteralOrtSwitchSource(settings_cls, dotenv_settings),
+            file_secret_settings,
+        )
 
     @field_validator("endpoint")
     @classmethod
@@ -151,10 +214,13 @@ class EmbeddingModelArtifactConfig(BaseSettings):
         Returns:
             None when unset, otherwise the accepted integer zero.
         """
+        process_value = os.environ.get(_ORT_LOAD_CONFIG_FROM_MODEL_ENV)
+        if process_value is not None and process_value != "0":
+            raise ValueError(_ORT_LOAD_CONFIG_FROM_MODEL_ERROR)
         if value is None:
             return None
         if type(value) is int and value == 0:
             return 0
-        if isinstance(value, str) and value.strip() == "0":
+        if isinstance(value, str) and value == "0":
             return 0
-        raise ValueError("ORT_LOAD_CONFIG_FROM_MODEL must be unset or 0")
+        raise ValueError(_ORT_LOAD_CONFIG_FROM_MODEL_ERROR)

@@ -1,5 +1,7 @@
 //! Provider-owned `FastEmbed` inference for one initialized multilingual-E5 session.
 
+use std::env;
+use std::ffi::OsStr;
 use std::sync::Mutex;
 
 use fastembed::{
@@ -29,6 +31,12 @@ const MAX_LENGTH: usize = 512;
 const POOLING_MODE: &str = "mean";
 const E5_DOCUMENT_FORMAT_SUFFIX: &str = "+e5-passage-prefix-v1";
 const E5_QUERY_PREFIX: &str = "query: ";
+const ORT_LOAD_CONFIG_FROM_MODEL_ENV: &str = "ORT_LOAD_CONFIG_FROM_MODEL";
+const UNSUPPORTED_ORT_LOAD_CONFIG_ERROR: &str = "NATIVE_EMBEDDING_RUNTIME_ERROR: FastEmbed multilingual-e5-small preparation failed: ORT_LOAD_CONFIG_FROM_MODEL must be unset or 0";
+const IN_MEMORY_PREPARATION_ERROR_PREFIX: &str =
+    "NATIVE_EMBEDDING_RUNTIME_ERROR: FastEmbed multilingual-e5-small in-memory preparation failed";
+const PROJECTED_PREPARATION_ERROR_PREFIX: &str =
+    "NATIVE_EMBEDDING_RUNTIME_ERROR: FastEmbed projected multilingual-e5-small preparation failed";
 
 pub(crate) const EMBEDDING_RUNTIME_CONTRACT_VERSION: u16 = 4;
 
@@ -152,6 +160,7 @@ pub(crate) fn prepare_session(
     onnx: ModelBuffer,
     threads: usize,
 ) -> Result<PreparedTextEmbedding, String> {
+    validate_ort_load_config_from_model(env::var_os(ORT_LOAD_CONFIG_FROM_MODEL_ENV).as_deref())?;
     let projection = project_embedded_float_initializers(onnx.as_ref()).map_err(|error| {
         format!(
             "NATIVE_EMBEDDING_RUNTIME_INPUT_ERROR: invalid ONNX initializer projection: {}",
@@ -169,9 +178,8 @@ pub(crate) fn prepare_session(
             QuantizationMode::None,
             None,
         )
-        .map_err(|_| {
-            "NATIVE_EMBEDDING_RUNTIME_ERROR: FastEmbed multilingual-e5-small in-memory preparation failed"
-                .to_owned()
+        .map_err(|error| {
+            format_ort_preparation_error(IN_MEMORY_PREPARATION_ERROR_PREFIX, &format!("{error:#}"))
         });
     };
 
@@ -217,10 +225,84 @@ pub(crate) fn prepare_session(
         None,
         initializers,
     )
-    .map_err(|_| {
-        "NATIVE_EMBEDDING_RUNTIME_ERROR: FastEmbed projected multilingual-e5-small preparation failed"
-            .to_owned()
+    .map_err(|error| {
+        format_ort_preparation_error(PROJECTED_PREPARATION_ERROR_PREFIX, &format!("{error:#}"))
     })
+}
+
+fn validate_ort_load_config_from_model(value: Option<&OsStr>) -> Result<(), String> {
+    if value.is_none_or(|raw| raw == "0") {
+        return Ok(());
+    }
+    Err(UNSUPPORTED_ORT_LOAD_CONFIG_ERROR.to_owned())
+}
+
+fn format_ort_preparation_error(prefix: &str, raw_error: &str) -> String {
+    let reason = classify_ort_preparation_error(raw_error);
+    format!("{prefix}: {reason}")
+}
+
+fn classify_ort_preparation_error(raw_error: &str) -> &'static str {
+    let normalized = raw_error.to_ascii_lowercase();
+    if normalized.contains("ort_load_config_from_model") {
+        return "invalid ORT_LOAD_CONFIG_FROM_MODEL environment setting";
+    }
+    if contains_any(
+        &normalized,
+        &[
+            "external initializer",
+            "external_initializer",
+            "addexternalinitializer",
+            "addinitializer",
+            "external data",
+            "external_data",
+        ],
+    ) {
+        return "external initializer registration failed";
+    }
+    if contains_any(
+        &normalized,
+        &[
+            "session options",
+            "session option",
+            "session_option",
+            "session config",
+            "config entry",
+            "intra_op",
+            "intra-op",
+            "optimization level",
+            "execution provider",
+        ],
+    ) {
+        return "session options rejected";
+    }
+    if contains_any(
+        &normalized,
+        &[
+            "protobuf",
+            "invalid_graph",
+            "invalid graph",
+            "invalidgraph",
+            "invalid_model",
+            "invalid model",
+            "model_load_failed",
+            "load model",
+            "modelproto",
+            "model proto",
+            "opset",
+            "ir_version",
+            "ir version",
+            "invalid onnx",
+            "unsupported model",
+        ],
+    ) {
+        return "invalid ONNX graph or protobuf";
+    }
+    "ONNX Runtime session error"
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
 }
 
 fn initialize_session(
@@ -296,6 +378,10 @@ fn validate_model_contract(preparation: &BulkEmbeddingPreparation) -> Result<(),
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt;
+
     use heterarchy_alexandria_core::bulk_embedding::{
         BulkEmbeddingPolicy, BulkEmbeddingRequest, EmbeddingDocumentInput, EmbeddingModelContract,
         prepare_embedding_batch,
@@ -303,7 +389,10 @@ mod tests {
     use heterarchy_alexandria_core::document_analysis::DocumentId;
 
     use super::{
-        DIMENSIONS, MODEL_NAME, PROVIDER_NAME, validate_model_contract, validate_query_input,
+        DIMENSIONS, IN_MEMORY_PREPARATION_ERROR_PREFIX, MODEL_NAME,
+        PROJECTED_PREPARATION_ERROR_PREFIX, PROVIDER_NAME, UNSUPPORTED_ORT_LOAD_CONFIG_ERROR,
+        format_ort_preparation_error, validate_model_contract, validate_ort_load_config_from_model,
+        validate_query_input,
     };
 
     #[test]
@@ -339,6 +428,87 @@ mod tests {
             unreachable!("query input without the E5 prefix must fail");
         };
         assert!(error.contains("must start with `query: `"));
+    }
+
+    #[test]
+    fn ort_load_config_from_model_allows_unset_and_exact_zero() {
+        assert_eq!(validate_ort_load_config_from_model(None), Ok(()));
+        assert_eq!(
+            validate_ort_load_config_from_model(Some(OsStr::new("0"))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn ort_load_config_from_model_rejects_unsupported_values() {
+        for invalid in ["null", "NULL", "1", "", "0 ", " 0", "0\n", "false", "true"] {
+            assert_eq!(
+                validate_ort_load_config_from_model(Some(OsStr::new(invalid))),
+                Err(UNSUPPORTED_ORT_LOAD_CONFIG_ERROR.to_owned()),
+                "unexpected admission for value {invalid:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let non_utf8 = OsStr::from_bytes(&[0xff]);
+            assert_eq!(
+                validate_ort_load_config_from_model(Some(non_utf8)),
+                Err(UNSUPPORTED_ORT_LOAD_CONFIG_ERROR.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn ort_error_classifier_sanitizes_ort_load_config_from_model_failure_without_leaking_paths() {
+        let raw_error = "/home/runner/work/ort-artifacts/ort-artifacts/onnxruntime/onnxruntime/core/session/inference_session.cc:478 void onnxruntime::InferenceSession::ConstructorCommon(const onnxruntime::SessionOptions&, const onnxruntime::Environment&) status.IsOK() was false. Could not finalize session options while constructing the inference session. Error Message: The only supported values for the environment variable ORT_LOAD_CONFIG_FROM_MODEL are '0' and '1'. The environment variable contained the value: null";
+
+        for prefix in [
+            PROJECTED_PREPARATION_ERROR_PREFIX,
+            IN_MEMORY_PREPARATION_ERROR_PREFIX,
+        ] {
+            let formatted = format_ort_preparation_error(prefix, raw_error);
+            assert_eq!(
+                formatted,
+                format!("{prefix}: invalid ORT_LOAD_CONFIG_FROM_MODEL environment setting")
+            );
+            assert!(!formatted.contains("/home/runner"));
+            assert!(!formatted.contains("inference_session.cc"));
+            assert!(!formatted.contains("null"));
+        }
+    }
+
+    #[test]
+    fn ort_error_classifier_maps_known_and_unknown_ort_failures_to_sanitized_categories() {
+        let cases = [
+            (
+                "/home/runner/work/ort-artifacts/onnxruntime/core/session/inference_session.cc:478 Could not finalize session options while constructing the inference session. Error Message: Invalid intra_op_num_threads",
+                "session options rejected",
+            ),
+            (
+                "/home/runner/work/ort-artifacts/onnxruntime/core/session/onnxruntime_c_api.cc:123 AddExternalInitializers: external initializer 'embeddings.weight' has invalid type",
+                "external initializer registration failed",
+            ),
+            (
+                "/home/runner/work/ort-artifacts/onnxruntime/core/graph/model.cc:99 [ONNXRuntimeError] : 7 : INVALID_PROTOBUF : Load model from memory failed: Protobuf parsing failed",
+                "invalid ONNX graph or protobuf",
+            ),
+            (
+                "/home/runner/work/ort-artifacts/onnxruntime/core/session/inference_session.cc:500 void onnxruntime::InferenceSession::ConstructorCommon(const onnxruntime::SessionOptions&, const onnxruntime::Environment&) status.IsOK() was false. Out of memory",
+                "ONNX Runtime session error",
+            ),
+        ];
+
+        for (raw_error, expected_reason) in cases {
+            let formatted =
+                format_ort_preparation_error(PROJECTED_PREPARATION_ERROR_PREFIX, raw_error);
+            assert_eq!(
+                formatted,
+                format!("{PROJECTED_PREPARATION_ERROR_PREFIX}: {expected_reason}")
+            );
+            assert!(!formatted.contains("/home/runner"));
+            assert!(!formatted.contains(".cc:"));
+            assert!(!formatted.contains("embeddings.weight"));
+        }
     }
 
     fn preparation(

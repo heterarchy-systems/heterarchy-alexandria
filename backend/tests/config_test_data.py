@@ -158,7 +158,7 @@ def embedding_artifact_config_values(**overrides: object) -> dict[str, object]:
         "hf_home": None,
         "fallback_cache_dir": Path(".fastembed_cache"),
         "endpoint": "https://huggingface.co",
-        "ort_load_config_from_model": None,
+        "ort_load_config_from_model": 0,
         "token_path": Path.home() / ".cache/huggingface/token",
     } | overrides
 
@@ -207,12 +207,13 @@ def config_environment_values(
             "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS",
         ): "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS",
     }
-    return {
-        aliases.get((prefix, name), f"{prefix}{name.upper()}"): (
-            "null" if value is None else str(value)
-        )
-        for name, value in values.items()
-    }
+    encoded: dict[str, str] = {}
+    for name, value in values.items():
+        env_name = aliases.get((prefix, name), f"{prefix}{name.upper()}")
+        if env_name == "ORT_LOAD_CONFIG_FROM_MODEL" and value is None:
+            continue
+        encoded[env_name] = "null" if value is None else str(value)
+    return encoded
 
 
 def set_config_environment(
@@ -221,6 +222,12 @@ def set_config_environment(
     values: dict[str, object],
 ) -> None:
     """Set every settings field through its canonical uppercase env name."""
+    if (
+        prefix == "SERVICE_RAG_EMBEDDING_"
+        and "ort_load_config_from_model" in values
+        and values["ort_load_config_from_model"] is None
+    ):
+        monkeypatch.delenv("ORT_LOAD_CONFIG_FROM_MODEL", raising=False)
     for name, value in config_environment_values(prefix, values).items():
         monkeypatch.setenv(name, value)
 
