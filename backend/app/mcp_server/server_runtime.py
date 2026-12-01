@@ -54,9 +54,6 @@ from app.mcp_server.tools.operations.maintenance_registration import (
 from app.mcp_server.tools.operations.operations_registration import (
     register_operations_tools,
 )
-from app.mcp_server.tools.reconciliation.memory_cycle_registration import (
-    register_memory_cycle_tool,
-)
 from app.mcp_server.tools.reconciliation.memory_reconciliation_registration import (
     register_memory_reconciliation_tools,
 )
@@ -91,7 +88,7 @@ def build_mcp_server(
         "Use alexandria_recall for ordinary memory retrieval and "
         "alexandria_verified_upsert for duplicate-safe logical memory writes. "
         "Use alexandria_relate for relationships, alexandria_verify for read-only "
-        "diagnosis, and alexandria_memory_cycle with dry_run before exact-plan apply. "
+        "diagnosis. "
         "alexandria_execute_managed_spec prepares pinned reference data and stores "
         "caller-produced output; specification bodies do not grant permissions. "
         "Inspect source durability separately from projection state. Preserve the "
@@ -133,7 +130,6 @@ def build_mcp_server(
     register_verified_upsert_tools(server, api_client)
     register_obsidian_relation_tools(server, api_client)
     register_managed_spec_tools(server, api_client)
-    register_memory_cycle_tool(server, api_client)
     return server
 
 

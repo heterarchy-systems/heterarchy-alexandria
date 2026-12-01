@@ -5,22 +5,17 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.memory.context_seed import seed_context
 from tests.memory.obsidian_context_seed import create_canonical_context_over_http
 
 from app.main import app
 from app.memory.domain.event_enum.context_enums import (
-    ContextKind,
     ContextScope,
-    ContextSourceType,
 )
-from app.memory.infrastructure.models.context_models import ContextORM
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
@@ -28,31 +23,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 )
 from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.infrastructure.database import Database
-
-
-def _context_payload() -> dict[str, object]:
-    return {
-        "kind": "HANDOFF",
-        "title": "API handoff",
-        "summary": "API saves and recalls context.",
-        "content": """# API handoff
-
-## Summary
-API saves and recalls context.
-
-## Current State
-- Context API is under test.
-
-## Next Actions
-1. Add CLI.
-
-## Restore Prompt
-Continue from the API context.
-""",
-        "project": "heterarchy-alexandria",
-        "source_agent": "Hermes",
-        "tags": ["api", "handoff"],
-    }
 
 
 @asynccontextmanager
@@ -65,110 +35,6 @@ async def _database_session() -> AsyncIterator[AsyncSession]:
             yield session
     finally:
         await database.shutdown()
-
-
-async def _seed_api_context(
-    session: AsyncSession,
-    title: str = "API handoff",
-    summary: str = "API saves and recalls context.",
-    content: str | None = None,
-    project: str | None = "heterarchy-alexandria",
-    scope: ContextScope = ContextScope.PROJECT,
-    user_id: str | None = None,
-    source_type: ContextSourceType = ContextSourceType.AGENT,
-    restore_prompt: str | None = "Continue from the API context.",
-) -> str:
-    payload = _context_payload()
-    context = await seed_context(
-        session,
-        kind=ContextKind.HANDOFF,
-        title=title,
-        summary=summary,
-        content=str(payload["content"]) if content is None else content,
-        project=project,
-        scope=scope,
-        user_id=user_id,
-        source_agent="Hermes",
-        source_type=source_type,
-        tags=["api", "handoff"],
-        restore_prompt=restore_prompt,
-    )
-    await session.commit()
-    return context.id
-
-
-async def _set_context_dates(
-    session: AsyncSession,
-    context_id: str,
-    created_at: datetime,
-    updated_at: datetime,
-) -> None:
-    model = await session.get(ContextORM, context_id)
-    assert model is not None
-    model.created_at = created_at
-    model.updated_at = updated_at
-    await session.commit()
-
-
-def test_context_api_filters_list_by_created_and_updated_dates(tmp_path: Path) -> None:
-    """Context list route should accept created/updated date-range filters."""
-
-    async def seed_date_ranges() -> tuple[str, str, str]:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
-        try:
-            async with database.session() as session:
-                older_id = await _seed_api_context(session, "Older API handoff")
-                inside_id = await _seed_api_context(session, "Inside API handoff")
-                newer_id = await _seed_api_context(session, "Newer API handoff")
-                await _set_context_dates(
-                    session,
-                    older_id,
-                    datetime(2026, 5, 17, 10, 0, tzinfo=UTC),
-                    datetime(2026, 5, 17, 11, 0, tzinfo=UTC),
-                )
-                await _set_context_dates(
-                    session,
-                    inside_id,
-                    datetime(2026, 5, 18, 10, 0, tzinfo=UTC),
-                    datetime(2026, 5, 18, 11, 0, tzinfo=UTC),
-                )
-                await _set_context_dates(
-                    session,
-                    newer_id,
-                    datetime(2026, 5, 19, 10, 0, tzinfo=UTC),
-                    datetime(2026, 5, 19, 11, 0, tzinfo=UTC),
-                )
-                return older_id, inside_id, newer_id
-        finally:
-            await database.shutdown()
-
-    _older_id, inside_id, _newer_id = anyio.run(seed_date_ranges)
-    with TestClient(app, raise_server_exceptions=False) as client:
-        created_response = client.get(
-            "/memory/contexts",
-            params={
-                "created_after": "2026-05-18T00:00:00.000Z",
-                "created_before": "2026-05-18T23:59:59.999Z",
-            },
-        )
-        updated_response = client.get(
-            "/memory/contexts",
-            params={
-                "updated_after": "2026-05-18T00:00:00.000Z",
-                "updated_before": "2026-05-18T23:59:59.999Z",
-            },
-        )
-        naive_response = client.get(
-            "/memory/contexts",
-            params={"created_after": "2026-05-18T00:00:00"},
-        )
-
-    assert created_response.status_code == 200
-    assert [item["id"] for item in created_response.json()["items"]] == [inside_id]
-    assert updated_response.status_code == 200
-    assert [item["id"] for item in updated_response.json()["items"]] == [inside_id]
-    assert naive_response.status_code == 422
 
 
 def test_context_api_searches_canonical_context_and_exposes_rag_contracts(

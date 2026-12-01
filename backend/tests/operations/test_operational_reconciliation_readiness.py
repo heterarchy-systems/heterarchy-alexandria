@@ -74,7 +74,6 @@ class _UnavailableReconciliationService:
 
 def _diagnostics(
     *,
-    missing_temporal_states: int = 0,
     pending_review_plans: int = 0,
     partial_apply_results: int = 0,
     failed_results: int = 0,
@@ -84,9 +83,7 @@ def _diagnostics(
 ) -> MemoryReconciliationDiagnostics:
     return MemoryReconciliationDiagnostics(
         reachable=True,
-        total_contexts=12,
-        temporal_state_count=12 - missing_temporal_states,
-        missing_temporal_states=missing_temporal_states,
+        temporal_state_count=12,
         total_plans=5,
         pending_review_plans=pending_review_plans,
         total_results=4,
@@ -100,7 +97,7 @@ def _diagnostics(
     )
 
 
-def test_readiness_surfaces_backfill_and_review_work_as_nonblocking_warnings(
+def test_readiness_surfaces_review_work_as_nonblocking_warnings(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
@@ -116,7 +113,6 @@ def test_readiness_surfaces_backfill_and_review_work_as_nonblocking_warnings(
                 obsidian_vault=_ObsidianService(tmp_path),
                 reconciliation_service=_ReconciliationService(
                     _diagnostics(
-                        missing_temporal_states=3,
                         pending_review_plans=2,
                         open_conflicts=1,
                         reviewing_conflicts=1,
@@ -131,15 +127,11 @@ def test_readiness_surfaces_backfill_and_review_work_as_nonblocking_warnings(
             assert snapshot.status is OperationalReadinessStatus.UNKNOWN
             assert snapshot.ready is False
             assert snapshot.blockers == ()
-            assert snapshot.reconciliation.backfill_complete is False
-            assert snapshot.reconciliation.missing_temporal_states == 3
             assert {
-                "memory_reconciliation_temporal_backfill_required",
                 "memory_reconciliation_review_required",
                 "memory_reconciliation_open_conflicts",
                 "memory_reconciliation_reviews_in_progress",
             } <= set(snapshot.warnings)
-            assert "preview_existing_memory_reconciliation" in snapshot.next_actions
             assert "review_memory_reconciliation" in snapshot.next_actions
         finally:
             await database.shutdown()

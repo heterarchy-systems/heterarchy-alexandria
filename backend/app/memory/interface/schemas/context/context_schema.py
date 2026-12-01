@@ -196,16 +196,6 @@ class ContextResponse(StrictSchemaModel):
     ]
 
 
-class ContextListResponse(StrictSchemaModel):
-    """Paginated context list response."""
-
-    items: Annotated[
-        list[ContextResponse],
-        Field(description="Items for this context list response."),
-    ]
-    total: Annotated[int, Field(description="Total for this context list response.")]
-
-
 class ContextSupersedeRequest(StrictSchemaModel):
     """Request to link one canonical Context to its replacement."""
 

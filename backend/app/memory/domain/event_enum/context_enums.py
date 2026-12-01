@@ -76,26 +76,11 @@ class ContextImportance(StrEnum):
 
 
 class ContextStorageStatus(StrEnum):
-    """Context lint/save statuses returned by the harness."""
+    """Persisted Context save statuses."""
 
     SAVED = "SAVED"
     SAVED_WITH_WARNINGS = "SAVED_WITH_WARNINGS"
     REDACTED_AND_SAVED = "REDACTED_AND_SAVED"
-    BLOCKED_SECRET_RISK = "BLOCKED_SECRET_RISK"
-    PENDING_REVIEW = "PENDING_REVIEW"
-
-    @classmethod
-    def default_recall_values(cls) -> tuple[str, ...]:
-        """Return persisted Context statuses eligible for default recall.
-
-        Returns:
-            Persisted storage statuses included in ordinary recall.
-        """
-        return (
-            cls.SAVED.value,
-            cls.SAVED_WITH_WARNINGS.value,
-            cls.REDACTED_AND_SAVED.value,
-        )
 
 
 class ContextRecallLifecycleStatus(StrEnum):

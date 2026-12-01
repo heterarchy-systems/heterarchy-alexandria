@@ -321,28 +321,10 @@ class OperationalReconciliationSnapshotResponse(StrictSchemaModel):
             description="Reachable for this operational reconciliation snapshot response."
         ),
     ]
-    total_contexts: Annotated[
-        int,
-        Field(
-            description="Total contexts for this operational reconciliation snapshot response."
-        ),
-    ]
     temporal_state_count: Annotated[
         int,
         Field(
             description="Temporal state count for this operational reconciliation snapshot response."
-        ),
-    ]
-    missing_temporal_states: Annotated[
-        int,
-        Field(
-            description="Missing temporal states for this operational reconciliation snapshot response."
-        ),
-    ]
-    backfill_complete: Annotated[
-        bool,
-        Field(
-            description="Backfill complete for this operational reconciliation snapshot response."
         ),
     ]
     total_plans: Annotated[
@@ -422,10 +404,7 @@ class OperationalReconciliationSnapshotResponse(StrictSchemaModel):
         return cls(
             configured=snapshot.configured,
             reachable=snapshot.reachable,
-            total_contexts=snapshot.total_contexts,
             temporal_state_count=snapshot.temporal_state_count,
-            missing_temporal_states=snapshot.missing_temporal_states,
-            backfill_complete=snapshot.backfill_complete,
             total_plans=snapshot.total_plans,
             pending_review_plans=snapshot.pending_review_plans,
             total_results=snapshot.total_results,

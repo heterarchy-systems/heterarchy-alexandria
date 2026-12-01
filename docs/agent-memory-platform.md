@@ -11,7 +11,6 @@ continues through MCP. These operations do not grant additional permissions.
 | Remember / verified upsert | `alexandria_verified_upsert` | `POST /obsidian/verified-upsert` |
 | Verify | `alexandria_verify` | `POST /obsidian/verified-upsert/verify` |
 | Relate | `alexandria_relate` | `POST /obsidian/notes/relate` |
-| Memory cycle | `alexandria_memory_cycle` | `POST /memory/cycle` |
 | Managed specification | `alexandria_execute_managed_spec` | `POST /obsidian/managed-specs/execute` |
 
 MCP accepts a typed `request` argument. Its nested value is the HTTP request body.
@@ -89,25 +88,6 @@ Use the existing recovery plan/run operations referenced by diagnostics. Source
 reads stay read-only; mutation and authentication continue to require their own
 authorities. Recovery admission and active-record updates are fenced across
 processes, with atomic durable record replacement.
-
-## Memory cycle
-
-Request `operation: "dry_run"` with an aware `window_start`, `window_end`, project,
-idempotency key and bounded `max_contexts` (at most 100). The preview returns facts,
-duplicates, supersession/contradiction/review candidates, Compact changes, relations
-and archive candidates without changing source, SQL or checkpoints.
-
-Apply uses `operation: "apply"` and the exact returned `expected_plan_hash` with the
-same scope/window. Source or current-Compact changes invalidate the plan. Existing
-reconciliation plans/results and Compact lifecycle own the effects. Hard conflicts
-and ambiguous supersession remain review-bound. CURRENT Compact authority is
-project-scoped; a workspace-only view cannot replace the project-wide CURRENT.
-A cycle does not publish a CURRENT Memory Compact while RAG health is not healthy:
-the compact stays DRAFT with phase `REVIEW_REQUIRED`, and the RAG blocker codes are
-reported as warnings. Promote it later with `mark-current`, which re-checks RAG health.
-Each phase reports its own outcome because SQL, Markdown and graph writes are
-separate effects. Replays verify durable outcomes rather than repeating unknown
-mutations.
 
 ## Managed specifications
 

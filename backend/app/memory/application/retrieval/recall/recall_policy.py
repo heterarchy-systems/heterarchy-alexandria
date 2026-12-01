@@ -14,7 +14,6 @@ from app.memory.domain.entities.recall import RecallMatch, RecallStageTrace
 from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
     ContextScope,
-    ContextStorageStatus,
     RagStrategy,
 )
 from app.memory.domain.event_enum.recall_enums import (
@@ -345,13 +344,9 @@ class RecallMatchPolicy:
             match: Context search match.
 
         Returns:
-            True if the match is unarchived and in a default recall storage status.
+            True if the match is unarchived.
         """
-        return (
-            not match.context.is_archived
-            and match.context.status.value
-            in ContextStorageStatus.default_recall_values()
-        )
+        return not match.context.is_archived
 
     @staticmethod
     def metadata_text(match: ContextSearchMatch, key: str) -> str | None:

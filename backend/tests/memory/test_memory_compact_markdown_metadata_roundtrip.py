@@ -39,7 +39,7 @@ def test_serialized_compact_reads_back_as_the_same_entity(tmp_path: Path) -> Non
                 compact_id="compact-1",
                 source_type="obsidian",
                 source_id="source-1",
-                title="Quote ' and \" [x]",
+                title="Quote ' and \" [x]\u2028line\u2029para\x85nel",
                 detail_path="Contexts/Source One.md",
                 source_hash="abc",
             ),

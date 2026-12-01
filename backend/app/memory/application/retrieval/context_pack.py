@@ -11,7 +11,6 @@ from app.memory.application.retrieval.context_retrieval_metadata import (
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import (
     ContextScope,
-    ContextStorageStatus,
 )
 from app.shared.types.extra_types import JSONValue
 
@@ -87,18 +86,13 @@ def select_pack_matches(
     Returns:
         Up to MAX_CONTEXTS_PER_PACK highest-scoring eligible matches.
     """
-    recall_statuses = frozenset(ContextStorageStatus.default_recall_values())
     best_by_context: dict[str, ContextSearchMatch] = {}
     for match in matches:
         context = match.context
         lifecycle_status = context.context_metadata.get("lifecycle_status")
-        if (
-            context.is_archived
-            or context.status.value not in recall_statuses
-            or (
-                isinstance(lifecycle_status, str)
-                and lifecycle_status.lower() not in _PACK_LIFECYCLE_STATUSES
-            )
+        if context.is_archived or (
+            isinstance(lifecycle_status, str)
+            and lifecycle_status.lower() not in _PACK_LIFECYCLE_STATUSES
         ):
             continue
         context_key = canonical_context_id(context)

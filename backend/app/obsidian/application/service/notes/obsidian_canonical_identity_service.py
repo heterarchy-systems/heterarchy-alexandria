@@ -21,6 +21,9 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolution
+from app.obsidian.domain.policies.obsidian_source_scan_policy import (
+    DEFAULT_SOURCE_SCAN_LIMIT,
+)
 from app.obsidian.infrastructure.markdown.paths import safe_filename
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -132,7 +135,9 @@ class ObsidianCanonicalIdentityService:
             raise ObsidianValidationError(
                 "date must be a valid ISO calendar date"
             ) from exc
-        snapshot = await self._inventory.source_snapshot(max_notes=4096)
+        snapshot = await self._inventory.source_snapshot(
+            max_notes=DEFAULT_SOURCE_SCAN_LIMIT
+        )
         if not snapshot.complete or snapshot.errors:
             raise ObsidianValidationError(
                 "SOURCE_SNAPSHOT_INCOMPLETE: canonical identity requires a "

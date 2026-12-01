@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import cast
 
 import anyio
@@ -16,17 +18,34 @@ from app.memory.domain.entities.memory_reconciliation import (
 )
 from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.domain.event_enum.reconciliation_enums import MemoryRelationType
+from app.obsidian.application.graph.relations.obsidian_graph_relation_targets import (
+    _relation_targets,
+)
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexStatus,
+    ObsidianRelationType,
 )
 from app.obsidian.application.service.notes.obsidian_context_lifecycle_service import (
     ObsidianContextLifecycleService,
 )
 from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
+from app.obsidian.infrastructure.models import (
+    obsidian_index_models as _obsidian_index_models,
+)
+from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
+    create_obsidian_index_repositories,
+)
+from app.platform.composition.memory import (
+    create_obsidian_memory_canonical_mutation_gateway,
+)
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.exceptions.obsidian_exceptions import ObsidianNotFoundError
+from app.shared.infrastructure.database import Database
+
+_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
 
 NOW = datetime(2026, 7, 25, tzinfo=UTC)
 
@@ -236,3 +255,57 @@ def test_gateway_translates_source_qualified_supersede_ids() -> None:
         assert store.superseded == [("context-old", "candidate-1")]
 
     anyio.run(scenario)
+
+
+def test_supersedes_relation_survives_real_note_writer_and_resolves_in_graph(
+    tmp_path: Path,
+) -> None:
+    """The real save normalization must accept the relation the gateway writes."""
+
+    async def scenario() -> ObsidianNote:
+        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
+        await database.initialize()
+        try:
+            async with database.session() as session:
+                runtime = create_obsidian_runtime(
+                    repository=create_obsidian_index_repositories(session=session),
+                    vault_path=str(tmp_path / "vault"),
+                    alexandria_root="Alexandria",
+                )
+                await runtime.notes.save_note(
+                    ObsidianSaveNote(
+                        note_id="context-old",
+                        title="Old",
+                        body="Old storage decision.",
+                        alexandria_type=AlexandriaNoteType.CONTEXT,
+                        project="heterarchy-alexandria",
+                        source="test",
+                        frontmatter={
+                            "scope": "PROJECT",
+                            "context_kind": "MEMORY",
+                        },
+                    )
+                )
+                gateway = create_obsidian_memory_canonical_mutation_gateway(runtime)
+                context_id = await gateway.create_context(
+                    _candidate(),
+                    lifecycle_status="active",
+                    relation=MemoryRelationType.SUPERSEDES,
+                    related_context_id="obsidian:context-old",
+                )
+                return await runtime.notes.reader.read_note(
+                    note_id=context_id.removeprefix("obsidian:")
+                )
+        finally:
+            await database.shutdown()
+
+    note = anyio.run(scenario)
+
+    targets = list(_relation_targets(note.frontmatter["supersedes"], "supersedes"))
+    assert [(target.note_id, target.path, target.relation) for target in targets] == [
+        (
+            "context-old",
+            "Alexandria/Contexts/Projects/Old.md",
+            ObsidianRelationType.SUPERSEDES,
+        )
+    ]

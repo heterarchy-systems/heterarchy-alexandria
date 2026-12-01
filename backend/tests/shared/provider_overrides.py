@@ -18,7 +18,6 @@ _PROVIDER_CONTAINER_BY_NAME: Final[dict[str, str]] = {
     "reconciliation_query_service": "memory",
     "memory_temporal_recall_service": "memory",
     "memory_compact_reconciliation_service": "memory",
-    "memory_existing_reconciliation_service": "memory",
     "memory_conflict_service": "memory",
     "obsidian_runtime": "obsidian",
 }

@@ -70,6 +70,31 @@ def render_markdown_document(frontmatter: JSONObject, body: str) -> str:
     return "\n".join(lines) + f"\n\n{normalized_body}\n"
 
 
+_JSON_LINE_SEPARATOR_ESCAPES = {
+    "\u0085": "\\u0085",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029",
+}
+
+
+def frontmatter_json_text(value: JSONValue) -> str:
+    """Serialize a nested value as single-line JSON text for one frontmatter scalar.
+
+    The native parser splits logical lines on NEL, U+2028 and U+2029, which
+    JSON leaves unescaped; escaping them keeps the value on one line.
+
+    Args:
+        value: JSON-compatible nested value.
+
+    Returns:
+        JSON text without raw line-separator characters.
+    """
+    text = dumps_json(value).decode("utf-8")
+    for raw, escaped in _JSON_LINE_SEPARATOR_ESCAPES.items():
+        text = text.replace(raw, escaped)
+    return text
+
+
 def render_frontmatter_block(frontmatter: JSONObject) -> str:
     """Render one complete frontmatter block, terminating delimiter included.
 
@@ -262,7 +287,7 @@ def _render_frontmatter_value(key: str, value: JSONValue) -> list[str]:
 def _yaml_value(value: JSONValue) -> str:
     if value is None or isinstance(value, str | int | float | bool | datetime):
         return _yaml_scalar(value)
-    return _yaml_scalar(dumps_json(value).decode("utf-8"))
+    return _yaml_scalar(frontmatter_json_text(value))
 
 
 def _yaml_scalar(value: JSONPrimitive) -> str:

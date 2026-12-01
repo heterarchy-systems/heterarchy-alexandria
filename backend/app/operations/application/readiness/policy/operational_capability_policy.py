@@ -409,8 +409,6 @@ class _CoreSemanticCapabilityEvaluator:
         reconciliation = readiness.reconciliation
         if reconciliation.configured and not reconciliation.reachable:
             warnings.append("memory_reconciliation_repository_unreachable")
-        if reconciliation.missing_temporal_states:
-            warnings.append("memory_reconciliation_temporal_backfill_required")
         if reconciliation.open_conflicts or reconciliation.reviewing_conflicts:
             warnings.append("memory_reconciliation_review_required")
         return warnings

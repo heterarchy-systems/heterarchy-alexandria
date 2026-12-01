@@ -11,10 +11,10 @@ from app.memory.infrastructure.repositories.memory_compacts.obsidian_markdown_co
     DEFAULT_MEMORY_COMPACT_TAGS,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (
+    frontmatter_json_text,
     render_frontmatter_block,
     timestamp_text,
 )
-from app.shared.serialization.orjson_codec import dumps_json
 from app.shared.types.extra_types import JSONObject, JSONValue
 from app.shared.types.types_convert_utils import aware_utc_datetime
 
@@ -64,7 +64,7 @@ def serialize_compact(compact: MemoryCompact) -> str:
         "compaction_policy_version": compact.compaction_policy_version,
         "generation_revision": _decimal(compact.generation_revision),
         "generated_at": _timestamp(compact.generated_at),
-        "source_refs": dumps_json(source_refs).decode("utf-8"),
+        "source_refs": frontmatter_json_text(source_refs),
         "source_ref_links": [
             link
             for source_ref in compact.source_refs

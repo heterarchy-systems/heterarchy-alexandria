@@ -50,12 +50,11 @@ that has been read and verified.
 | Batch jobs, lost write response or DLQ | [Maintenance and DLQ](../alexandria-maintenance-dlq/SKILL.md) |
 | MCP authorization/connection problem | [Connection Hub](../connection-hub/SKILL.md) |
 
-Recall, verified upsert, relate, verify, memory cycle and managed-spec execution
+Recall, verified upsert, relate, verify and managed-spec execution
 use nested `request` arguments. Context brief and many exact-note/steward tools
 use flat arguments. Inspect the deployed registered schema; do not wrap every
 tool indiscriminately. Read [Composite examples](references/composite-operations.md)
-only when writing logical outputs, applying a memory cycle, or completing a
-managed specification.
+only when writing logical outputs or completing a managed specification.
 
 ## Evidence and availability
 
@@ -67,7 +66,7 @@ key or by calling a timeout a failure.
 `alexandria_skill_contract_status` compares repo skills, registered schemas and
 Active mirrors. Repo edits do not reload a running deployment or publish a Vault
 mirror. A missing capability remains an explicit gap; use available exact reads
-for diagnosis and continue independent work. Do not recreate missing cycle or
+for diagnosis and continue independent work. Do not recreate missing
 managed-spec mutation APIs with client-side orchestration.
 
 Markdown owns note source/relationships; PostgreSQL owns indexed/runtime

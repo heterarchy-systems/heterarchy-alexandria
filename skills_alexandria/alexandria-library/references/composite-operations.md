@@ -15,21 +15,6 @@ replacement, read the existing source and add its returned
 `expected_content_hash`; a changed request is a new mutation after the previous
 outcome is resolved. Generic skills/prompts do not need invented dated reports.
 
-## Project memory cycle
-
-```json
-{"tool":"alexandria_memory_cycle","arguments":{"request":{"project":"heterarchy-alexandria","scope":"PROJECT","window_start":"2026-09-28T00:00:00+09:00","window_end":"2026-09-29T23:59:59+09:00","idempotency_key":"project-cycle:2026-09-29","operation":"dry_run"}}}
-```
-
-Keep the same identity/window/key for an authorized apply, change operation to
-`apply`, and use the exact returned `plan_hash` as `expected_plan_hash`. The
-candidate bound is 100. Source drift needs a new preview; contradictions require
-review. Private AGENT/USER/SESSION facts cannot be promoted into public project
-CURRENT; workspace results remain draft/review-bound. While RAG health is not healthy,
-the cycle leaves its compact as DRAFT (`REVIEW_REQUIRED`) with RAG blockers as warnings;
-promote later with `mark-current`. Inspect persisted child
-outcomes and the returned recovery action rather than repeating unknown effects.
-
 ## Relate and verify
 
 Read both existing note IDs before `alexandria_relate`. The relation request uses

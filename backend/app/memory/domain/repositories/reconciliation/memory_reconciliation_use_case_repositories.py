@@ -40,10 +40,3 @@ class IMemoryReconciliationQueryRepository(
     IMemoryReconciliationResultRepository,
 ):
     """Provide only plan and result reads required by audit queries."""
-
-
-class IMemoryExistingReconciliationRepository(
-    IMemoryReconciliationPlanRepository,
-    IMemoryReconciliationTemporalRepository,
-):
-    """Provide plan and temporal persistence required by existing-memory analysis."""

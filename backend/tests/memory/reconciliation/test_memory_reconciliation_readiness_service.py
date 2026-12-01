@@ -9,20 +9,10 @@ from pathlib import Path
 import anyio
 from sqlalchemy import event
 
-from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
-    MemoryReconciliationReadinessService,
-)
-from app.memory.domain.entities.context_read_models import ContextRecord
-from app.memory.domain.entities.memory_reconciliation_diagnostics import (
-    MemoryReconciliationStoreDiagnostics,
-)
 from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.domain.event_enum.reconciliation_enums import (
     MemoryConflictStatus,
     MemoryReconciliationStatus,
-)
-from app.memory.domain.repositories.reconciliation.memory_reconciliation_readiness_repository import (
-    IMemoryReconciliationReadinessRepository,
 )
 from app.memory.infrastructure.models.reconciliation_models import (
     ContextTemporalStateORM,
@@ -36,66 +26,6 @@ from app.memory.infrastructure.repositories.memory_reconciliation_readiness_repo
 from app.shared.infrastructure.database import Database
 
 NOW = datetime(2026, 7, 25, tzinfo=UTC)
-
-
-class _StaticReadinessRepository(IMemoryReconciliationReadinessRepository):
-    def __init__(self, snapshot: MemoryReconciliationStoreDiagnostics) -> None:
-        self._snapshot = snapshot
-
-    async def snapshot(self) -> MemoryReconciliationStoreDiagnostics:
-        return self._snapshot
-
-
-class _ContextCountService:
-    async def list_contexts(
-        self,
-        *,
-        limit: int,
-        offset: int,
-        project: str | None,
-        scope: ContextScope | None,
-        include_archived: bool,
-    ) -> tuple[list[ContextRecord], int]:
-        assert (limit, offset, project, scope, include_archived) == (
-            1,
-            0,
-            None,
-            None,
-            True,
-        )
-        return [], 12
-
-
-def test_readiness_service_calculates_temporal_backfill_gap() -> None:
-    store = MemoryReconciliationStoreDiagnostics(
-        reachable=True,
-        total_plans=7,
-        pending_review_plans=2,
-        total_results=5,
-        partial_apply_results=1,
-        failed_results=1,
-        open_conflicts=3,
-        reviewing_conflicts=1,
-        temporal_state_count=9,
-        hard_delete_results=0,
-        latest_failure_code="PARTIAL_APPLY",
-        latest_failure_at=NOW,
-    )
-
-    async def scenario() -> None:
-        service = MemoryReconciliationReadinessService(
-            repository=_StaticReadinessRepository(store),
-            context_service=_ContextCountService(),
-        )
-        snapshot = await service.snapshot()
-
-        assert snapshot.total_contexts == 12
-        assert snapshot.temporal_state_count == 9
-        assert snapshot.missing_temporal_states == 3
-        assert snapshot.pending_review_plans == 2
-        assert snapshot.latest_failure_code == "PARTIAL_APPLY"
-
-    anyio.run(scenario)
 
 
 def test_sql_readiness_repository_aggregates_reconciliation_tables(

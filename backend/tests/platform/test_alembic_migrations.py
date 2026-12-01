@@ -36,7 +36,7 @@ def test_alembic_database_is_at_single_postgresql_head() -> None:
 
 
 def test_alembic_head_has_postgresql_search_storage() -> None:
-    """PostgreSQL head should include pgvector and canonical search tables."""
+    """PostgreSQL head keeps pgvector and Obsidian search tables, not SQL Context ones."""
 
     async def scenario() -> tuple[bool, tuple[str, ...]]:
         database = Database(database_url=os.environ["DATABASE_URL"])
@@ -54,17 +54,14 @@ def test_alembic_head_has_postgresql_search_storage() -> None:
                     text(
                         "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
                         "AND tablename IN ('contexts', 'context_chunks', "
-                        "'obsidian_files', 'obsidian_chunks')"
+                        "'context_access_events', 'obsidian_files', 'obsidian_chunks')"
                     )
                 )
                 return vector_present, tuple(sorted(str(row[0]) for row in rows))
         finally:
             await database.shutdown()
 
-    assert anyio.run(scenario) == (
-        True,
-        ("context_chunks", "contexts", "obsidian_chunks", "obsidian_files"),
-    )
+    assert anyio.run(scenario) == (True, ("obsidian_chunks", "obsidian_files"))
 
 
 def test_alembic_head_keeps_oauth_and_reconciliation_tables() -> None:

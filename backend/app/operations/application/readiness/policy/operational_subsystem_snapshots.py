@@ -130,10 +130,7 @@ def reconciliation_snapshot(
         return OperationalReconciliationSnapshot(
             configured=configured,
             reachable=reachable,
-            total_contexts=0,
             temporal_state_count=0,
-            missing_temporal_states=0,
-            backfill_complete=False,
             total_plans=0,
             pending_review_plans=0,
             total_results=0,
@@ -148,10 +145,7 @@ def reconciliation_snapshot(
     return OperationalReconciliationSnapshot(
         configured=True,
         reachable=diagnostics.reachable,
-        total_contexts=diagnostics.total_contexts,
         temporal_state_count=diagnostics.temporal_state_count,
-        missing_temporal_states=diagnostics.missing_temporal_states,
-        backfill_complete=diagnostics.missing_temporal_states == 0,
         total_plans=diagnostics.total_plans,
         pending_review_plans=diagnostics.pending_review_plans,
         total_results=diagnostics.total_results,

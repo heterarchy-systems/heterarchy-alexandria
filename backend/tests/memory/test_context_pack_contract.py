@@ -172,7 +172,7 @@ def test_obsidian_match_exposes_canonical_lifecycle_and_retrieval_source() -> No
     assert response.context.source_agent == "codex"
 
 
-def test_context_pack_groups_scopes_deduplicates_and_excludes_non_recallable() -> None:
+def test_context_pack_groups_scopes_deduplicates_and_excludes_superseded() -> None:
     matches = [
         _match("ctx-project", scope=ContextScope.PROJECT, score=0.9),
         _match("ctx-agent", scope=ContextScope.AGENT, score=0.8),
@@ -188,11 +188,6 @@ def test_context_pack_groups_scopes_deduplicates_and_excludes_non_recallable() -
             score=0.1,
             content="lower-ranked duplicate",
             chunk_suffix="2",
-        ),
-        _match(
-            "ctx-pending",
-            status=ContextStorageStatus.PENDING_REVIEW,
-            content="must not be recalled",
         ),
         _match(
             "ctx-superseded",
@@ -214,7 +209,6 @@ def test_context_pack_groups_scopes_deduplicates_and_excludes_non_recallable() -
     )
     assert context_pack.count("- context_id: ctx-project") == 1
     assert "lower-ranked duplicate" not in context_pack
-    assert "ctx-pending" not in context_pack
     assert "ctx-superseded" not in context_pack
     assert "artifact://test-results.json" in context_pack
     assert "context://decision-001" in context_pack

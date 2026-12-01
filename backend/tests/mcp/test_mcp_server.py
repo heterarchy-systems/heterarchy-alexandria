@@ -1611,7 +1611,6 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
         "alexandria_verify",
         "alexandria_relate",
         "alexandria_execute_managed_spec",
-        "alexandria_memory_cycle",
     }
     for tool in tools:
         if tool.name in composite_names:
@@ -1622,7 +1621,6 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
         "alexandria_verify",
         "alexandria_relate",
         "alexandria_execute_managed_spec",
-        "alexandria_memory_cycle",
         "alexandria_search",
         "alexandria_context_brief",
         "alexandria_memory_steward_readiness",

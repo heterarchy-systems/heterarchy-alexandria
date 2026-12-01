@@ -62,9 +62,6 @@ from app.memory.application.reconciliation.plans.memory_reconciliation_preview_s
 from app.memory.application.reconciliation.plans.memory_reconciliation_query_service import (
     MemoryReconciliationQueryService,
 )
-from app.memory.application.reconciliation.runtime.memory_existing_reconciliation_service import (
-    MemoryExistingReconciliationService,
-)
 from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
     MemoryReconciliationReadinessService,
 )
@@ -220,7 +217,6 @@ class MemoryContainer(containers.DeclarativeContainer):
         source_reader=providers.Factory(
             CanonicalMemoryCompactSourceReader,
             obsidian=note_reader,
-            contexts=context_query_service,
             context_health=context_maintenance_service,
             compacts=memory_compact_repo,
         ),
@@ -295,19 +291,9 @@ class MemoryContainer(containers.DeclarativeContainer):
         temporal_recall_service=memory_temporal_recall_service,
         policy=memory_compact_reconciliation_policy,
     )
-    memory_existing_reconciliation_service = providers.Factory(
-        MemoryExistingReconciliationService,
-        context_service=context_query_service,
-        candidate_service=reconciliation_candidate_service,
-        recall_service=reconciliation_recall_service,
-        classifier=reconciliation_classifier,
-        plan_service=reconciliation_plan_service,
-        repository=reconciliation_repo,
-    )
     memory_reconciliation_readiness_service = providers.Factory(
         MemoryReconciliationReadinessService,
         repository=reconciliation_readiness_repo,
-        context_service=context_query_service,
     )
     memory_conflict_service = providers.Factory(
         MemoryConflictService,

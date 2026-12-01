@@ -8,7 +8,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql.functions import count
 
 from app.memory.domain.entities.memory_reconciliation_diagnostics import (
-    MemoryReconciliationStoreDiagnostics,
+    MemoryReconciliationDiagnostics,
 )
 from app.memory.domain.event_enum.reconciliation_enums import (
     MemoryConflictStatus,
@@ -38,7 +38,7 @@ class SqlAlchemyMemoryReconciliationReadinessRepository(
         """
         self._session = session
 
-    async def snapshot(self) -> MemoryReconciliationStoreDiagnostics:
+    async def snapshot(self) -> MemoryReconciliationDiagnostics:
         """Read all persistence counts and latest failure metadata together.
 
         Returns:
@@ -122,7 +122,7 @@ class SqlAlchemyMemoryReconciliationReadinessRepository(
             hard_delete_results,
             latest_failure,
         ) = result.tuples().one()
-        return MemoryReconciliationStoreDiagnostics(
+        return MemoryReconciliationDiagnostics(
             reachable=True,
             total_plans=total_plans,
             pending_review_plans=pending_review_plans,

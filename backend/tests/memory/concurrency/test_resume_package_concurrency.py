@@ -12,10 +12,6 @@ import anyio
 import pytest
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
-from app.memory.application.contexts.linting.context_lint import (
-    ContextLintInput,
-    lint_context,
-)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
@@ -541,16 +537,6 @@ def test_reopened_view_exposes_sealed_revision_parsed_from_body(
         first_view = await service.get_resume_package(first.package_id)
         second_view = await service.get_resume_package(second.package_id)
         parsed = ResumePackageMarkdownParser.parse(second_view.markdown_body)
-        lint = lint_context(
-            ContextLintInput(
-                kind=ContextKind.HANDOFF,
-                title="Resume package",
-                content=second_view.markdown_body,
-                summary=second_view.markdown_body.splitlines()[1],
-                project=PROJECT,
-            )
-        )
-        assert lint.ok is True
         assert second_view.request_id is None
         return (
             first_view.lineage.package_revision or 0,

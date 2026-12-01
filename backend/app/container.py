@@ -14,12 +14,6 @@ from app.mcp_server.runtime_tool_catalog import registered_runtime_tool_names
 from app.memory.application.contexts.graph.context_graph_candidate_expansion_service import (
     ContextGraphCandidateExpansionService,
 )
-from app.memory.application.reconciliation.cycles.memory_cycle_service import (
-    MemoryCycleService,
-)
-from app.memory.application.reconciliation.cycles.memory_cycle_source_fence import (
-    MemoryCycleSourceFence,
-)
 from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.containers import MemoryContainer
 from app.memory.domain.repositories.contexts.graph.context_graph_candidate_expansion_provider import (
@@ -49,9 +43,6 @@ from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_
 )
 from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repository import (
     create_postgresql_obsidian_graph_projection_repositories,
-)
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
 )
 from app.operations.application.diagnostics.operational_retrieval_diagnostics_service import (
     OperationalRetrievalDiagnosticsService,
@@ -363,29 +354,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         context_service=memory.context_search_service,
         temporal_recall_service=memory.memory_temporal_recall_service,
         exact_selector_resolver=recall_exact_selector_resolver,
-    )
-    memory_cycle_source_fence = providers.Factory(
-        MemoryCycleSourceFence,
-        source=obsidian.note_reader,
-        context_reader=memory.context_query_service,
-    )
-    memory_cycle_service = providers.Factory(
-        MemoryCycleService,
-        existing_reconciliation_service=memory.memory_existing_reconciliation_service,
-        context_service=memory.context_search_service,
-        source_fence=memory_cycle_source_fence,
-        reconciliation_repository=memory.reconciliation_repo,
-        reconciliation_apply_service=memory.reconciliation_apply_service,
-        compact_service=memory.memory_compact_service,
-        rag_readiness=memory.context_maintenance_service,
-        compact_policy=memory.memory_compact_reconciliation_policy,
-        index_maintenance_coordinator=index_maintenance_coordinator,
-        checkpoint_store=providers.Factory(
-            ObsidianReportBundleRunStore,
-            vault_path=obsidian.vault_config_store.provided.current.call().vault_path,
-        ),
-        commit_projection=db_session.provided.commit,
-        rollback_projection=db_session.provided.rollback,
     )
     operational_runtime_provenance_service = providers.Singleton(
         OperationalRuntimeProvenanceService,

@@ -16,7 +16,6 @@ class StringCollectionField(StrEnum):
     LINKED_NOTE_IDS = "linked_note_ids"
     REDACTION_WARNINGS = "redaction_warnings"
     REQUIRED_TOOLS = "required_tools"
-    SUPERSEDES = "supersedes"
     WHEN_NOT_TO_USE = "when_not_to_use"
     WHEN_TO_USE = "when_to_use"
 

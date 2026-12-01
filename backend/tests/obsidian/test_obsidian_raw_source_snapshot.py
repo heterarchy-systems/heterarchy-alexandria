@@ -55,9 +55,9 @@ def _write_source(vault: Path, relative_path: str, payload: bytes) -> Path:
 
 def test_default_policy_keeps_existing_source_scan_bounds() -> None:
     """Raw and parsed source scans share the established operational ceilings."""
-    assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_notes == 4096
-    assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_entries == 10_000
-    assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_total_bytes == 64 * 1024 * 1024
+    assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_notes == 20_000
+    assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_entries == 40_000
+    assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_total_bytes == 256 * 1024 * 1024
     assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_file_bytes == 8 * 1024 * 1024
     assert DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY.max_errors == 32
 

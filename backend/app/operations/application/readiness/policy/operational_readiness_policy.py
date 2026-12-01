@@ -164,10 +164,6 @@ def readiness_warnings(
         warnings.append(_WarnCode.RAG_STATUS_WARNINGS_PRESENT.value)
     if reconciliation.configured and not reconciliation.reachable:
         warnings.append(_WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value)
-    if reconciliation.missing_temporal_states > 0:
-        warnings.append(
-            _WarnCode.MEMORY_RECONCILIATION_TEMPORAL_BACKFILL_REQUIRED.value
-        )
     if reconciliation.pending_review_plans > 0:
         warnings.append(_WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value)
     if reconciliation.open_conflicts > 0:
@@ -306,8 +302,6 @@ def next_actions(
         actions.append(_NextAction.INSPECT_RECOVERY_RUN.value)
     if _WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value in warning_set:
         actions.append(_NextAction.INSPECT_MEMORY_RECONCILIATION_REPOSITORY.value)
-    if _WarnCode.MEMORY_RECONCILIATION_TEMPORAL_BACKFILL_REQUIRED.value in warning_set:
-        actions.append(_NextAction.PREVIEW_EXISTING_MEMORY_RECONCILIATION.value)
     if {
         _WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value,
         _WarnCode.MEMORY_RECONCILIATION_OPEN_CONFLICTS.value,

@@ -62,7 +62,6 @@ class OperationalReadinessNextAction(StrEnum):
     INSPECT_MEMORY_RECONCILIATION_REPOSITORY = (
         "inspect_memory_reconciliation_repository"
     )
-    PREVIEW_EXISTING_MEMORY_RECONCILIATION = "preview_existing_memory_reconciliation"
     REVIEW_MEMORY_RECONCILIATION = "review_memory_reconciliation"
     INSPECT_MEMORY_RECONCILIATION_FAILURES = "inspect_memory_reconciliation_failures"
     AUDIT_MEMORY_RECONCILIATION_INTEGRITY = "audit_memory_reconciliation_integrity"
@@ -133,9 +132,6 @@ class OperationalReadinessWarningCode(StrEnum):
     RAG_STATUS_WARNINGS_PRESENT = "rag_status_warnings_present"
     MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE = (
         "memory_reconciliation_repository_unreachable"
-    )
-    MEMORY_RECONCILIATION_TEMPORAL_BACKFILL_REQUIRED = (
-        "memory_reconciliation_temporal_backfill_required"
     )
     MEMORY_RECONCILIATION_REVIEW_REQUIRED = "memory_reconciliation_review_required"
     MEMORY_RECONCILIATION_OPEN_CONFLICTS = "memory_reconciliation_open_conflicts"

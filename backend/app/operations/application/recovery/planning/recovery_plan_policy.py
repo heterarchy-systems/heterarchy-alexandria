@@ -175,10 +175,6 @@ def next_actions(
         reconciliation_actions.append(
             _NextAction.AUDIT_MEMORY_RECONCILIATION_INTEGRITY.value
         )
-    if _WarnCode.MEMORY_RECONCILIATION_TEMPORAL_BACKFILL_REQUIRED.value in warning_set:
-        reconciliation_actions.append(
-            _NextAction.PREVIEW_EXISTING_MEMORY_RECONCILIATION.value
-        )
     if {
         _WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value,
         _WarnCode.MEMORY_RECONCILIATION_OPEN_CONFLICTS.value,

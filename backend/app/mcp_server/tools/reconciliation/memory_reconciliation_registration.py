@@ -8,13 +8,11 @@ from mcp.server import MCPServer
 
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.tools.reconciliation.memory_reconciliation_tools import (
-    alexandria_apply_existing_memory_reconciliation,
     alexandria_apply_memory_reconciliation,
     alexandria_get_memory_conflict,
     alexandria_get_memory_reconciliation_plan,
     alexandria_list_memory_conflicts,
     alexandria_list_memory_reconciliation_review_queue,
-    alexandria_preview_existing_memory_reconciliation,
     alexandria_preview_memory_reconciliation,
     alexandria_preview_reconciliation_memory_compact,
     alexandria_recall_memory_temporally,
@@ -23,9 +21,6 @@ from app.mcp_server.tools.reconciliation.memory_reconciliation_tools import (
 from app.memory.domain.event_enum.reconciliation_enums import MemoryConflictStatus
 from app.memory.interface.schemas.reconciliation.candidate.memory_reconciliation_candidate_request_schema import (
     MemoryCandidateRequest,
-)
-from app.memory.interface.schemas.reconciliation.existing.memory_existing_reconciliation_request_schema import (
-    ExistingMemoryReconciliationHttpRequest,
 )
 from app.memory.interface.schemas.reconciliation.temporal.memory_reconciliation_temporal_request_schema import (
     MemoryTemporalRecallHttpRequest,
@@ -107,46 +102,6 @@ def register_memory_reconciliation_tools(
             JSONValue result produced by preview reconciliation memory compact.
         """
         return await alexandria_preview_reconciliation_memory_compact(
-            api_client,
-            request,
-        )
-
-    @server.tool(name="alexandria_preview_existing_memory_reconciliation")
-    async def _preview_existing_memory_reconciliation(
-        request: Annotated[
-            ExistingMemoryReconciliationHttpRequest,
-            json_mode_arg(ExistingMemoryReconciliationHttpRequest),
-        ],
-    ) -> JSONValue:
-        """Analyze existing memory without persisting backfill state or plans.
-
-        Args:
-            request: Validated request for this operation.
-
-        Returns:
-            JSONValue result produced by preview existing memory reconciliation.
-        """
-        return await alexandria_preview_existing_memory_reconciliation(
-            api_client,
-            request,
-        )
-
-    @server.tool(name="alexandria_apply_existing_memory_reconciliation")
-    async def _apply_existing_memory_reconciliation(
-        request: Annotated[
-            ExistingMemoryReconciliationHttpRequest,
-            json_mode_arg(ExistingMemoryReconciliationHttpRequest),
-        ],
-    ) -> JSONValue:
-        """Apply safe temporal backfill and persist reviewable plans.
-
-        Args:
-            request: Validated request for this operation.
-
-        Returns:
-            JSONValue result produced by apply existing memory reconciliation.
-        """
-        return await alexandria_apply_existing_memory_reconciliation(
             api_client,
             request,
         )

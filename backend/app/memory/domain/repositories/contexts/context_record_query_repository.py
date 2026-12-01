@@ -1,72 +1,14 @@
-"""Read persistence port for legacy SQL Context rows and change deltas."""
+"""Read persistence port for Context change-log deltas."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import datetime
 
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
-from app.memory.domain.entities.context_read_models import ContextRecord
-from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
 
 
 class IContextRecordQueryRepository(ABC):
-    """Read legacy SQL Context rows and the Context change log."""
-
-    @abstractmethod
-    async def get(self, context_id: str) -> ContextRecord | None:
-        """Return one SQL Context row by id.
-
-        Args:
-            context_id: Context identifier.
-
-        Returns:
-            Stored context read model when found.
-        """
-
-    @abstractmethod
-    async def list_all(
-        self,
-        limit: int,
-        offset: int,
-        kind: ContextKind | None = None,
-        project: str | None = None,
-        scope: ContextScope | None = None,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        source_agent: str | None = None,
-        tag: str | None = None,
-        created_after: datetime | None = None,
-        created_before: datetime | None = None,
-        updated_after: datetime | None = None,
-        updated_before: datetime | None = None,
-        include_archived: bool = False,
-    ) -> tuple[list[ContextRecord], int]:
-        """List contexts with filters and total count.
-
-        Args:
-            limit: Maximum returned entries.
-            offset: Pagination offset.
-            kind: Optional context kind filter.
-            project: Optional project filter.
-            scope: Optional context scope filter.
-            workspace_id: Optional workspace filter.
-            agent_id: Optional agent filter.
-            user_id: Optional user filter.
-            session_id: Optional session filter.
-            source_agent: Optional source-agent filter.
-            tag: Optional tag filter.
-            created_after: Optional inclusive created-at lower bound.
-            created_before: Optional inclusive created-at upper bound.
-            updated_after: Optional inclusive updated-at lower bound.
-            updated_before: Optional inclusive updated-at upper bound.
-            include_archived: Whether archived entries are included.
-
-        Returns:
-            Matching context rows and total count before pagination.
-        """
+    """Read the Context change log."""
 
     @abstractmethod
     async def context_delta(

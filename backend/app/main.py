@@ -42,12 +42,6 @@ from app.memory.interface.routers.context_router import router as context_router
 from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
 )
-from app.memory.interface.routers.memory_cycle_router import (
-    router as memory_cycle_router,
-)
-from app.memory.interface.routers.memory_existing_reconciliation_router import (
-    router as memory_existing_reconciliation_router,
-)
 from app.memory.interface.routers.memory_reconciliation_router import (
     router as memory_reconciliation_router,
 )
@@ -373,8 +367,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     app.include_router(context_recall_router)
     app.include_router(memory_compact_router)
     app.include_router(memory_resume_package_router)
-    app.include_router(memory_cycle_router)
-    app.include_router(memory_existing_reconciliation_router)
     app.include_router(memory_reconciliation_router)
     app.include_router(obsidian_router)
     app.include_router(managed_spec_router)

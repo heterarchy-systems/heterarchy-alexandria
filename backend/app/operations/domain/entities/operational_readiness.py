@@ -88,10 +88,7 @@ class OperationalReconciliationSnapshot:
 
     configured: bool
     reachable: bool
-    total_contexts: int
     temporal_state_count: int
-    missing_temporal_states: int
-    backfill_complete: bool
     total_plans: int
     pending_review_plans: int
     total_results: int

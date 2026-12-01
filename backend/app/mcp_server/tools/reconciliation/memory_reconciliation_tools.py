@@ -8,9 +8,6 @@ from app.memory.domain.event_enum.reconciliation_enums import MemoryConflictStat
 from app.memory.interface.schemas.reconciliation.candidate.memory_reconciliation_candidate_request_schema import (
     MemoryCandidateRequest,
 )
-from app.memory.interface.schemas.reconciliation.existing.memory_existing_reconciliation_request_schema import (
-    ExistingMemoryReconciliationHttpRequest,
-)
 from app.memory.interface.schemas.reconciliation.temporal.memory_reconciliation_temporal_request_schema import (
     MemoryTemporalRecallHttpRequest,
 )
@@ -78,44 +75,6 @@ async def alexandria_preview_reconciliation_memory_compact(
     """
     return await client.post(
         "/memory/reconciliation/compact/preview",
-        schema_payload(request, exclude_none=True),
-    )
-
-
-async def alexandria_preview_existing_memory_reconciliation(
-    client: AlexandriaApiClient,
-    request: ExistingMemoryReconciliationHttpRequest,
-) -> JSONValue:
-    """Analyze existing memory without persisting backfill state or plans.
-
-    Args:
-        client: Backend HTTP API client.
-        request: Validated existing-memory reconciliation request contract.
-
-    Returns:
-        Backend existing-memory reconciliation preview response.
-    """
-    return await client.post(
-        "/memory/reconciliation/existing/preview",
-        schema_payload(request, exclude_none=True),
-    )
-
-
-async def alexandria_apply_existing_memory_reconciliation(
-    client: AlexandriaApiClient,
-    request: ExistingMemoryReconciliationHttpRequest,
-) -> JSONValue:
-    """Apply safe existing-memory temporal backfill and plan persistence.
-
-    Args:
-        client: Backend HTTP API client.
-        request: Validated existing-memory reconciliation apply contract.
-
-    Returns:
-        Backend existing-memory reconciliation apply response.
-    """
-    return await client.post(
-        "/memory/reconciliation/existing/apply",
         schema_payload(request, exclude_none=True),
     )
 

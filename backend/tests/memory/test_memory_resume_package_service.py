@@ -10,10 +10,6 @@ import anyio
 import pytest
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
-from app.memory.application.contexts.linting.context_lint import (
-    ContextLintInput,
-    lint_context,
-)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
@@ -400,26 +396,3 @@ def test_resume_package_missing_evidence_ref_raises_and_persists_nothing(
 
     assert total == 0
     assert note_count == 0
-
-
-def test_resume_package_body_passes_handoff_lint_contract(tmp_path: Path) -> None:
-    """The sealed body must pass the existing HANDOFF lint unmodified."""
-
-    async def scenario() -> None:
-        service = _service(tmp_path / "vault", _records())
-        seal = await service.create_resume_package(_draft())
-        lint = lint_context(
-            ContextLintInput(
-                kind=ContextKind.HANDOFF,
-                title="Resume package",
-                content=seal.markdown_body,
-                summary=seal.markdown_body.splitlines()[1],
-                project=PROJECT,
-            )
-        )
-
-        assert lint.ok is True
-        assert lint.errors == ()
-        assert not any("missing heading" in warning for warning in lint.warnings)
-
-    anyio.run(scenario)

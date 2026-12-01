@@ -168,9 +168,7 @@ class _FakeReconciliationService:
     async def snapshot(self) -> MemoryReconciliationDiagnostics:
         return MemoryReconciliationDiagnostics(
             reachable=True,
-            total_contexts=0,
             temporal_state_count=0,
-            missing_temporal_states=0,
             total_plans=0,
             pending_review_plans=0,
             total_results=0,
