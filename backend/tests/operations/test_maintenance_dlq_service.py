@@ -13,22 +13,33 @@ from app.obsidian.domain.entities.obsidian_mutation_outcome import (
 from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
     ObsidianMutationOutcomeStatus,
 )
+from app.operations.application.dlq.contracts import (
+    ArchiveReader,
+    ArchiveWriter,
+    NoteOutcomeReader,
+    PayloadReader,
+)
+from app.operations.application.dlq.reconcile_verdict import classify_receipts
 from app.operations.application.maintenance_dlq_service import (
     MaintenanceDeadLetterLifecycleService,
 )
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterNotRetryableError,
+    MaintenanceDeadLetterReader,
     MaintenanceQueueUnavailableError,
 )
 from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterContext,
     MaintenanceDeadLetterEntry,
     MaintenanceDeadLetterInspection,
+    MaintenanceDeadLetterReconcileItem,
     MaintenanceDeadLetterRetireResult,
     MaintenanceJobRequest,
     MaintenanceJobSnapshot,
 )
 from app.operations.domain.event_enum.maintenance_job_enums import (
+    MaintenanceDeadLetterOutcomeClass,
+    MaintenanceDeadLetterRecommendedAction,
     MaintenanceDeadLetterRetirementClassification,
     MaintenanceJobKind,
     MaintenanceJobStatus,
@@ -121,6 +132,51 @@ class _FakeQueue:
         return True
 
 
+class _MemoryArchive:
+    """Insert-if-absent archive store standing in for the persistence boundary."""
+
+    def __init__(self) -> None:
+        self.bodies: dict[str, dict[str, JSONValue]] = {}
+
+    async def write(self, identity: str, body: dict[str, JSONValue]) -> bool:
+        if identity in self.bodies:
+            return False
+        self.bodies[identity] = body
+        return True
+
+    async def read(self, identity: str) -> dict[str, JSONValue] | None:
+        return self.bodies.get(identity)
+
+
+async def _unused_payload_reader(_source_id: str) -> dict[str, JSONValue] | None:
+    raise AssertionError("staged payload must not be read for this scenario")
+
+
+async def _unused_outcome_reader(_key: str) -> ObsidianMutationOutcome:
+    raise AssertionError("note receipt must not be read for this scenario")
+
+
+def _service(
+    queue: _FakeQueue,
+    *,
+    reader: MaintenanceDeadLetterReader | None = None,
+    payload_reader: PayloadReader = _unused_payload_reader,
+    note_outcome_reader: NoteOutcomeReader = _unused_outcome_reader,
+    archive_writer: ArchiveWriter | None = None,
+    archive_reader: ArchiveReader | None = None,
+) -> MaintenanceDeadLetterLifecycleService:
+    archive = _MemoryArchive()
+    return MaintenanceDeadLetterLifecycleService(
+        reader=reader or queue,
+        writer=queue,
+        archive_namespace="dead",
+        payload_reader=payload_reader,
+        archive_writer=archive_writer or archive.write,
+        archive_reader=archive_reader or archive.read,
+        note_outcome_reader=note_outcome_reader,
+    )
+
+
 def _context(
     kind: MaintenanceJobKind = MaintenanceJobKind.EMBEDDING_REINDEX,
     *,
@@ -167,11 +223,7 @@ def _context(
 def test_definitive_embedding_failure_supports_dry_run_and_same_id_retry() -> None:
     async def scenario() -> tuple[bool, MaintenanceJobSnapshot, list[tuple[str, str]]]:
         queue = _FakeQueue(_context())
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="alexandria:maintenance:dead:v1",
-        )
+        service = _service(queue)
         preview = await service.retry("7-0", dry_run=True, reason="operator review")
         result = await service.retry("7-0", dry_run=False, reason="operator review")
         assert result.snapshot is not None
@@ -210,10 +262,8 @@ def test_unknown_batch_outcome_blocks_blind_retry() -> None:
                 evidence=("readback_failed",),
             )
 
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="dead",
+        service = _service(
+            queue,
             payload_reader=payload_reader,
             note_outcome_reader=unknown,
         )
@@ -252,10 +302,8 @@ def test_reconcile_preserves_already_committed_batch_item() -> None:
                 evidence=("durable_checkpoint_readback_verified",),
             )
 
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="dead",
+        service = _service(
+            queue,
             payload_reader=payload_reader,
             note_outcome_reader=committed,
         )
@@ -268,29 +316,63 @@ def test_reconcile_preserves_already_committed_batch_item() -> None:
     assert item_status == "COMMITTED"
 
 
+@pytest.mark.parametrize(
+    ("statuses", "outcome_class", "retryable", "action"),
+    [
+        (
+            ("COMMITTED", "NOT_COMMITTED"),
+            MaintenanceDeadLetterOutcomeClass.DEFINITIVE_FAILURE,
+            True,
+            MaintenanceDeadLetterRecommendedAction.RETRY_SAME_IDENTITY,
+        ),
+        (
+            ("NOT_COMMITTED", "CONFLICTED"),
+            MaintenanceDeadLetterOutcomeClass.CONFLICT,
+            False,
+            MaintenanceDeadLetterRecommendedAction.RETIRE_CONFLICTED_ITEMS,
+        ),
+        (
+            ("CONFLICTED", "RECONCILIATION_REQUIRED"),
+            MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
+            False,
+            MaintenanceDeadLetterRecommendedAction.RECONCILE_UNKNOWN_ITEMS,
+        ),
+        (
+            ("COMMITTED", "NON_RETRYABLE"),
+            MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
+            False,
+            MaintenanceDeadLetterRecommendedAction.RECONCILE_UNKNOWN_ITEMS,
+        ),
+    ],
+)
+def test_receipt_classification_ranks_unknown_then_conflict_then_pending(
+    statuses: tuple[str, ...],
+    outcome_class: MaintenanceDeadLetterOutcomeClass,
+    retryable: bool,
+    action: MaintenanceDeadLetterRecommendedAction,
+) -> None:
+    items = tuple(
+        MaintenanceDeadLetterReconcileItem(
+            index=index,
+            idempotency_key=f"key-{index}",
+            effect_identity=f"effect-{index}",
+            status=status,
+            evidence=(),
+        )
+        for index, status in enumerate(statuses)
+    )
+    verdict = classify_receipts(items)
+    assert verdict.outcome_class is outcome_class
+    assert verdict.retryable is retryable
+    assert verdict.recommended_action == action
+
+
 def test_retire_archives_provenance_before_exact_cleanup_and_inspect_reads_archive() -> (
     None
 ):
     async def scenario() -> tuple[bool, str, MaintenanceDeadLetterInspection]:
         queue = _FakeQueue(_context())
-        archives: dict[str, dict[str, object]] = {}
-
-        async def write_archive(identity: str, body: dict[str, JSONValue]) -> bool:
-            if identity in archives:
-                return False
-            archives[identity] = body
-            return True
-
-        async def read_archive(identity: str) -> dict[str, JSONValue] | None:
-            return archives.get(identity)
-
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="dead",
-            archive_writer=write_archive,
-            archive_reader=read_archive,
-        )
+        service = _service(queue)
         result = await service.retire(
             "7-0",
             reason="already reviewed",
@@ -305,6 +387,28 @@ def test_retire_archives_provenance_before_exact_cleanup_and_inspect_reads_archi
     assert archive_id == inspected.archive_id
     assert inspected.retired is True
     assert inspected.retirement_reason == "already reviewed"
+
+
+def test_archive_violating_its_schema_fails_closed_instead_of_defaulting() -> None:
+    async def scenario() -> None:
+        queue = _FakeQueue(_context())
+        archive = _MemoryArchive()
+        service = _service(
+            queue, archive_writer=archive.write, archive_reader=archive.read
+        )
+        await service.retire(
+            "7-0",
+            reason="already reviewed",
+            classification=MaintenanceDeadLetterRetirementClassification.NON_RETRYABLE,
+            retired_by="operator",
+        )
+        body = next(iter(archive.bodies.values()))
+        del body["retired_at"]
+
+        with pytest.raises(MaintenanceQueueUnavailableError):
+            await service.inspect("7-0")
+
+    anyio.run(scenario)
 
 
 def test_concurrent_retirement_reports_first_persisted_archive_winner() -> None:
@@ -341,10 +445,8 @@ def test_concurrent_retirement_reports_first_persisted_archive_winner() -> None:
             archive_reads.append(archive)
             return archive
 
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="dead",
+        service = _service(
+            queue,
             archive_writer=write_archive,
             archive_reader=read_archive,
         )
@@ -413,23 +515,12 @@ def test_pending_cleanup_resume_reports_the_persisted_archive_metadata() -> None
         list[tuple[str, str, str | None]],
     ]:
         queue = _FakeQueue(_context(), fail_finalize_once=True)
-        archives: dict[str, dict[str, JSONValue]] = {}
-
-        async def write_archive(identity: str, body: dict[str, JSONValue]) -> bool:
-            if identity in archives:
-                return False
-            archives[identity] = body
-            return True
-
-        async def read_archive(identity: str) -> dict[str, JSONValue] | None:
-            return archives.get(identity)
-
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="dead",
-            archive_writer=write_archive,
-            archive_reader=read_archive,
+        archive_store = _MemoryArchive()
+        archives = archive_store.bodies
+        service = _service(
+            queue,
+            archive_writer=archive_store.write,
+            archive_reader=archive_store.read,
         )
         first = await service.retire(
             "7-0",
@@ -470,7 +561,7 @@ def test_pending_cleanup_resume_reports_the_persisted_archive_metadata() -> None
     assert len(finalize_calls) == 2
 
 
-@pytest.mark.parametrize("reader_mode", ["absent", "missing", "unreadable"])
+@pytest.mark.parametrize("reader_mode", ["missing", "unreadable"])
 def test_archive_conflict_without_readable_winner_keeps_retirement_reserved(
     reader_mode: str,
 ) -> None:
@@ -488,12 +579,10 @@ def test_archive_conflict_without_readable_winner_keeps_retirement_reserved(
                 raise OSError("archive winner could not be read")
             return None
 
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=queue,
-            writer=queue,
-            archive_namespace="dead",
+        service = _service(
+            queue,
             archive_writer=write_archive,
-            archive_reader=read_archive if reader_mode != "absent" else None,
+            archive_reader=read_archive,
         )
         with pytest.raises(MaintenanceQueueUnavailableError):
             await service.retire(
@@ -516,11 +605,7 @@ def test_redis_unavailable_is_not_treated_as_an_alternate_authority() -> None:
             raise MaintenanceQueueUnavailableError("redis down")
 
     async def scenario() -> None:
-        service = MaintenanceDeadLetterLifecycleService(
-            reader=UnavailableQueue(),
-            writer=_FakeQueue(_context()),
-            archive_namespace="dead",
-        )
+        service = _service(_FakeQueue(_context()), reader=UnavailableQueue())
         with pytest.raises(MaintenanceQueueUnavailableError):
             await service.inspect("7-0")
 

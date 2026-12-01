@@ -348,16 +348,6 @@ def _materialize_fusion_row(
     fts_matches: list[ContextSearchMatch],
     vector_matches: list[ContextSearchMatch],
 ) -> ContextSearchMatch:
-    """Execute materialize fusion row.
-
-    Args:
-        row: Row used by this operation.
-        fts_matches: Fts matches used by this operation.
-        vector_matches: Vector matches used by this operation.
-
-    Returns:
-        ContextSearchMatch result produced by materialize fusion row.
-    """
     lane, representative_index, fts_index, vector_index, score = row
     representative = _representative_match(
         lane,
@@ -386,17 +376,6 @@ def _representative_match(
     fts_matches: list[ContextSearchMatch],
     vector_matches: list[ContextSearchMatch],
 ) -> ContextSearchMatch:
-    """Execute representative match.
-
-    Args:
-        lane: Lane used by this operation.
-        index: Index used by this operation.
-        fts_matches: Fts matches used by this operation.
-        vector_matches: Vector matches used by this operation.
-
-    Returns:
-        ContextSearchMatch result produced by representative match.
-    """
     if lane == "fts":
         return _indexed_match(fts_matches, index, lane_name="fts")
     if lane == "vector":
@@ -409,16 +388,6 @@ def _lane_score(
     index: int | None,
     lane_name: str,
 ) -> float | None:
-    """Execute lane score.
-
-    Args:
-        matches: Matches used by this operation.
-        index: Index used by this operation.
-        lane_name: Lane name used by this operation.
-
-    Returns:
-        float | None result produced by lane score.
-    """
     if index is None:
         return None
     match = _indexed_match(matches, index, lane_name=lane_name)
@@ -436,16 +405,6 @@ def _indexed_match(
     index: int,
     lane_name: str,
 ) -> ContextSearchMatch:
-    """Execute indexed match.
-
-    Args:
-        matches: Matches used by this operation.
-        index: Index used by this operation.
-        lane_name: Lane name used by this operation.
-
-    Returns:
-        ContextSearchMatch result produced by indexed match.
-    """
     if index < 0 or index >= len(matches):
         raise ValueError(
             "NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR: "
@@ -455,14 +414,6 @@ def _indexed_match(
 
 
 def _finite_score(value: float) -> float:
-    """Execute finite score.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        float result produced by finite score.
-    """
     if not isinstance(value, float) or not (float("-inf") < value < float("inf")):
         raise ValueError(
             "NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR: fused score must be finite"

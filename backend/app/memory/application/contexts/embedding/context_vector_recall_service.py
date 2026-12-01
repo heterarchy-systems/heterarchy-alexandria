@@ -79,13 +79,4 @@ class ContextVectorRecallService:
 
 
 async def _embed_query(provider: EmbeddingProvider, text: str) -> list[float]:
-    """Execute embed query.
-
-    Args:
-        provider: Provider used by this operation.
-        text: Text used by this operation.
-
-    Returns:
-        list[float] result produced by embed query.
-    """
     return await run_critical_sync(partial(provider.embed_query, text))

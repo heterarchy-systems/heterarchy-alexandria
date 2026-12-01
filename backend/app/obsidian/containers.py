@@ -287,7 +287,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
     vault_inventory_service = obsidian_runtime.provided.inventory
     vault_move_service = obsidian_runtime.provided.moves
     index_error_repair_service = obsidian_runtime.provided.index_errors
-    legacy_metadata_repair_service = obsidian_runtime.provided.legacy_metadata
     recovery_sources = providers.Factory(
         create_obsidian_recovery_sources,
         obsidian_runtime=obsidian_runtime,

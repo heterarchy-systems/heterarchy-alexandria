@@ -32,23 +32,13 @@ class RouteExceptionWithDetail(Protocol):
 def router_exception_status(
     mapping: RouteExceptionStatusMapping,
 ) -> RouteExceptionDecorator:
-    """Map route-layer exceptions to HTTP status responses.
-
-    Args:
-        mapping: Value supplied to router_exception_status.
-
-    Returns:
-        RouteExceptionDecorator: Value produced by router_exception_status.
-    """
+    """Map route-layer exceptions to HTTP status responses."""
 
     def decorator(handler: RouteAsyncHandler) -> RouteAsyncHandler:
         """Execute decorator.
 
         Args:
             handler: Route handler wrapped by this decorator.
-
-        Returns:
-            RouteAsyncHandler result produced by decorator.
         """
 
         @wraps(handler)

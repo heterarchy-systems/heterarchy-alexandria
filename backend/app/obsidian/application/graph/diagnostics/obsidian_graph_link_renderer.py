@@ -42,9 +42,6 @@ def add_or_update_alexandria_links_section(body: str, frontmatter: JSONObject) -
 def _render_links_section(frontmatter: JSONObject) -> str:
     """Render links section.
 
-    Args:
-        frontmatter: Frontmatter used by this operation.
-
     Returns:
         Rendered links section.
     """

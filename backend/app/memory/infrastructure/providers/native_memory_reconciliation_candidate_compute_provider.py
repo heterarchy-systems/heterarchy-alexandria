@@ -134,14 +134,6 @@ def create_native_memory_reconciliation_candidate_compute_provider() -> (
 
 
 def _policy_wire(policy: ReconciliationCandidateComputePolicy) -> _PolicyWire:
-    """Execute policy wire.
-
-    Args:
-        policy: Policy used by this operation.
-
-    Returns:
-        _PolicyWire result produced by policy wire.
-    """
     return _PolicyWire(
         vector_similarity_threshold=policy.vector_similarity_threshold,
         graph_similarity_threshold=policy.graph_similarity_threshold,
@@ -155,9 +147,6 @@ def _item_wire(item: ReconciliationCandidateComputeItem) -> _ItemWire:
 
     Args:
         item: Item being processed.
-
-    Returns:
-        _ItemWire result produced by item wire.
     """
     return _ItemWire(
         item_id=item.item_id,
@@ -172,14 +161,6 @@ def _item_wire(item: ReconciliationCandidateComputeItem) -> _ItemWire:
 
 
 def _epoch_micros(value: datetime | None) -> int | None:
-    """Execute epoch micros.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        int | None result produced by epoch micros.
-    """
     if value is None:
         return None
     normalized = value.astimezone(UTC)
@@ -189,9 +170,6 @@ def _epoch_micros(value: datetime | None) -> int | None:
 
 def _decode_result(value: JSONValue) -> ReconciliationCandidateComputeResult:
     """Decode result.
-
-    Args:
-        value: Value being processed.
 
     Returns:
         Decoded result.
@@ -240,14 +218,6 @@ def _decode_result(value: JSONValue) -> ReconciliationCandidateComputeResult:
 
 
 def _candidate_pair(value: JSONObject) -> ReconciliationCandidateEvidence:
-    """Execute candidate pair.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ReconciliationCandidateEvidence result produced by candidate pair.
-    """
     vector_similarity = value.get("vector_similarity")
     if vector_similarity is not None:
         vector_similarity = _number(vector_similarity, "vector_similarity")
@@ -273,14 +243,6 @@ def _candidate_pair(value: JSONObject) -> ReconciliationCandidateEvidence:
 
 
 def _metrics(value: JSONObject) -> ReconciliationCandidateComputeMetrics:
-    """Execute metrics.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ReconciliationCandidateComputeMetrics result produced by metrics.
-    """
     return ReconciliationCandidateComputeMetrics(
         input_items=_int(value, "input_items"),
         comparison_pairs=_int(value, "comparison_pairs"),
@@ -301,15 +263,6 @@ def _array(value: JSONValue | None, field: str) -> list[JSONValue]:
 
 
 def _string_array(value: JSONValue | None, field: str) -> list[str]:
-    """Execute string array.
-
-    Args:
-        value: Value being processed.
-        field: Field used by this operation.
-
-    Returns:
-        list[str] result produced by string array.
-    """
     values = _array(value, field)
     if not all(isinstance(item, str) for item in values):
         raise ValueError(
@@ -331,15 +284,6 @@ def _int(value: JSONObject, key: str) -> int:
 
 
 def _number(value: JSONValue | None, field: str) -> float:
-    """Execute number.
-
-    Args:
-        value: Value being processed.
-        field: Field used by this operation.
-
-    Returns:
-        float result produced by number.
-    """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(
             f"NATIVE_RECONCILIATION_CANDIDATE_OUTPUT_ERROR: invalid {field}"

@@ -7,7 +7,6 @@ from mcp.server import MCPServer
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.tools.contexts.context_backend_gateway import (
     alexandria_archive_context,
-    alexandria_delete_context,
     alexandria_rag_status,
     alexandria_supersede_context,
 )
@@ -55,22 +54,6 @@ def register_context_lifecycle_tools(
             context_id,
             replacement_context_id,
         )
-
-    @server.tool(name="alexandria_delete_context")
-    async def _tool_delete_context(
-        context_id: str,
-        confirm: bool = False,
-    ) -> JSONValue:
-        """Hard delete one Context Vault entry after explicit confirmation.
-
-        Args:
-            context_id: Context identifier.
-            confirm: Must be true to perform the irreversible hard delete.
-
-        Returns:
-            Backend delete response, typically null for HTTP 204.
-        """
-        return await alexandria_delete_context(api_client, context_id, confirm)
 
     @server.tool(name="alexandria_rag_status")
     async def _tool_rag_status() -> JSONValue:

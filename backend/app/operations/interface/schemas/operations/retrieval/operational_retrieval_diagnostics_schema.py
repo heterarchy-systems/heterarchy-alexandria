@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import Field, StringConstraints, field_validator, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from app.memory.application.contexts.diagnostics.context_search_trace import (
     ContextSearchExecutionTrace,
@@ -28,7 +28,6 @@ from app.operations.interface.schemas.operations.retrieval.operational_retrieval
     OperationalRetrievalPlanResponse,
 )
 from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
-from app.shared.types.extra_types import JSONValue
 from app.shared.types.types_convert_utils import enum_value
 
 
@@ -90,26 +89,6 @@ class OperationalRetrievalExplainRequest(StrictSchemaModel):
         list[MemoryFunction],
         Field(description="Optional soft functional-memory preference order."),
     ] = schema_list_default()
-
-    @field_validator(
-        "include_scopes",
-        "include_lifecycle_statuses",
-        "prefer_memory_functions",
-        mode="before",
-    )
-    @classmethod
-    def normalize_null_lists(cls, value: JSONValue) -> JSONValue:
-        """Normalize legacy null list filters to empty typed lists.
-
-        Args:
-            value: Raw boundary value.
-
-        Returns:
-            Empty list for null input; otherwise the original boundary value.
-        """
-        if value is None:
-            return []
-        return value
 
     @model_validator(mode="after")
     def validate_requested_scope_identities(self) -> OperationalRetrievalExplainRequest:

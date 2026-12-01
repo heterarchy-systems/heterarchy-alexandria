@@ -5,13 +5,12 @@ from __future__ import annotations
 from app.memory.domain.contracts.context_recall_contracts import (
     validated_scope_identity,
 )
-from app.memory.domain.event_enum.context_enums import ContextScope
+from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_boundary import (
     validate_context_frontmatter,
 )
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_values import (
     frontmatter_context_id,
-    legacy_context_kind,
     lifecycle_status_value,
 )
 from app.obsidian.application.notes.lifecycle.obsidian_context_identity import (
@@ -110,7 +109,7 @@ def context_identity_from_frontmatter(
         version=boundary.version or 1,
         supersedes_context_id=boundary.supersedes_context_id,
         superseded_by_context_id=boundary.superseded_by_context_id,
-        context_kind=boundary.context_kind or legacy_context_kind(boundary.kind),
+        context_kind=boundary.context_kind or ContextKind.MEMORY,
         memory_function=boundary.memory_function,
         created_at=boundary.created_at,
         updated_at=boundary.updated_at,
@@ -227,15 +226,6 @@ def _provenance_value[Value](
     flat_value: Value,
     nested_value: Value | None,
 ) -> Value:
-    """Execute provenance value.
-
-    Args:
-        flat_value: Flat value used by this operation.
-        nested_value: Nested value used by this operation.
-
-    Returns:
-        Value result produced by provenance value.
-    """
     if flat_value not in (None, ()) or nested_value is None:
         return flat_value
     return nested_value

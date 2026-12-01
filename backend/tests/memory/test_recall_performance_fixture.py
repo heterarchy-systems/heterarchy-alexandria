@@ -15,12 +15,12 @@ from typing import cast
 
 import anyio
 from sqlalchemy import event
+from tests.memory.context_embedding_test_providers import KeywordEmbeddingProvider
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
-from tests.memory.context_seed import seed_context
 from tests.memory.context_services import create_context_services
-from tests.memory.test_context_repository import KeywordEmbeddingProvider
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
@@ -37,9 +37,6 @@ from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
     RagStrategy,
-)
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
 )
 from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
     SqlAlchemyMemoryReconciliationRepository,
@@ -196,48 +193,47 @@ async def _measure(
     }
 
 
-def test_real_postgres_recall_performance_fixture() -> None:
+def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
     """Capture routing overhead without making a real model-quality claim."""
 
     async def scenario() -> dict[str, object]:
         provider = _CountingKeywordEmbeddingProvider()
         async with _database() as database, database.session() as session:
             context_service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
-            await seed_context(
-                session,
-                kind=ContextKind.RESEARCH,
-                title="Current architecture decision",
-                summary="Lexical primary target.",
-                content="# Current architecture\n\nLexical decision evidence.",
-                project="alexandria",
-                scope=ContextScope.PROJECT,
-                embedding_provider=provider,
+            fixtures = (
+                (
+                    "Current architecture decision",
+                    "# Current architecture\n\nLexical decision evidence.",
+                    "alexandria",
+                ),
+                (
+                    "Semantic target",
+                    "# Semantic target\n\nsemantic-target evidence.",
+                    "alexandria",
+                ),
+                (
+                    "Forge related target",
+                    "# Forge target\n\nsemantic-target evidence.",
+                    "forge",
+                ),
             )
-            await seed_context(
-                session,
-                kind=ContextKind.RESEARCH,
-                title="Semantic target",
-                summary="Vector primary target.",
-                content="# Semantic target\n\nsemantic-target evidence.",
-                project="alexandria",
-                scope=ContextScope.PROJECT,
-                embedding_provider=provider,
-            )
-            await seed_context(
-                session,
-                kind=ContextKind.RESEARCH,
-                title="Forge related target",
-                summary="Vector related target.",
-                content="# Forge target\n\nsemantic-target evidence.",
-                project="forge",
-                scope=ContextScope.PROJECT,
-                embedding_provider=provider,
-            )
+            for index, (title, body, project) in enumerate(fixtures):
+                await seed_obsidian_context(
+                    session,
+                    tmp_path / "vault",
+                    note_id=f"perf_fixture_{index}",
+                    title=title,
+                    body=body,
+                    project=project,
+                    scope=ContextScope.PROJECT,
+                    kind=ContextKind.RESEARCH,
+                )
+            await context_service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
             temporal_service = MemoryTemporalRecallService(
                 context_service=context_service.retrieval,

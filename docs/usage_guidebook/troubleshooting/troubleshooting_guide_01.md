@@ -81,7 +81,6 @@ hermes mcp add alexandria \
   --command "$ALEXANDRIA_CLI" \
   --args mcp serve \
   --env ALEXANDRIA_API_URL="http://localhost:8000" \
-  --env ALEXANDRIA_OPERATOR_API_KEY="${ALEXANDRIA_OPERATOR_API_KEY:-}" \
   --env HERMES_HOME="$HOME/.hermes"
 ```
 
@@ -106,16 +105,18 @@ uv run pyrefly check
 uv run pytest -q
 ```
 
-## Protected route가 401
+## MCP `/mcp`가 401
 
 ### 증상
 
 ```text
-Operator API key required
+401 Unauthorized (WWW-Authenticate: Bearer error="invalid_token")
 ```
 
 ### 확인/조치
 
-- backend `.env`의 `ALEXANDRIA_OPERATOR_API_KEY`와 client/MCP env의 `ALEXANDRIA_OPERATOR_API_KEY`가 같은지 확인한다.
+- `/mcp`는 OAuth bearer token이 필요하다. 토큰 없는 요청의 401은 정상이다.
+- client에서 OAuth 연결을 다시 수행한다(예: Claude Code `/mcp` → Authenticate).
+- local OAuth 승인 화면에서 쓰는 bootstrap 키는 backend `.env`의 `SERVICE_MCP_LOCAL_APPROVAL_KEY`다. client/MCP env에는 넣지 않는다(`ALEXANDRIA_API_URL`만 필요).
 - 실제 값은 로그/문서에 출력하지 않는다.
 - 일반 context/library read-only smoke test는 operator key 없이도 가능한 경로가 있다.

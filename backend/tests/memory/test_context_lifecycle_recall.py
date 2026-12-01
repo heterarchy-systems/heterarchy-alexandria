@@ -12,17 +12,13 @@ import anyio
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
-from tests.memory.context_seed import seed_context
 from tests.memory.context_services import create_context_services
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
     ContextScope,
-    ContextStorageStatus,
     RagStrategy,
-)
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
 )
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_mapping import (
     is_recall_visible,
@@ -35,6 +31,10 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
+from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
+    create_obsidian_index_repositories,
+)
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.infrastructure.database import Database
 from app.shared.serialization.orjson_codec import dumps_json
 
@@ -58,22 +58,33 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
             database.session() as session,
         ):
             service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
             )
-            alpha = await seed_context(
+            vault_path = tmp_path / "vault"
+            await seed_obsidian_context(
                 session,
-                content="administrative archived recall alpha",
+                vault_path,
+                note_id="archived_alpha",
+                title="Archived alpha",
+                body="# Archived alpha\n\nadministrative archived recall alpha",
                 project="alpha",
             )
-            beta = await seed_context(
+            await seed_obsidian_context(
                 session,
-                content="administrative archived recall beta",
+                vault_path,
+                note_id="archived_beta",
+                title="Archived beta",
+                body="# Archived beta\n\nadministrative archived recall beta",
                 project="beta",
             )
-            await session.commit()
-            await service.lifecycle.archive(alpha.id)
-            await service.lifecycle.archive(beta.id)
+            runtime = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
+                vault_path=str(vault_path),
+                alexandria_root="Alexandria",
+            )
+            await runtime.context_lifecycle.archive(note_id="archived_alpha")
+            await runtime.context_lifecycle.archive(note_id="archived_beta")
             await session.commit()
 
             default_pack = await service.retrieval.search(
@@ -105,7 +116,7 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
 
     assert default_ids == []
     assert archived_ids == []
-    assert len(scoped_ids) == 1
+    assert scoped_ids == ["obsidian:archived_alpha"]
 
 
 def test_explicit_pending_review_recall_keeps_saved_default_compatibility(
@@ -117,19 +128,24 @@ def test_explicit_pending_review_recall_keeps_saved_default_compatibility(
             database.session() as session,
         ):
             service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
             )
-            saved = await seed_context(
+            saved = await seed_obsidian_context(
                 session,
-                content="lifecycle compatibility saved",
+                tmp_path / "vault",
+                note_id="lifecycle_saved",
+                title="Saved lifecycle note",
+                body="# Saved\n\nlifecycle compatibility saved",
             )
-            pending = await seed_context(
+            pending = await seed_obsidian_context(
                 session,
-                content="lifecycle compatibility pending",
-                status=ContextStorageStatus.PENDING_REVIEW,
+                tmp_path / "vault",
+                note_id="lifecycle_pending",
+                title="Pending lifecycle note",
+                body="# Pending\n\nlifecycle compatibility pending",
+                status="pending_review",
             )
-            await session.commit()
             default_pack = await service.retrieval.search(
                 query="lifecycle compatibility",
                 strategy=RagStrategy.FTS_ONLY,
@@ -146,8 +162,8 @@ def test_explicit_pending_review_recall_keeps_saved_default_compatibility(
             return (
                 [match.context.id for match in default_pack.matches],
                 [match.context.id for match in pending_pack.matches],
-                saved.id,
-                pending.id,
+                saved,
+                pending,
             )
 
     default_ids, pending_ids, saved_id, pending_id = anyio.run(scenario)

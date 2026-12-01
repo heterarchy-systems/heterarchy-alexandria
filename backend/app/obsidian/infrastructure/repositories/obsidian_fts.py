@@ -237,14 +237,6 @@ def build_obsidian_fts_query(
 
 
 def _escape_like_pattern(value: str) -> str:
-    """Execute escape like pattern.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str result produced by escape like pattern.
-    """
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 

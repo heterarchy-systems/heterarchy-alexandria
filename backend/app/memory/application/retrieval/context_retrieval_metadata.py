@@ -65,7 +65,7 @@ def retrieval_metadata(match: ContextSearchMatch) -> ContextRetrievalMetadata:
     return ContextRetrievalMetadata(
         canonical_context_id=canonical_context_id(match.context),
         lifecycle_status=lifecycle_status(match.context),
-        retrieval_source=_RetrievalSignalResolver.retrieval_source(match.context),
+        retrieval_source="obsidian_vault",
         retrieval_strategy=_RetrievalSignalResolver.retrieval_strategy(match),
         source_actor_id=_RetrievalSignalResolver.source_actor_id(match.context),
     )
@@ -107,7 +107,7 @@ def lifecycle_status(context: ContextRecord) -> ContextRecallLifecycleStatus:
 
 
 def provenance_metadata(context: ContextRecord) -> ContextProvenanceMetadata:
-    """Return typed provenance with legacy Context fallbacks.
+    """Return typed provenance, falling back to the Context creator fields.
 
     Args:
         context: Context read model whose metadata contains optional provenance.
@@ -167,21 +167,7 @@ def lifecycle_metadata(context: ContextRecord) -> ContextLifecycleMetadata:
 
 
 class _RetrievalSignalResolver:
-    """Resolve retrieval source, effective strategy, and actor provenance."""
-
-    @staticmethod
-    def retrieval_source(context: ContextRecord) -> ContextRetrievalSource:
-        """Return the index source independently of creator provenance.
-
-        Args:
-            context: Context read model.
-
-        Returns:
-            Retrieval index source.
-        """
-        if context.context_metadata.get("source_surface") == "obsidian_vault":
-            return "obsidian_vault"
-        return "context_vault"
+    """Resolve effective strategy and actor provenance."""
 
     @staticmethod
     def retrieval_strategy(match: ContextSearchMatch) -> RagStrategy:

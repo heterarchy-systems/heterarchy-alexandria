@@ -16,12 +16,7 @@ class ContextEmbeddingRecoveryService:
     """Drain missing or stale embeddings in bounded, non-forced batches."""
 
     def __init__(self, batch_size: int, max_batches: int) -> None:
-        """Initialize ContextEmbeddingRecoveryService state and dependencies.
-
-        Args:
-            batch_size: Batch size used by this operation.
-            max_batches: Max batches used by this operation.
-        """
+        """Initialize ContextEmbeddingRecoveryService state and dependencies."""
         if batch_size < 1:
             raise MemoryContextValidationError("batch_size must be at least 1")
         if max_batches < 1:

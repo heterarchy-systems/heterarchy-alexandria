@@ -105,9 +105,6 @@ def _identity_from_note(note: ObsidianNote) -> ObsidianContextIdentity:
     kind, and content-hash semantics, so recall derives a minimal Context projection
     instead of reinterpreting foreign frontmatter as a Context contract.
 
-    Args:
-        note: Note used by this operation.
-
     Returns:
         Validated canonical Context identity or a derived generalized projection.
     """
@@ -246,15 +243,6 @@ def _context_metadata(
     note: ObsidianNote,
     identity: ObsidianContextIdentity,
 ) -> ContextMetadataPayload:
-    """Execute context metadata.
-
-    Args:
-        note: Note used by this operation.
-        identity: Identity used by this operation.
-
-    Returns:
-        ContextMetadataPayload result produced by context metadata.
-    """
     metadata = ContextMetadataPayload(
         source_surface="obsidian_vault",
         obsidian_note_id=note.note_id,
@@ -284,7 +272,7 @@ def _context_metadata(
     if note.source is not None:
         metadata["source"] = note.source
     canonical_claims = note.frontmatter.get("canonical_claims")
-    if isinstance(canonical_claims, list | str):
+    if isinstance(canonical_claims, list):
         metadata["canonical_claims"] = canonical_claims
     conflict_set_ids = note.frontmatter.get("conflict_set_ids")
     if isinstance(conflict_set_ids, list):
@@ -295,14 +283,6 @@ def _context_metadata(
 
 
 def _provenance_payload(identity: ObsidianContextIdentity) -> dict[str, JSONValue]:
-    """Execute provenance payload.
-
-    Args:
-        identity: Identity used by this operation.
-
-    Returns:
-        dict[str, JSONValue] result produced by provenance payload.
-    """
     provenance = identity.provenance
     return {
         "source_actor_id": provenance.source_actor_id,
@@ -322,14 +302,6 @@ def _provenance_payload(identity: ObsidianContextIdentity) -> dict[str, JSONValu
 
 
 def _kind_from_note(note: ObsidianNote) -> ContextKind:
-    """Execute kind from note.
-
-    Args:
-        note: Note used by this operation.
-
-    Returns:
-        ContextKind result produced by kind from note.
-    """
     frontmatter_kind = _context_kind_from_frontmatter(note.frontmatter)
     if frontmatter_kind is not None:
         return frontmatter_kind
@@ -347,15 +319,7 @@ def _kind_from_note(note: ObsidianNote) -> ContextKind:
 def _context_kind_from_frontmatter(
     frontmatter: dict[str, JSONValue],
 ) -> ContextKind | None:
-    """Execute context kind from frontmatter.
-
-    Args:
-        frontmatter: Frontmatter used by this operation.
-
-    Returns:
-        ContextKind | None result produced by context kind from frontmatter.
-    """
-    value = frontmatter.get("context_kind") or frontmatter.get("kind")
+    value = frontmatter.get("context_kind")
     if not isinstance(value, str):
         return None
     normalized = value.strip().upper().replace("-", "_").replace(" ", "_")
@@ -366,14 +330,6 @@ def _context_kind_from_frontmatter(
 
 
 def _summary_from_note(note: ObsidianNote) -> str:
-    """Execute summary from note.
-
-    Args:
-        note: Note used by this operation.
-
-    Returns:
-        str result produced by summary from note.
-    """
     value = note.frontmatter.get("summary")
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -384,11 +340,7 @@ def _excerpt(text: str, limit: int = 240) -> str:
     """Execute excerpt.
 
     Args:
-        text: Text used by this operation.
         limit: Maximum number of items to process or return.
-
-    Returns:
-        str result produced by excerpt.
     """
     normalized = " ".join(text.split())
     if len(normalized) <= limit:

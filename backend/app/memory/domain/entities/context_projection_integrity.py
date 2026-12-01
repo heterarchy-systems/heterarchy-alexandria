@@ -48,7 +48,7 @@ class ContextProjectionIntegritySnapshot:
 def unchecked_context_projection_integrity_snapshot() -> (
     ContextProjectionIntegritySnapshot
 ):
-    """Return a neutral projection snapshot for legacy construction boundaries.
+    """Return the snapshot used before projection integrity has been checked.
 
     Returns:
         Unchecked snapshot with no asserted projection-integrity evidence.

@@ -134,26 +134,18 @@ async def alexandria_edit_memory_compact_draft(
 async def alexandria_review_memory_compact(
     client: AlexandriaApiClient,
     compact_id: str,
-    source_observations: Sequence[Mapping[str, JSONValue]] | None = None,
 ) -> JSONValue:
-    """Review one Memory Compact with the Memory Steward quality rubric.
+    """Review one Memory Compact against server-read current sources.
 
     Args:
         client: Backend HTTP client.
         compact_id: Memory Compact identifier.
-        source_observations: Optional current source observations.
 
     Returns:
         Backend Memory Compact review response.
     """
-    payload: JSONObject = {
-        "source_observations": _MemoryCompactPayloadNormalizer.source_observation_payloads(
-            source_observations
-        )
-    }
     return await client.post(
-        f"/memory/compacts/{quote(compact_id, safe='')}/review",
-        payload,
+        f"/memory/compacts/{quote(compact_id, safe='')}/review", {}
     )
 
 
@@ -185,34 +177,6 @@ class _MemoryCompactPayloadNormalizer:
             source_hash = source_ref.get("source_hash")
             if source_hash is not None:
                 payload["source_hash"] = source_hash
-            payloads.append(payload)
-        return payloads
-
-    @staticmethod
-    def source_observation_payloads(
-        source_observations: Sequence[Mapping[str, JSONValue]] | None,
-    ) -> list[JSONObject]:
-        """Normalize optional source observation mappings into review request payloads.
-
-        Args:
-            source_observations: Optional sequence of current source hash observations.
-
-        Returns:
-            Serialized source observation objects for the compact review payload.
-        """
-        if source_observations is None:
-            return []
-        payloads: list[JSONObject] = []
-        for observation in source_observations:
-            payload: JSONObject = {
-                "source_id": observation["source_id"],
-            }
-            detail_path = observation.get("detail_path")
-            if detail_path is not None:
-                payload["detail_path"] = detail_path
-            current_source_hash = observation.get("current_source_hash")
-            if current_source_hash is not None:
-                payload["current_source_hash"] = current_source_hash
             payloads.append(payload)
         return payloads
 

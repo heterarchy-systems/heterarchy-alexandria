@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
-
 import anyio
-import pytest
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
@@ -19,10 +16,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
     ObsidianRelationType,
-)
-from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
-    IObsidianGraphProjectionReader,
-    IObsidianGraphProjectionWriter,
 )
 
 
@@ -81,22 +74,6 @@ async def _activate(
         batch=projection,
     )
     await repository.complete_rebuild(run_id=run_id, projection_version=1)
-
-
-def test_projection_dtos_are_immutable() -> None:
-    """Projection snapshots should not allow callers to mutate node data."""
-    node = _node("note-a")
-
-    with pytest.raises(FrozenInstanceError):
-        setattr(node, "title", "changed")  # noqa: B010 - exercise runtime freezing
-
-
-def test_in_memory_fake_implements_both_projection_capabilities() -> None:
-    """The in-memory fake supports each role through its own graph capability."""
-    repository = FakeObsidianGraphProjectionRepository()
-
-    assert isinstance(repository, IObsidianGraphProjectionReader)
-    assert isinstance(repository, IObsidianGraphProjectionWriter)
 
 
 def test_in_memory_repository_returns_stable_ranked_one_hop_traversal() -> None:

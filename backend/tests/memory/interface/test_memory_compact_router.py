@@ -12,12 +12,19 @@ from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 from tests.shared.provider_overrides import override_library_provider
 
 from app.main import app
+from app.mcp_server.runtime_tool_catalog import registered_runtime_tool_names
+from app.memory.application.memory_compacts.lifecycle.current_compact_gates import (
+    rag_recovery_tools,
+)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
+from app.memory.domain.event_enum.memory_compact_enums import (
+    MemoryCompactStatus,
+    MemoryStewardReadinessWarningCode,
+)
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
@@ -331,18 +338,7 @@ def test_memory_compact_api_reviews_quality_rubric(tmp_path: Path) -> None:
     ):
         create_response = client.post("/memory/compacts", json=payload)
         compact_id = create_response.json()["id"]
-        review_response = client.post(
-            f"/memory/compacts/{compact_id}/review",
-            json={
-                "source_observations": [
-                    {
-                        "source_id": "ctx-hash",
-                        "detail_path": "/memory/contexts/ctx-hash",
-                        "current_source_hash": "hash-after",
-                    }
-                ]
-            },
-        )
+        review_response = client.post(f"/memory/compacts/{compact_id}/review")
 
     body = review_response.json()
     assert create_response.status_code == 201
@@ -566,7 +562,7 @@ def test_create_current_route_blocks_when_rag_status_lookup_fails(
         "gate_status": "blocked",
         "components": ["rag_status_unavailable"],
         "warnings": [],
-        "recommended_recovery_tools": ["alexandria_check_context_rag_status"],
+        "recommended_recovery_tools": ["alexandria_rag_status"],
         "retryable": True,
     }
     assert total == 0
@@ -600,7 +596,7 @@ def test_create_current_route_blocks_when_rag_health_has_warnings(
         "gate_status": "blocked",
         "components": ["rag_status_warnings_present"],
         "warnings": ["Vector retrieval degraded."],
-        "recommended_recovery_tools": ["alexandria_check_context_rag_status"],
+        "recommended_recovery_tools": ["alexandria_rag_status"],
         "retryable": True,
     }
     assert total == 0
@@ -687,7 +683,7 @@ def test_mark_current_route_blocks_when_rag_status_lookup_fails(
         "gate_status": "blocked",
         "components": ["rag_status_unavailable"],
         "warnings": [],
-        "recommended_recovery_tools": ["alexandria_check_context_rag_status"],
+        "recommended_recovery_tools": ["alexandria_rag_status"],
         "retryable": True,
     }
     assert loaded_status == MemoryCompactStatus.DRAFT
@@ -716,3 +712,19 @@ def test_mark_current_route_allows_when_rag_healthy(tmp_path: Path) -> None:
     assert rag_gate["gate_status"] == "passed"
     assert rag_gate["checked_at"] is not None
     assert rag_gate["fingerprint"] == {"provider": "test"}
+
+
+@pytest.mark.parametrize(
+    "blockers",
+    [
+        [MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value],
+        [MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value],
+        [],
+    ],
+)
+def test_rag_gate_recommends_only_registered_mcp_tools(blockers: list[str]) -> None:
+    """Recovery advice in the HTTP gate detail must name live MCP tools."""
+    tools = rag_recovery_tools(tuple(blockers))
+
+    assert tools
+    assert set(tools) <= set(registered_runtime_tool_names())

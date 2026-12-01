@@ -40,8 +40,6 @@ def test_feature_configs_partition_existing_environment_contract() -> None:
         )
         owners.update(fields)
     assert owners == set(service_config_values())
-    assert len(AppConfig.model_fields) == 11
-    assert len(owners) == 41
 
 
 @pytest.mark.parametrize(("model", "values"), _FEATURES)

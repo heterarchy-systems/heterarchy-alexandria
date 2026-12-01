@@ -272,11 +272,6 @@ def _preserve_omitted_update_fields(
 
     Args:
         payload: Validated payload for this operation.
-        existing: Existing used by this operation.
-        provided_fields: Provided fields used by this operation.
-
-    Returns:
-        ObsidianSaveNote result produced by preserve omitted update fields.
     """
     if provided_fields is None:
         return payload

@@ -27,7 +27,6 @@ class MemoryReconciliationReadinessService(MemoryReconciliationReadinessPort):
         """Initialize MemoryReconciliationReadinessService state and dependencies.
 
         Args:
-            repository: Repository used by this operation.
             context_service: Context service dependency.
         """
         self._repository = repository

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import anyio
 import httpx
 import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.main import app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
@@ -26,6 +27,7 @@ from app.memory.domain.entities.memory_compact import (
     MemoryCompactSourceRef,
 )
 from app.memory.domain.entities.memory_cycle import MemoryCycleSourceSnapshot
+from app.memory.domain.event_enum.context_enums import ContextKind
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
 from app.memory.infrastructure.models.context_models import ContextORM
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
@@ -261,21 +263,18 @@ def test_registered_verified_upsert_roundtrips_create_replay_update_cas_and_outc
 
 
 async def _seed_recall_context() -> None:
-    """Seed one real PostgreSQL Context with FTS evidence."""
-    from tests.memory.context_seed import seed_context
-
-    from app.memory.domain.event_enum.context_enums import ContextKind
-
+    """Seed one real canonical Context with FTS evidence."""
     async with _database_session() as session:
-        await seed_context(
+        await seed_obsidian_context(
             session,
-            kind=ContextKind.HANDOFF,
+            os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
+            alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
+            note_id=f"wp15_recall_source_{uuid4().hex}",
             title="WP15 recall source",
-            summary="Real MCP recall source.",
-            content="# WP15 recall\\n\\nPublic boundary FTS evidence.",
+            body="# WP15 recall\n\nPublic boundary FTS evidence.",
             project="wp15-recall",
+            kind=ContextKind.HANDOFF,
         )
-        await session.commit()
 
 
 def test_registered_recall_exposes_strict_scope_nullable_provenance_and_trace() -> None:
@@ -369,18 +368,15 @@ async def _seed_cycle_source(server: Any) -> dict[str, Any]:
                 frontmatter={
                     "scope": "PROJECT",
                     "visibility": "PROJECT",
-                    "canonical_claims": json.dumps(
-                        [
-                            {
-                                "subject": "system",
-                                "predicate": "authority",
-                                "object": "postgresql",
-                                "scope": "PROJECT",
-                                "project": "wp15-cycle",
-                            }
-                        ],
-                        separators=(",", ":"),
-                    ),
+                    "canonical_claims": [
+                        {
+                            "subject": "system",
+                            "predicate": "authority",
+                            "object": "postgresql",
+                            "scope": "PROJECT",
+                            "project": "wp15-cycle",
+                        }
+                    ],
                     "evidence_refs": ["source:wp15-cycle"],
                 },
             )
@@ -489,29 +485,29 @@ def test_registered_memory_cycle_dry_run_apply_replay_hash_and_source_fences() -
     anyio.run(_with_lifespan, scenario)
 
 
-async def _seed_brief_context() -> None:
-    """Seed real Context search rows for the registered brief tool."""
-    from tests.memory.context_seed import seed_context
-
-    from app.memory.domain.event_enum.context_enums import ContextKind
-
+async def _seed_brief_context(note_id: str, body: str) -> None:
+    """Seed or update the real canonical Context behind the registered brief tool."""
     async with _database_session() as session:
-        await seed_context(
+        await seed_obsidian_context(
             session,
-            kind=ContextKind.HANDOFF,
+            os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
+            alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
+            note_id=note_id,
             title="WP15 brief source",
-            summary="Real brief source.",
-            content="# WP15 brief\\n\\nBrief source retrieval evidence.",
+            body=body,
             project="wp15-brief",
+            kind=ContextKind.HANDOFF,
         )
-        await session.commit()
 
 
 def test_registered_context_brief_suppresses_and_refetches_real_source() -> None:
     """The registered brief tool preserves source hashes for suppression/refetch."""
 
     async def scenario() -> None:
-        await _seed_brief_context()
+        note_id = f"wp15_brief_source_{uuid4().hex}"
+        await _seed_brief_context(
+            note_id, "# WP15 brief\n\nBrief source retrieval evidence."
+        )
         server = _server()
         request = {
             "query": "Brief source retrieval evidence",
@@ -533,17 +529,9 @@ def test_registered_context_brief_suppresses_and_refetches_real_source() -> None
         assert suppressed["entries"] == []
         assert suppressed["already_delivered"]
 
-        async with _database_session() as session:
-            context_id = delivered[0][0]
-            await session.execute(
-                update(ContextORM)
-                .where(ContextORM.id == context_id)
-                .values(
-                    content="Updated source content for refetch.",
-                    updated_at=datetime.now(UTC),
-                )
-            )
-            await session.commit()
+        await _seed_brief_context(
+            note_id, "# WP15 brief\n\nUpdated source content for refetch."
+        )
         refetched = _payload(
             await _run_tool(
                 server,

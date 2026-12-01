@@ -140,7 +140,7 @@ def _raw_source_snapshot(
 def test_integrity_scans_managed_markdown_and_existing_index_errors(
     tmp_path: Path,
 ) -> None:
-    """Known legacy encodings and unrecoverable redaction must be counted."""
+    """Malformed collections and unrecoverable redaction must be counted."""
     vault = tmp_path / "vault"
     relative_path = "Alexandria/Contexts/legacy.md"
     item = _managed_note(
@@ -150,7 +150,6 @@ def test_integrity_scans_managed_markdown_and_existing_index_errors(
             "id: legacy\n"
             "alexandria_type: context\n"
             "title: Legacy\n"
-            "tags: \"('alpha', 'beta')\"\n"
             "artifact_refs: scalar-ref\n"
             "evidence_refs:\n"
             "  - E-1\n"
@@ -191,7 +190,6 @@ def test_integrity_scans_managed_markdown_and_existing_index_errors(
     assert snapshot.status is OperationalDataIntegrityStatus.DEGRADED
     assert snapshot.scanned_notes == 1
     assert {finding.code: finding.count for finding in snapshot.warnings} == {
-        OperationalDataIntegrityWarningCode.LEGACY_TUPLE_COLLECTION: 1,
         OperationalDataIntegrityWarningCode.EMPTY_COLLECTION_SCALAR: 1,
         OperationalDataIntegrityWarningCode.INVALID_COLLECTION_TYPE: 2,
         OperationalDataIntegrityWarningCode.STRING_BOOLEAN: 1,
@@ -211,7 +209,7 @@ def test_integrity_warnings_do_not_change_operational_ready(
         vault=vault,
         relative_path=relative_path,
         frontmatter=(
-            'id: legacy\nalexandria_type: context\ntitle: Legacy\ntags: "()"\n'
+            "id: legacy\nalexandria_type: context\ntitle: Legacy\ntags: scalar-tag\n"
         ),
     )
     status = ObsidianVaultStatus(
@@ -270,7 +268,7 @@ def test_integrity_warnings_do_not_change_operational_ready(
         "scanned_notes": 1,
         "warnings": [
             {
-                "code": "LEGACY_TUPLE_COLLECTION",
+                "code": "INVALID_COLLECTION_TYPE",
                 "count": 1,
                 "note_paths": [relative_path],
                 "fields": ["tags"],

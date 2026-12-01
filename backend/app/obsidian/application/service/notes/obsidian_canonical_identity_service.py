@@ -19,7 +19,6 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianCanonicalIdentityResult,
     ObsidianExactPathStatus,
     ObsidianNote,
-    ObsidianVaultSourceSnapshot,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolution
 from app.obsidian.infrastructure.markdown.paths import safe_filename
@@ -48,21 +47,13 @@ class ObsidianCanonicalIdentityService:
         Args:
             reader: Canonical note reader.
             inventory: Bounded Markdown source inventory.
-            vault_config_store: Vault config store used by this operation.
         """
         self._reader = reader
         self._inventory = inventory
         self._vault_config_store = vault_config_store
 
     async def check_path(self, path: str) -> ObsidianExactPathStatus:
-        """Return exact managed-path existence without fuzzy search fallback.
-
-        Args:
-            path: Value supplied to check_path.
-
-        Returns:
-            Result produced by check_path.
-        """
+        """Return exact managed-path existence without fuzzy search fallback."""
         canonical_path = canonical_managed_note_path(
             path=path,
             alexandria_root=self._vault_config_store.current().alexandria_root,
@@ -89,32 +80,13 @@ class ObsidianCanonicalIdentityService:
         entity: str,
         edition: str | None = None,
     ) -> ObsidianCanonicalIdentityResult:
-        """Resolve one logical report identity using canonical metadata and aliases.
-
-        Args:
-            project: Value supplied to resolve.
-            report: Value supplied to resolve.
-            date: Value supplied to resolve.
-            entity: Value supplied to resolve.
-            edition: Value supplied to resolve.
-        Returns:
-            Result produced by resolve.
-        """
-        try:
-            parsed_date = calendar_date.fromisoformat(date)
-        except ValueError as exc:
-            raise ObsidianValidationError(
-                "date must be a valid ISO calendar date"
-            ) from exc
-        snapshot = await self._source_snapshot()
-        return self._resolve_candidates(
+        """Resolve one logical report identity using canonical metadata and aliases."""
+        return await self._resolve_from_snapshot(
             project=project,
             report=report,
             date=date,
             entity=entity,
             edition=edition,
-            parsed_date=parsed_date,
-            candidates=list(snapshot.notes),
             active_only=False,
         )
 
@@ -124,9 +96,9 @@ class ObsidianCanonicalIdentityService:
     ) -> ObsidianCanonicalIdentityResult:
         """Resolve one shared logical identity against current active notes.
 
-        This is the high-level write boundary. The existing scalar ``resolve``
-        method remains available for diagnostics and legacy callers, while this
-        entry point makes lifecycle eligibility explicit for agent writes.
+        This is the high-level write boundary. The scalar ``resolve`` method
+        serves diagnostics, while this entry point makes lifecycle eligibility
+        explicit for agent writes.
 
         Args:
             identity: Shared logical identity to resolve.
@@ -134,33 +106,48 @@ class ObsidianCanonicalIdentityService:
         Returns:
             Current canonical identity resolution.
         """
-        try:
-            parsed_date = calendar_date.fromisoformat(identity.date)
-        except ValueError as exc:
-            raise ObsidianValidationError(
-                "date must be a valid ISO calendar date"
-            ) from exc
-        snapshot = await self._source_snapshot()
-        return self._resolve_candidates(
+        return await self._resolve_from_snapshot(
             project=identity.project,
             report=identity.report,
             date=identity.date,
             entity=identity.entity,
             edition=identity.edition,
-            parsed_date=parsed_date,
-            candidates=list(snapshot.notes),
             active_only=True,
         )
 
-    async def _source_snapshot(self) -> ObsidianVaultSourceSnapshot:
-        """Read one complete bounded source snapshot for identity resolution."""
+    async def _resolve_from_snapshot(
+        self,
+        *,
+        project: str,
+        report: str,
+        date: str,
+        entity: str,
+        edition: str | None,
+        active_only: bool,
+    ) -> ObsidianCanonicalIdentityResult:
+        """Validate the date and resolve candidates from one complete snapshot."""
+        try:
+            parsed_date = calendar_date.fromisoformat(date)
+        except ValueError as exc:
+            raise ObsidianValidationError(
+                "date must be a valid ISO calendar date"
+            ) from exc
         snapshot = await self._inventory.source_snapshot(max_notes=4096)
         if not snapshot.complete or snapshot.errors:
             raise ObsidianValidationError(
                 "SOURCE_SNAPSHOT_INCOMPLETE: canonical identity requires a "
                 "complete source snapshot"
             )
-        return snapshot
+        return self._resolve_candidates(
+            project=project,
+            report=report,
+            date=date,
+            entity=entity,
+            edition=edition,
+            parsed_date=parsed_date,
+            candidates=list(snapshot.notes),
+            active_only=active_only,
+        )
 
     def _resolve_candidates(
         self,
@@ -252,19 +239,6 @@ class ObsidianCanonicalIdentityService:
         edition: str | None,
         family_candidates: list[_CanonicalNote],
     ) -> str:
-        """Execute generated path.
-
-        Args:
-            project: Project used by this operation.
-            report: Report used by this operation.
-            parsed_date: Parsed date used by this operation.
-            entity: Entity used by this operation.
-            edition: Edition used by this operation.
-            family_candidates: Family candidates used by this operation.
-
-        Returns:
-            str result produced by generated path.
-        """
         inherited_path = _latest_inherited_path(
             candidates=family_candidates,
             target_date=parsed_date,
@@ -305,14 +279,6 @@ def _family_matches(
 ) -> bool:
     """Execute family matches.
 
-    Args:
-        note: Note used by this operation.
-        project: Project used by this operation.
-        family: Family used by this operation.
-        requested_report: Requested report used by this operation.
-        entity: Entity used by this operation.
-        aliases: Aliases used by this operation.
-
     Returns:
         Whether family matches.
     """
@@ -330,15 +296,6 @@ def _latest_inherited_path(
     candidates: list[_CanonicalNote],
     target_date: calendar_date,
 ) -> str | None:
-    """Execute latest inherited path.
-
-    Args:
-        candidates: Candidates used by this operation.
-        target_date: Target date used by this operation.
-
-    Returns:
-        str | None result produced by latest inherited path.
-    """
     dated_candidates: list[tuple[calendar_date, str]] = []
     for note in candidates:
         source_date_text = _text(note.frontmatter.get("date"))
@@ -375,11 +332,6 @@ def _render_inherited_path(
     target_date: calendar_date,
 ) -> str | None:
     """Render inherited path.
-
-    Args:
-        relative_path: Relative path used by this operation.
-        source_date: Source date used by this operation.
-        target_date: Target date used by this operation.
 
     Returns:
         Rendered inherited path.
@@ -428,14 +380,6 @@ def _identity_matches(
     """Execute identity matches.
 
     Args:
-        note: Note used by this operation.
-        project: Project used by this operation.
-        family: Family used by this operation.
-        requested_report: Requested report used by this operation.
-        date: Date used by this operation.
-        entity: Entity used by this operation.
-        edition: Edition used by this operation.
-        aliases: Aliases used by this operation.
         active_only: Whether inactive lifecycle records are excluded.
 
     Returns:
@@ -460,14 +404,6 @@ def _identity_matches(
 
 
 def _aliases(note: _CanonicalNote) -> tuple[str, ...]:
-    """Execute aliases.
-
-    Args:
-        note: Note used by this operation.
-
-    Returns:
-        tuple[str, ...] result produced by aliases.
-    """
     values: list[str] = []
     for field in ("aliases", "report_aliases"):
         value = note.frontmatter.get(field)
@@ -480,24 +416,8 @@ def _aliases(note: _CanonicalNote) -> tuple[str, ...]:
 
 # Broad type justified: frontmatter lookup values may have heterogeneous runtime types.
 def _text(value: object) -> str | None:
-    """Execute text.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str | None result produced by text.
-    """
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _normalized(value: str | None) -> str:
-    """Execute normalized.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str result produced by normalized.
-    """
     return "" if value is None else " ".join(value.casefold().split())

@@ -27,6 +27,9 @@ from app.shared.infrastructure.native_compute.native_compute_extension import (
     NativeComputeContractModule,
     load_native_compute_module,
 )
+from app.shared.infrastructure.native_compute.native_wire_values import (
+    wire_object,
+)
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 from app.shared.types.extra_types import JSONObject, JSONValue
 
@@ -140,11 +143,6 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         """Initialize one validated native provider configuration.
 
         Args:
-            native_module: Native module used by this operation.
-            model_name: Model name used by this operation.
-            dimensions: Dimensions used by this operation.
-            cache_dir: Cache dir used by this operation.
-            threads: Threads used by this operation.
             artifact_config: Captured settings for Python-owned artifact effects.
         """
         if model_name != DEFAULT_EMBEDDING_MODEL:
@@ -308,11 +306,6 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
             return session
 
     def _model_wire(self) -> _ModelWire:
-        """Execute model wire.
-
-        Returns:
-            _ModelWire result produced by model wire.
-        """
         return _ModelWire(
             provider=self.provider_name,
             model=self.model_name,
@@ -363,7 +356,6 @@ def _decode_document_vectors(
     """Decode document vectors.
 
     Args:
-        value: Value being processed.
         expected_count: Expected count used for validation.
         expected_dimensions: Expected dimensions used for validation.
 
@@ -408,10 +400,6 @@ def _validated_vector(
     Args:
         values: Values being processed.
         expected_dimensions: Expected dimensions used for validation.
-        label: Label used by this operation.
-
-    Returns:
-        list[float] result produced by validated vector.
     """
     if len(values) != expected_dimensions:
         raise ValueError(
@@ -432,16 +420,6 @@ def _validated_vector(
     return vector
 
 
-def _object(value: JSONValue, label: str) -> JSONObject:
-    """Execute object.
-
-    Args:
-        value: Value being processed.
-        label: Label used by this operation.
-
-    Returns:
-        JSONObject result produced by object.
-    """
-    if not isinstance(value, dict):
-        raise ValueError(f"NATIVE_EMBEDDING_OUTPUT_ERROR: {label} must be an object")
-    return value
+def _object(value: JSONValue | None, field: str) -> JSONObject:
+    """Narrow one decoded wire value to a JSON object."""
+    return wire_object(value, field, "NATIVE_EMBEDDING_OUTPUT_ERROR")

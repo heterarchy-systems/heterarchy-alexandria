@@ -201,13 +201,7 @@ def _action(
     """Execute action.
 
     Args:
-        action_type: Action type used by this operation.
         target_context_id: Identifier for target context.
-        relation: Relation used by this operation.
-        reason: Reason used by this operation.
-
-    Returns:
-        MemoryReconciliationAction result produced by action.
     """
     return MemoryReconciliationAction(
         action_type=action_type,

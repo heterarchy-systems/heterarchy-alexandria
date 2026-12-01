@@ -54,11 +54,10 @@ class ContextRetrievalRuntime:
 
 
 def create_context_retrieval_runtime(
-    repository: IContextSearchSource,
+    search_sources: Sequence[IContextSearchSource],
     retrieval_kernel_provider: IContextRetrievalKernelProvider,
     embedding_provider: EmbeddingProvider | None = None,
     vector_retrieval_enabled: bool = False,
-    extra_search_sources: Sequence[IContextSearchSource] | None = None,
     graph_signal_provider: IContextGraphSignalProvider | None = None,
     graph_candidate_expansion_provider: IContextGraphCandidateExpansionProvider
     | None = None,
@@ -68,11 +67,10 @@ def create_context_retrieval_runtime(
     """Build one request-owned retrieval graph from resolved dependencies.
 
     Args:
-        repository: SQL Context search source bound to the current session.
+        search_sources: Ordered canonical Context search sources.
         retrieval_kernel_provider: Authoritative deterministic retrieval provider.
         embedding_provider: Optional embedding model shared by all retrieval lanes.
         vector_retrieval_enabled: Whether embedding/vector retrieval is enabled.
-        extra_search_sources: Ordered additional canonical Context sources.
         graph_signal_provider: Optional score-preserving graph signal provider.
         graph_candidate_expansion_provider: Optional AUTO graph expansion provider.
         index_maintenance_coordinator: Shared maintenance operation coordinator.
@@ -81,17 +79,17 @@ def create_context_retrieval_runtime(
     Returns:
         Search, embedding and maintenance owners sharing the same source graph.
     """
-    search_sources = [repository, *(extra_search_sources or ())]
+    sources = list(search_sources)
     coordinator = index_maintenance_coordinator or IndexMaintenanceCoordinator()
     embedding = ContextEmbeddingService(
         provider=embedding_provider,
         vector_retrieval_enabled=vector_retrieval_enabled,
-        search_sources=search_sources,
+        search_sources=sources,
         retrieval_kernel_provider=retrieval_kernel_provider,
         batch_transaction=embedding_batch_transaction,
     )
     search = ContextSearchService(
-        search_sources=search_sources,
+        search_sources=sources,
         embedding_service=embedding,
         retrieval_kernel_provider=retrieval_kernel_provider,
         graph_signal_provider=graph_signal_provider,

@@ -99,9 +99,6 @@ def create_native_markdown_document_parser() -> NativeMarkdownDocumentParser:
 def _decode_document(value: JSONValue) -> MarkdownDocument:
     """Decode document.
 
-    Args:
-        value: Value being processed.
-
     Returns:
         Decoded document.
     """
@@ -174,14 +171,6 @@ def decode_native_frontmatter_entries(
 
 
 def _frontmatter_value(value: JSONValue | None) -> FrontmatterValue:
-    """Execute frontmatter value.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        FrontmatterValue result produced by frontmatter value.
-    """
     tagged = _object(value, "frontmatter value")
     kind = tagged.get("kind")
     raw = tagged.get("value")
@@ -191,14 +180,6 @@ def _frontmatter_value(value: JSONValue | None) -> FrontmatterValue:
 
 
 def _frontmatter_scalar(value: JSONValue) -> FrontmatterScalar:
-    """Execute frontmatter scalar.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        FrontmatterScalar result produced by frontmatter scalar.
-    """
     tagged = _object(value, "frontmatter scalar")
     return _scalar_from_tag(tagged.get("kind"), tagged.get("value"))
 
@@ -206,15 +187,6 @@ def _frontmatter_scalar(value: JSONValue) -> FrontmatterScalar:
 def _scalar_from_tag(
     kind: JSONValue | None, raw: JSONValue | None
 ) -> FrontmatterScalar:
-    """Execute scalar from tag.
-
-    Args:
-        kind: Kind used by this operation.
-        raw: Raw used by this operation.
-
-    Returns:
-        FrontmatterScalar result produced by scalar from tag.
-    """
     if kind == "null":
         if raw is not None:
             raise ValueError(

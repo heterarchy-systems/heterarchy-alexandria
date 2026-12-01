@@ -57,9 +57,7 @@ class MemoryExistingReconciliationService:
             context_service: Context service dependency.
             candidate_service: Candidate service dependency.
             recall_service: Recall service dependency.
-            classifier: Classifier used by this operation.
             plan_service: Plan service dependency.
-            repository: Repository used by this operation.
         """
         self._context_service = context_service
         self._repository = repository
@@ -177,10 +175,6 @@ class MemoryExistingReconciliationService:
 
         Args:
             request: Validated request for this operation.
-            dry_run: Dry run used by this operation.
-
-        Returns:
-            ExistingMemoryReconciliationReport result produced by run.
         """
         _validate_request(request)
         assessments: list[ExistingMemoryAssessment] = []
@@ -254,12 +248,7 @@ class MemoryExistingReconciliationService:
         """Execute assess context.
 
         Args:
-            context: Context used by this operation.
             request: Validated request for this operation.
-            dry_run: Dry run used by this operation.
-
-        Returns:
-            tuple[ExistingMemoryAssessment, _AssessmentCounters] result produced by assess context.
         """
         prepared = await self._candidate_preparer.prepare(context, request)
         temporal = prepared.temporal

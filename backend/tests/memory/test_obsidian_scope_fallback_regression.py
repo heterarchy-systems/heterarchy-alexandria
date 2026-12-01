@@ -14,13 +14,6 @@ from tests.memory.context_services import create_context_services
 from tests.memory.test_context_obsidian_rag_source import KeywordEmbeddingProvider
 
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
-from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
-    SqlAlchemyObsidianContextSearchSource,
-)
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import obsidian_index_models as _models_loaded
@@ -31,6 +24,7 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.compute.native_text_hashing import hash_text
 from app.shared.infrastructure.database import Database
 
@@ -95,12 +89,9 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
             await _insert_malformed_context(session, tmp_path)
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
             await service.maintenance.reindex_embeddings(limit=50, force=True)
             await session.commit()
@@ -156,7 +147,7 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
 
 
 async def _insert_malformed_context(session, tmp_path: Path) -> None:
-    """Insert a legacy malformed Context row without relaxing SQL scope policy."""
+    """Insert a malformed Context row without relaxing SQL scope policy."""
     del tmp_path
     now = datetime.now(UTC)
     body = "# Malformed Context\n\nscope-fallback-malformed"

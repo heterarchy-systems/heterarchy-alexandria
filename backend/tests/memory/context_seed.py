@@ -1,16 +1,11 @@
-"""Test helpers for seeding Context Vault read/index fixtures."""
+"""Test helper for seeding legacy SQL Context rows read by the list lane."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from app.memory.application.retrieval.chunker import chunk_markdown
-from app.memory.application.retrieval.embeddings.embedding_contract import (
-    EmbeddingProvider,
-)
-from app.memory.application.retrieval.embeddings.embedding_document import (
-    build_embedding_document_text,
-)
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.event_enum.context_enums import (
     ContextContentFormat,
@@ -21,13 +16,11 @@ from app.memory.domain.event_enum.context_enums import (
     ContextStorageStatus,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
-from app.memory.infrastructure.models.context_models import ContextChunkORM, ContextORM
+from app.memory.infrastructure.models.context_models import ContextORM
 from app.memory.infrastructure.repositories.contexts.records.mapping import (
     map_context_row,
 )
-from app.shared.types.embedding_types import normalize_embedding_vector
 from app.shared.types.types_convert_utils import now_utc
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def seed_context(
@@ -55,15 +48,12 @@ async def seed_context(
     context_metadata: ContextMetadataPayload | None = None,
     created_at: datetime | None = None,
     updated_at: datetime | None = None,
-    embedding_provider: EmbeddingProvider | None = None,
 ) -> ContextRecord:
-    """Seed a context row, chunk rows, and FTS rows for read-path tests.
+    """Seed one legacy SQL context row for the SQL list lane.
 
     Args:
         session: Active test database session.
-        content: Markdown content to chunk and index.
-        embedding_provider: Optional deterministic embedding provider for
-            vector-search test fixtures.
+        content: Markdown content stored on the row.
 
     Returns:
         Seeded context read model.
@@ -106,63 +96,6 @@ async def seed_context(
         is_archived=False,
     )
     session.add(model)
-    await session.flush()
-
-    markdown_chunks = list(chunk_markdown(title=title, content=content))
-    embedding_texts = [
-        build_embedding_document_text(
-            content=chunk.content,
-            title=title,
-            heading=chunk.heading,
-        )
-        for chunk in markdown_chunks
-    ]
-    embeddings = (
-        embedding_provider.embed_documents(embedding_texts)
-        if embedding_provider is not None
-        else [None for _ in markdown_chunks]
-    )
-    fingerprint = (
-        None if embedding_provider is None else embedding_provider.fingerprint()
-    )
-    chunk_rows: list[ContextChunkORM] = []
-    for chunk, embedding in zip(markdown_chunks, embeddings, strict=True):
-        chunk_row = ContextChunkORM(
-            context_id=model.id,
-            chunk_index=chunk.chunk_index,
-            heading=chunk.heading,
-            content=chunk.content,
-            token_count=chunk.token_count,
-            content_hash=chunk.content_hash,
-            embedding=None
-            if embedding is None
-            else normalize_embedding_vector(embedding),
-            embedding_model=None
-            if embedding is None or embedding_provider is None
-            else embedding_provider.model_name,
-            embedding_dimensions=None
-            if embedding is None or embedding_provider is None
-            else embedding_provider.dimensions,
-            embedding_provider=None if fingerprint is None else fingerprint.provider,
-            embedding_provider_version=None
-            if fingerprint is None
-            else fingerprint.provider_version,
-            embedding_pooling_mode=None
-            if fingerprint is None
-            else fingerprint.pooling_mode,
-            embedding_normalize=None if fingerprint is None else fingerprint.normalize,
-            embedding_fingerprint_key=None
-            if fingerprint is None
-            else fingerprint.key(),
-            embedding_fingerprint_json=None
-            if fingerprint is None
-            else fingerprint.snapshot_payload(indexed_at=now),
-            embedding_indexed_at=None if fingerprint is None else now,
-            chunk_metadata=chunk.metadata,
-            created_at=now,
-        )
-        chunk_rows.append(chunk_row)
-    session.add_all(chunk_rows)
     await session.flush()
 
     return map_context_row(model)

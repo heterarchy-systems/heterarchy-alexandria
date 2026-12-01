@@ -58,8 +58,6 @@ class ObsidianGraphNoteDiagnosticsService:
             repository: Caller-session note lookup and write capabilities.
             source: Read-only graph projection source rows.
             projection_service: Existing graph projection status provider.
-            vault_config_store: Vault config store used by this operation.
-            index_maintenance_coordinator: Index maintenance coordinator used by this operation.
         """
         self._repository = repository
         self._source = source
@@ -138,16 +136,7 @@ class ObsidianGraphNoteDiagnosticsService:
         path: str | None = None,
         replace_existing_edges: bool = True,
     ) -> ObsidianGraphNoteRebuildReport:
-        """Reparse one canonical note's edges, then activate a full projection.
-
-        Args:
-            note_id: Value supplied to rebuild_note_graph.
-            path: Value supplied to rebuild_note_graph.
-            replace_existing_edges: Value supplied to rebuild_note_graph.
-
-        Returns:
-            Result produced by rebuild_note_graph.
-        """
+        """Reparse one canonical note's edges, then activate a full projection."""
         if not replace_existing_edges:
             raise ObsidianValidationError(
                 "replace_existing_edges=false is unsupported for canonical edge rebuilds"
@@ -198,14 +187,6 @@ class ObsidianGraphNoteDiagnosticsService:
         self,
         selector: ObsidianGraphNoteSelector,
     ) -> ObsidianNote | None:
-        """Execute selected note.
-
-        Args:
-            selector: Selector used by this operation.
-
-        Returns:
-            ObsidianNote | None result produced by selected note.
-        """
         note_by_id = (
             await self._repository.notes.get_by_id(selector.note_id)
             if selector.note_id is not None

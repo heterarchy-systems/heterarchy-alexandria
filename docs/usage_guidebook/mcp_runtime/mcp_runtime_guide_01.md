@@ -33,7 +33,7 @@ heterarchy-alexandria onboarding 산출물과 Hermes runtime MCP 등록의 차�
 
 ```bash
 ALEXANDRIA_CLI="$(command -v heterarchy-alexandria)"
-hermes mcp add alexandria   --command "$ALEXANDRIA_CLI"   --args mcp serve   --env ALEXANDRIA_API_URL="http://localhost:8000"   --env ALEXANDRIA_OPERATOR_API_KEY="${ALEXANDRIA_OPERATOR_API_KEY:-}"   --env HERMES_HOME="$HOME/.hermes"
+hermes mcp add alexandria   --command "$ALEXANDRIA_CLI"   --args mcp serve   --env ALEXANDRIA_API_URL="http://localhost:8000"   --env HERMES_HOME="$HOME/.hermes"
 ```
 
 ## 검증

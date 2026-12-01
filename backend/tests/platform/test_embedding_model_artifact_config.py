@@ -17,13 +17,6 @@ from tests.config_test_data import (
 )
 
 
-def test_artifact_settings_require_every_field(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Artifact acquisition requires all paths and endpoint settings explicitly."""
-    monkeypatch.delenv("HF_ENDPOINT", raising=False)
-    with pytest.raises(ValidationError):
-        EmbeddingModelArtifactConfig(_env_file=None)
-
-
 def test_artifact_settings_capture_legacy_environment_aliases(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

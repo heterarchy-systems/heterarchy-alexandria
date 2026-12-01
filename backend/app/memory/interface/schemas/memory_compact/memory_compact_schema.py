@@ -406,16 +406,14 @@ def _response_warnings(warnings: list[str]) -> list[str]:
 
 
 def _current_warning_code(warning: str) -> str:
-    """Normalize legacy compact metadata warning codes to current compact codes.
+    """Promote the parsed timestamp-missing metadata warning to its response code.
 
     Args:
         warning: Raw warning code string.
 
     Returns:
-        Canonical current compact warning code string.
+        Response warning code string.
     """
-    if warning == MemoryStewardReadinessWarningCode.MEMORY_COMPACT_STALE.value:
-        return MemoryStewardReadinessWarningCode.CURRENT_MEMORY_COMPACT_STALE.value
     if (
         warning
         == MemoryStewardReadinessWarningCode.MEMORY_COMPACT_TIMESTAMP_MISSING.value

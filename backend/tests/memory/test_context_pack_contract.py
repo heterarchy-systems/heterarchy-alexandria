@@ -57,7 +57,6 @@ def _match(
     graph_score: float | None = None,
     evidence_refs: list[str] | None = None,
     lifecycle_status: str | None = None,
-    retrieval_source: str | None = None,
     canonical_context_id: str | None = None,
     source_agent: str = "Hermes",
     chunk_suffix: str = "1",
@@ -70,8 +69,6 @@ def _match(
     )
     if lifecycle_status is not None:
         metadata["lifecycle_status"] = lifecycle_status
-    if retrieval_source is not None:
-        metadata["source_surface"] = retrieval_source
     if canonical_context_id is not None:
         metadata["canonical_context_id"] = canonical_context_id
     context = ContextRecord(
@@ -155,7 +152,7 @@ def test_search_match_payload_exposes_recall_metadata(
 
     assert response.canonical_context_id == "ctx-metadata"
     assert response.lifecycle_status == "SAVED"
-    assert response.source == "context_vault"
+    assert response.source == "obsidian_vault"
     assert response.retrieval_strategy == expected_strategy.value
 
 
@@ -163,7 +160,6 @@ def test_obsidian_match_exposes_canonical_lifecycle_and_retrieval_source() -> No
     match = _match(
         "obsidian:ctx-canonical",
         lifecycle_status="current",
-        retrieval_source="obsidian_vault",
         canonical_context_id="ctx-canonical",
         source_agent="codex",
     )
@@ -224,7 +220,7 @@ def test_context_pack_groups_scopes_deduplicates_and_excludes_non_recallable() -
     assert "context://decision-001" in context_pack
     assert "- canonical_context_id: ctx-project" in context_pack
     assert "- lifecycle_status: SAVED" in context_pack
-    assert "- retrieval_source: context_vault" in context_pack
+    assert "- retrieval_source: obsidian_vault" in context_pack
     assert "- retrieval_strategy: FTS_ONLY" in context_pack
     assert "- source_actor_id: Hermes" in context_pack
 

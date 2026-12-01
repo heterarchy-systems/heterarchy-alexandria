@@ -6,13 +6,14 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import anyio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.memory.context_seed import seed_context
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.main import app
 from app.mcp_server.backend_api_client import (
@@ -63,17 +64,18 @@ async def _seed_brief_contexts() -> list[tuple[str, str]]:
     """
     async with _database_session() as session:
         seeded: list[tuple[str, str]] = []
-        for title in ("Brief seed alpha", "Brief seed beta"):
-            record = await seed_context(
+        for index, title in enumerate(("Brief seed alpha", "Brief seed beta")):
+            context_id = await seed_obsidian_context(
                 session,
-                kind=ContextKind.HANDOFF,
+                os.environ["SERVICE_OBSIDIAN_VAULT_PATH"],
+                alexandria_root=os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"],
+                note_id=f"brief_seed_{index}_{uuid4().hex}",
                 title=title,
-                content=_BRIEF_CONTENT,
-                summary="Budgeted brief seed context.",
+                body=_BRIEF_CONTENT,
                 project="brief-route",
+                kind=ContextKind.HANDOFF,
             )
-            seeded.append((record.id, title))
-        await session.commit()
+            seeded.append((context_id, title))
         return seeded
 
 

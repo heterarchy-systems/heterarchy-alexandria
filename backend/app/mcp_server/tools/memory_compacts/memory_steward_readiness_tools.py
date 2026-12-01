@@ -235,14 +235,7 @@ class _MemoryStewardReadinessHelper:
         """
         if not isinstance(compact.id, str) or not compact.id:
             return None
-        source_observations = (
-            _MemoryStewardReadinessHelper.source_observations_from_compact(compact)
-        )
-        review_payload = await alexandria_review_memory_compact(
-            client,
-            compact.id,
-            source_observations=source_observations,
-        )
+        review_payload = await alexandria_review_memory_compact(client, compact.id)
         return model_validate_json_value(
             CurrentCompactReviewPayload,
             result_object(review_payload),
@@ -279,30 +272,6 @@ class _MemoryStewardReadinessHelper:
             next_actions=tuple(next_actions),
         )
         return output.model_dump(mode="json")
-
-    @staticmethod
-    def source_observations_from_compact(
-        compact: CurrentCompactPayload,
-    ) -> list[JSONObject]:
-        """Extract source hash observations from a parsed CURRENT compact payload.
-
-        Args:
-            compact: Parsed CURRENT compact payload containing source references.
-
-        Returns:
-            List of source observation payloads for review verification.
-        """
-        observations: list[JSONObject] = []
-        for source_ref in compact.source_refs:
-            if not isinstance(source_ref.source_id, str) or not source_ref.source_id:
-                continue
-            observation: JSONObject = {"source_id": source_ref.source_id}
-            if isinstance(source_ref.detail_path, str):
-                observation["detail_path"] = source_ref.detail_path
-            if isinstance(source_ref.current_source_hash, str):
-                observation["current_source_hash"] = source_ref.current_source_hash
-            observations.append(observation)
-        return observations
 
     @staticmethod
     def compact_review_warnings(

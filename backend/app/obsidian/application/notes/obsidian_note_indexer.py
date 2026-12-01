@@ -19,9 +19,6 @@ from app.obsidian.application.notes.frontmatter.obsidian_frontmatter_redaction i
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.domain.obsidian_note_type_aliases import (
-    normalized_alexandria_note_type,
-)
 from app.obsidian.infrastructure.markdown.frontmatter import (
     FrontmatterValue,
     frontmatter_json,
@@ -188,22 +185,10 @@ def _read_source_text(path: Path, max_source_bytes: int | None) -> str:
 def _note_type_from_frontmatter(
     frontmatter: Mapping[str, FrontmatterValue],
 ) -> AlexandriaNoteType | None:
-    """Execute note type from frontmatter.
-
-    Args:
-        frontmatter: Frontmatter used by this operation.
-
-    Returns:
-        AlexandriaNoteType | None result produced by note type from frontmatter.
-    """
     explicit_value = frontmatter_text(frontmatter, "alexandria_type")
-    if explicit_value:
-        note_type = normalized_alexandria_note_type(explicit_value)
-        if note_type is None:
-            raise ValueError("FRONTMATTER_PARSE_ERROR: invalid alexandria_type")
-        return note_type
-    for key in ("type", "item_type"):
-        note_type = normalized_alexandria_note_type(frontmatter_text(frontmatter, key))
-        if note_type is not None:
-            return note_type
-    return None
+    if not explicit_value:
+        return None
+    try:
+        return AlexandriaNoteType(explicit_value)
+    except ValueError as exc:
+        raise ValueError("FRONTMATTER_PARSE_ERROR: invalid alexandria_type") from exc

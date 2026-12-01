@@ -13,42 +13,7 @@ from app.memory.application.memory_compacts.review.memory_compact_review_contrac
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactReviewVerdict,
 )
-from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
-
-
-class MemoryCompactSourceObservationRequest(StrictSchemaModel):
-    """Accepted compatibility input; authoritative observations are server-owned."""
-
-    source_id: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1),
-        Field(
-            description="Source identifier for this memory compact source observation request."
-        ),
-    ]
-    detail_path: Annotated[
-        str | None,
-        Field(
-            description="Detail path for this memory compact source observation request."
-        ),
-    ] = None
-    current_source_hash: Annotated[
-        str | None,
-        Field(
-            description="Current source hash for this memory compact source observation request."
-        ),
-    ] = None
-
-
-class MemoryCompactReviewRequest(StrictSchemaModel):
-    """Request schema for quality review of a Memory Compact."""
-
-    source_observations: Annotated[
-        list[MemoryCompactSourceObservationRequest],
-        Field(
-            description="Source observations for this memory compact review request."
-        ),
-    ] = schema_list_default()
+from app.shared.schemas.common_schemas import StrictSchemaModel
 
 
 class MemoryCompactRubricScoreResponse(StrictSchemaModel):

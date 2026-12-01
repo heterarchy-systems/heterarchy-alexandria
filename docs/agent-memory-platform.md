@@ -102,6 +102,9 @@ same scope/window. Source or current-Compact changes invalidate the plan. Existi
 reconciliation plans/results and Compact lifecycle own the effects. Hard conflicts
 and ambiguous supersession remain review-bound. CURRENT Compact authority is
 project-scoped; a workspace-only view cannot replace the project-wide CURRENT.
+A cycle does not publish a CURRENT Memory Compact while RAG health is not healthy:
+the compact stays DRAFT with phase `REVIEW_REQUIRED`, and the RAG blocker codes are
+reported as warnings. Promote it later with `mark-current`, which re-checks RAG health.
 Each phase reports its own outcome because SQL, Markdown and graph writes are
 separate effects. Replays verify durable outcomes rather than repeating unknown
 mutations.

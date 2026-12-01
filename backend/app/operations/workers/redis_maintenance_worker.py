@@ -131,15 +131,6 @@ async def _consumer_loop(
     database: Database,
     container: ApplicationContainer,
 ) -> None:
-    """Execute consumer loop.
-
-    Args:
-        worker_index: Worker index used by this operation.
-        stop_event: Stop event used by this operation.
-        consumer: Consumer used by this operation.
-        database: Database used by this operation.
-        container: Container used by this operation.
-    """
     consumer_name = f"{socket.gethostname()}-{os.getpid()}-{worker_index}"
     while not stop_event.is_set():
         try:
@@ -195,14 +186,7 @@ async def _process_delivery(
     database: Database,
     container: ApplicationContainer,
 ) -> None:
-    """Process delivery.
-
-    Args:
-        delivery: Delivery used by this operation.
-        consumer: Consumer used by this operation.
-        database: Database used by this operation.
-        container: Container used by this operation.
-    """
+    """Process delivery."""
     admission = await consumer.mark_running(delivery)
     if isinstance(admission, MaintenanceJobNotAdmitted):
         logger.warning(
@@ -304,11 +288,6 @@ async def _execute_job(
 ) -> EmbeddingReindexJobResult | BatchNoteWriteJobResult:
     """Execute job.
 
-    Args:
-        delivery: Delivery used by this operation.
-        database: Database used by this operation.
-        container: Container used by this operation.
-
     Returns:
         Kind-specific bounded job result.
     """
@@ -338,11 +317,6 @@ async def _execute_batch_note_write(
     container: ApplicationContainer,
 ) -> BatchNoteWriteJobResult:
     """Execute one staged batch note write job.
-
-    Args:
-        delivery: Delivery used by this operation.
-        database: Database used by this operation.
-        container: Container used by this operation.
 
     Returns:
         Bounded per-item CAS outcome of the staged batch.
@@ -395,9 +369,6 @@ def _safe_error_summary(exc: Exception) -> str:
 
     Args:
         exc: Exception raised by the underlying operation.
-
-    Returns:
-        str result produced by safe error summary.
     """
     message = " ".join(str(exc).split())
     if message:
@@ -406,12 +377,6 @@ def _safe_error_summary(exc: Exception) -> str:
 
 
 async def _interruptible_sleep(stop_event: asyncio.Event, seconds: float) -> None:
-    """Execute interruptible sleep.
-
-    Args:
-        stop_event: Stop event used by this operation.
-        seconds: Seconds used by this operation.
-    """
     try:
         await asyncio.wait_for(stop_event.wait(), timeout=seconds)
     except TimeoutError:

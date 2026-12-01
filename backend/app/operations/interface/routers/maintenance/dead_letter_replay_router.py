@@ -7,18 +7,19 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_job_queue import (
-    MaintenanceDeadLetterNotFoundError,
-    MaintenanceDeadLetterSourceGoneError,
     MaintenanceDeadLetterWriter,
-    MaintenanceQueueUnavailableError,
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.interface.routers.maintenance.dependencies import (
     _required_dead_letter_writer,
 )
+from app.operations.interface.routers.maintenance.route_exceptions import (
+    MAINTENANCE_DEAD_LETTER_REPLAY_ROUTE_EXCEPTION_MAPPING,
+)
 from app.operations.interface.schemas.operations.maintenance.job_schema import (
     MaintenanceJobResponse,
 )
+from app.shared.exceptions.exception_decorators import router_exception_status
 
 router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
 
@@ -33,6 +34,7 @@ router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
         "fresh job with a new identity and deduplication window."
     ),
 )
+@router_exception_status(MAINTENANCE_DEAD_LETTER_REPLAY_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def replay_maintenance_dead_letter(
     entry_id: str,
@@ -53,25 +55,10 @@ async def replay_maintenance_dead_letter(
     writer = _required_dead_letter_writer(dead_letter_writer)
     try:
         snapshot = await writer.replay_dead_letter(entry_id)
-    except MaintenanceDeadLetterNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Dead-letter entry was not found",
-        ) from exc
-    except MaintenanceDeadLetterSourceGoneError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Dead-letter source entry is no longer available for replay",
-        ) from exc
     except MaintenanceSubmissionRateLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Maintenance submission rate limit exceeded",
             headers={"Retry-After": str(exc.retry_after_seconds)},
-        ) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is unavailable",
         ) from exc
     return MaintenanceJobResponse.from_entity(snapshot)

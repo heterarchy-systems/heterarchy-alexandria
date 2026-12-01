@@ -7,21 +7,17 @@ from datetime import datetime
 
 from app.memory.domain.entities.context_projection_integrity import (
     ContextProjectionIntegritySnapshot,
-    unchecked_context_projection_integrity_snapshot,
 )
 from app.memory.domain.entities.context_read_models import ContextEmbeddingSourceStatus
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.operations.domain.entities.operational_data_integrity import (
     OperationalDataIntegritySnapshot,
-    unchecked_data_integrity_snapshot,
 )
 from app.operations.domain.entities.operational_retrieval_canary import (
     OperationalRetrievalCanarySnapshot,
-    unchecked_retrieval_canary_snapshot,
 )
 from app.operations.domain.entities.operational_runtime_provenance import (
     OperationalRuntimeProvenanceSnapshot,
-    unchecked_runtime_provenance_snapshot,
 )
 from app.operations.domain.event_enum.operational_readiness_enums import (
     CompileReceiptStatus,
@@ -108,15 +104,6 @@ class OperationalReconciliationSnapshot:
     latest_failure_at: datetime | None
 
 
-def unchecked_compile_receipt_snapshot() -> OperationalCompileReceiptSnapshot:
-    """Return the unchecked default for vaults without a persisted receipt.
-
-    Returns:
-        Snapshot marked unavailable with the unchecked warning.
-    """
-    return OperationalCompileReceiptSnapshot()
-
-
 @dataclass(frozen=True, slots=True)
 class OperationalCompileReceiptSnapshot:
     """Latest knowledge compile receipt surfaced as readiness evidence."""
@@ -152,32 +139,12 @@ class OperationalReadinessSnapshot:
     warnings: tuple[str, ...]
     blockers: tuple[str, ...]
     next_actions: tuple[str, ...]
-    data_integrity: OperationalDataIntegritySnapshot = field(
-        default_factory=unchecked_data_integrity_snapshot
-    )
-    runtime: OperationalRuntimeProvenanceSnapshot = field(
-        default_factory=unchecked_runtime_provenance_snapshot
-    )
-    retrieval_canary: OperationalRetrievalCanarySnapshot = field(
-        default_factory=unchecked_retrieval_canary_snapshot
-    )
-    projection_integrity: ContextProjectionIntegritySnapshot = field(
-        default_factory=unchecked_context_projection_integrity_snapshot
-    )
-    graph: OperationalGraphSnapshot = field(
-        default_factory=lambda: OperationalGraphSnapshot(
-            status="unknown",
-            enabled=False,
-            node_count=None,
-            edge_count=None,
-            run_id=None,
-            projection_revision=None,
-            warnings=("graph_projection_unchecked",),
-        )
-    )
-    compile_receipt: OperationalCompileReceiptSnapshot = field(
-        default_factory=unchecked_compile_receipt_snapshot
-    )
+    data_integrity: OperationalDataIntegritySnapshot
+    runtime: OperationalRuntimeProvenanceSnapshot
+    retrieval_canary: OperationalRetrievalCanarySnapshot
+    projection_integrity: ContextProjectionIntegritySnapshot
+    graph: OperationalGraphSnapshot
+    compile_receipt: OperationalCompileReceiptSnapshot
 
     def __post_init__(self) -> None:
         """Normalize readiness findings and actions to immutable values."""

@@ -19,11 +19,7 @@ class ReconciliationRelationStore:
     """Persist and query idempotent directed memory relations."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize ReconciliationRelationStore state and dependencies.
-
-        Args:
-            session: Active session used by this operation.
-        """
+        """Initialize ReconciliationRelationStore state and dependencies."""
         self._session = session
 
     async def upsert(

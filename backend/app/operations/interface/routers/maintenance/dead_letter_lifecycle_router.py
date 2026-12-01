@@ -3,21 +3,19 @@
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_dlq_service import (
     MaintenanceDeadLetterLifecycleService,
 )
-from app.operations.application.maintenance_job_queue import (
-    MaintenanceDeadLetterLifecycleConflictError,
-    MaintenanceDeadLetterNotFoundError,
-    MaintenanceDeadLetterNotRetryableError,
-    MaintenanceDeadLetterSourceGoneError,
-    MaintenanceQueueUnavailableError,
-)
 from app.operations.interface.routers.maintenance.dependencies import (
     _required_dlq_service,
+)
+from app.operations.interface.routers.maintenance.route_exceptions import (
+    MAINTENANCE_DEAD_LETTER_RETIRE_ROUTE_EXCEPTION_MAPPING,
+    MAINTENANCE_DEAD_LETTER_RETRY_ROUTE_EXCEPTION_MAPPING,
+    MAINTENANCE_DEAD_LETTER_ROUTE_EXCEPTION_MAPPING,
 )
 from app.operations.interface.schemas.operations.maintenance.dead_letter_inspection_schema import (
     MaintenanceDeadLetterInspectionResponse,
@@ -29,6 +27,7 @@ from app.operations.interface.schemas.operations.maintenance.dead_letter_lifecyc
     MaintenanceDeadLetterRetryRequest,
     MaintenanceDeadLetterRetryResponse,
 )
+from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.type_validation.strict_json_body import model_validate_json_body
 
 router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
@@ -46,6 +45,7 @@ router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
     status_code=status.HTTP_200_OK,
     include_in_schema=False,
 )
+@router_exception_status(MAINTENANCE_DEAD_LETTER_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def inspect_maintenance_dead_letter(
     entry_id: str,
@@ -56,17 +56,7 @@ async def inspect_maintenance_dead_letter(
 ) -> MaintenanceDeadLetterInspectionResponse:
     """Inspect exact live or archived dead-letter evidence."""
     lifecycle = _required_dlq_service(service)
-    try:
-        result = await lifecycle.inspect(entry_id)
-    except MaintenanceDeadLetterNotFoundError as exc:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, "Dead-letter entry was not found"
-        ) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Redis maintenance queue is unavailable",
-        ) from exc
+    result = await lifecycle.inspect(entry_id)
     return MaintenanceDeadLetterInspectionResponse.from_entity(result)
 
 
@@ -76,6 +66,7 @@ async def inspect_maintenance_dead_letter(
     status_code=status.HTTP_200_OK,
     summary="Retry one maintenance dead-letter entry",
 )
+@router_exception_status(MAINTENANCE_DEAD_LETTER_RETRY_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def retry_maintenance_dead_letter(
     entry_id: str,
@@ -90,27 +81,11 @@ async def retry_maintenance_dead_letter(
 ) -> MaintenanceDeadLetterRetryResponse:
     """Preview or same-ID retry one evidence-approved terminal job."""
     lifecycle = _required_dlq_service(service)
-    try:
-        result = await lifecycle.retry(
-            entry_id,
-            dry_run=request.dry_run,
-            reason=request.reason,
-        )
-    except MaintenanceDeadLetterNotFoundError as exc:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, "Dead-letter entry was not found"
-        ) from exc
-    except MaintenanceDeadLetterNotRetryableError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except MaintenanceDeadLetterSourceGoneError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except MaintenanceDeadLetterLifecycleConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Redis maintenance queue is unavailable",
-        ) from exc
+    result = await lifecycle.retry(
+        entry_id,
+        dry_run=request.dry_run,
+        reason=request.reason,
+    )
     return MaintenanceDeadLetterRetryResponse.from_entity(result)
 
 
@@ -120,6 +95,7 @@ async def retry_maintenance_dead_letter(
     status_code=status.HTTP_200_OK,
     summary="Reconcile one maintenance dead-letter entry",
 )
+@router_exception_status(MAINTENANCE_DEAD_LETTER_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def reconcile_maintenance_dead_letter(
     entry_id: str,
@@ -130,17 +106,7 @@ async def reconcile_maintenance_dead_letter(
 ) -> MaintenanceDeadLetterReconcileResponse:
     """Read batch note receipts without requeueing unknown effects."""
     lifecycle = _required_dlq_service(service)
-    try:
-        result = await lifecycle.reconcile(entry_id)
-    except MaintenanceDeadLetterNotFoundError as exc:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, "Dead-letter entry was not found"
-        ) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Redis maintenance queue is unavailable",
-        ) from exc
+    result = await lifecycle.reconcile(entry_id)
     return MaintenanceDeadLetterReconcileResponse.from_entity(result)
 
 
@@ -150,6 +116,7 @@ async def reconcile_maintenance_dead_letter(
     status_code=status.HTTP_200_OK,
     summary="Retire one maintenance dead-letter entry",
 )
+@router_exception_status(MAINTENANCE_DEAD_LETTER_RETIRE_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def retire_maintenance_dead_letter(
     entry_id: str,
@@ -164,22 +131,10 @@ async def retire_maintenance_dead_letter(
 ) -> MaintenanceDeadLetterRetireResponse:
     """Archive provenance before exact Redis cleanup of one entry."""
     lifecycle = _required_dlq_service(service)
-    try:
-        result = await lifecycle.retire(
-            entry_id,
-            reason=request.reason,
-            classification=request.classification,
-            retired_by=request.retired_by,
-        )
-    except MaintenanceDeadLetterNotFoundError as exc:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, "Dead-letter entry was not found"
-        ) from exc
-    except MaintenanceDeadLetterLifecycleConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Maintenance DLQ archive or Redis cleanup is unavailable",
-        ) from exc
+    result = await lifecycle.retire(
+        entry_id,
+        reason=request.reason,
+        classification=request.classification,
+        retired_by=request.retired_by,
+    )
     return MaintenanceDeadLetterRetireResponse.from_entity(result)

@@ -133,7 +133,6 @@ class ObsidianGraphProjectionRebuildService:
             writer: Projection staging and publication capability.
             run_id_factory: Optional deterministic run id source for tests.
             monotonic_seconds: Optional monotonic clock for duration measurement.
-            index_maintenance_coordinator: Index maintenance coordinator used by this operation.
         """
         self._source_builder = source_builder
         self._reader = reader
@@ -177,10 +176,6 @@ class ObsidianGraphProjectionRebuildService:
 
         Args:
             include_issue_details: Whether to include issue details.
-            issue_limit: Issue limit used by this operation.
-
-        Returns:
-            ObsidianGraphProjectionRebuildReport result produced by rebuild enabled.
         """
         run_id = self._run_id_factory()
         started_at = self._monotonic_seconds()
@@ -337,15 +332,6 @@ class ObsidianGraphProjectionRebuildService:
 
 
 def _duration(started_at: float, ended_at: float) -> float:
-    """Execute duration.
-
-    Args:
-        started_at: Started at used by this operation.
-        ended_at: Ended at used by this operation.
-
-    Returns:
-        float result produced by duration.
-    """
     return round(max(0.0, ended_at - started_at), 6)
 
 
@@ -356,11 +342,7 @@ def _operation_failure(
     """Execute operation failure.
 
     Args:
-        code: Code used by this operation.
         exc: Exception raised by the underlying operation.
-
-    Returns:
-        ObsidianGraphProjectionOperationError result produced by operation failure.
     """
     return ObsidianGraphProjectionOperationError(
         code=code,
@@ -371,14 +353,6 @@ def _operation_failure(
 def _operation_issue(
     issue: ObsidianGraphProjectionIssue,
 ) -> ObsidianGraphProjectionOperationError:
-    """Execute operation issue.
-
-    Args:
-        issue: Issue used by this operation.
-
-    Returns:
-        ObsidianGraphProjectionOperationError result produced by operation issue.
-    """
     return ObsidianGraphProjectionOperationError(
         code=issue.code,
         relative_path=issue.relative_path,
@@ -391,14 +365,6 @@ def _operation_issue(
 def _issue_counts(
     issues: tuple[ObsidianGraphProjectionIssue, ...],
 ) -> tuple[ObsidianGraphProjectionIssueCount, ...]:
-    """Execute issue counts.
-
-    Args:
-        issues: Issues used by this operation.
-
-    Returns:
-        tuple[ObsidianGraphProjectionIssueCount, ...] result produced by issue counts.
-    """
     counts = Counter(issue.code for issue in issues)
     return tuple(
         ObsidianGraphProjectionIssueCount(code=code, count=counts[code])

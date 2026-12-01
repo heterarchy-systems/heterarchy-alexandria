@@ -1,4 +1,4 @@
-"""Async access to legacy report-bundle checkpoint records."""
+"""Async access to report-bundle checkpoint records."""
 
 from __future__ import annotations
 
@@ -17,14 +17,14 @@ from app.shared.types.extra_types import JSONObject, JSONValue
 
 
 class ReportBundleOwnerWriteCheckpointDict(TypedDict):
-    """Legacy owner-write reference stored in report-bundle checkpoints."""
+    """Owner-write reference stored in report-bundle checkpoints."""
 
     note_id: str
     operation: str
 
 
 class ReportBundleCheckpointDict(TypedDict):
-    """The ten-key legacy report-bundle checkpoint wire record."""
+    """The ten-key report-bundle checkpoint wire record."""
 
     request_hash: str
     completion_status: str
@@ -53,7 +53,7 @@ class ReportBundleCheckpoints:
             idempotency_key: Original unprefixed idempotency key.
 
         Returns:
-            The legacy checkpoint record, or None when it does not exist.
+            The checkpoint record, or None when it does not exist.
         """
         return await run_critical_sync(
             partial(store.load, idempotency_key=idempotency_key)
@@ -72,7 +72,7 @@ class ReportBundleCheckpoints:
             store: Existing report-bundle run store.
             request: Normalized request carrying the original key.
             request_hash: Canonical request hash used for idempotency checks.
-            result: Operation result to persist in legacy wire form.
+            result: Operation result to persist in checkpoint wire form.
         """
         checkpoint = ReportBundleCheckpointDict(
             request_hash=request_hash,
@@ -107,7 +107,7 @@ class ReportBundleCheckpoints:
 
 
 def _checkpoint_int(checkpoint: JSONObject, key: str) -> int:
-    """Read one legacy integer field while rejecting booleans.
+    """Read one integer field while rejecting booleans.
 
     Args:
         checkpoint: Existing JSON checkpoint record.
@@ -121,7 +121,7 @@ def _checkpoint_int(checkpoint: JSONObject, key: str) -> int:
 
 
 def _checkpoint_string(checkpoint: JSONObject, key: str) -> str | None:
-    """Read one optional legacy string field.
+    """Read one optional string field.
 
     Args:
         checkpoint: Existing JSON checkpoint record.
@@ -135,7 +135,7 @@ def _checkpoint_string(checkpoint: JSONObject, key: str) -> str | None:
 
 
 def _checkpoint_strings(checkpoint: JSONObject, key: str) -> list[str]:
-    """Read valid strings from one legacy list field, preserving order.
+    """Read valid strings from one list field, preserving order.
 
     Args:
         checkpoint: Existing JSON checkpoint record.
@@ -151,7 +151,7 @@ def _checkpoint_strings(checkpoint: JSONObject, key: str) -> list[str]:
 
 
 def _checkpoint_dicts(checkpoint: JSONObject, key: str) -> list[JSONObject]:
-    """Read mapping items from one legacy list field without changing order.
+    """Read mapping items from one list field without changing order.
 
     Args:
         checkpoint: Existing JSON checkpoint record.

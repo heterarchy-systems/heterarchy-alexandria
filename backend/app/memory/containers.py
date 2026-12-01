@@ -80,11 +80,11 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 from app.memory.infrastructure.providers.native_memory_reconciliation_candidate_compute_provider import (
     create_native_memory_reconciliation_candidate_compute_provider,
 )
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
 from app.memory.infrastructure.repositories.contexts.change_log.obsidian_context_change_recorder import (
     record_obsidian_context_change,
+)
+from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
+    ContextRecordQueryStore,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
@@ -144,7 +144,9 @@ class MemoryContainer(containers.DeclarativeContainer):
         threads=embedding_config.provided.rag_embedding_threads,
         artifact_config_factory=embedding_model_artifact_config.provider,
     )
-    context_repo = providers.Factory(SqlAlchemyContextRepository, session=db_session)
+    context_record_query_store = providers.Factory(
+        ContextRecordQueryStore, session=db_session
+    )
     obsidian_context_search_source = providers.Factory(
         SqlAlchemyObsidianContextSearchSource,
         session=db_session,
@@ -186,21 +188,19 @@ class MemoryContainer(containers.DeclarativeContainer):
     )
     context_query_service = providers.Factory(
         ContextRecordQueryService,
-        repository=context_repo,
+        repository=context_record_query_store,
         canonical_repository=canonical_context_gateway,
     )
     context_lifecycle_service = providers.Factory(
         ContextRecordLifecycleService,
-        repository=context_repo,
         canonical_repository=canonical_context_gateway,
     )
     context_retrieval_runtime = providers.Factory(
         create_context_retrieval_runtime,
-        repository=context_repo,
+        search_sources=providers.List(obsidian_context_search_source),
         retrieval_kernel_provider=retrieval_kernel_provider,
         embedding_provider=embedding_provider,
         vector_retrieval_enabled=embedding_config.provided.rag_vector_enabled,
-        extra_search_sources=providers.List(obsidian_context_search_source),
         graph_signal_provider=graph_signal_provider,
         graph_candidate_expansion_provider=graph_candidate_expansion_provider,
         index_maintenance_coordinator=index_maintenance_coordinator,

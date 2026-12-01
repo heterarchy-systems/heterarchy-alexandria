@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.container import ApplicationContainer
 from app.memory.application.contexts.records.context_record_lifecycle_service import (
@@ -16,12 +16,8 @@ from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
 )
-from app.memory.interface.schemas.context.context_mapping import (
-    chunk_payload,
-    context_payload,
-)
+from app.memory.interface.schemas.context.context_mapping import context_payload
 from app.memory.interface.schemas.context.context_schema import (
-    ContextChunkResponseList,
     ContextListResponse,
     ContextResponse,
     ContextSupersedeRequest,
@@ -115,38 +111,6 @@ async def list_contexts(
 
 
 @router.get(
-    "/{context_id}/chunks",
-    response_model=ContextChunkResponseList,
-    status_code=status.HTTP_200_OK,
-    description="List stored chunks for one context.",
-    summary="List context chunks",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def context_chunks(
-    context_id: str,
-    service: Annotated[
-        ContextRecordQueryService,
-        Depends(Provide[ApplicationContainer.memory.context_query_service]),
-    ],
-) -> ContextChunkResponseList:
-    """List chunks for one context.
-
-    Args:
-        context_id: Context identifier.
-        service: Context application service.
-
-    Returns:
-        Context chunk list response.
-    """
-    chunks = await service.chunks(context_id)
-    response = ContextChunkResponseList.model_validate(
-        [chunk_payload(chunk) for chunk in chunks]
-    )
-    return response
-
-
-@router.get(
     "/{context_id}",
     response_model=ContextResponse,
     status_code=status.HTTP_200_OK,
@@ -177,76 +141,10 @@ async def get_context(
 
 
 @router.post(
-    "/{context_id}/access",
-    response_model=ContextResponse,
-    status_code=status.HTTP_200_OK,
-    description="Record an access event for one context.",
-    summary="Access context",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def access_context(
-    context_id: str,
-    service: Annotated[
-        ContextRecordLifecycleService,
-        Depends(Provide[ApplicationContainer.memory.context_lifecycle_service]),
-    ],
-) -> ContextResponse:
-    """Record access for one context.
-
-    Args:
-        context_id: Context identifier.
-        service: Context application service.
-
-    Returns:
-        Updated context response.
-    """
-    context = await service.record_access(context_id)
-    response = ContextResponse.model_validate(context_payload(context))
-    return response
-
-
-@router.delete(
-    "/{context_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    description=(
-        "Hard delete one Context Vault entry and its retrieval/audit rows. "
-        "Requires the explicit confirm=true query parameter."
-    ),
-    summary="Delete context",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def delete_context(
-    context_id: str,
-    service: Annotated[
-        ContextRecordLifecycleService,
-        Depends(Provide[ApplicationContainer.memory.context_lifecycle_service]),
-    ],
-    confirm: bool = Query(
-        default=False,
-        description="Explicit hard-delete confirmation; deletion is refused without it.",
-    ),
-) -> Response:
-    """Hard delete one context.
-
-    Args:
-        context_id: Context identifier.
-        service: Context application service.
-        confirm: Explicit hard-delete confirmation flag.
-
-    Returns:
-        Empty HTTP 204 response.
-    """
-    await service.delete(context_id, confirm=confirm)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post(
     "/{context_id}/archive",
     response_model=ContextResponse,
     status_code=status.HTTP_200_OK,
-    description="Archive one context without hard deleting its durable row.",
+    description="Archive one canonical context without deleting its Markdown source.",
     summary="Archive context",
 )
 @router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)

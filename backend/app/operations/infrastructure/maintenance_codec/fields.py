@@ -1,4 +1,4 @@
-"""Known Redis hash fields with legacy conversion order."""
+"""Known Redis hash fields selected for maintenance status and dead-letter decoding."""
 
 from __future__ import annotations
 

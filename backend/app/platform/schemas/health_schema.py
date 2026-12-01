@@ -163,14 +163,6 @@ def heartbeat_payload_from_snapshot(
 
 
 def _dependency_unavailable_reason(snapshot: LifecycleSnapshot) -> str | None:
-    """Execute dependency unavailable reason.
-
-    Args:
-        snapshot: Snapshot used by this operation.
-
-    Returns:
-        str | None result produced by dependency unavailable reason.
-    """
     if snapshot.database_status is DependencyHealthStatus.UNAVAILABLE:
         return "database_unavailable"
     if snapshot.redis_status is DependencyHealthStatus.UNAVAILABLE:

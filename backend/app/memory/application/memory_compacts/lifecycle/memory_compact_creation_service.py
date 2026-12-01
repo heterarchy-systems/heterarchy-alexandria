@@ -74,7 +74,7 @@ class MemoryCompactCreationService:
     async def _review_current(
         self, payload: MemoryCompactCreate
     ) -> MemoryCompactCreate:
-        """Review a legacy CURRENT create candidate under the creation lock.
+        """Review a CURRENT create candidate under the creation lock.
 
         Args:
             payload: Normalized CURRENT creation payload to review.

@@ -71,10 +71,6 @@ def test_string_collection_normalization_rejects_unsafe_or_invalid_shapes(
     [
         (True, True),
         (False, False),
-        ("true", True),
-        (" TRUE ", True),
-        ("false", False),
-        ("False", False),
     ],
 )
 def test_boolean_metadata_normalization_is_strict(
@@ -86,7 +82,21 @@ def test_boolean_metadata_normalization_is_strict(
 
 @pytest.mark.parametrize(
     "value",
-    ["yes", "no", "1", "0", "on", "off", "truthy", 1, 0, None],
+    [
+        "true",
+        "false",
+        " TRUE ",
+        "yes",
+        "no",
+        "1",
+        "0",
+        "on",
+        "off",
+        "truthy",
+        1,
+        0,
+        None,
+    ],
 )
 def test_boolean_metadata_normalization_rejects_non_boolean_values(
     value: JSONValue,
@@ -141,9 +151,9 @@ def test_frontmatter_for_save_normalizes_known_metadata_fields() -> None:
             "artifact_refs": ("artifact-1", "artifact-2", "artifact-1"),
             "evidence_refs": (" evidence-1 ", ""),
             "conflict_set_ids": None,
-            "source_of_truth": "TRUE",
+            "source_of_truth": True,
             "linked_note_ids": (" note-1 ", "note-1", "note-2"),
-            "activate_requested": "false",
+            "activate_requested": False,
             "unrelated_null": None,
             "unrelated_number": 7,
         },
@@ -174,7 +184,7 @@ def test_known_metadata_enum_fields_normalize_all_values_and_ignore_unknown_keys
     frontmatter: dict[str, JSONValue] = {
         field.value: " value " for field in StringCollectionField
     }
-    frontmatter.update({field.value: "true" for field in BooleanField})
+    frontmatter.update({field.value: True for field in BooleanField})
     frontmatter["future_field"] = "unchanged"
 
     normalize_known_frontmatter_metadata(frontmatter)

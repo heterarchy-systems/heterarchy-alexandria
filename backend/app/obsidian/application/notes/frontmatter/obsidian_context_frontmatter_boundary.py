@@ -25,7 +25,6 @@ from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_val
     frontmatter_validation_message,
     normalized_content_hash,
     normalized_context_version,
-    normalized_legacy_timestamp,
     normalized_scope_text,
     normalized_status_text,
     normalized_uppercase_text,
@@ -245,9 +244,6 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
         MemoryFunction | None,
         Field(description="Memory function for this context frontmatter boundary."),
     ] = None
-    kind: Annotated[
-        str | None, Field(description="Kind for this context frontmatter boundary.")
-    ] = None
     created_at: Annotated[
         AwareTimestamp | None,
         Field(description="Creation timestamp for this context frontmatter boundary."),
@@ -312,12 +308,11 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
         "confidence",
         "context_kind",
         "memory_function",
-        "kind",
         mode="before",
     )
     @classmethod
     def normalize_uppercase_enum(cls, value: JSONValue) -> str | None:
-        """Normalize enum-like and legacy kind text to uppercase spelling.
+        """Normalize enum-like text to uppercase spelling.
 
         Args:
             value: Raw enum-like value.
@@ -378,27 +373,6 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
             Immutable normalized reference values.
         """
         return reference_tuple(value)
-
-    @field_validator(
-        "created_at",
-        "updated_at",
-        "recorded_at",
-        "observed_at",
-        "valid_from",
-        "valid_to",
-        mode="before",
-    )
-    @classmethod
-    def normalize_timestamp(cls, value: JSONValue) -> JSONValue:
-        """Expand legacy date-only timestamps to an aware UTC instant.
-
-        Args:
-            value: Raw timestamp value.
-
-        Returns:
-            Aware timestamp text for date-only input, otherwise the input.
-        """
-        return normalized_legacy_timestamp(value)
 
     @model_validator(mode="after")
     def reject_conflicting_provenance_shapes(self) -> ContextFrontmatterBoundary:

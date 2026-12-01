@@ -49,9 +49,7 @@ class MemoryReconciliationPreviewService:
             candidate_service: Candidate service dependency.
             recall_service: Recall service dependency.
             candidate_evidence_service: Deterministic Rust proposal evidence dependency.
-            classifier: Classifier used by this operation.
             plan_service: Plan service dependency.
-            repository: Repository used by this operation.
         """
         self._candidate_service = candidate_service
         self._recall_service = recall_service

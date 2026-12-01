@@ -46,7 +46,7 @@ class CanonicalMemoryCompactSourceReader:
 
         Args:
             obsidian: Exact canonical Markdown reader.
-            contexts: Existing SQL/Obsidian Context query owner.
+            contexts: Canonical Context query owner.
             context_health: Context embedding readiness owner.
             compacts: Durable Compact source reader.
         """

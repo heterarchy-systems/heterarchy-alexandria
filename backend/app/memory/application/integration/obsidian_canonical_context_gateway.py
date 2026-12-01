@@ -143,9 +143,6 @@ def _obsidian_note_id(context_id: str) -> str | None:
 
     Args:
         context_id: Identifier for context.
-
-    Returns:
-        str | None result produced by obsidian note id.
     """
     if not context_id.startswith(OBSIDIAN_CONTEXT_ID_PREFIX):
         return None

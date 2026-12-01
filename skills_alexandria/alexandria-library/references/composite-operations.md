@@ -25,7 +25,9 @@ Keep the same identity/window/key for an authorized apply, change operation to
 `apply`, and use the exact returned `plan_hash` as `expected_plan_hash`. The
 candidate bound is 100. Source drift needs a new preview; contradictions require
 review. Private AGENT/USER/SESSION facts cannot be promoted into public project
-CURRENT; workspace results remain draft/review-bound. Inspect persisted child
+CURRENT; workspace results remain draft/review-bound. While RAG health is not healthy,
+the cycle leaves its compact as DRAFT (`REVIEW_REQUIRED`) with RAG blockers as warnings;
+promote later with `mark-current`. Inspect persisted child
 outcomes and the returned recovery action rather than repeating unknown effects.
 
 ## Relate and verify

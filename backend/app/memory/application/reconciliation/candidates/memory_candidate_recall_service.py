@@ -24,7 +24,9 @@ from app.memory.domain.repositories.reconciliation.memory_reconciliation_tempora
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.shared.compute.native_text_hashing import hash_text
-from app.shared.serialization.orjson_codec import loads_json
+from app.shared.type_validation.frontmatter_metadata_normalization import (
+    decode_frontmatter_objects,
+)
 from app.shared.types.extra_types import JSONValue
 
 _CLAIMS_ADAPTER = TypeAdapter(tuple[CanonicalClaim, ...])
@@ -38,12 +40,7 @@ class MemoryCandidateRecallService:
         recall_source: IMemoryCandidateRecallSource,
         repository: IMemoryReconciliationTemporalRepository,
     ) -> None:
-        """Initialize MemoryCandidateRecallService state and dependencies.
-
-        Args:
-            recall_source: Recall source used by this operation.
-            repository: Repository used by this operation.
-        """
+        """Initialize MemoryCandidateRecallService state and dependencies."""
         self._recall_source = recall_source
         self._repository = repository
 
@@ -210,14 +207,6 @@ def _graph_neighbors(
 
 
 def _candidate_query(candidate: MemoryCandidate) -> str:
-    """Execute candidate query.
-
-    Args:
-        candidate: Candidate used by this operation.
-
-    Returns:
-        str result produced by candidate query.
-    """
     if candidate.canonical_claims:
         return " ".join(
             f"{claim.subject} {claim.predicate} {claim.object}"
@@ -227,24 +216,11 @@ def _candidate_query(candidate: MemoryCandidate) -> str:
 
 
 def _canonical_claims(metadata: ContextMetadataPayload) -> tuple[CanonicalClaim, ...]:
-    """Execute canonical claims.
-
-    Args:
-        metadata: Metadata used by this operation.
-
-    Returns:
-        tuple[CanonicalClaim, ...] result produced by canonical claims.
-    """
     value = metadata.get("canonical_claims")
-    if isinstance(value, str):
-        try:
-            value = loads_json(value)
-        except TypeError, ValueError:
-            return ()
     if not isinstance(value, list):
         return ()
     try:
-        return _CLAIMS_ADAPTER.validate_python(value)
+        return _CLAIMS_ADAPTER.validate_python(decode_frontmatter_objects(value))
     except ValidationError:
         return ()
 
@@ -253,15 +229,6 @@ def _metadata_text(
     metadata: ContextMetadataPayload,
     key: str,
 ) -> str | None:
-    """Execute metadata text.
-
-    Args:
-        metadata: Metadata used by this operation.
-        key: Key used by this operation.
-
-    Returns:
-        str | None result produced by metadata text.
-    """
     value: JSONValue | None = metadata.get(key)
     if not isinstance(value, str):
         return None

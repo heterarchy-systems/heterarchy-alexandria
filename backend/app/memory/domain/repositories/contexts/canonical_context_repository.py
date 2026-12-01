@@ -1,4 +1,4 @@
-"""Repository port for canonical Context stores outside the legacy SQL table."""
+"""Repository port for canonical Context stores outside the SQL Context table."""
 
 from __future__ import annotations
 

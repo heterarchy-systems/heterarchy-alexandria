@@ -83,15 +83,6 @@ def _enrich_match(
     match: ContextSearchMatch,
     edges: list[ObsidianGraphContextEvidence],
 ) -> ContextSearchMatch:
-    """Execute enrich match.
-
-    Args:
-        match: Match used by this operation.
-        edges: Edges used by this operation.
-
-    Returns:
-        ContextSearchMatch result produced by enrich match.
-    """
     context_id = canonical_context_id(match.context)
     evidence_items: list[ContextGraphEvidence] = []
     for edge in edges:
@@ -124,10 +115,6 @@ def _graph_evidence(
 
     Args:
         context_id: Identifier for context.
-        edge: Edge used by this operation.
-
-    Returns:
-        ContextGraphEvidence | None result produced by graph evidence.
     """
     direction = _direction(context_id=context_id, edge=edge)
     if direction is None:
@@ -155,10 +142,6 @@ def _direction(
 
     Args:
         context_id: Identifier for context.
-        edge: Edge used by this operation.
-
-    Returns:
-        ContextGraphDirection | None result produced by direction.
     """
     if edge.source_note_id == context_id:
         return ContextGraphDirection.OUTGOING

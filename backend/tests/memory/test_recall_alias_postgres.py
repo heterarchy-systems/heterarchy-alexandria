@@ -24,16 +24,9 @@ from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import RecallOutcome, RecallScopeMode
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
-from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
-    SqlAlchemyObsidianContextSearchSource,
-)
 from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
     SqlAlchemyMemoryReconciliationRepository,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import (
@@ -46,6 +39,7 @@ from app.obsidian.infrastructure.repositories.obsidian_fts import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.shared.infrastructure.database import Database
 from app.shared.types.extra_types import JSONValue
 
@@ -128,11 +122,8 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                 )
                 await session.commit()
                 context_service = create_context_services(
-                    repository=SqlAlchemyContextRepository(session=session),
+                    session=session,
                     retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                    extra_search_sources=[
-                        SqlAlchemyObsidianContextSearchSource(session=session)
-                    ],
                 )
                 temporal_service = MemoryTemporalRecallService(
                     context_service=context_service.retrieval,

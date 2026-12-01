@@ -7,10 +7,10 @@ heterarchy-alexandria는 로그인/RBAC SaaS가 아니라 **local-first single-o
 ## 인증 모델
 
 - 사용자 계정, 세션 로그인, RBAC는 없다.
-- 민감 control-plane route는 operator key로 보호한다.
-- active Alexandria application secret은 `ALEXANDRIA_OPERATOR_API_KEY` 하나다.
-- backend service config 값은 repo root `.env`의 `ALEXANDRIA_OPERATOR_API_KEY`로 주입된다.
-- client/CLI/MCP는 `ALEXANDRIA_OPERATOR_API_KEY`를 header로 전달한다.
+- `/mcp`는 OAuth bearer token으로 보호한다. 별도 operator key로 보호되는 HTTP route는 없다.
+- active Alexandria application secret은 `SERVICE_MCP_LOCAL_APPROVAL_KEY` 하나다.
+- backend service config 값은 repo root `.env`의 `SERVICE_MCP_LOCAL_APPROVAL_KEY`로 주입된다.
+- client/CLI/MCP(`mcp serve`)는 이 키를 header로 보내지 않는다. client는 `ALEXANDRIA_API_URL`만 필요하고, 이 키는 backend가 MCP local OAuth approval에만 사용한다.
 
 ## 보호되는 기능 예
 
@@ -53,4 +53,4 @@ heterarchy-alexandria memory-steward readiness --project heterarchy-alexandria
 curl -fsS http://127.0.0.1:8000/operations/readiness | jq
 ```
 
-operator key 값 자체는 출력하지 않는다. presence, command success, 401 여부로만 확인한다.
+`SERVICE_MCP_LOCAL_APPROVAL_KEY` 값 자체는 출력하지 않는다. presence와 OAuth 승인 성공 여부로만 확인한다.

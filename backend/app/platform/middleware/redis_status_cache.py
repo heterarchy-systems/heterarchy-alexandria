@@ -49,13 +49,7 @@ class RedisStatusCacheMiddleware(BaseHTTPMiddleware):
         config: RedisConfig,
         resolve_redis_client: RedisClientResolver,
     ) -> None:
-        """Initialize RedisStatusCacheMiddleware state and dependencies.
-
-        Args:
-            app: App used by this operation.
-            config: Typed configuration used by this operation.
-            resolve_redis_client: Resolve redis client used by this operation.
-        """
+        """Initialize RedisStatusCacheMiddleware state and dependencies."""
         super().__init__(app)
         self._enabled = config.url is not None
         self._resolve_redis_client = resolve_redis_client
@@ -115,14 +109,7 @@ class RedisStatusCacheMiddleware(BaseHTTPMiddleware):
         """Execute cached response.
 
         Args:
-            client: Client used by this operation.
             request: Validated request for this operation.
-            call_next: Call next used by this operation.
-            cache_key: Cache key used by this operation.
-            ttl_seconds: Ttl seconds used by this operation.
-
-        Returns:
-            Response result produced by cached response.
         """
         cached = await _get_fail_open(client, cache_key)
         cached_headers = await _get_fail_open(client, _headers_cache_key(cache_key))
@@ -184,10 +171,6 @@ def install_redis_status_cache_middleware(
 async def _get_fail_open(client: Redis, key: str) -> bytes | None:
     """Return fail open.
 
-    Args:
-        client: Client used by this operation.
-        key: Key used by this operation.
-
     Returns:
         Requested fail open.
     """
@@ -248,7 +231,7 @@ def _decode_response_headers(value: bytes) -> dict[str, str] | None:
         value: Serialized response-header metadata read from Redis.
 
     Returns:
-        Validated response headers, or None for malformed or legacy metadata.
+        Validated response headers, or None for malformed metadata.
     """
     try:
         decoded = loads_json(value)
@@ -265,12 +248,7 @@ def _decode_response_headers(value: bytes) -> dict[str, str] | None:
 
 
 async def _delete_fail_open(client: Redis, keys: tuple[str, ...]) -> None:
-    """Delete fail open.
-
-    Args:
-        client: Client used by this operation.
-        keys: Keys used by this operation.
-    """
+    """Delete fail open."""
     try:
         operation = client.delete(*keys)
         await cast(Awaitable[int], operation)
@@ -279,14 +257,6 @@ async def _delete_fail_open(client: Redis, keys: tuple[str, ...]) -> None:
 
 
 async def _response_body(iterator: AsyncIterator[bytes]) -> bytes:
-    """Execute response body.
-
-    Args:
-        iterator: Iterator used by this operation.
-
-    Returns:
-        bytes result produced by response body.
-    """
     body = bytearray()
     async for chunk in iterator:
         body.extend(chunk)

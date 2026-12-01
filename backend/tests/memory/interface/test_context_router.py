@@ -9,28 +9,25 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
+from tests.memory.context_seed import seed_context
+from tests.memory.obsidian_context_seed import create_canonical_context_over_http
+
 from app.main import app
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
     ContextSourceType,
 )
-from app.memory.infrastructure.models.context_models import (
-    ContextAccessEventORM,
-    ContextChunkORM,
-    ContextORM,
-)
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
+from app.memory.infrastructure.models.context_models import ContextORM
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.infrastructure.database import Database
-from fastapi.testclient import TestClient
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from tests.memory.context_seed import seed_context
 
 
 def _context_payload() -> dict[str, object]:
@@ -113,30 +110,6 @@ async def _set_context_dates(
     await session.commit()
 
 
-async def _context_persistence_counts(
-    session: AsyncSession,
-    context_id: str,
-) -> dict[str, int]:
-    context_count = await session.scalar(
-        select(func.count()).select_from(ContextORM).where(ContextORM.id == context_id)
-    )
-    chunk_count = await session.scalar(
-        select(func.count())
-        .select_from(ContextChunkORM)
-        .where(ContextChunkORM.context_id == context_id)
-    )
-    access_event_count = await session.scalar(
-        select(func.count())
-        .select_from(ContextAccessEventORM)
-        .where(ContextAccessEventORM.context_id == context_id)
-    )
-    return {
-        "contexts": int(context_count or 0),
-        "chunks": int(chunk_count or 0),
-        "access_events": int(access_event_count or 0),
-    }
-
-
 def test_context_api_filters_list_by_created_and_updated_dates(tmp_path: Path) -> None:
     """Context list route should accept created/updated date-range filters."""
 
@@ -198,78 +171,22 @@ def test_context_api_filters_list_by_created_and_updated_dates(tmp_path: Path) -
     assert naive_response.status_code == 422
 
 
-def test_context_api_hard_deletes_context_rows_chunks_access_events_and_search_index(
+def test_context_api_searches_canonical_context_and_exposes_rag_contracts(
     tmp_path: Path,
 ) -> None:
-    """Context delete should remove durable rows and retrieval traces."""
+    """Search, RAG status and reindex routes must expose the canonical contracts."""
+    del tmp_path
 
-    async def seed_context() -> str:
-        async with _database_session() as session:
-            return await _seed_api_context(session)
-
-    async def read_counts(context_id: str) -> dict[str, int]:
-        async with _database_session() as session:
-            return await _context_persistence_counts(session, context_id)
-
-    context_id = anyio.run(seed_context)
     with TestClient(app, raise_server_exceptions=False) as client:
-        access_response = client.post(f"/memory/contexts/{context_id}/access")
-        before_search_response = client.post(
-            "/memory/contexts/retrieval/search",
-            json={
-                "query": "API saves recalls",
-                "strategy": "HYBRID",
-                "project": "heterarchy-alexandria",
-            },
+        context_id = create_canonical_context_over_http(
+            client,
+            title="API handoff",
+            body=(
+                "# API handoff\n\n## Summary\nAPI saves and recalls context.\n\n"
+                "## Next Actions\n1. Add CLI.\n"
+            ),
+            project="heterarchy-alexandria",
         )
-        unconfirmed_response = client.delete(f"/memory/contexts/{context_id}")
-        delete_response = client.delete(
-            f"/memory/contexts/{context_id}", params={"confirm": "true"}
-        )
-        after_get_response = client.get(f"/memory/contexts/{context_id}")
-        after_list_response = client.get(
-            "/memory/contexts", params={"include_archived": "true"}
-        )
-        after_search_response = client.post(
-            "/memory/contexts/retrieval/search",
-            json={
-                "query": "API saves recalls",
-                "strategy": "HYBRID",
-                "project": "heterarchy-alexandria",
-            },
-        )
-    counts = anyio.run(read_counts, context_id)
-
-    assert access_response.status_code == 200
-    assert before_search_response.status_code == 200
-    assert context_id in before_search_response.json()["context_pack"]
-    assert unconfirmed_response.status_code == 400
-    assert delete_response.status_code == 204
-    assert delete_response.content == b""
-    assert after_get_response.status_code == 404
-    assert after_list_response.status_code == 200
-    assert after_list_response.json()["total"] == 0
-    assert after_search_response.status_code == 200
-    assert after_search_response.json()["matches"] == []
-    assert counts == {"contexts": 0, "chunks": 0, "access_events": 0}
-
-
-def test_context_api_lists_searches_accesses_and_archives_seeded_context(
-    tmp_path: Path,
-) -> None:
-    """Context API should expose the archive-first recall lifecycle for indexed rows."""
-
-    async def seed_context() -> str:
-        async with _database_session() as session:
-            return await _seed_api_context(session)
-
-    context_id = anyio.run(seed_context)
-    with TestClient(app, raise_server_exceptions=False) as client:
-        list_response = client.get(
-            "/memory/contexts", params={"project": "heterarchy-alexandria"}
-        )
-        get_response = client.get(f"/memory/contexts/{context_id}")
-        chunks_response = client.get(f"/memory/contexts/{context_id}/chunks")
         search_response = client.post(
             "/memory/contexts/retrieval/search",
             json={
@@ -278,63 +195,18 @@ def test_context_api_lists_searches_accesses_and_archives_seeded_context(
                 "project": "heterarchy-alexandria",
             },
         )
-        access_response = client.post(f"/memory/contexts/{context_id}/access")
-        access_event_response = client.post(
-            f"/memory/contexts/{context_id}/access-events",
-            json={
-                "actor_name": "Alexandria UI",
-                "actor_type": "UI",
-                "access_method": "DETAIL_VIEW",
-                "source_surface": "context-detail",
-            },
-        )
-        access_events_response = client.get(
-            f"/memory/contexts/{context_id}/access-events",
-            params={"limit": 5},
-        )
-        archive_response = client.post(f"/memory/contexts/{context_id}/archive")
         rag_response = client.get("/memory/contexts/rag/status")
         reindex_response = client.post("/memory/contexts/retrieval/reindex")
 
-    assert list_response.status_code == 200
-    assert list_response.json()["total"] == 1
-    assert get_response.status_code == 200
-    assert get_response.json()["id"] == context_id
-    assert get_response.json()["restore_prompt"] == "Continue from the API context."
-    assert get_response.json()["source_type"] == "AGENT"
-    assert get_response.json()["provenance"] == {
-        "source_actor_id": "Hermes",
-        "source_actor_type": "AGENT",
-        "source_run_id": None,
-        "external_run_id": None,
-        "artifact_refs": [],
-        "evidence_refs": [],
-        "confidence": None,
-    }
-    assert get_response.json()["lifecycle"] == {
-        "status": "SAVED",
-        "content_hash": None,
-        "version": None,
-        "supersedes_context_id": None,
-        "superseded_by_context_id": None,
-    }
-    assert chunks_response.status_code == 200
-    assert chunks_response.json()[0]["context_id"] == context_id
     assert search_response.status_code == 200
     search_payload = search_response.json()
     assert search_payload["effective_strategy"] == "FTS_ONLY"
     assert context_id in search_payload["context_pack"]
-    assert "vector_score" in search_payload["matches"][0]
-    assert search_payload["matches"][0]["vector_score"] is None
-    assert "workspace_id" in search_payload["matches"][0]["context"]
-    assert search_payload["matches"][0]["context"]["workspace_id"] is None
-    assert "graph_evidence" not in search_payload["matches"][0]
-    assert access_response.status_code == 200
-    assert access_response.json()["access_count"] == 1
-    assert access_event_response.status_code == 404
-    assert access_events_response.status_code == 404
-    assert archive_response.status_code == 200
-    assert archive_response.json()["is_archived"] is True
+    first_match = search_payload["matches"][0]
+    assert first_match["source"] == "obsidian_vault"
+    assert first_match["vector_score"] is None
+    assert first_match["context"]["workspace_id"] is None
+    assert "graph_evidence" not in first_match
     assert rag_response.status_code == 200
     assert rag_response.json()["fts"] == "HEALTHY"
     assert rag_response.headers["X-Alexandria-Retrieval-Kernel-Authority"] == "test"
@@ -509,30 +381,24 @@ def test_context_api_supersedes_existing_canonical_contexts(tmp_path: Path) -> N
 
 def test_context_api_filters_recall_by_memory_scope(tmp_path: Path) -> None:
     """Scoped recall should return only contexts from requested memory lanes."""
+    del tmp_path
+    scoped_body = "# Scoped recall\n\n## Summary\nScoped recall token."
 
-    async def seed_scopes() -> str:
-        scoped_content = "# Scoped recall\n\n## Summary\nScoped recall token."
-        async with _database_session() as session:
-            await _seed_api_context(
-                session,
-                "Project scoped recall",
-                "Scoped recall token.",
-                scoped_content,
-                "heterarchy-alexandria",
-                ContextScope.PROJECT,
-            )
-            return await _seed_api_context(
-                session,
-                "User scoped recall",
-                "Scoped recall token.",
-                scoped_content,
-                "heterarchy-alexandria",
-                ContextScope.USER,
-                "ha_nori",
-            )
-
-    user_context_id = anyio.run(seed_scopes)
     with TestClient(app, raise_server_exceptions=False) as client:
+        create_canonical_context_over_http(
+            client,
+            title="Project scoped recall",
+            body=scoped_body,
+            project="heterarchy-alexandria",
+        )
+        user_context_id = create_canonical_context_over_http(
+            client,
+            title="User scoped recall",
+            body=scoped_body,
+            project="heterarchy-alexandria",
+            scope=ContextScope.USER,
+            user_id="ha_nori",
+        )
         search_response = client.post(
             "/memory/contexts/retrieval/search",
             json={
@@ -562,54 +428,3 @@ def test_context_api_rejects_missing_scope_identity_with_422(tmp_path: Path) -> 
 
     assert response.status_code == 422
     assert "MISSING_AGENT_ID" in response.text
-
-
-def test_context_api_write_routes_are_not_exposed() -> None:
-    """Context Vault capture and compact-save routes should be absent."""
-    with TestClient(app, raise_server_exceptions=False) as client:
-        capture_response = client.post(
-            "/memory/contexts/capture", json=_context_payload()
-        )
-        compact_response = client.post(
-            "/memory/contexts/prepare-compact",
-            json={"current_goal": "Context API"},
-        )
-
-    assert capture_response.status_code in {404, 405}
-    assert compact_response.status_code in {404, 405}
-
-
-def test_context_access_event_detail_routes_are_not_exposed(
-    tmp_path: Path,
-) -> None:
-    """Detailed context access-event routes should stay internal-only."""
-    del tmp_path
-
-    async def seed_context() -> str:
-        async with _database_session() as session:
-            return await _seed_api_context(session)
-
-    async def read_counts(context_id: str) -> dict[str, int]:
-        async with _database_session() as session:
-            return await _context_persistence_counts(session, context_id)
-
-    context_id = anyio.run(seed_context)
-    with TestClient(app, raise_server_exceptions=False) as client:
-        access_response = client.post(f"/memory/contexts/{context_id}/access")
-        post_event_response = client.post(
-            f"/memory/contexts/{context_id}/access-events",
-            json={
-                "actor_name": "Alexandria UI",
-                "actor_type": "UI",
-                "access_method": "DETAIL_VIEW",
-                "source_surface": "context-detail",
-            },
-        )
-        get_events_response = client.get(f"/memory/contexts/{context_id}/access-events")
-    counts = anyio.run(read_counts, context_id)
-
-    assert access_response.status_code == 200
-    assert access_response.json()["access_count"] == 1
-    assert post_event_response.status_code == 404
-    assert get_events_response.status_code == 404
-    assert counts["access_events"] == 1

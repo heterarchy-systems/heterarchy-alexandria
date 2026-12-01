@@ -30,7 +30,7 @@ MAX_CONTEXT_PACK_CHARACTERS = 20_000
 MAX_CONTEXT_BRIEF_BYTES = MAX_CONTEXT_PACK_CHARACTERS
 MAX_CONTEXTS_PER_BRIEF = MAX_CONTEXTS_PER_PACK
 
-type ContextRetrievalSource = Literal["context_vault", "obsidian_vault"]
+type ContextRetrievalSource = Literal["obsidian_vault"]
 
 
 class ContextMetadataPayload(TypedDict, extra_items=JSONValue):

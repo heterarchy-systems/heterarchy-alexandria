@@ -94,8 +94,6 @@ class ObsidianReportBundleService:
             inventory: Canonical source inventory sharing the runtime source graph.
             vault_reindex_service: Vault reindex service dependency.
             graph_service: Graph service dependency.
-            vault_config_store: Vault config store used by this operation.
-            index_maintenance_coordinator: Index maintenance coordinator used by this operation.
         """
         self._note_service = note_service
         self._reader = reader
@@ -117,14 +115,7 @@ class ObsidianReportBundleService:
         self,
         request: ObsidianReportBundleRequest,
     ) -> ObsidianReportBundleResult:
-        """Upsert a report source, update owners, rebuild, and verify graph edges.
-
-        Args:
-            request: Value supplied to upsert.
-
-        Returns:
-            Result produced by upsert.
-        """
+        """Upsert a report source, update owners, rebuild, and verify graph edges."""
         async with self._index_maintenance_coordinator.operation(
             "obsidian_report_bundle",
             wait=True,
@@ -139,9 +130,6 @@ class ObsidianReportBundleService:
 
         Args:
             request: Validated request for this operation.
-
-        Returns:
-            ObsidianReportBundleResult result produced by upsert serialized.
         """
         key = request.idempotency_key.strip()
         if not key:

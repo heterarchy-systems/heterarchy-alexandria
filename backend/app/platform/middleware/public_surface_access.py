@@ -88,9 +88,6 @@ def _is_local_request(request: Request) -> bool:
 def _is_public_protocol_path(path: str) -> bool:
     """Return whether public protocol path.
 
-    Args:
-        path: Path used by this operation.
-
     Returns:
         Whether public protocol path.
     """

@@ -60,4 +60,3 @@ class MaintenanceDeadLetterRecommendedAction(StrEnum):
     RETIRE_INVALID_SOURCE = "retire_invalid_source"
     RETIRE_OBSOLETE_ENTRY = "retire_obsolete_entry"
     RETRY_SAME_IDENTITY = "retry_same_identity"
-    WIRE_NOTE_RECEIPT_READER = "wire_note_receipt_reader"

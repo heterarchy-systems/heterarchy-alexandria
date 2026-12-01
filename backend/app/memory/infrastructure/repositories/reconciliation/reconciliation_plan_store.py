@@ -23,11 +23,7 @@ class ReconciliationPlanStore:
     """Persist and query immutable reconciliation plans."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize ReconciliationPlanStore state and dependencies.
-
-        Args:
-            session: Active session used by this operation.
-        """
+        """Initialize ReconciliationPlanStore state and dependencies."""
         self._session = session
 
     async def save_plan(

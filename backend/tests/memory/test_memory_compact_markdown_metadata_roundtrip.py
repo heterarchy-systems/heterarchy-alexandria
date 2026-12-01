@@ -1,102 +1,95 @@
-"""Memory Compact Markdown metadata type round-trip tests."""
+"""Memory Compact Markdown persistence contracts."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
+from app.memory.domain.entities.memory_compact import (
+    MemoryCompact,
+    MemoryCompactSourceRef,
+)
+from app.memory.domain.event_enum.memory_compact_enums import (
+    MemoryCompactReviewVerdict,
+    MemoryCompactStatus,
+)
 from app.memory.infrastructure.repositories.memory_compacts.obsidian_markdown_parser import (
-    _FrontmatterSectionExtractor,
     read_compact_file,
 )
 from app.memory.infrastructure.repositories.memory_compacts.obsidian_markdown_serializer import (
-    _CompactMarkdownFormatter,
+    serialize_compact,
 )
 
+_JUNE = datetime(2026, 6, 1, tzinfo=UTC)
+_JULY = datetime(2026, 7, 1, 12, 30, 15, 123456, tzinfo=UTC)
 
-def test_memory_compact_frontmatter_preserves_collection_metadata_types() -> None:
-    """Block and inline YAML collections should parse as string tuples."""
-    block_frontmatter, _ = _FrontmatterSectionExtractor.read_frontmatter(
-        """---
-alexandria_type: memory_compact
-tags:
-  - Alexandria
-  - 'memory-compact'
----
-Body
-"""
+
+def test_serialized_compact_reads_back_as_the_same_entity(tmp_path: Path) -> None:
+    """Every persisted field survives write and read, including YAML-hostile text."""
+    compact = MemoryCompact(
+        id="compact-1",
+        project="it's: [true] # 123",
+        covered_from=_JUNE,
+        covered_to=_JULY,
+        markdown_body="# Title\n\nLine two three\vfour\ffive",
+        status=MemoryCompactStatus.CURRENT,
+        source_refs=(
+            MemoryCompactSourceRef(
+                id="ref-1",
+                compact_id="compact-1",
+                source_type="obsidian",
+                source_id="source-1",
+                title="Quote ' and \" [x]",
+                detail_path="Contexts/Source One.md",
+                source_hash="abc",
+            ),
+            MemoryCompactSourceRef(
+                id="ref-2",
+                compact_id="compact-1",
+                source_type="memory_compact",
+                source_id="source-2",
+                title="Second",
+                detail_path="id:source-2",
+                source_hash=None,
+            ),
+        ),
+        created_at=_JUNE,
+        updated_at=_JULY,
+        archived_at=None,
+        review_verdict=MemoryCompactReviewVerdict.PASS,
+        review_score=18,
+        review_max_score=20,
+        reviewed_at=_JULY,
+        reviewed_body_hash="0123",
+        review_receipt_hash="true",
+        source_set_hash="1e10",
+        compaction_policy_version="memory-compact-v2",
+        generation_revision=3,
+        generated_at=_JULY,
     )
-    inline_frontmatter, _ = _FrontmatterSectionExtractor.read_frontmatter(
-        """---
-alexandria_type: memory_compact
-tags: [Alexandria, 'memory-compact']
----
-Body
-"""
-    )
+    path = tmp_path / "compact.md"
+    path.write_text(serialize_compact(compact), encoding="utf-8")
 
-    assert block_frontmatter["tags"] == ("Alexandria", "memory-compact")
-    assert inline_frontmatter["tags"] == ("Alexandria", "memory-compact")
+    assert read_compact_file(path) == compact
 
 
-def test_memory_compact_frontmatter_preserves_boolean_metadata_types() -> None:
-    """Boolean metadata should remain Boolean through render and parse."""
-    rendered_true = _CompactMarkdownFormatter.yaml_scalar(True)
-    rendered_false = _CompactMarkdownFormatter.yaml_scalar(False)
-    frontmatter, _ = _FrontmatterSectionExtractor.read_frontmatter(
-        f"""---
-alexandria_type: memory_compact
-source_of_truth: {rendered_true}
-requires_review: {rendered_false}
----
-Body
-"""
-    )
-
-    assert rendered_true == "true"
-    assert rendered_false == "false"
-    assert frontmatter["source_of_truth"] is True
-    assert frontmatter["requires_review"] is False
-
-
-def test_memory_compact_frontmatter_collection_render_parse_round_trip() -> None:
-    """Rendered string collections should parse back without stringification."""
-    rendered_tag_lines = _CompactMarkdownFormatter.yaml_property_lines(
-        "tags", ("alpha", "beta")
-    )
-    rendered_tags = "\n".join(rendered_tag_lines)
-    frontmatter, _ = _FrontmatterSectionExtractor.read_frontmatter(
-        f"""---
-alexandria_type: memory_compact
-{rendered_tags}
----
-Body
-"""
-    )
-
-    assert rendered_tag_lines == ["tags:", "  - 'alpha'", "  - 'beta'"]
-    assert frontmatter["tags"] == ("alpha", "beta")
-
-
-def test_memory_compact_parser_accepts_legacy_block_list_source_refs(
-    tmp_path: Path,
-) -> None:
-    """Legacy JSON-object string lists should restore structured source refs."""
-    note_path = tmp_path / "legacy-compact.md"
+def test_stored_vault_compact_format_restores_source_refs(tmp_path: Path) -> None:
+    """Compacts already stored in the vault keep reading with structured refs."""
+    note_path = tmp_path / "stored-compact.md"
     note_path.write_text(
-        """---
-alexandria_type: memory_compact
-id: legacy-compact
-status: CURRENT
-project: heterarchy-alexandria
-created_at: 2026-08-01T00:00:00Z
-updated_at: 2026-08-01T00:00:00Z
-covered_from: 2026-07-01T00:00:00Z
-covered_to: 2026-07-31T00:00:00Z
-source_refs:
-  - '{"id":"ref-1","compact_id":"legacy-compact","source_type":"obsidian","source_id":"source-1","title":"Source One","detail_path":"Contexts/Source One.md","source_hash":null}'
-  - '{"id":"ref-2","source_type":"memory_compact","source_id":"source-2","title":"Source Two","detail_path":"id:source-2","source_hash":null}'
+        f"""---
+alexandria_type: 'memory_compact'
+id: 'legacy-compact'
+status: 'CURRENT'
+project: 'heterarchy-alexandria'
+created_at: '2026-08-01T00:00:00Z'
+updated_at: '2026-08-01T00:00:00Z'
+covered_from: '2026-07-01T00:00:00Z'
+covered_to: '2026-07-31T00:00:00Z'
+review_score: '17'
+source_refs: [{{"id":"ref-1","compact_id":"legacy-compact","source_type":"obsidian","source_id":"source-1","title":"Source One","detail_path":"Contexts/Source One.md","source_hash":null}},{{"id":"ref-2","source_type":"memory_compact","source_id":"source-2","title":"Source Two","detail_path":"id:source-2","source_hash":null}}]
 ---
-# Legacy Compact
+# Stored Compact
 """,
         encoding="utf-8",
     )
@@ -104,52 +97,12 @@ source_refs:
     compact = read_compact_file(note_path)
 
     assert compact is not None
+    assert compact.review_score == 17
+    assert compact.markdown_body == "# Stored Compact"
     assert [(ref.id, ref.compact_id, ref.source_id) for ref in compact.source_refs] == [
         ("ref-1", "legacy-compact", "source-1"),
         ("ref-2", "legacy-compact", "source-2"),
     ]
-
-
-def test_memory_compact_frontmatter_bracket_scalar_round_trip() -> None:
-    """Ordinary scalar strings starting or ending with brackets should stay quoted scalars."""
-    closed_bracket_lines = _CompactMarkdownFormatter.yaml_property_lines(
-        "summary", "[draft]"
-    )
-    open_bracket_lines = _CompactMarkdownFormatter.yaml_property_lines(
-        "note", "[draft note"
-    )
-    source_refs_lines = _CompactMarkdownFormatter.yaml_property_lines(
-        "source_refs", '[{"id":"ref-1"}]'
-    )
-    frontmatter, _ = _FrontmatterSectionExtractor.read_frontmatter(
-        f"""---
-alexandria_type: memory_compact
-{closed_bracket_lines[0]}
-{open_bracket_lines[0]}
-{source_refs_lines[0]}
----
-Body
-"""
-    )
-
-    assert closed_bracket_lines == ["summary: '[draft]'"]
-    assert open_bracket_lines == ["note: '[draft note'"]
-    assert source_refs_lines == ['source_refs: [{"id":"ref-1"}]']
-    assert frontmatter["summary"] == "[draft]"
-    assert frontmatter["note"] == "[draft note"
-
-
-def test_memory_compact_frontmatter_preserves_unicode_line_separators_in_body() -> None:
-    """Markdown body containing Unicode line/paragraph separators should not be split."""
-    expected_body = "Line one\u2028Line two\u2029Line three\vLine four\fLine five\n"
-    _, parsed_body = _FrontmatterSectionExtractor.read_frontmatter(
-        f"""---
-alexandria_type: memory_compact
----
-{expected_body}"""
-    )
-
-    assert parsed_body == expected_body
 
 
 def test_read_compact_file_returns_none_on_invalid_utf8(tmp_path: Path) -> None:
@@ -171,10 +124,10 @@ alexandria_type: memory_compact
 id: blank-updated-at
 status: CURRENT
 project: heterarchy-alexandria
-created_at: 2026-08-01T00:00:00Z
+created_at: '2026-08-01T00:00:00Z'
 updated_at: '   '
-covered_from: 2026-07-01T00:00:00Z
-covered_to: 2026-07-31T00:00:00Z
+covered_from: '2026-07-01T00:00:00Z'
+covered_to: '2026-07-31T00:00:00Z'
 ---
 # Blank Updated At
 """,

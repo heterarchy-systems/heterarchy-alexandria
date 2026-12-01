@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
-from app.memory.domain.event_enum.context_enums import ContextKind
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianContextLifecycleStatus,
 )
@@ -116,20 +115,6 @@ def normalized_content_hash(value: JSONValue) -> str | None:
     return normalized
 
 
-def normalized_legacy_timestamp(value: JSONValue) -> JSONValue:
-    """Expand a legacy date-only value to an aware UTC timestamp string.
-
-    Args:
-        value: Raw timestamp value.
-
-    Returns:
-        Expanded timestamp text for date-only strings, otherwise the input value.
-    """
-    if isinstance(value, str) and len(value.strip()) == 10:
-        return f"{value.strip()}T00:00:00Z"
-    return value
-
-
 def normalized_uppercase_text(value: JSONValue) -> str | None:
     """Normalize enum-like text to the repository uppercase convention.
 
@@ -173,13 +158,13 @@ def lifecycle_status_value(
 
     Args:
         frontmatter_status: Validated explicit frontmatter status.
-        note_status: Legacy note status text.
+        note_status: Note-level lifecycle status text.
 
     Returns:
         Canonical Context lifecycle status.
 
     Raises:
-        ValueError: If the legacy note status is invalid.
+        ValueError: If the note status is invalid.
     """
     if frontmatter_status is not None:
         return frontmatter_status
@@ -187,23 +172,6 @@ def lifecycle_status_value(
         return ObsidianContextLifecycleStatus.from_frontmatter_text(note_status)
     except ValueError as exc:
         raise ValueError(f"INVALID_STATUS: {note_status}") from exc
-
-
-def legacy_context_kind(value: str | None) -> ContextKind:
-    """Resolve a Context kind from the legacy generic kind field.
-
-    Args:
-        value: Normalized legacy kind text.
-
-    Returns:
-        Matching Context kind, defaulting to memory.
-    """
-    if value is None:
-        return ContextKind.MEMORY
-    try:
-        return ContextKind(value)
-    except ValueError:
-        return ContextKind.MEMORY
 
 
 def frontmatter_context_id(frontmatter: JSONObject) -> str | None:

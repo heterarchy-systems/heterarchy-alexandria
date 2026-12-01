@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated, Protocol
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
@@ -24,7 +24,7 @@ class McpApiConfig(BaseSettings):
         str,
         Field(
             description="Base URL for the Alexandria API.",
-            validation_alias=AliasChoices("ALEXANDRIA_API_URL", "HERMES_API_URL"),
+            validation_alias="ALEXANDRIA_API_URL",
         ),
     ]
     timeout: Annotated[

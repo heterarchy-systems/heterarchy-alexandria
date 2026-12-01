@@ -1,7 +1,6 @@
 """Deterministic temporal coverage and late-backfill detection.
 
-The Memory Steward previously discovered daily-packet coverage gaps by
-repeated path searches. This service answers the same question in one
+This service answers daily-packet coverage questions in one
 deterministic, LLM-free computation over the managed vault: which report
 families are present, backfilled, missing, or not expected for each date in a
 range, plus daily/weekly/monthly closeability.
@@ -158,7 +157,6 @@ class ObsidianTemporalCoverageService:
         not_expected: tuple[tuple[str, str], ...],
         timezone: str,
     ) -> TemporalCoveragePayloadDict:
-        """Execute the vault scan and deterministic classification."""
         range_start = _parse_iso_date(value=start_date, field="start_date")
         range_end = _parse_iso_date(value=end_date, field="end_date")
         if range_end < range_start:

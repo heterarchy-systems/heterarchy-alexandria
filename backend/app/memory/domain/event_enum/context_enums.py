@@ -49,10 +49,11 @@ class ContextScope(StrEnum):
 class ContextChangeKind(StrEnum):
     """Kinds of Context Vault mutations recorded in the durable change log.
 
-    The set matches the real PG-observed mutation sites: the SQL ``contexts``
-    archive/hard-delete stores and the canonical Obsidian index write-through,
-    where a change entry is appended inside the same transaction that commits
-    the indexed note projection. The log therefore reflects PG-observed state:
+    The set matches the PG-observed mutation sites: the canonical Obsidian index
+    write-through, where a change entry is appended inside the same transaction
+    that commits the indexed note projection (``deleted`` is retained for log
+    rows recorded before the SQL Context lane was removed). The log therefore
+    reflects PG-observed state:
     a Markdown write whose index write fails produces no entry until the
     reconciliation/indexing pass commits the note, and externally edited vault
     files surface only through that pass.
@@ -128,29 +129,6 @@ class ContextRecallLifecycleStatus(StrEnum):
         )
 
     @classmethod
-    def context_storage_values(
-        cls,
-        statuses: Sequence[ContextRecallLifecycleStatus] | None,
-    ) -> tuple[str, ...]:
-        """Map recall lifecycle states to persisted Context storage statuses.
-
-        Args:
-            statuses: Explicit lifecycle selections, or None for defaults.
-
-        Returns:
-            Compatible persisted Context storage status values.
-        """
-        selected = statuses or list(cls.default_recall_values())
-        storage_values: list[str] = []
-        if cls.CURRENT in selected or cls.ACTIVE in selected:
-            storage_values.extend(ContextStorageStatus.default_recall_values())
-        persisted_values = frozenset(item.value for item in ContextStorageStatus)
-        storage_values.extend(
-            status.value for status in selected if status.value in persisted_values
-        )
-        return tuple(dict.fromkeys(storage_values))
-
-    @classmethod
     def obsidian_values(
         cls,
         statuses: Sequence[ContextRecallLifecycleStatus] | None,
@@ -193,23 +171,6 @@ class ContextContentFormat(StrEnum):
 
     MARKDOWN = "MARKDOWN"
     TEXT = "TEXT"
-
-
-class ContextAccessActorType(StrEnum):
-    """Actor categories for Context Vault access events."""
-
-    UI = "UI"
-    AGENT = "AGENT"
-    SYSTEM = "SYSTEM"
-
-
-class ContextAccessMethod(StrEnum):
-    """How a Context Vault entry was accessed."""
-
-    DETAIL_VIEW = "DETAIL_VIEW"
-    RECALL = "RECALL"
-    RAG_SEARCH = "RAG_SEARCH"
-    MCP_TOOL = "MCP_TOOL"
 
 
 class RagStrategy(StrEnum):

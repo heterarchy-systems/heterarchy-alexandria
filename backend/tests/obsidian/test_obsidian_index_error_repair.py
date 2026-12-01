@@ -1,4 +1,4 @@
-"""Backup-first repair of narrowly recognized legacy Obsidian notes."""
+"""Backup-first repair of recomputable Obsidian index errors."""
 
 from __future__ import annotations
 
@@ -33,45 +33,23 @@ def _write(path: Path, text: str) -> bytes:
     return path.read_bytes()
 
 
-def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
+def test_index_error_repair_is_hash_locked_and_backup_first(
     tmp_path: Path,
 ) -> None:
-    """Known repairs must preserve bytes, reject drift, and clear index errors."""
+    """Content-hash repair rejects drift, backs up first, and clears the error."""
 
     async def scenario() -> tuple[
         int,
         tuple[str, ...],
         dict[str, bytes],
         dict[str, str],
-        int,
+        tuple[str, ...],
         bool,
         bool,
     ]:
         vault = tmp_path / "vault"
         root = vault / "Alexandria"
         sources = {
-            "Alexandria/Contexts/Projects/Legacy Saved.md": _write(
-                root / "Contexts/Projects/Legacy Saved.md",
-                "---\n"
-                "id: legacy_saved\n"
-                "alexandria_type: context\n"
-                "title: Legacy Saved\n"
-                "scope: PROJECT\n"
-                "project: heterarchy-alexandria\n"
-                "status: saved\n"
-                "---\n\n# Legacy Saved\n",
-            ),
-            "Alexandria/Contexts/Projects/00 Legacy Index.md": _write(
-                root / "Contexts/Projects/00 Legacy Index.md",
-                "---\n"
-                "id: legacy_index\n"
-                "alexandria_type: context\n"
-                "title: Legacy Index\n"
-                "scope: project-sources\n"
-                "project: heterarchy-alexandria\n"
-                "status: active\n"
-                "---\n\n# Legacy Index\n",
-            ),
             "Alexandria/Contexts/Projects/Invalid Content Hash.md": _write(
                 root / "Contexts/Projects/Invalid Content Hash.md",
                 "---\n"
@@ -83,19 +61,6 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
                 "status: active\n"
                 "content_hash: " + ("0" * 64) + "\n"
                 "---\n\n# Invalid Content Hash\n\nCanonical body.\n",
-            ),
-            (
-                "Alexandria/Contexts/Projects/heterarchy-alexandria/"
-                "Implementation History/Legacy History.md"
-            ): _write(
-                root / "Contexts/Projects/heterarchy-alexandria/"
-                "Implementation History/Legacy History.md",
-                "---\n"
-                "alexandria_type: implementation_history\n"
-                "title: Legacy History\n"
-                "project: heterarchy-alexandria\n"
-                "status: active\n"
-                "---\n\n# Legacy History\n",
             ),
         }
         database = Database(
@@ -116,7 +81,7 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
                 (vault / path).read_bytes() == raw for path, raw in sources.items()
             )
 
-            drift_path = vault / "Alexandria/Contexts/Projects/Legacy Saved.md"
+            drift_path = vault / "Alexandria/Contexts/Projects/Invalid Content Hash.md"
             drift_path.write_text(
                 drift_path.read_text(encoding="utf-8") + "\nDrift\n",
                 encoding="utf-8",
@@ -132,26 +97,12 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
             report = await service.index_errors.apply(
                 expected_plan_hash=current_plan.plan_hash
             )
-            final_status = await service.vault.status()
             second_reindex = await service.vault.reindex()
-            backup_matches = all(
-                (vault / report.backup_root / f"{relative_path}.original").read_bytes()
-                == raw
-                for relative_path, raw in current_sources.items()
-            )
-            repaired = {
-                "saved": drift_path.read_text(encoding="utf-8"),
-                "index": (
-                    vault / "Alexandria/Contexts/Projects/00 Legacy Index.md"
-                ).read_text(encoding="utf-8"),
-                "content_hash": (
-                    vault / "Alexandria/Contexts/Projects/Invalid Content Hash.md"
-                ).read_text(encoding="utf-8"),
-                "history": (
-                    vault / "Alexandria/Contexts/Projects/heterarchy-alexandria/"
-                    "Implementation History/Legacy History.md"
-                ).read_text(encoding="utf-8"),
-            }
+            repaired_path = "Alexandria/Contexts/Projects/Invalid Content Hash.md"
+            backup_matches = (
+                vault / report.backup_root / f"{repaired_path}.original"
+            ).read_bytes() == current_sources[repaired_path]
+            repaired = {"content_hash": drift_path.read_text(encoding="utf-8")}
             reports_exist = (vault / report.report_markdown_path).is_file() and (
                 vault / report.report_json_path
             ).is_file()
@@ -160,7 +111,7 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
                 tuple(item.error_code.value for item in initial.error_details),
                 sources,
                 repaired,
-                final_status.error_notes + len(second_reindex.error_details),
+                tuple(item.error_code.value for item in second_reindex.error_details),
                 unchanged and drift_rejected,
                 backup_matches and reports_exist,
             )
@@ -179,20 +130,11 @@ def test_legacy_index_error_repair_is_hash_locked_and_backup_first(
     ) = anyio.run(scenario)
 
     assert files_indexed == 0
-    assert error_codes == (
-        "INVALID_SCOPE",
-        "INVALID_CONTENT_HASH",
-        "INVALID_STATUS",
-        "FRONTMATTER_PARSE_ERROR",
-    )
+    assert error_codes == ("INVALID_CONTENT_HASH",)
     assert safety_checks is True
     assert evidence_checks is True
-    assert residual_errors == 0
-    assert "status: archived" in repaired["saved"]
-    assert "scope: PROJECT" in repaired["index"]
-    assert "status: archived" in repaired["index"]
+    assert residual_errors == ()
     expected_content_hash = context_content_hash(
-        "# Invalid Content Hash\n\nCanonical body.\n"
+        "# Invalid Content Hash\n\nCanonical body.\n\nDrift\n"
     )
     assert f"content_hash: {expected_content_hash}" in repaired["content_hash"]
-    assert "id: legacy-implementation-" in repaired["history"]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import Field, StringConstraints, field_validator, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from app.memory.domain.event_enum.context_enums import (
     ContextGraphDirection,
@@ -23,7 +23,6 @@ from app.shared.schemas.common_schemas import (
     exclude_none_field,
     schema_list_default,
 )
-from app.shared.types.extra_types import JSONValue
 
 
 class ContextSearchRequest(StrictSchemaModel):
@@ -78,27 +77,6 @@ class ContextSearchRequest(StrictSchemaModel):
             description="Soft functional-memory preference in caller-provided priority order."
         ),
     ] = schema_list_default()
-
-    @field_validator(
-        "include_scopes",
-        "include_lifecycle_statuses",
-        "prefer_memory_functions",
-        mode="before",
-    )
-    @classmethod
-    def default_include_scopes(cls, value: JSONValue) -> JSONValue:
-        """Normalize legacy null scope filters to an empty list.
-
-        Args:
-            value: Raw boundary value.
-
-        Returns:
-            Empty list for legacy nulls, otherwise the original value for
-            Pydantic to validate against the typed field contract.
-        """
-        if value is None:
-            return []
-        return value
 
     @model_validator(mode="after")
     def validate_requested_scope_identities(self) -> ContextSearchRequest:

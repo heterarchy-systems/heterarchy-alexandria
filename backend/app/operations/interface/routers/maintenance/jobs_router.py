@@ -8,17 +8,19 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_batch_note_write_service import (
     MaintenanceBatchNoteWriteService,
-    MaintenanceBatchWritePayloadTooLargeError,
 )
 from app.operations.application.maintenance_job_queue import (
     MaintenanceJobSubmitter,
-    MaintenanceQueueUnavailableError,
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.domain.entities.maintenance_job import MaintenanceJobRequest
 from app.operations.domain.event_enum.maintenance_job_enums import MaintenanceJobKind
 from app.operations.interface.routers.maintenance.dependencies import (
     _required_submitter,
+)
+from app.operations.interface.routers.maintenance.route_exceptions import (
+    MAINTENANCE_BATCH_WRITE_ROUTE_EXCEPTION_MAPPING,
+    MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING,
 )
 from app.operations.interface.schemas.operations.maintenance.job_schema import (
     BatchNoteWriteJobRequest,
@@ -28,12 +30,14 @@ from app.operations.interface.schemas.operations.maintenance.job_schema import (
     MaintenanceJobsResponse,
     MaintenanceQueueStatusResponse,
 )
+from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.type_validation.strict_json_body import model_validate_json_body
 
 router = APIRouter(prefix="/operations/maintenance", tags=["operations"])
 
 
 @router.post("/jobs/batch-status", response_model=MaintenanceJobsResponse)
+@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def get_maintenance_jobs(
     request: Annotated[
@@ -55,10 +59,7 @@ async def get_maintenance_jobs(
         Known snapshots and explicit absent identities.
     """
     queue = _required_submitter(submitter)
-    try:
-        snapshots = await queue.get_many(tuple(request.job_ids))
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(503, "Redis maintenance queue is unavailable") from exc
+    snapshots = await queue.get_many(tuple(request.job_ids))
     return MaintenanceJobsResponse(
         jobs=[
             MaintenanceJobResponse.from_entity(item)
@@ -83,6 +84,7 @@ async def get_maintenance_jobs(
         "embedding work in the background under a PostgreSQL advisory lock."
     ),
 )
+@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def enqueue_embedding_reindex_job(
     request: Annotated[
@@ -122,11 +124,6 @@ async def enqueue_embedding_reindex_job(
             detail="Maintenance submission rate limit exceeded",
             headers={"Retry-After": str(exc.retry_after_seconds)},
         ) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is unavailable",
-        ) from exc
     if snapshot.deduplicated:
         response.headers["X-Alexandria-Deduplicated"] = "true"
     return MaintenanceJobResponse.from_entity(snapshot)
@@ -138,6 +135,7 @@ async def enqueue_embedding_reindex_job(
     status_code=status.HTTP_200_OK,
     summary="Get a maintenance job",
 )
+@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def get_maintenance_job(
     job_id: str,
@@ -156,13 +154,7 @@ async def get_maintenance_job(
         Operator-visible maintenance job lifecycle response.
     """
     queue = _required_submitter(submitter)
-    try:
-        snapshot = await queue.get(job_id)
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is unavailable",
-        ) from exc
+    snapshot = await queue.get(job_id)
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -177,6 +169,7 @@ async def get_maintenance_job(
     status_code=status.HTTP_200_OK,
     summary="Get maintenance queue status",
 )
+@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def get_maintenance_queue_status(
     submitter: Annotated[
@@ -193,13 +186,7 @@ async def get_maintenance_queue_status(
         Operator-visible aggregate queue status response.
     """
     queue = _required_submitter(submitter)
-    try:
-        snapshot = await queue.queue_status()
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is unavailable",
-        ) from exc
+    snapshot = await queue.queue_status()
     return MaintenanceQueueStatusResponse.from_entity(snapshot)
 
 
@@ -214,6 +201,7 @@ async def get_maintenance_queue_status(
         "for per-item outcomes."
     ),
 )
+@router_exception_status(MAINTENANCE_BATCH_WRITE_ROUTE_EXCEPTION_MAPPING)
 @inject
 async def submit_batch_note_write_job(
     request: Annotated[
@@ -239,20 +227,10 @@ async def submit_batch_note_write_job(
             operations=request.operations,
             requested_by=request.requested_by,
         )
-    except MaintenanceBatchWritePayloadTooLargeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
     except MaintenanceSubmissionRateLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Maintenance submission rate limit exceeded",
             headers={"Retry-After": str(exc.retry_after_seconds)},
-        ) from exc
-    except MaintenanceQueueUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is unavailable",
         ) from exc
     return MaintenanceJobResponse.from_entity(snapshot)

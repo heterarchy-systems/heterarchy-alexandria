@@ -60,14 +60,7 @@ def redact_sensitive_json_object(value: JSONObject) -> JSONObject:
 
 
 def _redact_json_value(value: JSONValue) -> JSONValue:
-    """Redact json value.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        JSONValue result produced by redact json value.
-    """
+    """Redact json value."""
     if isinstance(value, str):
         return redact_sensitive_text(value) or ""
     if isinstance(value, dict):

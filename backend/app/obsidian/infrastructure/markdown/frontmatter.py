@@ -9,6 +9,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import cast
 
+from app.shared.serialization.orjson_codec import dumps_json
 from app.shared.types.extra_types import JSONObject, JSONPrimitive, JSONValue
 
 FRONTMATTER_DELIMITER = "---"
@@ -248,10 +249,6 @@ def _freeze_frontmatter(
 def _render_frontmatter_value(key: str, value: JSONValue) -> list[str]:
     """Render frontmatter value.
 
-    Args:
-        key: Key used by this operation.
-        value: Value being processed.
-
     Returns:
         Rendered frontmatter value.
     """
@@ -263,28 +260,12 @@ def _render_frontmatter_value(key: str, value: JSONValue) -> list[str]:
 
 
 def _yaml_value(value: JSONValue) -> str:
-    """Execute yaml value.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str result produced by yaml value.
-    """
     if value is None or isinstance(value, str | int | float | bool | datetime):
         return _yaml_scalar(value)
-    return _yaml_scalar(str(value))
+    return _yaml_scalar(dumps_json(value).decode("utf-8"))
 
 
 def _yaml_scalar(value: JSONPrimitive) -> str:
-    """Execute yaml scalar.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str result produced by yaml scalar.
-    """
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -302,9 +283,6 @@ def _yaml_scalar(value: JSONPrimitive) -> str:
 def _can_render_plain(value: str) -> bool:
     """Return whether render plain.
 
-    Args:
-        value: Value being processed.
-
     Returns:
         Whether render plain.
     """
@@ -321,14 +299,6 @@ def _can_render_plain(value: str) -> bool:
 
 
 def _json_value(value: FrontmatterValue) -> JSONValue:
-    """Execute json value.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        JSONValue result produced by json value.
-    """
     if value is None:
         return None
     if isinstance(value, tuple):

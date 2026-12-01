@@ -31,7 +31,6 @@ class MemoryStewardReadinessWarningCode(StrEnum):
         "current_memory_compact_timestamp_missing"
     )
     MEMORY_COMPACT_TIMESTAMP_MISSING = "memory_compact_timestamp_missing"
-    MEMORY_COMPACT_STALE = "memory_compact_stale"
     CURRENT_MEMORY_COMPACT_REVIEW_BLOCKED = "current_memory_compact_review_blocked"
     CURRENT_MEMORY_COMPACT_REVIEW_NEEDS_REVISION = (
         "current_memory_compact_review_needs_revision"

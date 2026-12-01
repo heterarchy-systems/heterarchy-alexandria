@@ -135,9 +135,6 @@ class ObsidianVaultConfigStore:
 def _resolve_config_path(config_path: str) -> Path:
     """Resolve config path.
 
-    Args:
-        config_path: Config path used by this operation.
-
     Returns:
         Resolved config path.
     """
@@ -148,27 +145,11 @@ def _resolve_config_path(config_path: str) -> Path:
 
 
 def _normalized_alexandria_root(alexandria_root: str) -> str:
-    """Execute normalized alexandria root.
-
-    Args:
-        alexandria_root: Alexandria root used by this operation.
-
-    Returns:
-        str result produced by normalized alexandria root.
-    """
     root = alexandria_root.strip() or "."
     return str(safe_relative_path(root))
 
 
 def _payload_from_json(value: JSONValue) -> ObsidianVaultConfigPayload:
-    """Execute payload from json.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianVaultConfigPayload result produced by payload from json.
-    """
     if not isinstance(value, dict):
         raise ObsidianValidationError("Obsidian vault settings must be a JSON object")
     vault_path = value.get("vault_path")

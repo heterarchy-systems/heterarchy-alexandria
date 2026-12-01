@@ -114,12 +114,7 @@ async def _recover_embeddings_after_startup(
     container: ApplicationContainer,
     database: Database,
 ) -> None:
-    """Run bounded embedding recovery in an isolated database request scope.
-
-    Args:
-        container: Container used by this operation.
-        database: Database used by this operation.
-    """
+    """Run bounded embedding recovery in an isolated database request scope."""
     try:
         async with database.request_session():
             context_maintenance_service: ContextEmbeddingMaintenanceService = (
@@ -198,7 +193,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     container.obsidian.vault_inventory_service.enable_async_mode()
     container.obsidian.vault_move_service.enable_async_mode()
     container.obsidian.index_error_repair_service.enable_async_mode()
-    container.obsidian.legacy_metadata_repair_service.enable_async_mode()
     container.obsidian.recovery_sources.enable_async_mode()
     mcp_mount = McpHttpMount(build_mcp_http_auth_gate(mcp_config))
 

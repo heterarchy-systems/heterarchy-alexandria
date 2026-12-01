@@ -6,15 +6,16 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import cast
 
 import anyio
+from tests.memory.context_embedding_test_providers import KeywordEmbeddingProvider
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
-from tests.memory.context_seed import seed_context
 from tests.memory.context_services import create_context_services
-from tests.memory.test_context_repository import KeywordEmbeddingProvider
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 from tests.memory.test_high_level_recall import _ExactEmpty, _TemporalFake
 
 from app.memory.application.contexts.records.context_search_service import (
@@ -41,9 +42,6 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallScopeMode,
 )
 from app.memory.domain.event_enum.reconciliation_enums import MemoryTemporalRecallMode
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
 from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
     SqlAlchemyMemoryReconciliationRepository,
 )
@@ -82,7 +80,9 @@ def _recall_service(context_service: ContextSearchService) -> RecallService:
     )
 
 
-def test_real_postgres_semantic_fallback_and_related_project_expansion() -> None:
+def test_real_postgres_semantic_fallback_and_related_project_expansion(
+    tmp_path: Path,
+) -> None:
     """FTS-empty paraphrase reaches vector search and related project routing."""
 
     async def scenario() -> tuple[
@@ -93,34 +93,35 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion() -> None
         str,
     ]:
         provider = KeywordEmbeddingProvider()
+        vault_path = tmp_path / "vault"
         async with _database() as database, database.session() as session:
-            repository = SqlAlchemyContextRepository(session=session)
             context_service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=repository,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
-            primary = await seed_context(
+            primary = await seed_obsidian_context(
                 session,
-                kind=ContextKind.RESEARCH,
+                vault_path,
+                note_id="recall_primary",
                 title="Current architecture decision",
-                summary="A semantic retrieval target.",
-                content="# Current architecture\n\nsemantic-target evidence.",
+                body="# Current architecture\n\nsemantic-target evidence.",
                 project="alexandria",
                 scope=ContextScope.PROJECT,
-                embedding_provider=provider,
-            )
-            related = await seed_context(
-                session,
                 kind=ContextKind.RESEARCH,
+            )
+            related = await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="recall_related",
                 title="Forge defect evidence",
-                summary="A related project semantic target.",
-                content="# Forge defect\n\nsemantic-target evidence.",
+                body="# Forge defect\n\nsemantic-target evidence.",
                 project="forge",
                 scope=ContextScope.PROJECT,
-                embedding_provider=provider,
+                kind=ContextKind.RESEARCH,
             )
+            await context_service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
 
             service = _recall_service(context_service.retrieval)
@@ -143,7 +144,7 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion() -> None
                 primary_result.outcome,
                 related_result.outcome,
                 [item.provenance.route for item in related_result.matches],
-                f"{primary.id}:{related.id}",
+                f"{primary}:{related}",
                 related_result.matches[0].provenance.project_affinity.value,
             )
 
@@ -158,60 +159,64 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion() -> None
     assert ids
 
 
-def test_real_postgres_current_recall_filters_superseded_context() -> None:
+def test_real_postgres_current_recall_filters_superseded_context(
+    tmp_path: Path,
+) -> None:
     """Default high-level recall applies current temporal authority before stopping."""
 
     async def scenario() -> tuple[tuple[str, ...], str]:
         provider = KeywordEmbeddingProvider()
+        vault_path = tmp_path / "vault"
         async with _database() as database, database.session() as session:
             context_service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
-            old = await seed_context(
+            old = await seed_obsidian_context(
                 session,
-                kind=ContextKind.RESEARCH,
+                vault_path,
+                note_id="recall_old",
                 title="Old architecture decision",
-                summary="Superseded semantic target.",
-                content="# Old architecture\n\nsemantic-target evidence.",
+                body="# Old architecture\n\nsemantic-target evidence.",
                 project="alexandria",
                 scope=ContextScope.PROJECT,
-                embedding_provider=provider,
-            )
-            current = await seed_context(
-                session,
                 kind=ContextKind.RESEARCH,
+            )
+            current = await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="recall_current",
                 title="Current architecture decision",
-                summary="Current semantic target.",
-                content="# Current architecture\n\nsemantic-target evidence.",
+                body="# Current architecture\n\nsemantic-target evidence.",
                 project="alexandria",
                 scope=ContextScope.PROJECT,
-                embedding_provider=provider,
+                kind=ContextKind.RESEARCH,
             )
+            await context_service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
             temporal_repository = SqlAlchemyMemoryReconciliationRepository(session)
             await temporal_repository.upsert_temporal_state(
                 MemoryTemporalState(
-                    context_id=old.id,
+                    context_id=old,
                     recorded_at=datetime(2026, 1, 1, tzinfo=UTC),
                     observed_at=datetime(2026, 1, 1, tzinfo=UTC),
                     valid_from=datetime(2026, 1, 1, tzinfo=UTC),
                     valid_to=datetime(2026, 7, 1, tzinfo=UTC),
                     is_current=False,
-                    superseded_by=(current.id,),
+                    superseded_by=(current,),
                 )
             )
             await temporal_repository.upsert_temporal_state(
                 MemoryTemporalState(
-                    context_id=current.id,
+                    context_id=current,
                     recorded_at=datetime(2026, 7, 2, tzinfo=UTC),
                     observed_at=datetime(2026, 7, 2, tzinfo=UTC),
                     valid_from=datetime(2026, 7, 2, tzinfo=UTC),
                     valid_to=None,
                     is_current=True,
-                    supersedes=(old.id,),
+                    supersedes=(old,),
                 )
             )
             await session.commit()
@@ -231,7 +236,7 @@ def test_real_postgres_current_recall_filters_superseded_context() -> None:
                     scope_mode=RecallScopeMode.AUTO,
                 )
             )
-            return tuple(item.match.context.id for item in result.matches), current.id
+            return tuple(item.match.context.id for item in result.matches), current
 
     match_ids, current_id = anyio.run(scenario)
     assert match_ids == (current_id,)

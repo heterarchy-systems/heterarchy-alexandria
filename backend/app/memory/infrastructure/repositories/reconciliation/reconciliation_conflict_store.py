@@ -20,11 +20,7 @@ class ReconciliationConflictStore:
     """Persist, resolve, and list memory conflict sets."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize ReconciliationConflictStore state and dependencies.
-
-        Args:
-            session: Active session used by this operation.
-        """
+        """Initialize ReconciliationConflictStore state and dependencies."""
         self._session = session
 
     async def upsert(self, conflict: MemoryConflictSet) -> MemoryConflictSet:

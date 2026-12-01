@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from app.memory.application.contexts.records.context_service_ports import (
+    ContextReadinessPort,
     ContextTemporalSearchPort,
 )
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
@@ -61,6 +62,7 @@ class MemoryCycleService:
         reconciliation_repository: IMemoryReconciliationApplyRepository,
         reconciliation_apply_service: MemoryReconciliationApplyService,
         compact_service: MemoryCompactService,
+        rag_readiness: ContextReadinessPort,
         compact_policy: MemoryCompactReconciliationPolicy,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         checkpoint_store: MemoryCycleCheckpointStore,
@@ -76,6 +78,7 @@ class MemoryCycleService:
             reconciliation_repository: Reconciliation apply repository port.
             reconciliation_apply_service: Reconciliation plan apply service.
             compact_service: Memory Compact application service.
+            rag_readiness: RAG readiness reader for the CURRENT healthy gate.
             compact_policy: Memory Compact reconciliation planning policy.
             index_maintenance_coordinator: Exclusive maintenance lease coordinator.
             checkpoint_store: Durable cycle checkpoint store.
@@ -100,6 +103,7 @@ class MemoryCycleService:
         )
         compact_publication = MemoryCycleCompactPublication(
             compact_service=compact_service,
+            rag_readiness=rag_readiness,
         )
         self._apply_coordinator = MemoryCycleApplyCoordinator(
             preview_planner=preview_planner,

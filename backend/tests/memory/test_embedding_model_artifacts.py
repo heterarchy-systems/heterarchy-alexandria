@@ -903,7 +903,7 @@ def test_cache_root_precedence_is_hf_home_then_argument_then_settings(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """The loader preserves all three legacy cache-root precedence branches."""
+    """The loader applies all three cache-root precedence branches."""
     hf_home = tmp_path / "hf-home"
     explicit = tmp_path / "explicit-cache"
     fallback = tmp_path / "fallback-cache"
@@ -925,7 +925,7 @@ def test_cache_root_precedence_is_hf_home_then_argument_then_settings(
     assert from_settings.revision == fallback_revision
 
 
-def test_empty_hf_home_keeps_legacy_precedence_over_explicit_cache(
+def test_empty_hf_home_keeps_precedence_over_explicit_cache(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:

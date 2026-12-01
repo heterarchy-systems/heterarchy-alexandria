@@ -146,14 +146,6 @@ def create_native_obsidian_graph_projection_compute_provider() -> (
 
 
 def _note_wire(note: ObsidianNote) -> _GraphSourceNoteWire:
-    """Execute note wire.
-
-    Args:
-        note: Note used by this operation.
-
-    Returns:
-        _GraphSourceNoteWire result produced by note wire.
-    """
     return _GraphSourceNoteWire(
         note_id=note.note_id,
         relative_path=note.relative_path,
@@ -167,14 +159,6 @@ def _note_wire(note: ObsidianNote) -> _GraphSourceNoteWire:
 
 
 def _aliases(note: ObsidianNote) -> list[str]:
-    """Execute aliases.
-
-    Args:
-        note: Note used by this operation.
-
-    Returns:
-        list[str] result produced by aliases.
-    """
     value = note.frontmatter.get("aliases")
     if isinstance(value, str):
         normalized = value.strip()
@@ -187,14 +171,6 @@ def _aliases(note: ObsidianNote) -> list[str]:
 
 
 def _edge_wire(edge: ObsidianEdge) -> _GraphSourceEdgeWire:
-    """Execute edge wire.
-
-    Args:
-        edge: Edge used by this operation.
-
-    Returns:
-        _GraphSourceEdgeWire result produced by edge wire.
-    """
     return _GraphSourceEdgeWire(
         edge_id=edge.edge_id,
         source_note_id=edge.source_note_id,
@@ -209,9 +185,6 @@ def _edge_wire(edge: ObsidianEdge) -> _GraphSourceEdgeWire:
 
 def _decode_snapshot(value: JSONValue) -> ObsidianGraphProjectionSourceSnapshot:
     """Decode snapshot.
-
-    Args:
-        value: Value being processed.
 
     Returns:
         Decoded snapshot.
@@ -234,28 +207,12 @@ def _decode_snapshot(value: JSONValue) -> ObsidianGraphProjectionSourceSnapshot:
 
 
 def _projection(value: dict[str, JSONValue]) -> ObsidianGraphProjection:
-    """Execute projection.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianGraphProjection result produced by projection.
-    """
     nodes = tuple(_node(item) for item in _array(value.get("nodes"), "nodes"))
     edges = tuple(_projected_edge(item) for item in _array(value.get("edges"), "edges"))
     return ObsidianGraphProjection(nodes=nodes, edges=edges)
 
 
 def _node(value: JSONValue) -> ObsidianGraphProjectionNode:
-    """Execute node.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianGraphProjectionNode result produced by node.
-    """
     node = _object(value, "node")
     project = node.get("project")
     if project is not None and not isinstance(project, str):
@@ -277,14 +234,6 @@ def _node(value: JSONValue) -> ObsidianGraphProjectionNode:
 
 
 def _projected_edge(value: JSONValue) -> ObsidianGraphProjectionEdge:
-    """Execute projected edge.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianGraphProjectionEdge result produced by projected edge.
-    """
     edge = _object(value, "edge")
     try:
         relation = ObsidianRelationType(_text(edge, "relation"))
@@ -307,14 +256,6 @@ def _projected_edge(value: JSONValue) -> ObsidianGraphProjectionEdge:
 
 
 def _batch(value: JSONValue) -> ObsidianGraphProjectionBatch:
-    """Execute batch.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianGraphProjectionBatch result produced by batch.
-    """
     batch = _object(value, "batch")
     batch_index = _int(batch, "batch_index")
     return ObsidianGraphProjectionBatch(
@@ -324,14 +265,6 @@ def _batch(value: JSONValue) -> ObsidianGraphProjectionBatch:
 
 
 def _issue(value: JSONValue) -> ObsidianGraphProjectionIssue:
-    """Execute issue.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianGraphProjectionIssue result produced by issue.
-    """
     issue = _object(value, "issue")
     try:
         code = ObsidianGraphProjectionIssueCode(_text(issue, "code"))
@@ -352,14 +285,6 @@ def _issue(value: JSONValue) -> ObsidianGraphProjectionIssue:
 
 
 def _metrics(value: dict[str, JSONValue]) -> ObsidianGraphProjectionSourceMetrics:
-    """Execute metrics.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianGraphProjectionSourceMetrics result produced by metrics.
-    """
     return ObsidianGraphProjectionSourceMetrics(
         scanned=_int(value, "scanned"),
         indexed=_int(value, "indexed"),
@@ -374,15 +299,6 @@ def _text(value: dict[str, JSONValue], key: str) -> str:
 
 
 def _optional_text(value: dict[str, JSONValue], key: str) -> str | None:
-    """Execute optional text.
-
-    Args:
-        value: Value being processed.
-        key: Key used by this operation.
-
-    Returns:
-        str | None result produced by optional text.
-    """
     raw = value.get(key)
     if raw is None:
         return None
@@ -397,15 +313,6 @@ def _int(value: dict[str, JSONValue], key: str) -> int:
 
 
 def _float(value: dict[str, JSONValue], key: str) -> float:
-    """Execute float.
-
-    Args:
-        value: Value being processed.
-        key: Key used by this operation.
-
-    Returns:
-        float result produced by float.
-    """
     raw = value.get(key)
     if not isinstance(raw, float) or not (float("-inf") < raw < float("inf")):
         raise ValueError(f"NATIVE_GRAPH_COMPUTE_OUTPUT_ERROR: invalid {key}")

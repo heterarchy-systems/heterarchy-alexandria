@@ -11,8 +11,8 @@ import anyio
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
-from tests.memory.context_seed import seed_context
 from tests.memory.context_services import create_context_services
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 from tests.memory.retrieval_quality_metrics import (
     GoldenRetrievalResult,
     mean_reciprocal_rank,
@@ -20,9 +20,6 @@ from tests.memory.retrieval_quality_metrics import (
 )
 
 from app.memory.domain.event_enum.context_enums import ContextKind, RagStrategy
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
 from app.shared.infrastructure.database import Database
 
 
@@ -47,52 +44,63 @@ def test_personal_memory_golden_queries_recall_expected_contexts(
             database.session() as session,
         ):
             service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
             )
-            search_quality = await seed_context(
+            vault_path = tmp_path / "vault"
+            search_quality = await seed_obsidian_context(
                 session,
+                vault_path,
+                note_id="golden_search_quality",
                 kind=ContextKind.DECISION,
                 title="검색 품질 개선 결정",
-                summary="Golden query와 rank fusion을 검색 평가 기준으로 사용한다.",
-                content=(
+                body=(
                     "# 검색 품질 개선 결정\n\n"
+                    "Golden query와 rank fusion을 검색 평가 기준으로 사용한다.\n"
                     "검색 품질은 golden query, Recall@K, MRR로 회귀 평가한다."
                 ),
             )
-            mcp_host = await seed_context(
+            mcp_host = await seed_obsidian_context(
                 session,
+                vault_path,
+                note_id="golden_mcp_host",
                 kind=ContextKind.BUG_ROOT_CAUSE,
                 title="MCP 421 Invalid Host 복구",
-                summary="MCP 421 오류는 transport host 설정으로 복구한다.",
-                content=(
+                body=(
                     "# MCP 421 Invalid Host 복구\n\n"
+                    "MCP 421 오류는 transport host 설정으로 복구한다.\n"
                     "SERVICE_MCP_TRANSPORT_HOST를 점검한다."
                 ),
             )
-            compact = await seed_context(
+            compact = await seed_obsidian_context(
                 session,
+                vault_path,
+                note_id="golden_compact",
                 kind=ContextKind.DECISION,
                 title="Memory Compact CURRENT 생명주기",
-                summary="Memory Compact CURRENT 노트의 최신성 정책.",
-                content=(
+                body=(
                     "# Memory Compact CURRENT 생명주기\n\n"
+                    "Memory Compact CURRENT 노트의 최신성 정책.\n"
                     "CURRENT compact는 refresh와 review를 거쳐 유지한다."
                 ),
             )
-            await seed_context(
+            await seed_obsidian_context(
                 session,
+                vault_path,
+                note_id="golden_noise",
                 kind=ContextKind.RESEARCH,
                 title="일반 운영 기록",
-                summary="검색과 MCP와 Memory Compact를 언급하는 잡음 문서.",
-                content="# 일반 운영 기록\n\n검색 MCP Memory Compact 점검.",
+                body=(
+                    "# 일반 운영 기록\n\n"
+                    "검색과 MCP와 Memory Compact를 언급하는 잡음 문서.\n"
+                    "검색 MCP Memory Compact 점검."
+                ),
             )
-            await session.commit()
 
             cases = (
-                ("검색 품질 개선을 위해서 뭐가 있을까요?", search_quality.id),
-                ("MCP 421 Invalid Host", mcp_host.id),
-                ("Memory Compact CURRENT 생명주기", compact.id),
+                ("검색 품질 개선을 위해서 뭐가 있을까요?", search_quality),
+                ("MCP 421 Invalid Host", mcp_host),
+                ("Memory Compact CURRENT 생명주기", compact),
             )
             results: list[GoldenRetrievalResult] = []
             for query, expected_id in cases:

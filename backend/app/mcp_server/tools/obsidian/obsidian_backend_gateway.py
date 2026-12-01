@@ -16,10 +16,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianContextLifecycleStatus,
     ObsidianFrontmatterMode,
 )
-from app.shared.type_validation.frontmatter_metadata_normalization import (
-    normalize_known_frontmatter_metadata,
-    normalize_string_collection,
-)
 from app.shared.types.extra_types import JSONObject, JSONValue
 
 
@@ -392,15 +388,9 @@ class ObsidianNoteWriteGateway:
         Returns:
             Backend report bundle upsert response.
         """
-        normalized_source = dict(source)
-        frontmatter = normalized_source.get("frontmatter")
-        if isinstance(frontmatter, dict):
-            normalized_frontmatter = dict(frontmatter)
-            normalize_known_frontmatter_metadata(normalized_frontmatter)
-            normalized_source["frontmatter"] = normalized_frontmatter
         payload: JSONObject = {
             "idempotency_key": idempotency_key,
-            "source": normalized_source,
+            "source": dict(source),
             "graph_owners": [dict(owner) for owner in graph_owners],
             "reindex": reindex,
             "verify": {
@@ -507,7 +497,7 @@ class ObsidianNoteBatchGateway:
 
 
 class _ObsidianGatewayPayloadHelper:
-    """Shared request payload normalizers for Obsidian note gateway classes."""
+    """Shared request payload builders for Obsidian note gateway classes."""
 
     @staticmethod
     async def write_note(
@@ -528,7 +518,9 @@ class _ObsidianGatewayPayloadHelper:
         expected_content_hash: str | None = None,
         idempotency_key: str | None = None,
     ) -> JSONValue:
-        """Normalize and submit an Obsidian note create, update, or upsert payload.
+        """Forward an Obsidian note create, update, or upsert payload unchanged.
+
+        The backend request model owns tag and frontmatter normalization.
 
         Args:
             client: Backend HTTP client.
@@ -559,15 +551,13 @@ class _ObsidianGatewayPayloadHelper:
             "frontmatter_mode": frontmatter_mode,
         }
         if tags is not None:
-            payload["tags"] = normalize_string_collection(tags)
+            payload["tags"] = tags
         if status is not None:
             payload["status"] = status
         if source is not None:
             payload["source"] = source
         if frontmatter is not None:
-            normalized_frontmatter = dict(frontmatter)
-            normalize_known_frontmatter_metadata(normalized_frontmatter)
-            payload["frontmatter"] = normalized_frontmatter
+            payload["frontmatter"] = frontmatter
         if note_id is not None:
             payload["id"] = note_id
         if path is not None:

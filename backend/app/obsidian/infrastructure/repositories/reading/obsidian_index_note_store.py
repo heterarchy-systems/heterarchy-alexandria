@@ -97,14 +97,6 @@ class ObsidianIndexNoteStore(IObsidianIndexNoteRepository):
         frontmatter = ObsidianFileORM.frontmatter_json
 
         def extract(field_name: str) -> ColumnElement[str]:
-            """Execute extract.
-
-            Args:
-                field_name: Field name used by this operation.
-
-            Returns:
-                ColumnElement[str] result produced by extract.
-            """
             return func.json_extract_path_text(frontmatter, field_name)
 
         statement = select(ObsidianFileORM).where(

@@ -6,17 +6,13 @@ from enum import StrEnum
 
 
 class RecoveryStepCode(StrEnum):
-    """Canonical and legacy recovery plan step codes."""
+    """Recovery plan step codes."""
 
     SNAPSHOT_SOURCES = "snapshot_sources"
     REPAIR_MANAGED_FRONTMATTER = "REPAIR_MANAGED_FRONTMATTER"
-    REPAIR_ERROR_NOTES = "repair_error_notes"
     VAULT_REINDEX = "VAULT_REINDEX"
-    REINDEX_VAULT = "reindex_vault"
     EMBEDDING_REINDEX = "EMBEDDING_REINDEX"
-    REINDEX_EMBEDDINGS = "reindex_embeddings"
     CURRENT_READINESS_CHECK = "CURRENT_READINESS_CHECK"
-    VERIFY_READINESS = "verify_readiness"
     GRAPH_REVALIDATE = "GRAPH_REVALIDATE"
     LINK_REVALIDATE = "LINK_REVALIDATE"
     DLQ_RECONCILE = "DLQ_RECONCILE"

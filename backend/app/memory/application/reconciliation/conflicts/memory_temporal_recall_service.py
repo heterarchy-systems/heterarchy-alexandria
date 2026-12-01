@@ -48,7 +48,6 @@ class MemoryTemporalRecallService:
 
         Args:
             context_service: Context service dependency.
-            repository: Repository used by this operation.
         """
         self._context_service = context_service
         self._repository = repository
@@ -237,10 +236,6 @@ def _resolved_as_of(
 
     Args:
         request: Validated request for this operation.
-        now: Now used by this operation.
-
-    Returns:
-        datetime result produced by resolved as of.
     """
     if request.mode is MemoryTemporalRecallMode.HISTORICAL and request.as_of is None:
         raise MemoryContextValidationError(
@@ -258,15 +253,6 @@ def _metadata_timestamp(
     metadata: ContextMetadataPayload,
     key: str,
 ) -> datetime | None:
-    """Execute metadata timestamp.
-
-    Args:
-        metadata: Metadata used by this operation.
-        key: Key used by this operation.
-
-    Returns:
-        datetime | None result produced by metadata timestamp.
-    """
     value: JSONValue | None = metadata.get(key)
     if value is None:
         return None
@@ -280,15 +266,6 @@ def _metadata_strings(
     metadata: ContextMetadataPayload,
     key: str,
 ) -> tuple[str, ...]:
-    """Execute metadata strings.
-
-    Args:
-        metadata: Metadata used by this operation.
-        key: Key used by this operation.
-
-    Returns:
-        tuple[str, ...] result produced by metadata strings.
-    """
     value: JSONValue | None = metadata.get(key)
     if not isinstance(value, list):
         return ()
@@ -303,15 +280,6 @@ def _single_metadata_id(
     metadata: ContextMetadataPayload,
     key: str,
 ) -> tuple[str, ...]:
-    """Execute single metadata id.
-
-    Args:
-        metadata: Metadata used by this operation.
-        key: Key used by this operation.
-
-    Returns:
-        tuple[str, ...] result produced by single metadata id.
-    """
     value: JSONValue | None = metadata.get(key)
     if not isinstance(value, str) or not value.strip():
         return ()
@@ -324,14 +292,6 @@ def _single_metadata_id(
 def _metadata_relation_summary(
     metadata: ContextMetadataPayload,
 ) -> tuple[str, ...]:
-    """Execute metadata relation summary.
-
-    Args:
-        metadata: Metadata used by this operation.
-
-    Returns:
-        tuple[str, ...] result produced by metadata relation summary.
-    """
     summaries: list[str] = []
     for field in (
         "duplicates",

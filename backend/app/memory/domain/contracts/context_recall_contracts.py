@@ -92,7 +92,7 @@ def validated_scope_identity(
     Args:
         include_scopes: Requested recall lanes.
         project: Project identity.
-        workspace_id: Workspace identity or legacy null lane.
+        workspace_id: Workspace identity, or None for the no-workspace lane.
         agent_id: Agent identity.
         user_id: User identity.
         session_id: Session identity.
@@ -125,14 +125,6 @@ def validated_scope_identity(
 
 
 def _normalized_identity(value: str | None) -> str | None:
-    """Execute normalized identity.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str | None result produced by normalized identity.
-    """
     if value is None:
         return None
     normalized = value.strip()

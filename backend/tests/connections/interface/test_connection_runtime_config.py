@@ -20,7 +20,6 @@ def test_connection_status_uses_runtime_configuration(
     """Explicit runtime settings work without ambient configuration; absence is 503."""
     monkeypatch.setitem(AppConfig.model_config, "env_file", None)
     monkeypatch.setitem(McpConfig.model_config, "env_file", None)
-    monkeypatch.delenv("ALEXANDRIA_OPERATOR_API_KEY", raising=False)
     app = FastAPI()
     app.include_router(router)
     if configured:

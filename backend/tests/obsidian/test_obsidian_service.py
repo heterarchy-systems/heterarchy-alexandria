@@ -280,7 +280,7 @@ def test_obsidian_reindex_searches_frontmatter_notes(tmp_path: Path) -> None:
                 "tags:\n"
                 "  - obsidian\n"
                 "status: active\n"
-                "created_at: '2026-05-25'\n"
+                "created_at: '2026-05-25T00:00:00Z'\n"
                 "source: human\n"
                 "project: heterarchy-alexandria\n"
                 "---\n\n"
@@ -2324,59 +2324,3 @@ def test_obsidian_vault_apply_preflights_report_before_moves(
 
     assert source_exists is True
     assert destination_exists is False
-
-
-def test_obsidian_reindex_accepts_legacy_project_context_type(
-    tmp_path: Path,
-) -> None:
-    """Legacy project-context notes should remain searchable Alexandria sources."""
-
-    async def scenario() -> None:
-        database, session, service = await _service(tmp_path)
-        try:
-            note_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Project Context"
-                / "Legacy Project Context.md"
-            )
-            note_path.parent.mkdir(parents=True, exist_ok=True)
-            note_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_legacy_project_context",
-                        "title: Legacy Project Context",
-                        "type: project-context",
-                        "project: omx-agent-adapter",
-                        "tags:",
-                        "  - command-catalog",
-                        "---",
-                        "",
-                        "# Legacy Project Context",
-                        "",
-                        "command catalog consolidation durable source",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-
-            result = await service.vault.reindex()
-            response = await service.notes.search(
-                ObsidianSearchQuery(
-                    query="command catalog consolidation",
-                    project="omx-agent-adapter",
-                )
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-
-        assert result.errors == ()
-        assert [hit.note.note_id for hit in response] == ["ctx_legacy_project_context"]
-        assert response[0].note.alexandria_type is AlexandriaNoteType.CONTEXT
-        assert response[0].note.frontmatter["alexandria_type"] == "context"
-
-    anyio.run(scenario)

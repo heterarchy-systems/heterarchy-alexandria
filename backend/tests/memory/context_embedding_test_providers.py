@@ -1,0 +1,58 @@
+"""Deterministic embedding providers shared by Context retrieval tests."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from app.memory.application.retrieval.embeddings.embedding_contract import (
+    EmbeddingProvider,
+)
+
+TEST_EMBEDDING_DIMENSIONS = 384
+
+
+def unit_vector(index: int) -> list[float]:
+    vector = [0.0] * TEST_EMBEDDING_DIMENSIONS
+    vector[index] = 1.0
+    return vector
+
+
+class KeywordEmbeddingProvider(EmbeddingProvider):
+    """Deterministic provider that maps test keywords to stable vectors."""
+
+    @property
+    def provider_name(self) -> str:
+        return "KEYWORD_TEST"
+
+    @property
+    def model_name(self) -> str:
+        return "keyword-test-model"
+
+    @property
+    def dimensions(self) -> int:
+        return TEST_EMBEDDING_DIMENSIONS
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._embed(text) for text in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
+
+    def _embed(self, text: str) -> list[float]:
+        if "semantic-target" in text or "query-alias" in text:
+            return unit_vector(0)
+        if "distractor" in text:
+            return unit_vector(1)
+        return unit_vector(2)
+
+
+class MeanPoolingUpgradeEmbeddingProvider(KeywordEmbeddingProvider):
+    """Provider stand-in for same model/dimensions after a pooling upgrade."""
+
+    @property
+    def provider_version(self) -> str:
+        return "pooling-upgrade-v2"
+
+    @property
+    def pooling_mode(self) -> str:
+        return "mean-v2"

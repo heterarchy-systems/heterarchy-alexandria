@@ -9,9 +9,6 @@ from app.container import ApplicationContainer
 from app.obsidian.application.service.notes.obsidian_index_error_repair_service import (
     ObsidianIndexErrorRepairService,
 )
-from app.obsidian.application.service.notes.obsidian_legacy_metadata_repair_service import (
-    ObsidianLegacyMetadataRepairService,
-)
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
 )
@@ -22,11 +19,6 @@ from app.obsidian.interface.schemas.obsidian.maintenance.obsidian_index_error_re
     ObsidianIndexErrorRepairApplyRequest,
     ObsidianIndexErrorRepairPlanResponse,
     ObsidianIndexErrorRepairReportResponse,
-)
-from app.obsidian.interface.schemas.obsidian.maintenance.obsidian_legacy_metadata_repair_schema import (
-    ObsidianLegacyMetadataRepairApplyRequest,
-    ObsidianLegacyMetadataRepairPlanResponse,
-    ObsidianLegacyMetadataRepairReportResponse,
 )
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
@@ -132,7 +124,7 @@ async def reindex_obsidian_vault(
     "/index/errors/repair-plan",
     response_model=ObsidianIndexErrorRepairPlanResponse,
     status_code=status.HTTP_200_OK,
-    summary="Plan known legacy index-error repairs",
+    summary="Plan recomputable index-error repairs",
     description=(
         "Inspect current source hashes and return a non-mutating repair plan. "
         "Unknown errors are skipped for manual review."
@@ -162,7 +154,7 @@ async def plan_obsidian_index_error_repairs(
     "/index/errors/repair",
     response_model=ObsidianIndexErrorRepairReportResponse,
     status_code=status.HTTP_200_OK,
-    summary="Apply known legacy index-error repairs",
+    summary="Apply recomputable index-error repairs",
     description=(
         "Verify the plan hash, back up every source, patch only known scalar "
         "frontmatter fields, then reindex and persist an audit report."
@@ -191,68 +183,3 @@ async def apply_obsidian_index_error_repairs(
     """
     report = await service.apply(expected_plan_hash=request.expected_plan_hash)
     return ObsidianIndexErrorRepairReportResponse.from_entity(report)
-
-
-@router.post(
-    "/metadata/legacy-repair-plan",
-    response_model=ObsidianLegacyMetadataRepairPlanResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Plan legacy metadata repairs",
-    description=(
-        "Dry-run managed Markdown for tuple-repr collections, string Booleans, "
-        "and unrecoverable redacted URLs without changing source files."
-    ),
-)
-@router_exception_status(OBSIDIAN_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def plan_obsidian_legacy_metadata_repairs(
-    service: Annotated[
-        ObsidianLegacyMetadataRepairService,
-        Depends(Provide[ApplicationContainer.obsidian.legacy_metadata_repair_service]),
-    ],
-) -> ObsidianLegacyMetadataRepairPlanResponse:
-    """Return a non-mutating, source-hash-bound metadata repair plan.
-
-    Args:
-        service: Obsidian application facade.
-
-    Returns:
-        HTTP repair-plan response.
-    """
-    plan = await service.plan()
-    return ObsidianLegacyMetadataRepairPlanResponse.from_entity(plan)
-
-
-@router.post(
-    "/metadata/legacy-repair",
-    response_model=ObsidianLegacyMetadataRepairReportResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Apply legacy metadata repairs",
-    description=(
-        "Apply only an explicitly accepted plan after verified backups, then "
-        "reindex changed documents and report before/after content hashes."
-    ),
-)
-@router_exception_status(OBSIDIAN_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def apply_obsidian_legacy_metadata_repairs(
-    request: Annotated[
-        ObsidianLegacyMetadataRepairApplyRequest,
-        Depends(model_validate_json_body(ObsidianLegacyMetadataRepairApplyRequest)),
-    ],
-    service: Annotated[
-        ObsidianLegacyMetadataRepairService,
-        Depends(Provide[ApplicationContainer.obsidian.legacy_metadata_repair_service]),
-    ],
-) -> ObsidianLegacyMetadataRepairReportResponse:
-    """Apply the accepted repair plan and return per-document evidence.
-
-    Args:
-        request: Explicitly accepted repair plan hash.
-        service: Obsidian application facade.
-
-    Returns:
-        HTTP repair report.
-    """
-    report = await service.apply(expected_plan_hash=request.expected_plan_hash)
-    return ObsidianLegacyMetadataRepairReportResponse.from_entity(report)

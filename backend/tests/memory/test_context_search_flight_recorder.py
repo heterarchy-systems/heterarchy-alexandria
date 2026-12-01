@@ -563,7 +563,7 @@ def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
     provider = _FingerprintCountingProvider()
     coordinator = _RecordingCoordinator()
     runtime = create_context_retrieval_runtime(
-        repository=source,
+        search_sources=[source],
         retrieval_kernel_provider=create_test_context_retrieval_kernel_provider(),
         embedding_provider=provider,
         vector_retrieval_enabled=True,

@@ -178,23 +178,15 @@ class RecoveryStepExecutor:
                 parent_success_steps=state.parent_success_steps,
             )
             return result, False
-        if current_step in {
-            RecoveryStepCode.REPAIR_MANAGED_FRONTMATTER.value,
-            RecoveryStepCode.REPAIR_ERROR_NOTES.value,
-        }:
+        if current_step == RecoveryStepCode.REPAIR_MANAGED_FRONTMATTER.value:
             return await self._run_note_repair_step(current_step, state), True
         if current_step in {
             RecoveryStepCode.VAULT_REINDEX.value,
-            RecoveryStepCode.REINDEX_VAULT.value,
             RecoveryStepCode.EMBEDDING_REINDEX.value,
-            RecoveryStepCode.REINDEX_EMBEDDINGS.value,
             RecoveryStepCode.GRAPH_REVALIDATE.value,
         }:
             return await self._run_rebuild_step(current_step, state), False
-        if current_step in {
-            RecoveryStepCode.CURRENT_READINESS_CHECK.value,
-            RecoveryStepCode.VERIFY_READINESS.value,
-        }:
+        if current_step == RecoveryStepCode.CURRENT_READINESS_CHECK.value:
             return await self._run_readiness_step(current_step, state), False
         if current_step in {
             RecoveryStepCode.LINK_REVALIDATE.value,
@@ -256,10 +248,7 @@ class RecoveryStepExecutor:
         Returns:
             Executed or skipped rebuild step result.
         """
-        if current_step in {
-            RecoveryStepCode.VAULT_REINDEX.value,
-            RecoveryStepCode.REINDEX_VAULT.value,
-        }:
+        if current_step == RecoveryStepCode.VAULT_REINDEX.value:
             result = await execute_or_skip_step(
                 current_step,
                 self._mutations.reindex_vault,
@@ -277,10 +266,7 @@ class RecoveryStepExecutor:
                 error_code=RecoveryStepErrorCode.VAULT_REINDEX_FAILED.value,
             )
             return result
-        if current_step in {
-            RecoveryStepCode.EMBEDDING_REINDEX.value,
-            RecoveryStepCode.REINDEX_EMBEDDINGS.value,
-        }:
+        if current_step == RecoveryStepCode.EMBEDDING_REINDEX.value:
             result = await execute_or_skip_step(
                 current_step,
                 self._mutations.reindex_embeddings,

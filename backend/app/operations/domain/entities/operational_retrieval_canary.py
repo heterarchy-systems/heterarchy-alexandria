@@ -42,7 +42,7 @@ class OperationalRetrievalCanarySnapshot:
 
 
 def unchecked_retrieval_canary_snapshot() -> OperationalRetrievalCanarySnapshot:
-    """Return a neutral retrieval-canary snapshot for legacy boundaries.
+    """Return a neutral retrieval-canary snapshot for a readiness probe that was not run.
 
     Returns:
         Unchecked snapshot containing neutral results for every required lane.

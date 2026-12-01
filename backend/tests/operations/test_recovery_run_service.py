@@ -947,13 +947,11 @@ def test_failed_note_repair_fails_run_before_embedding_lane(
         steps=(
             RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
             RecoveryPlanStep(
-                "repair_error_notes",
+                "REPAIR_MANAGED_FRONTMATTER",
                 "Re-parse and revalidate index-error notes in place",
                 True,
             ),
-            RecoveryPlanStep(
-                "reindex_embeddings", "Rebuild retrieval embeddings", True
-            ),
+            RecoveryPlanStep("EMBEDDING_REINDEX", "Rebuild retrieval embeddings", True),
         ),
     )
     plan.error_note_repairs = ("Alexandria/Ok.md", "Alexandria/Broken.md")
@@ -974,11 +972,13 @@ def test_failed_note_repair_fails_run_before_embedding_lane(
     run = anyio.run(scenario)
     assert run.status is RecoveryRunStatus.FAILED
     assert run.error_code == "NOTE_REPAIR_REQUIRED"
-    assert "reindex_embeddings" not in [step.code for step in run.step_results], (
+    assert "EMBEDDING_REINDEX" not in [step.code for step in run.step_results], (
         "embedding lane must not run after a failed note repair"
     )
     repair_result = next(
-        step.result for step in run.step_results if step.code == "repair_error_notes"
+        step.result
+        for step in run.step_results
+        if step.code == "REPAIR_MANAGED_FRONTMATTER"
     )
     assert repair_result["requires_manual_repair"] == [
         {
@@ -1007,7 +1007,7 @@ def test_successful_note_repair_records_each_note_truthfully(
         steps=(
             RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
             RecoveryPlanStep(
-                "repair_error_notes",
+                "REPAIR_MANAGED_FRONTMATTER",
                 "Re-parse and revalidate index-error notes in place",
                 True,
             ),
@@ -1031,7 +1031,7 @@ def test_successful_note_repair_records_each_note_truthfully(
     run = anyio.run(scenario)
     assert run.status is RecoveryRunStatus.COMPLETED
     repair_step = next(
-        step for step in run.step_results if step.code == "repair_error_notes"
+        step for step in run.step_results if step.code == "REPAIR_MANAGED_FRONTMATTER"
     )
     assert len(repair_step.result["repaired"]) == 2
     assert repair_step.result["requires_manual_repair"] == []

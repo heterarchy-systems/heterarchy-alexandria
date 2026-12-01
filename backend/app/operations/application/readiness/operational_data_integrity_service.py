@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 from dataclasses import dataclass, field
 
@@ -171,14 +170,7 @@ def _scan_markdown(
         raw_field = fields[field_name]
         if _FrontmatterIntegrityScanner.is_yaml_collection(raw_field):
             continue
-        if _FrontmatterIntegrityScanner.is_legacy_tuple_collection(raw_field.value):
-            _IntegrityWarningAggregator.record(
-                findings,
-                OperationalDataIntegrityWarningCode.LEGACY_TUPLE_COLLECTION,
-                note_path=note_path,
-                field_name=field_name,
-            )
-        elif not raw_field.value and not raw_field.list_items:
+        if not raw_field.value and not raw_field.list_items:
             _IntegrityWarningAggregator.record(
                 findings,
                 OperationalDataIntegrityWarningCode.EMPTY_COLLECTION_SCALAR,
@@ -285,27 +277,6 @@ class _FrontmatterIntegrityScanner:
             cls._is_string_scalar(item.strip())
             for item in inner.split(",")
             if item.strip()
-        )
-
-    @staticmethod
-    def is_legacy_tuple_collection(raw_value: str) -> bool:
-        """Check whether a scalar value is a serialized Python string tuple.
-
-        Args:
-            raw_value: Raw scalar value from frontmatter.
-
-        Returns:
-            True if the scalar parses as a tuple of strings.
-        """
-        candidate = _IntegrityWarningAggregator.unquoted(raw_value)
-        if not (candidate.startswith("(") and candidate.endswith(")")):
-            return False
-        try:
-            parsed = ast.literal_eval(candidate)
-        except SyntaxError, ValueError:
-            return False
-        return isinstance(parsed, tuple) and all(
-            isinstance(item, str) for item in parsed
         )
 
     @staticmethod

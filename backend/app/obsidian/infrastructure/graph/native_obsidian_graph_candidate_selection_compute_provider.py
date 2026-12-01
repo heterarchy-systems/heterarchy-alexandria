@@ -27,6 +27,12 @@ from app.shared.infrastructure.native_compute.native_compute_extension import (
     NativeComputeContractModule,
     load_native_compute_module,
 )
+from app.shared.infrastructure.native_compute.native_wire_values import (
+    wire_array,
+    wire_integer,
+    wire_object,
+    wire_required_text,
+)
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 from app.shared.types.extra_types import JSONValue
 
@@ -518,78 +524,24 @@ def _validate_candidate_identities(
         raise ValueError(f"{_ERROR}: seed returned as candidate")
 
 
-def _object(value: JSONValue, name: str) -> dict[str, JSONValue]:
-    """Narrow a decoded JSON value to an object.
-
-    Args:
-        value: Decoded JSON value.
-        name: Field name used in diagnostics.
-
-    Returns:
-        String-keyed JSON object.
-
-    Raises:
-        ValueError: If the value is not an object.
-    """
-    if not isinstance(value, dict):
-        raise ValueError(f"{_ERROR}: invalid {name}")
-    return value
+def _object(value: JSONValue | None, field: str) -> dict[str, JSONValue]:
+    """Narrow one decoded wire value to a JSON object."""
+    return wire_object(value, field, _ERROR)
 
 
-def _array(value: JSONValue, name: str) -> list[JSONValue]:
-    """Narrow a decoded JSON value to an array.
-
-    Args:
-        value: Decoded JSON value.
-        name: Field name used in diagnostics.
-
-    Returns:
-        Decoded JSON array.
-
-    Raises:
-        ValueError: If the value is not an array.
-    """
-    if not isinstance(value, list):
-        raise ValueError(f"{_ERROR}: invalid {name}")
-    return value
+def _array(value: JSONValue | None, field: str) -> list[JSONValue]:
+    """Narrow one decoded wire value to a JSON array."""
+    return wire_array(value, field, _ERROR)
 
 
-def _text(value: dict[str, JSONValue], name: str) -> str:
-    """Read one required non-empty text field.
-
-    Args:
-        value: Decoded JSON object.
-        name: Required field name.
-
-    Returns:
-        Non-empty string field value.
-
-    Raises:
-        ValueError: If the field is missing, empty, or not text.
-    """
-    item = value.get(name)
-    if not isinstance(item, str) or not item:
-        raise ValueError(f"{_ERROR}: invalid {name}")
-    return item
+def _text(value: dict[str, JSONValue], key: str) -> str:
+    """Read one required non-empty text field from the decoded wire object."""
+    return wire_required_text(value, key, _ERROR)
 
 
-def _integer(value: dict[str, JSONValue], name: str) -> int:
-    """Read one required non-negative integer field.
-
-    Args:
-        value: Decoded JSON object.
-        name: Required field name.
-
-    Returns:
-        Non-negative integer field value.
-
-    Raises:
-        ValueError: If the field is missing or not a non-negative integer.
-    """
-    item = value.get(name)
-    if not isinstance(item, int) or isinstance(item, bool) or item < 0:
-        raise ValueError(f"{_ERROR}: invalid {name}")
-    return item
+def _integer(value: dict[str, JSONValue], key: str) -> int:
+    """Read one required non-negative integer field from the decoded wire object."""
+    return wire_integer(value, key, _ERROR)
 
 
 def _boolean(value: dict[str, JSONValue], name: str) -> bool:

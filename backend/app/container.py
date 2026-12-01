@@ -152,15 +152,7 @@ def create_operational_readiness_cache(
 
 
 def create_session(database: Database) -> AsyncSession:
-    """Create a request-local async SQLAlchemy session from Database.
-
-    Args:
-        database [Database]: Value supplied to create_session.
-
-        database: Database used by this operation.
-    Returns:
-        AsyncSession: Value produced by create_session.
-    """
+    """Create a request-local async SQLAlchemy session from Database."""
     return database.session()
 
 
@@ -385,6 +377,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         reconciliation_repository=memory.reconciliation_repo,
         reconciliation_apply_service=memory.reconciliation_apply_service,
         compact_service=memory.memory_compact_service,
+        rag_readiness=memory.context_maintenance_service,
         compact_policy=memory.memory_compact_reconciliation_policy,
         index_maintenance_coordinator=index_maintenance_coordinator,
         checkpoint_store=providers.Factory(

@@ -12,7 +12,7 @@ from app.shared.serialization.orjson_codec import loads_json
 
 @dataclass(frozen=True, slots=True)
 class _RelationTarget:
-    """Immutable target extracted at the legacy frontmatter literal boundary."""
+    """Immutable target extracted from a frontmatter relation value."""
 
     path: str | None
     note_id: str | None
@@ -23,15 +23,6 @@ def _relation_targets(
     value: object,
     field_name: str | None = None,
 ) -> Iterable[_RelationTarget]:
-    """Execute relation targets.
-
-    Args:
-        value: Value being processed.
-        field_name: Field name used by this operation.
-
-    Returns:
-        Iterable[_RelationTarget] result produced by relation targets.
-    """
     if value is None:
         return ()
     if isinstance(value, str):
@@ -68,11 +59,8 @@ def _relation_targets(
 def _target_mapping_from_string(value: str) -> Mapping[object, object] | None:
     """Execute target mapping from string.
 
-    Args:
-        value: Value being processed.
-
     Returns:
-        Mapping found at the legacy literal boundary, when present.
+        Mapping decoded from a serialized literal string, when present.
     """
     if not value.lstrip().startswith("{"):
         return None
@@ -85,11 +73,8 @@ def _target_mapping_from_string(value: str) -> Mapping[object, object] | None:
 def _target_sequence_from_string(value: str) -> Sequence[object] | None:
     """Execute target sequence from string.
 
-    Args:
-        value: Value being processed.
-
     Returns:
-        Sequence found at the legacy literal boundary, when present.
+        Sequence decoded from a serialized literal string, when present.
     """
     if not value.lstrip().startswith("["):
         return None
@@ -100,13 +85,10 @@ def _target_sequence_from_string(value: str) -> Sequence[object] | None:
 
 
 def _structured_value(value: str) -> object:
-    """Parse JSON or a legacy Python literal for subsequent runtime narrowing.
-
-    Args:
-        value: Value being processed.
+    """Parse JSON or a serialized Python literal for subsequent runtime narrowing.
 
     Returns:
-        Literal result, including legacy non-JSON metadata, or None on parse failure.
+        Literal result, including Python-repr metadata stored by existing vault notes, or None on parse failure.
     """
     try:
         return loads_json(value)
@@ -121,15 +103,6 @@ def _target_from_mapping(
     value: Mapping[object, object],
     field_name: str | None,
 ) -> _RelationTarget:
-    """Execute target from mapping.
-
-    Args:
-        value: Value being processed.
-        field_name: Field name used by this operation.
-
-    Returns:
-        _RelationTarget result produced by target from mapping.
-    """
     path = (
         _string_field(value, "path")
         or _string_field(value, "target_path")
@@ -151,28 +124,11 @@ def _target_from_mapping(
 
 
 def _string_field(value: Mapping[object, object], key: str) -> str | None:
-    """Execute string field.
-
-    Args:
-        value: Value being processed.
-        key: Key used by this operation.
-
-    Returns:
-        str | None result produced by string field.
-    """
     raw = value.get(key)
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
 def _relation_or_none(value: str | None) -> ObsidianRelationType | None:
-    """Execute relation or none.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianRelationType | None result produced by relation or none.
-    """
     if value is None:
         return None
     try:

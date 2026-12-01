@@ -121,9 +121,6 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
 
         Args:
             payload: Validated payload for this operation.
-
-        Returns:
-            ObsidianNote result produced by upsert note.
         """
         now = datetime.now(UTC)
         path_model = await get_obsidian_file_by_path(
@@ -249,7 +246,6 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
 
         Args:
             payload: Validated payload for this operation.
-            now: Now used by this operation.
         """
         with self._session.no_autoflush:
             existing_embeddings = await existing_chunk_embeddings(
@@ -312,7 +308,6 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
 
         Args:
             payload: Validated payload for this operation.
-            now: Now used by this operation.
         """
         await self._session.execute(
             delete(ObsidianEdgeORM).where(

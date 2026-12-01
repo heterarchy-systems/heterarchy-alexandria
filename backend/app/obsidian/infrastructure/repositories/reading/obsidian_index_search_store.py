@@ -146,15 +146,6 @@ async def _recent_notes(
     session: AsyncSession,
     query: ObsidianSearchQuery,
 ) -> list[ObsidianSearchHit]:
-    """Execute recent notes.
-
-    Args:
-        session: Active session used by this operation.
-        query: Query used by this operation.
-
-    Returns:
-        list[ObsidianSearchHit] result produced by recent notes.
-    """
     statement = select(ObsidianFileORM).where(
         ObsidianFileORM.index_status == ObsidianIndexStatus.INDEXED.value
     )

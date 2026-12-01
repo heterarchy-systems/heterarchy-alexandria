@@ -22,11 +22,7 @@ class ReconciliationTemporalStore:
     """Persist and read temporal overlays by Context identifier."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize ReconciliationTemporalStore state and dependencies.
-
-        Args:
-            session: Active session used by this operation.
-        """
+        """Initialize ReconciliationTemporalStore state and dependencies."""
         self._session = session
 
     async def upsert(self, state: MemoryTemporalState) -> MemoryTemporalState:

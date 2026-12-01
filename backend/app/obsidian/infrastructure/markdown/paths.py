@@ -283,10 +283,6 @@ def _append_bounded_scan_error(
 def _is_visible_managed_path(managed_root: Path, candidate: Path) -> bool:
     """Return whether visible managed path.
 
-    Args:
-        managed_root: Managed root used by this operation.
-        candidate: Candidate used by this operation.
-
     Returns:
         Whether visible managed path.
     """
@@ -340,10 +336,6 @@ def validate_discovered_note_path(
 
 def _has_symlink_component(root: Path, candidate: Path) -> bool:
     """Return whether symlink component.
-
-    Args:
-        root: Root used by this operation.
-        candidate: Candidate used by this operation.
 
     Returns:
         Whether symlink component.

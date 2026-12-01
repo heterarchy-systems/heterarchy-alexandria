@@ -9,7 +9,6 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    ForeignKey,
     Integer,
     LargeBinary,
     String,
@@ -18,8 +17,6 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.memory.domain.event_enum.context_enums import (
-    ContextAccessActorType,
-    ContextAccessMethod,
     ContextChangeKind,
     ContextContentFormat,
     ContextImportance,
@@ -30,9 +27,7 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.shared.infrastructure.database import Base
 from app.shared.infrastructure.datetime_types import UTCDateTime
-from app.shared.infrastructure.embedding_vector_type import EmbeddingVectorType
 from app.shared.infrastructure.identifiers import ID_LENGTH, new_uuid
-from app.shared.types.embedding_types import EmbeddingVector
 from app.shared.types.extra_types import JSONValue
 
 
@@ -41,9 +36,6 @@ def _enum_values_sql(values: tuple[str, ...]) -> str:
 
     Args:
         values: Values being processed.
-
-    Returns:
-        str result produced by enum values sql.
     """
     return ",".join(f"'{value}'" for value in values)
 
@@ -179,89 +171,6 @@ class ContextChangeLogMetaORM(Base):
         CheckConstraint(
             "high_water_seq >= 0",
             name="ck_context_change_log_meta_non_negative",
-        ),
-    )
-
-
-class ContextChunkORM(Base):
-    """Searchable chunk for one context."""
-
-    __tablename__ = "context_chunks"
-
-    id: Mapped[str] = mapped_column(
-        String(ID_LENGTH), primary_key=True, default=new_uuid
-    )
-    context_id: Mapped[str] = mapped_column(
-        String(ID_LENGTH),
-        ForeignKey("contexts.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    heading: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
-    token_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    embedding: Mapped[EmbeddingVector | None] = mapped_column(
-        EmbeddingVectorType(), nullable=True
-    )
-    embedding_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    embedding_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    embedding_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    embedding_provider_version: Mapped[str | None] = mapped_column(
-        String(128), nullable=True
-    )
-    embedding_pooling_mode: Mapped[str | None] = mapped_column(
-        String(128), nullable=True
-    )
-    embedding_normalize: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    embedding_fingerprint_key: Mapped[str | None] = mapped_column(
-        String(1024), nullable=True, index=True
-    )
-    embedding_fingerprint_json: Mapped[dict[str, JSONValue] | None] = mapped_column(
-        "embedding_fingerprint", JSON, nullable=True
-    )
-    embedding_indexed_at: Mapped[datetime | None] = mapped_column(
-        UTCDateTime(), nullable=True
-    )
-    chunk_metadata: Mapped[dict[str, JSONValue]] = mapped_column(
-        "metadata", JSON, nullable=False, default=dict
-    )
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
-
-
-class ContextAccessEventORM(Base):
-    """Audit event for recent Context Vault views/recall accesses."""
-
-    __tablename__ = "context_access_events"
-
-    id: Mapped[str] = mapped_column(
-        String(ID_LENGTH), primary_key=True, default=new_uuid
-    )
-    context_id: Mapped[str] = mapped_column(
-        String(ID_LENGTH),
-        ForeignKey("contexts.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    accessed_at: Mapped[datetime] = mapped_column(
-        UTCDateTime(), nullable=False, index=True
-    )
-    actor_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    actor_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    access_method: Mapped[str] = mapped_column(String(32), nullable=False)
-    source_surface: Mapped[str | None] = mapped_column(String(255), nullable=True)
-
-    __table_args__ = (
-        CheckConstraint(
-            "actor_type IN "
-            f"({_enum_values_sql(tuple(item.value for item in ContextAccessActorType))})",
-            name="ck_context_access_events_actor_type",
-        ),
-        CheckConstraint(
-            "access_method IN "
-            f"({_enum_values_sql(tuple(item.value for item in ContextAccessMethod))})",
-            name="ck_context_access_events_access_method",
         ),
     )
 

@@ -18,14 +18,19 @@ from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
     ObsidianMutationOutcomeStatus,
 )
 from app.operations.application.dlq.archive_codec import ArchiveCodec
+from app.operations.application.dlq.batch_identity import batch_operation_identity
 from app.operations.application.dlq.contracts import (
     ArchiveReader,
     ArchiveWriter,
-    BatchIdentity,
     NoteOutcomeReader,
     PayloadReader,
 )
 from app.operations.application.dlq.live_inspection import LiveInspection
+from app.operations.application.dlq.reconcile_verdict import (
+    ReconcileVerdict,
+    classify_receipts,
+    reconcile_source,
+)
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterNotFoundError,
     MaintenanceDeadLetterNotRetryableError,
@@ -42,7 +47,6 @@ from app.operations.domain.entities.maintenance_job import (
 )
 from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceDeadLetterOutcomeClass,
-    MaintenanceDeadLetterRecommendedAction,
     MaintenanceDeadLetterRetirementClassification,
     MaintenanceJobKind,
     MaintenanceJobStatus,
@@ -58,11 +62,10 @@ class MaintenanceDeadLetterLifecycleService:
         reader: MaintenanceDeadLetterReader,
         writer: MaintenanceDeadLetterWriter,
         archive_namespace: str,
-        payload_reader: PayloadReader | None = None,
-        archive_writer: ArchiveWriter | None = None,
-        archive_reader: ArchiveReader | None = None,
-        note_outcome_reader: NoteOutcomeReader | None = None,
-        batch_identity: BatchIdentity | None = None,
+        payload_reader: PayloadReader,
+        archive_writer: ArchiveWriter,
+        archive_reader: ArchiveReader,
+        note_outcome_reader: NoteOutcomeReader,
     ) -> None:
         """Bind bounded DLQ coordination to its existing effect owners.
 
@@ -70,11 +73,10 @@ class MaintenanceDeadLetterLifecycleService:
             reader: Retained dead-letter evidence capability.
             writer: Retry and retirement mutation capability.
             archive_namespace: DLQ stream identity used to derive archive IDs.
-            payload_reader: Optional reader for staged batch payloads.
-            archive_writer: Optional insert-if-absent retirement archive writer.
-            archive_reader: Optional reader for persisted archive winners.
-            note_outcome_reader: Optional canonical note receipt reader.
-            batch_identity: Optional batch operation identity resolver.
+            payload_reader: Reader for staged batch payloads.
+            archive_writer: Insert-if-absent retirement archive writer.
+            archive_reader: Reader for persisted archive winners.
+            note_outcome_reader: Canonical note receipt reader.
         """
         if not archive_namespace.strip():
             raise ValueError("archive_namespace must not be blank")
@@ -84,9 +86,7 @@ class MaintenanceDeadLetterLifecycleService:
         self._archive_writer = archive_writer
         self._archive_reader = archive_reader
         self._note_outcome_reader = note_outcome_reader
-        self._live_inspection = LiveInspection(
-            payload_reader=payload_reader, batch_identity=batch_identity
-        )
+        self._live_inspection = LiveInspection(payload_reader=payload_reader)
         self._archive_codec = ArchiveCodec()
 
     async def inspect(self, entry_id: str) -> MaintenanceDeadLetterInspection:
@@ -103,7 +103,7 @@ class MaintenanceDeadLetterLifecycleService:
         if context is not None:
             return await self._live_inspection.inspect(context)
         archive_id = self.archive_id(normalized_entry_id)
-        archive = await self._read_archive(archive_id)
+        archive = await self._archive_reader(archive_id)
         if archive is None:
             raise MaintenanceDeadLetterNotFoundError("dead-letter entry was not found")
         return self._archive_codec.decode_inspection(
@@ -206,56 +206,40 @@ class MaintenanceDeadLetterLifecycleService:
             Per-item evidence and the bounded recommendation.
         """
         inspection = await self.inspect(entry_id)
-        if inspection.entry.kind is not MaintenanceJobKind.BATCH_NOTE_WRITE:
-            return MaintenanceDeadLetterReconcileResult(
-                entry_id=inspection.entry.entry_id,
-                job_id=inspection.entry.job_id,
-                outcome_class=inspection.outcome_class,
-                retryable=inspection.retryable,
-                recommended_action=inspection.recommended_action,
-            )
-        payload = inspection.source_payload
-        if payload is None:
-            return MaintenanceDeadLetterReconcileResult(
-                entry_id=inspection.entry.entry_id,
-                job_id=inspection.entry.job_id,
-                outcome_class=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
-                retryable=False,
-                recommended_action=MaintenanceDeadLetterRecommendedAction.RETAIN_AND_REVIEW_SOURCE,
-                source_available=False,
-            )
-        raw_operations = payload.get("operations")
-        if not isinstance(raw_operations, Sequence) or isinstance(
-            raw_operations, str | bytes
-        ):
-            return MaintenanceDeadLetterReconcileResult(
-                entry_id=inspection.entry.entry_id,
-                job_id=inspection.entry.job_id,
-                outcome_class=MaintenanceDeadLetterOutcomeClass.NON_RETRYABLE,
-                retryable=False,
-                recommended_action=MaintenanceDeadLetterRecommendedAction.RETIRE_INVALID_SOURCE,
-                source_available=False,
-            )
-        if self._note_outcome_reader is None:
-            return MaintenanceDeadLetterReconcileResult(
-                entry_id=inspection.entry.entry_id,
-                job_id=inspection.entry.job_id,
-                outcome_class=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
-                retryable=False,
-                recommended_action=MaintenanceDeadLetterRecommendedAction.WIRE_NOTE_RECEIPT_READER,
-            )
+        items: tuple[MaintenanceDeadLetterReconcileItem, ...] = ()
+        source = reconcile_source(inspection)
+        if isinstance(source, ReconcileVerdict):
+            verdict = source
+        else:
+            items = await self._receipt_items(source)
+            verdict = classify_receipts(items)
+        return MaintenanceDeadLetterReconcileResult(
+            entry_id=inspection.entry.entry_id,
+            job_id=inspection.entry.job_id,
+            outcome_class=verdict.outcome_class,
+            retryable=verdict.retryable,
+            items=items,
+            recommended_action=verdict.recommended_action,
+            source_available=verdict.source_available,
+        )
+
+    async def _receipt_items(
+        self, raw_operations: Sequence[JSONValue]
+    ) -> tuple[MaintenanceDeadLetterReconcileItem, ...]:
+        """Read the canonical receipt for each retained source operation.
+
+        Args:
+            raw_operations: Retained batch operation payloads in source order.
+
+        Returns:
+            Per-operation evidence, with unreadable inputs kept as items.
+        """
         items: list[MaintenanceDeadLetterReconcileItem] = []
-        has_unknown = False
-        has_conflict = False
-        has_pending = False
         for index, raw_operation in enumerate(raw_operations):
             try:
                 operation = BatchWriteOperation.from_payload(raw_operation)
-                idempotency_key, effect_identity = self._live_inspection.identity_for(
-                    operation
-                )
+                idempotency_key, effect_identity = batch_operation_identity(operation)
             except BatchValidationError, TypeError, ValueError:
-                has_unknown = True
                 items.append(
                     MaintenanceDeadLetterReconcileItem(
                         index=index,
@@ -269,7 +253,6 @@ class MaintenanceDeadLetterLifecycleService:
             try:
                 outcome = await self._note_outcome_reader(idempotency_key)
             except (OSError, RuntimeError, ValueError) as exc:
-                has_unknown = True
                 items.append(
                     MaintenanceDeadLetterReconcileItem(
                         index=index,
@@ -288,39 +271,7 @@ class MaintenanceDeadLetterLifecycleService:
                     outcome=outcome,
                 )
             )
-            if outcome.status in {
-                ObsidianMutationOutcomeStatus.UNKNOWN,
-                ObsidianMutationOutcomeStatus.RECONCILIATION_REQUIRED,
-            }:
-                has_unknown = True
-            elif outcome.status is ObsidianMutationOutcomeStatus.CONFLICTED:
-                has_conflict = True
-            elif outcome.status is ObsidianMutationOutcomeStatus.NOT_COMMITTED:
-                has_pending = True
-        if has_unknown:
-            outcome_class = MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME
-            retryable = False
-            action = MaintenanceDeadLetterRecommendedAction.RECONCILE_UNKNOWN_ITEMS
-        elif has_conflict:
-            outcome_class = MaintenanceDeadLetterOutcomeClass.CONFLICT
-            retryable = False
-            action = MaintenanceDeadLetterRecommendedAction.RETIRE_CONFLICTED_ITEMS
-        elif has_pending:
-            outcome_class = MaintenanceDeadLetterOutcomeClass.DEFINITIVE_FAILURE
-            retryable = True
-            action = MaintenanceDeadLetterRecommendedAction.RETRY_SAME_IDENTITY
-        else:
-            outcome_class = MaintenanceDeadLetterOutcomeClass.OBSOLETE
-            retryable = False
-            action = MaintenanceDeadLetterRecommendedAction.RETIRE_ALREADY_APPLIED
-        return MaintenanceDeadLetterReconcileResult(
-            entry_id=inspection.entry.entry_id,
-            job_id=inspection.entry.job_id,
-            outcome_class=outcome_class,
-            retryable=retryable,
-            items=tuple(items),
-            recommended_action=action,
-        )
+        return tuple(items)
 
     async def retire(
         self,
@@ -353,7 +304,7 @@ class MaintenanceDeadLetterLifecycleService:
             )
         normalized_entry_id = _entry_id(entry_id)
         archive_id = self.archive_id(normalized_entry_id)
-        archive = await self._read_archive(archive_id)
+        archive = await self._archive_reader(archive_id)
         context = await self._reader.get_dead_letter(normalized_entry_id)
         if archive is not None and context is None:
             return self._archive_codec.decode_retirement(
@@ -374,17 +325,12 @@ class MaintenanceDeadLetterLifecycleService:
                 retired_by=actor,
                 retired_at=datetime.now(UTC),
             )
-            writer = self._archive_writer
-            if writer is None:
-                raise MaintenanceQueueUnavailableError(
-                    "DLQ retirement archive writer is not configured"
-                )
-            inserted = await writer(archive_id, archive_body)
+            inserted = await self._archive_writer(archive_id, archive_body)
             if inserted:
                 archive = archive_body
             else:
                 try:
-                    archive = await self._read_archive(archive_id)
+                    archive = await self._archive_reader(archive_id)
                 except OSError as exc:
                     raise MaintenanceQueueUnavailableError(
                         "DLQ retirement archive winner is unreadable"
@@ -419,19 +365,6 @@ class MaintenanceDeadLetterLifecycleService:
             namespace=uuid.NAMESPACE_URL,
             name=f"alexandria:maintenance-dlq:{self._archive_namespace}:{entry_id}",
         ).hex
-
-    async def _read_archive(self, archive_id: str) -> dict[str, JSONValue] | None:
-        """Read the persisted archive through its existing optional owner.
-
-        Args:
-            archive_id: Stable archive identity.
-
-        Returns:
-            Persisted body, or None when absent or no reader is configured.
-        """
-        if self._archive_reader is None:
-            return None
-        return await self._archive_reader(archive_id)
 
 
 def _entry_id(entry_id: str) -> str:

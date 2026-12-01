@@ -297,19 +297,6 @@ def _fingerprint_payload(
     normalize: bool | None,
     dimensions: int | None,
 ) -> JSONObject:
-    """Execute fingerprint payload.
-
-    Args:
-        provider: Provider used by this operation.
-        model: Model used by this operation.
-        provider_version: Provider version used by this operation.
-        pooling_mode: Pooling mode used by this operation.
-        normalize: Normalize used by this operation.
-        dimensions: Dimensions used by this operation.
-
-    Returns:
-        JSONObject result produced by fingerprint payload.
-    """
     return {
         "provider": provider,
         "model": model,

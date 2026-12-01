@@ -30,7 +30,7 @@ class OperationalDataIntegritySnapshot:
 
 
 def unchecked_data_integrity_snapshot() -> OperationalDataIntegritySnapshot:
-    """Return the compatibility default when inventory is unavailable.
+    """Return the unchecked snapshot when inventory is unavailable.
 
     Returns:
         Unchecked data-integrity snapshot.

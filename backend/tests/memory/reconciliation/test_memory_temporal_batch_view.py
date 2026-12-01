@@ -38,7 +38,8 @@ from app.memory.infrastructure.repositories.memory_reconciliation_repository imp
 )
 from app.shared.infrastructure.database import Database
 
-FUTURE = datetime(2026, 12, 1, tzinfo=UTC)
+# Far enough ahead that the real-clock CURRENT view can never reach it.
+FUTURE = datetime(2999, 1, 1, tzinfo=UTC)
 
 
 def test_apply_view_loads_temporal_states_with_one_batch_query() -> None:

@@ -1,4 +1,4 @@
-"""Context record query routing across canonical Markdown and SQL storage."""
+"""Context record queries: canonical Markdown first, legacy SQL rows for listing."""
 
 from __future__ import annotations
 
@@ -8,10 +8,7 @@ from app.memory.application.contexts.records.context_service_ports import (
     ContextListPort,
 )
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
-from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextRecord,
-)
+from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
 from app.memory.domain.repositories.contexts.canonical_context_repository import (
     ICanonicalContextRepository,
@@ -19,26 +16,23 @@ from app.memory.domain.repositories.contexts.canonical_context_repository import
 from app.memory.domain.repositories.contexts.context_record_query_repository import (
     IContextRecordQueryRepository,
 )
-from app.shared.exceptions.memory_context_exceptions import (
-    MemoryContextNotFoundError,
-    MemoryContextValidationError,
-)
+from app.shared.exceptions.memory_context_exceptions import MemoryContextNotFoundError
 from app.shared.types.types_convert_utils import enum_value
 
 
 class ContextRecordQueryService(ContextListPort):
-    """Read Context records while preserving canonical storage ownership."""
+    """Read Context records, preferring canonical Markdown storage."""
 
     def __init__(
         self,
         repository: IContextRecordQueryRepository,
-        canonical_repository: ICanonicalContextRepository | None,
+        canonical_repository: ICanonicalContextRepository,
     ) -> None:
         """Create the Context record query service.
 
         Args:
-            repository: SQL-backed Context repository.
-            canonical_repository: Optional canonical Markdown Context repository.
+            repository: Legacy SQL Context row and change-log reader.
+            canonical_repository: Canonical Markdown Context repository.
         """
         self._repository = repository
         self._canonical_repository = canonical_repository
@@ -52,12 +46,11 @@ class ContextRecordQueryService(ContextListPort):
         Returns:
             Stored Context read model.
         """
-        canonical_repository = self._canonical_repository
-        if owns_canonical_context(canonical_repository, context_id):
-            assert canonical_repository is not None
-            context = await canonical_repository.get(context_id)
-        else:
-            context = await self._repository.get(context_id)
+        context = (
+            await self._canonical_repository.get(context_id)
+            if self._canonical_repository.owns(context_id)
+            else await self._repository.get(context_id)
+        )
         if context is None:
             raise MemoryContextNotFoundError(f"Context not found: {context_id}")
         return context
@@ -127,22 +120,6 @@ class ContextRecordQueryService(ContextListPort):
             include_archived=include_archived,
         )
 
-    async def chunks(self, context_id: str) -> list[ContextChunkRecord]:
-        """Return SQL chunks for one non-canonical Context.
-
-        Args:
-            context_id: Context identifier.
-
-        Returns:
-            Stored chunks for the Context.
-        """
-        if owns_canonical_context(self._canonical_repository, context_id):
-            raise MemoryContextValidationError(
-                "Canonical Markdown contexts do not expose SQL chunk operations"
-            )
-        await self.get(context_id)
-        return await self._repository.chunks(context_id)
-
     async def context_delta(
         self,
         cursor_token: str | None = None,
@@ -162,19 +139,3 @@ class ContextRecordQueryService(ContextListPort):
             cursor_token=cursor_token,
             max_rows=max_rows,
         )
-
-
-def owns_canonical_context(
-    canonical_repository: ICanonicalContextRepository | None,
-    context_id: str,
-) -> bool:
-    """Return whether the canonical Markdown repository owns one identifier.
-
-    Args:
-        canonical_repository: Optional canonical Context repository.
-        context_id: Context identifier.
-
-    Returns:
-        Whether the identifier belongs to canonical Markdown storage.
-    """
-    return canonical_repository is not None and canonical_repository.owns(context_id)

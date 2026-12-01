@@ -11,9 +11,6 @@ from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_map
     context_identity_from_frontmatter,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.domain.obsidian_note_type_aliases import (
-    normalized_alexandria_note_type,
-)
 from app.obsidian.infrastructure.markdown.frontmatter import (
     frontmatter_json,
     parse_markdown_document,
@@ -139,11 +136,11 @@ def prepare_body_patch_source(
     managed_hash_updated = False
     frontmatter_values = frontmatter_json(document.frontmatter)
     note_type_value = frontmatter_values.get("alexandria_type")
-    if note_type_value is None:
-        note_type_value = frontmatter_values.get("type")
-    if note_type_value is None:
-        note_type_value = frontmatter_values.get("item_type")
-    note_type = normalized_alexandria_note_type(note_type_value)
+    note_type = (
+        AlexandriaNoteType(note_type_value)
+        if isinstance(note_type_value, str) and note_type_value in AlexandriaNoteType
+        else None
+    )
 
     if note_type is AlexandriaNoteType.CONTEXT and "content_hash" in frontmatter_values:
         current_content_hash = frontmatter_values["content_hash"]

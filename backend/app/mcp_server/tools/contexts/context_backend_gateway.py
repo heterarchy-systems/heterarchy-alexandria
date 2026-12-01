@@ -14,7 +14,7 @@ from app.memory.interface.schemas.context.context_search_schema import (
     ContextSearchRequest,
 )
 from app.shared.serialization.model_codec import schema_payload
-from app.shared.types.extra_types import JSONObject, JSONValue
+from app.shared.types.extra_types import JSONValue
 
 
 async def alexandria_search(
@@ -80,30 +80,6 @@ async def alexandria_supersede_context(
     response = await client.post(
         f"/memory/contexts/{path_segment(context_id)}/supersede",
         schema_payload(request),
-    )
-    return response
-
-
-async def alexandria_delete_context(
-    client: AlexandriaApiClient,
-    context_id: str,
-    confirm: bool = False,
-) -> JSONValue:
-    """Hard delete one context after explicit confirmation.
-
-    Args:
-        client: Backend HTTP client.
-        context_id: Context identifier.
-        confirm: Explicit hard-delete confirmation; the backend refuses to
-            delete without it.
-
-    Returns:
-        Backend delete response, typically None for HTTP 204.
-    """
-    query: JSONObject | None = {"confirm": "true"} if confirm else None
-    response = await client.delete(
-        f"/memory/contexts/{path_segment(context_id)}",
-        params=query,
     )
     return response
 

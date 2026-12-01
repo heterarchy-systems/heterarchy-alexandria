@@ -261,9 +261,6 @@ class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
 def _root_path(config: ObsidianVaultConfig) -> Path:
     """Resolve the configured managed root inside its vault.
 
-    Args:
-        config: Typed configuration used by this operation.
-
     Returns:
         Managed root path inside the configured vault.
     """
@@ -273,11 +270,7 @@ def _root_path(config: ObsidianVaultConfig) -> Path:
 
 
 def _ensure_vault_layout(config: ObsidianVaultConfig) -> None:
-    """Create the default managed folder layout inside the configured vault.
-
-    Args:
-        config: Typed configuration used by this operation.
-    """
+    """Create the default managed folder layout inside the configured vault."""
     for folder in default_folders(config.alexandria_root):
         resolve_note_path(vault_path=config.vault_path, relative_path=folder).mkdir(
             parents=True, exist_ok=True

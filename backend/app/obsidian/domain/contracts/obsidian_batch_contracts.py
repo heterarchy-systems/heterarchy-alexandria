@@ -128,21 +128,6 @@ class BatchWriteOperation:
         except (TypeError, ValueError) as exc:
             raise BatchValidationError(f"BATCH_OPERATION_INVALID: {exc}") from exc
 
-    def command_parts(self) -> tuple[str, str, str, str, str | None, str | None]:
-        """Return (op, title, body, relative_path, note_id, expected_hash).
-
-        Returns:
-            Tuple of operation fields for command construction.
-        """
-        return (
-            self.op,
-            self.title,
-            self.body,
-            self.relative_path,
-            self.note_id,
-            self.expected_content_hash,
-        )
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BatchReadItemResult:

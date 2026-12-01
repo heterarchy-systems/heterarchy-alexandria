@@ -43,6 +43,9 @@ from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
     ObsidianValidationError,
 )
+from app.shared.type_validation.frontmatter_metadata_normalization import (
+    decode_frontmatter_objects,
+)
 from app.shared.types.extra_types import JSONObject, JSONValue
 from app.shared.types.types_convert_utils import now_utc
 
@@ -254,14 +257,8 @@ def _candidate_frontmatter(
     """Execute candidate frontmatter.
 
     Args:
-        candidate: Candidate used by this operation.
         supersedes_context_id: Identifier for supersedes context.
         conflict_set_ids: Identifiers for conflict set.
-        relation: Relation used by this operation.
-        related_note: Related note used by this operation.
-
-    Returns:
-        JSONObject result produced by candidate frontmatter.
     """
     frontmatter: JSONObject = {
         "scope": candidate.scope.value,
@@ -306,14 +303,6 @@ def _candidate_frontmatter(
 def _relation_frontmatter_field(
     relation: MemoryRelationType | None,
 ) -> str | None:
-    """Execute relation frontmatter field.
-
-    Args:
-        relation: Relation used by this operation.
-
-    Returns:
-        str | None result produced by relation frontmatter field.
-    """
     if relation is None or relation is MemoryRelationType.UNRELATED:
         return None
     return {
@@ -327,18 +316,10 @@ def _relation_frontmatter_field(
 
 
 def _source_refs(value: JSONValue | None) -> tuple[MemorySourceReference, ...]:
-    """Execute source refs.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        tuple[MemorySourceReference, ...] result produced by source refs.
-    """
     if not isinstance(value, list):
         return ()
     try:
-        return _SOURCE_REFS_ADAPTER.validate_python(value)
+        return _SOURCE_REFS_ADAPTER.validate_python(decode_frontmatter_objects(value))
     except ValidationError:
         return ()
 
@@ -347,15 +328,6 @@ def _merge_source_refs(
     existing: tuple[MemorySourceReference, ...],
     incoming: tuple[MemorySourceReference, ...],
 ) -> tuple[MemorySourceReference, ...]:
-    """Execute merge source refs.
-
-    Args:
-        existing: Existing used by this operation.
-        incoming: Incoming used by this operation.
-
-    Returns:
-        tuple[MemorySourceReference, ...] result produced by merge source refs.
-    """
     merged: list[MemorySourceReference] = []
     seen: set[tuple[str, str, str]] = set()
     for item in (*existing, *incoming):
@@ -368,28 +340,12 @@ def _merge_source_refs(
 
 
 def _string_list(value: JSONValue | None) -> tuple[str, ...]:
-    """Execute string list.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        tuple[str, ...] result produced by string list.
-    """
     if not isinstance(value, list):
         return ()
     return tuple(item for item in value if isinstance(item, str) and item.strip())
 
 
 def _lifecycle_status(value: str) -> str:
-    """Execute lifecycle status.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str result produced by lifecycle status.
-    """
     try:
         return ObsidianContextLifecycleStatus.from_frontmatter_text(value).value
     except ValueError as exc:
@@ -403,9 +359,6 @@ def _qualified_context_id(note_id: str) -> str:
 
     Args:
         note_id: Identifier for note.
-
-    Returns:
-        str result produced by qualified context id.
     """
     return f"{OBSIDIAN_CONTEXT_ID_PREFIX}{note_id}"
 
@@ -415,9 +368,6 @@ def _note_id(context_id: str | None) -> str | None:
 
     Args:
         context_id: Identifier for context.
-
-    Returns:
-        str | None result produced by note id.
     """
     if context_id is None or not context_id.startswith(OBSIDIAN_CONTEXT_ID_PREFIX):
         return None
@@ -426,12 +376,4 @@ def _note_id(context_id: str | None) -> str | None:
 
 
 def _datetime_text(value: datetime | None) -> str | None:
-    """Execute datetime text.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str | None result produced by datetime text.
-    """
     return None if value is None else value.isoformat()

@@ -16,7 +16,7 @@ from app.memory.domain.event_enum.context_enums import (
     ContextStorageStatus,
     MemoryFunction,
 )
-from app.shared.schemas.common_schemas import StrictRootSchemaModel, StrictSchemaModel
+from app.shared.schemas.common_schemas import StrictSchemaModel
 from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.types.extra_types import JSONObject
 
@@ -278,7 +278,3 @@ class ContextChunkResponse(StrictSchemaModel):
         AwareTimestamp,
         Field(description="Creation timestamp for this context chunk response."),
     ]
-
-
-class ContextChunkResponseList(StrictRootSchemaModel[list[ContextChunkResponse]]):
-    """Root response schema for context chunks."""

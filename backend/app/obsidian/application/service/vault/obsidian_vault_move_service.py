@@ -228,66 +228,11 @@ class ObsidianVaultMoveService:
             report_json_path=report_json_path,
         )
 
-    def empty_report(
-        self,
-        report_path: str | None,
-    ) -> ObsidianVaultMoveReport:
-        """Write and return a no-op move report.
-
-        Args:
-            report_path: Optional report path stem.
-
-        Returns:
-            Persisted no-op report.
-        """
-        config = self._vault_config_store.current()
-        verification = ObsidianVaultMoveVerification(
-            source_root_loose_notes_remaining=0,
-            reindex_status="skipped",
-            verification_hits=0,
-        )
-        report_paths = vault_move_report_paths(
-            vault_path=config.vault_path,
-            alexandria_root=config.alexandria_root,
-            request=ObsidianVaultMoveApplyRequest(
-                moves=(),
-                report_path=report_path,
-                reindex=False,
-                verification_query=None,
-            ),
-        )
-        report_markdown_path, report_json_path = write_vault_move_report(
-            report_paths=report_paths,
-            status="no_op",
-            moved=(),
-            skipped=(),
-            verification=verification,
-        )
-        return ObsidianVaultMoveReport(
-            status="no_op",
-            hard_delete_performed=False,
-            moved=(),
-            skipped=(),
-            ambiguous=(),
-            verification=verification,
-            report_markdown_path=report_markdown_path,
-            report_json_path=report_json_path,
-        )
-
 
 def _move_safety_issue(
     vault_path: Path,
     move: ObsidianVaultMoveRequest,
 ) -> ObsidianVaultMoveSkip | None:
-    """Execute move safety issue.
-
-    Args:
-        vault_path: Vault path used by this operation.
-        move: Move used by this operation.
-
-    Returns:
-        ObsidianVaultMoveSkip | None result produced by move safety issue.
-    """
     source = resolve_note_path(vault_path, move.source_path)
     destination = resolve_note_path(vault_path, move.destination_path)
     reason = move.reason.strip()
@@ -311,16 +256,6 @@ def _applicable_vault_moves(
     moves: Sequence[ObsidianVaultMoveCandidate],
     skipped: list[ObsidianVaultMoveSkip],
 ) -> list[ObsidianVaultMoveCandidate]:
-    """Execute applicable vault moves.
-
-    Args:
-        vault_path: Vault path used by this operation.
-        moves: Moves used by this operation.
-        skipped: Skipped used by this operation.
-
-    Returns:
-        list[ObsidianVaultMoveCandidate] result produced by applicable vault moves.
-    """
     applicable: list[ObsidianVaultMoveCandidate] = []
     seen_sources: set[str] = set()
     seen_destinations: set[str] = set()
@@ -350,15 +285,6 @@ def _move_skip(
     move: ObsidianVaultMoveRequest,
     reason: str,
 ) -> ObsidianVaultMoveSkip:
-    """Execute move skip.
-
-    Args:
-        move: Move used by this operation.
-        reason: Reason used by this operation.
-
-    Returns:
-        ObsidianVaultMoveSkip result produced by move skip.
-    """
     return ObsidianVaultMoveSkip(
         source_path=move.source_path,
         destination_path=move.destination_path,
@@ -367,14 +293,6 @@ def _move_skip(
 
 
 def _loose_note_count(paths: set[Path]) -> int:
-    """Execute loose note count.
-
-    Args:
-        paths: Paths used by this operation.
-
-    Returns:
-        int result produced by loose note count.
-    """
     return sum(
         1
         for path in paths

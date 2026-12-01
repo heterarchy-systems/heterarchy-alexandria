@@ -42,11 +42,7 @@ class SqlAlchemyMemoryReconciliationRepository(
     """Assemble focused stores behind the stable transaction-scoped repository API."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize SqlAlchemyMemoryReconciliationRepository state and dependencies.
-
-        Args:
-            session: Active session used by this operation.
-        """
+        """Initialize SqlAlchemyMemoryReconciliationRepository state and dependencies."""
         self._plan_store = ReconciliationPlanStore(session)
         self._result_store = ReconciliationResultStore(session)
         self._relation_store = ReconciliationRelationStore(session)

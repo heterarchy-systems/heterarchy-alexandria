@@ -13,21 +13,20 @@ from typing import cast
 import anyio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from tests.memory.context_seed import seed_context
 
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
-from app.memory.domain.event_enum.context_enums import ContextChangeKind, ContextKind
+from app.memory.domain.event_enum.context_enums import ContextChangeKind
 from app.memory.domain.types.context_change_cursor import (
     CONTEXT_CHANGE_CURSOR_VERSION,
     CONTEXT_CHANGE_LOG_SCOPE,
     decode_context_change_cursor,
 )
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
 from app.memory.infrastructure.repositories.contexts.change_log.context_change_log_writer import (
     context_change_content_hash,
     record_context_change,
+)
+from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
+    ContextRecordQueryStore,
 )
 from app.shared.exceptions.memory_context_exceptions import (
     ContextChangeCursorInvalidError,
@@ -48,16 +47,41 @@ async def _postgres_session() -> AsyncIterator[AsyncSession]:
         await database.shutdown()
 
 
-async def _repository(session: AsyncSession) -> SqlAlchemyContextRepository:
-    """Create one repository facade for the session.
+async def _repository(session: AsyncSession) -> ContextRecordQueryStore:
+    """Create one delta reader for the session.
 
     Args:
         session: Active async database session.
 
     Returns:
-        SQL-backed Context repository.
+        SQL-backed change-log reader.
     """
-    return SqlAlchemyContextRepository(session=session)
+    return ContextRecordQueryStore(session=session)
+
+
+async def _record_change(
+    session: AsyncSession,
+    context_id: str,
+    change_kind: ContextChangeKind,
+    content: str,
+    recorded_at: datetime | None = None,
+) -> None:
+    """Append one change-log entry the way the canonical index write does.
+
+    Args:
+        session: Active async database session.
+        context_id: Canonical Context identifier.
+        change_kind: Recorded change kind.
+        content: Post-change content text.
+        recorded_at: Optional shared mutation timestamp.
+    """
+    await record_context_change(
+        session,
+        context_id=context_id,
+        change_kind=change_kind,
+        content_hash=context_change_content_hash(content),
+        recorded_at=datetime.now(UTC) if recorded_at is None else recorded_at,
+    )
 
 
 async def _full_delta_page(session: AsyncSession) -> ContextDeltaPage:
@@ -189,20 +213,14 @@ def test_context_delta_empty_log_returns_fresh_cursor_without_entries() -> None:
 
 
 def test_context_delta_records_archived_transition_with_content_hash() -> None:
-    """Archiving a context should record one sequence-ordered archived entry."""
+    """A recorded archive should surface one sequence-ordered entry with its hash."""
 
     async def scenario() -> tuple[str, int, str, str]:
         async with _postgres_session() as session:
-            repository = await _repository(session)
-            seeded = await seed_context(
-                session,
-                kind=ContextKind.HANDOFF,
-                title="Delta archive handoff",
-                content="# Delta archive\n\nBody that gets hashed.",
+            content = "# Delta archive\n\nBody that gets hashed."
+            await _record_change(
+                session, "obsidian:delta-archive", ContextChangeKind.ARCHIVED, content
             )
-            await session.commit()
-
-            archived = await repository.archive(seeded.id)
             await session.commit()
 
             page = await _full_delta_page(session)
@@ -212,7 +230,7 @@ def test_context_delta_records_archived_transition_with_content_hash() -> None:
                 entry.change_kind,
                 entry.sequence,
                 entry.content_hash.hex(),
-                context_change_content_hash(archived.content).hex(),
+                context_change_content_hash(content).hex(),
             )
 
     change_kind, sequence, stored_hash, expected_hash = anyio.run(scenario)
@@ -222,71 +240,25 @@ def test_context_delta_records_archived_transition_with_content_hash() -> None:
     assert stored_hash == expected_hash
 
 
-def test_context_delta_ignores_unhooked_seeds_and_records_deletes() -> None:
-    """Only hooked SQL mutation sites produce entries; deletes stay visible."""
-
-    async def scenario() -> tuple[int, int, str, str | None]:
-        async with _postgres_session() as session:
-            repository = await _repository(session)
-            doomed = await seed_context(
-                session,
-                kind=ContextKind.PLAN,
-                title="Doomed plan",
-                content="# Doomed plan\n\nDeleted later.",
-            )
-            await seed_context(
-                session,
-                kind=ContextKind.PLAN,
-                title="Untouched plan",
-                content="# Untouched plan\n\nNever mutated.",
-            )
-            await session.commit()
-
-            before = await _full_delta_page(session)
-            await repository.delete(doomed.id)
-            await session.commit()
-
-            page = await _full_delta_page(session)
-            gone = await repository.get(doomed.id)
-            await session.commit()
-            return (
-                len(before.entries),
-                len(page.entries),
-                page.entries[0].change_kind,
-                None if gone is None else gone.id,
-            )
-
-    seeded_entry_count, deleted_entry_count, deleted_kind, surviving_id = anyio.run(
-        scenario
-    )
-
-    assert seeded_entry_count == 0
-    assert deleted_entry_count == 1
-    assert deleted_kind == "deleted"
-    assert surviving_id is None
-
-
 def test_context_delta_orders_by_sequence_for_identical_timestamps() -> None:
     """Identical recorded_at values must not reorder sequence-ordered entries."""
 
     async def scenario() -> tuple[int, int, str, str]:
         async with _postgres_session() as session:
-            first = await seed_context(session, title="First", content="# First")
-            second = await seed_context(session, title="Second", content="# Second")
             identical_stamp = datetime(2026, 9, 14, 12, 0, tzinfo=UTC)
-            await record_context_change(
+            await _record_change(
                 session,
-                context_id=first.id,
-                change_kind=ContextChangeKind.ARCHIVED,
-                content_hash=context_change_content_hash(first.content),
-                recorded_at=identical_stamp,
+                "obsidian:first",
+                ContextChangeKind.ARCHIVED,
+                "# First",
+                identical_stamp,
             )
-            await record_context_change(
+            await _record_change(
                 session,
-                context_id=second.id,
-                change_kind=ContextChangeKind.DELETED,
-                content_hash=context_change_content_hash(second.content),
-                recorded_at=identical_stamp,
+                "obsidian:second",
+                ContextChangeKind.UPDATED,
+                "# Second",
+                identical_stamp,
             )
             await session.commit()
 
@@ -313,10 +285,12 @@ def test_context_delta_pagination_resumes_exactly_without_loss_or_duplicates() -
         async with _postgres_session() as session:
             repository = await _repository(session)
             for index in range(5):
-                seeded = await seed_context(
-                    session, title=f"Paged handoff {index}", content=f"# Page {index}"
+                await _record_change(
+                    session,
+                    f"obsidian:paged-{index}",
+                    ContextChangeKind.UPDATED,
+                    f"# Page {index}",
                 )
-                await repository.archive(seeded.id)
                 await session.commit()
 
             sequences: list[int] = []
@@ -370,10 +344,9 @@ def test_context_delta_replay_is_idempotent_and_never_writes() -> None:
     async def scenario() -> tuple[list[int], list[int], int]:
         async with _postgres_session() as session:
             repository = await _repository(session)
-            seeded = await seed_context(
-                session, title="Replay handoff", content="# Replay"
+            await _record_change(
+                session, "obsidian:replay", ContextChangeKind.ARCHIVED, "# Replay"
             )
-            await repository.archive(seeded.id)
             await session.commit()
 
             first = await repository.context_delta(cursor_token=None, max_rows=32)
@@ -397,22 +370,20 @@ def test_context_delta_replay_is_idempotent_and_never_writes() -> None:
     assert row_delta == 0
 
 
-def test_archived_mutation_rollback_leaves_change_log_empty() -> None:
+def test_rolled_back_change_record_leaves_change_log_empty() -> None:
     """A rolled-back mutation must roll its change record and sequence back too."""
 
     async def scenario() -> tuple[int, int]:
         async with _postgres_session() as session:
-            repository = await _repository(session)
-            seeded = await seed_context(
-                session, title="Rollback handoff", content="# Rollback"
+            await _record_change(
+                session, "obsidian:rollback", ContextChangeKind.ARCHIVED, "# Rollback"
             )
-            await session.commit()
-
-            await repository.archive(seeded.id)
             await session.rollback()
 
             empty = await _full_delta_page(session)
-            await repository.archive(seeded.id)
+            await _record_change(
+                session, "obsidian:rollback", ContextChangeKind.ARCHIVED, "# Rollback"
+            )
             await session.commit()
             committed = await _full_delta_page(session)
             await session.commit()

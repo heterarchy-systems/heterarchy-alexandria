@@ -27,7 +27,6 @@ class ObsidianGraphService:
         """Initialize ObsidianGraphService state and dependencies.
 
         Args:
-            repository: Repository used by this operation.
             graph_reader: Optional active graph projection reader.
         """
         self._repository = repository
@@ -105,9 +104,6 @@ class ObsidianGraphService:
             graph_reader: Active graph projection reader.
             note_id: Identifier for note.
             limit: Maximum number of items to process or return.
-
-        Returns:
-            list[ObsidianRelatedNote] result produced by hydrate related.
         """
         graph_results = await graph_reader.related_notes(
             note_id=note_id,

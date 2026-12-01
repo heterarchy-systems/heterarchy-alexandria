@@ -48,7 +48,7 @@ def test_foreign_recovery_cannot_replace_or_clear_current_owner(
     foreign = _plan(key="foreign", automatic=True, steps=())
     RecoveryActiveLockStore.write(owner)
     with pytest.raises(RecoveryInProgressError):
-        RecoveryActiveLockStore.checkpoint_step(foreign, "reindex_vault")
+        RecoveryActiveLockStore.checkpoint_step(foreign, "VAULT_REINDEX")
     RecoveryActiveLockStore.clear(foreign)
     active = RecoveryActiveLockStore.read()
     assert active is not None and active.run_id == owner.id

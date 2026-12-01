@@ -1,30 +1,28 @@
 """Routes for Memory Compact artifacts."""
 
-from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from typing_extensions import TypedDict
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.container import ApplicationContainer
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
+from app.memory.application.memory_compacts.lifecycle.current_compact_gates import (
+    CurrentCompactRagGatePass,
+    current_compact_freshness_warnings,
+    require_rag_healthy_for_current,
+)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
-from app.memory.domain.entities.context_read_models import RagDependencyHealth
-from app.memory.domain.entities.memory_compact import MemoryCompact
-from app.memory.domain.event_enum.context_enums import RagHealthState
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactStatus,
-    MemoryStewardReadinessWarningCode,
 )
 from app.memory.interface.schemas.memory_compact.memory_compact_review_schema import (
     MemoryCompactDraftEditRequest,
     MemoryCompactMarkCurrentRequest,
-    MemoryCompactReviewRequest,
     MemoryCompactReviewResponse,
 )
 from app.memory.interface.schemas.memory_compact.memory_compact_schema import (
@@ -44,17 +42,6 @@ from app.shared.type_validation.strict_json_body import (
 )
 
 router = APIRouter(prefix="/memory/compacts", tags=["memory-compacts"])
-
-
-class RagHealthGateBlockDetail(TypedDict, closed=True):
-    """Structured RAG healthy-gate block payload."""
-
-    error: str
-    gate_status: str
-    components: list[str]
-    warnings: list[str]
-    recommended_recovery_tools: list[str]
-    retryable: bool
 
 
 @router.get(
@@ -136,9 +123,7 @@ async def get_current_memory_compact(
     compact = await service.current(project=project)
     return MemoryCompactResponse.from_entity(
         compact,
-        warnings=_CurrentCompactRagGuard.current_compact_warnings(
-            compact, max_compact_age_days
-        ),
+        warnings=current_compact_freshness_warnings(compact, max_compact_age_days),
     )
 
 
@@ -206,8 +191,8 @@ async def create_memory_compact(
     """
     rag_gate = None
     if request.status == MemoryCompactStatus.CURRENT:
-        rag_gate = await _CurrentCompactRagGuard.ensure_rag_healthy_for_current(
-            maintenance_service
+        rag_gate = _rag_gate_response(
+            await require_rag_healthy_for_current(maintenance_service)
         )
     compact = await service.create(request.to_create())
     return MemoryCompactResponse.from_entity(compact, rag_gate=rag_gate)
@@ -248,8 +233,8 @@ async def mark_memory_compact_current(
     Returns:
         Updated current Memory Compact response.
     """
-    rag_gate = await _CurrentCompactRagGuard.ensure_rag_healthy_for_current(
-        maintenance_service
+    rag_gate = _rag_gate_response(
+        await require_rag_healthy_for_current(maintenance_service)
     )
     compact = await service.mark_current(
         compact_id,
@@ -272,10 +257,6 @@ async def mark_memory_compact_current(
 @inject
 async def review_memory_compact(
     compact_id: str,
-    request: Annotated[
-        MemoryCompactReviewRequest | None,
-        Depends(model_validate_optional_json_body(MemoryCompactReviewRequest)),
-    ],
     service: Annotated[
         MemoryCompactService,
         Depends(Provide[ApplicationContainer.memory.memory_compact_service]),
@@ -285,13 +266,11 @@ async def review_memory_compact(
 
     Args:
         compact_id: Memory Compact identifier.
-        request: Validated compatibility input; current sources are read server-side.
         service: Memory Compact application service.
 
     Returns:
-        Structured quality review result.
+        Structured quality review result; current sources are read server-side.
     """
-    del request
     result = await service.review(compact_id)
     return MemoryCompactReviewResponse.from_result(result)
 
@@ -361,153 +340,6 @@ async def archive_memory_compact(
     return MemoryCompactResponse.from_entity(compact)
 
 
-class _CurrentCompactRagGuard:
-    """Enforce RAG health gates and freshness warnings for CURRENT compacts."""
-
-    @staticmethod
-    def current_compact_warnings(
-        compact: MemoryCompact, max_compact_age_days: int
-    ) -> list[str]:
-        """Derive freshness warnings for the current Memory Compact response.
-
-        Args:
-            compact: Current Memory Compact entity.
-            max_compact_age_days: Maximum accepted age in days before flagging staleness.
-
-        Returns:
-            List of freshness warning codes for the current compact.
-        """
-        freshness_reference = compact.reviewed_at or compact.updated_at
-        if datetime.now(UTC) - freshness_reference > timedelta(
-            days=max_compact_age_days
-        ):
-            return [
-                MemoryStewardReadinessWarningCode.CURRENT_MEMORY_COMPACT_STALE.value
-            ]
-        return []
-
-    @classmethod
-    async def ensure_rag_healthy_for_current(
-        cls,
-        maintenance_service: ContextEmbeddingMaintenanceService,
-    ) -> MemoryCompactRagGateResponse:
-        """Verify RAG subsystem health before creating or promoting a CURRENT compact.
-
-        Args:
-            maintenance_service: Context embedding readiness service dependency.
-
-        Returns:
-            Passed RAG health gate summary attached to the compact response.
-
-        Raises:
-            HTTPException: If RAG status cannot be inspected or any component is unhealthy.
-        """
-        try:
-            health = await maintenance_service.rag_health_with_index_status()
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=cls._rag_health_block_detail(
-                    blockers=[
-                        MemoryStewardReadinessWarningCode.RAG_STATUS_UNAVAILABLE.value
-                    ],
-                    warnings=[],
-                ),
-            ) from exc
-        blockers = cls._rag_health_blockers(health)
-        if blockers:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=cls._rag_health_block_detail(
-                    blockers=blockers,
-                    warnings=list(health.warnings),
-                ),
-            )
-        return MemoryCompactRagGateResponse(
-            gate_status="passed",
-            checked_at=datetime.now(UTC),
-            fingerprint=health.fingerprint,
-            warnings=list(health.warnings),
-        )
-
-    @staticmethod
-    def _rag_health_blockers(health: RagDependencyHealth) -> list[str]:
-        """Collect blocking RAG health warning codes from dependency health status.
-
-        Args:
-            health: RAG dependency health snapshot.
-
-        Returns:
-            Ordered list of blocking RAG health warning codes.
-        """
-        blockers: list[str] = []
-        if health.fts is not RagHealthState.HEALTHY:
-            blockers.append(MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value)
-        if health.vector is not RagHealthState.HEALTHY:
-            blockers.append(
-                MemoryStewardReadinessWarningCode.RAG_VECTOR_NOT_HEALTHY.value
-            )
-        if health.embedding is RagHealthState.REINDEX_REQUIRED:
-            blockers.append(
-                MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value
-            )
-        elif health.embedding is not RagHealthState.HEALTHY:
-            blockers.append(
-                MemoryStewardReadinessWarningCode.RAG_EMBEDDING_NOT_HEALTHY.value
-            )
-        if health.warnings:
-            blockers.append(
-                MemoryStewardReadinessWarningCode.RAG_STATUS_WARNINGS_PRESENT.value
-            )
-        return blockers
-
-    @classmethod
-    def _rag_health_block_detail(
-        cls,
-        blockers: list[str],
-        warnings: list[str],
-    ) -> RagHealthGateBlockDetail:
-        """Build the structured HTTP error detail payload for a blocked RAG gate.
-
-        Args:
-            blockers: Blocking RAG component warning codes.
-            warnings: Additional diagnostic warnings from RAG status.
-
-        Returns:
-            Structured RAG health gate block detail dictionary.
-        """
-        return RagHealthGateBlockDetail(
-            error="blocked_by_rag_health",
-            gate_status="blocked",
-            components=blockers,
-            warnings=warnings,
-            recommended_recovery_tools=cls._rag_health_recovery_tools(blockers),
-            retryable=True,
-        )
-
-    @staticmethod
-    def _rag_health_recovery_tools(blockers: list[str]) -> list[str]:
-        """Recommend MCP recovery tools for a set of RAG health gate blockers.
-
-        Args:
-            blockers: Blocking RAG component warning codes.
-
-        Returns:
-            Ordered list of recommended MCP tool names.
-        """
-        reindex_code = (
-            MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value
-        )
-        tools: list[str] = []
-        if reindex_code in blockers:
-            tools.append("alexandria_reindex_context_embeddings")
-        if any(blocker != reindex_code for blocker in blockers):
-            tools.append("alexandria_check_context_rag_status")
-        if not tools:
-            tools.append("alexandria_check_context_rag_status")
-        return tools
-
-
 @router.post("/{compact_id}/draft", response_model=MemoryCompactResponse)
 @router_exception_status(MEMORY_COMPACT_ROUTE_EXCEPTION_MAPPING)
 @inject
@@ -536,3 +368,15 @@ async def edit_memory_compact_draft(
         compact_id, request.markdown_body, request.expected_draft_hash
     )
     return MemoryCompactResponse.from_entity(compact)
+
+
+def _rag_gate_response(
+    gate: CurrentCompactRagGatePass,
+) -> MemoryCompactRagGateResponse:
+    """Map passed RAG gate evidence to its response schema."""
+    return MemoryCompactRagGateResponse(
+        gate_status="passed",
+        checked_at=gate.checked_at,
+        fingerprint=gate.fingerprint,
+        warnings=list(gate.warnings),
+    )

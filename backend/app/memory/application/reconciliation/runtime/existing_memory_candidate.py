@@ -42,7 +42,9 @@ from app.memory.domain.repositories.reconciliation.memory_reconciliation_use_cas
     IMemoryExistingReconciliationRepository,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
-from app.shared.serialization.orjson_codec import loads_json
+from app.shared.type_validation.frontmatter_metadata_normalization import (
+    decode_frontmatter_objects,
+)
 from app.shared.types.extra_types import JSONValue
 
 _CLAIMS_ADAPTER = TypeAdapter(tuple[CanonicalClaim, ...])
@@ -148,24 +150,19 @@ class ExistingMemoryCandidatePolicy:
     def canonical_claims(
         metadata: ContextMetadataPayload,
     ) -> tuple[CanonicalClaim, ...]:
-        """Read claims leniently from legacy or current Context metadata.
+        """Read claims from stored Context metadata.
 
         Args:
-            metadata: Stored Context metadata, including legacy JSON text values.
+            metadata: Stored Context metadata.
 
         Returns:
             Parsed claims, or an empty tuple when stored claims are absent or invalid.
         """
         value: JSONValue | None = metadata.get("canonical_claims")
-        if isinstance(value, str):
-            try:
-                value = loads_json(value)
-            except TypeError, ValueError:
-                return ()
         if not isinstance(value, list):
             return ()
         try:
-            return _CLAIMS_ADAPTER.validate_python(value)
+            return _CLAIMS_ADAPTER.validate_python(decode_frontmatter_objects(value))
         except ValidationError:
             return ()
 

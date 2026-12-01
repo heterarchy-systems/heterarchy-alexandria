@@ -6,7 +6,6 @@ from typing import Annotated
 from urllib.parse import ParseResult, urlparse
 
 from pydantic import (
-    AliasChoices,
     Field,
     SecretStr,
     StringConstraints,
@@ -55,9 +54,6 @@ class McpConfig(BaseSettings):
         SecretStr | None,
         Field(
             description="MCP local approval key.",
-            validation_alias=AliasChoices(
-                "SERVICE_MCP_LOCAL_APPROVAL_KEY", "ALEXANDRIA_OPERATOR_API_KEY"
-            ),
             repr=False,
         ),
     ]

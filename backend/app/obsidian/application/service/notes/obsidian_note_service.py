@@ -276,14 +276,7 @@ class ObsidianNoteService(ObsidianSearchPort):
         self,
         command: ObsidianWriteNote,
     ) -> ObsidianNoteWriteResult:
-        """Execute an explicit create, update, or upsert without identity guessing.
-
-        Args:
-            command: Value supplied to write_note.
-
-        Returns:
-            Result produced by write_note.
-        """
+        """Execute an explicit create, update, or upsert without identity guessing."""
         async with self._index_maintenance_coordinator.operation(
             name="obsidian_explicit_note_write", wait=True
         ):

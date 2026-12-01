@@ -94,7 +94,7 @@ class NativeObsidianGraphEdgeBuilder(ObsidianGraphEdgeComputeProvider):
             body: Markdown body text.
 
         Returns:
-            Existing ObsidianEdgeIndex DTOs in deterministic legacy order.
+            Existing ObsidianEdgeIndex DTOs in deterministic order.
 
         Raises:
             ValueError: If native output violates the reference-extraction wire contract.
@@ -129,14 +129,6 @@ def create_native_obsidian_graph_edge_builder() -> NativeObsidianGraphEdgeBuilde
 
 
 def _frontmatter_edge_inputs(frontmatter: JSONObject) -> list[_FrontmatterEdgeWire]:
-    """Execute frontmatter edge inputs.
-
-    Args:
-        frontmatter: Frontmatter used by this operation.
-
-    Returns:
-        list[_FrontmatterEdgeWire] result produced by frontmatter edge inputs.
-    """
     edges: list[_FrontmatterEdgeWire] = []
     for field_name, fallback_relation in _FRONTMATTER_RELATIONS:
         if field_name == "source_refs" and "source_ref_links" in frontmatter:
@@ -159,9 +151,6 @@ def _frontmatter_edge_inputs(frontmatter: JSONObject) -> list[_FrontmatterEdgeWi
 def _decode_edges(value: JSONValue) -> list[ObsidianEdgeIndex]:
     """Decode edges.
 
-    Args:
-        value: Value being processed.
-
     Returns:
         Decoded edges.
     """
@@ -183,14 +172,6 @@ def _decode_edges(value: JSONValue) -> list[ObsidianEdgeIndex]:
 
 
 def _edge(value: JSONValue) -> ObsidianEdgeIndex:
-    """Execute edge.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ObsidianEdgeIndex result produced by edge.
-    """
     edge = _object(value, "edge")
     edge_id = _required_text(edge, "edge_id")
     source_note_id = _required_text(edge, "source_note_id")

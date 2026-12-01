@@ -1,4 +1,4 @@
-"""Read persistence port for Context records, chunks, and changes."""
+"""Read persistence port for legacy SQL Context rows and change deltas."""
 
 from __future__ import annotations
 
@@ -6,19 +6,16 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
-from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextRecord,
-)
+from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
 
 
 class IContextRecordQueryRepository(ABC):
-    """Read Context records, chunks, and change deltas."""
+    """Read legacy SQL Context rows and the Context change log."""
 
     @abstractmethod
     async def get(self, context_id: str) -> ContextRecord | None:
-        """Return one non-deleted context by id.
+        """Return one SQL Context row by id.
 
         Args:
             context_id: Context identifier.
@@ -69,17 +66,6 @@ class IContextRecordQueryRepository(ABC):
 
         Returns:
             Matching context rows and total count before pagination.
-        """
-
-    @abstractmethod
-    async def chunks(self, context_id: str) -> list[ContextChunkRecord]:
-        """Return chunks for one context.
-
-        Args:
-            context_id: Context identifier.
-
-        Returns:
-            Stored chunks for the context.
         """
 
     @abstractmethod

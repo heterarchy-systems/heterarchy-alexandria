@@ -141,8 +141,6 @@ class ObsidianNoteWriter:
 
         Args:
             payload: Validated payload for this operation.
-            existing_note: Existing note used by this operation.
-            frontmatter_mode: Frontmatter mode used by this operation.
             receipt: Durable ordinary-write admission when this is an effect path.
 
         Returns:

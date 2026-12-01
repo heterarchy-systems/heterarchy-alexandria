@@ -379,12 +379,6 @@ def _persist_created_compact(
     store: MemoryCompactNoteStore,
     compact: MemoryCompact,
 ) -> None:
-    """Execute persist created compact.
-
-    Args:
-        store: Store used by this operation.
-        compact: Compact used by this operation.
-    """
     snapshot = tuple(
         item for item in store.read_all() if item.project == compact.project
     )
@@ -409,11 +403,7 @@ def _require_compact(
     """Execute require compact.
 
     Args:
-        store: Store used by this operation.
         compact_id: Identifier for compact.
-
-    Returns:
-        MemoryCompact result produced by require compact.
     """
     compact = store.get(compact_id)
     if compact is None:
@@ -429,8 +419,6 @@ def _supersede_current_project(
     """Execute supersede current project.
 
     Args:
-        store: Store used by this operation.
-        project: Project used by this operation.
         excluded_id: Identifier for excluded.
     """
     now = datetime.now(UTC)
@@ -487,18 +475,6 @@ def _filter_compacts(
     covered_after: datetime | None,
     covered_before: datetime | None,
 ) -> list[MemoryCompact]:
-    """Execute filter compacts.
-
-    Args:
-        compacts: Compacts used by this operation.
-        project: Project used by this operation.
-        status: Status value used by this operation.
-        covered_after: Covered after used by this operation.
-        covered_before: Covered before used by this operation.
-
-    Returns:
-        list[MemoryCompact] result produced by filter compacts.
-    """
     if project is not None:
         compacts = [item for item in compacts if item.project == project]
     if status is not None:
@@ -521,9 +497,6 @@ def _source_refs(
     Args:
         compact_id: Identifier for compact.
         payload: Validated payload for this operation.
-
-    Returns:
-        tuple[MemoryCompactSourceRef, ...] result produced by source refs.
     """
     return tuple(
         MemoryCompactSourceRef(

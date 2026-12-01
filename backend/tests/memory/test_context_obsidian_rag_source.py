@@ -12,9 +12,14 @@ from sqlalchemy import delete, event, func, select
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
-from tests.memory.context_seed import seed_context
 from tests.memory.context_services import create_context_services
 
+from app.memory.application.contexts.records.context_record_lifecycle_service import (
+    ContextRecordLifecycleService,
+)
+from app.memory.application.contexts.records.context_record_query_service import (
+    ContextRecordQueryService,
+)
 from app.memory.application.integration.obsidian_canonical_context_gateway import (
     ObsidianCanonicalContextGateway,
 )
@@ -28,14 +33,12 @@ from app.memory.domain.contracts.context_recall_contracts import (
     validated_scope_identity,
 )
 from app.memory.domain.event_enum.context_enums import (
-    ContextKind,
     ContextScope,
     RagHealthState,
     RagStrategy,
 )
-from app.memory.infrastructure.models.context_models import ContextChunkORM
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
+from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
+    ContextRecordQueryStore,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
@@ -160,10 +163,7 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
             )
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
+                session=session,
             )
             pack = await service.retrieval.search(
                 query="command usage",
@@ -223,10 +223,7 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
             )
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
+                session=session,
             )
             pack = await service.retrieval.search(
                 query="Alexandria Memory Steward Contract",
@@ -355,12 +352,9 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
                     )
                 service = create_context_services(
                     retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                    repository=SqlAlchemyContextRepository(session=write_session),
+                    session=write_session,
                     embedding_provider=provider,
                     vector_retrieval_enabled=True,
-                    extra_search_sources=[
-                        SqlAlchemyObsidianContextSearchSource(session=write_session)
-                    ],
                 )
                 await service.maintenance.reindex_embeddings(limit=50, force=True)
                 await write_session.commit()
@@ -447,12 +441,9 @@ def test_obsidian_embedding_input_includes_title_heading_and_content(
             provider = CapturingEmbeddingProvider()
             context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
             rebuilt = await context_service.maintenance.reindex_embeddings(
                 limit=20, force=True
@@ -533,10 +524,7 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
             )
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
+                session=session,
             )
             pack = await service.retrieval.search(
                 query="recall-visibility-policy",
@@ -674,12 +662,9 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
             }
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
             await service.maintenance.reindex_embeddings(limit=20, force=True)
 
@@ -834,12 +819,9 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
             )
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
             await service.maintenance.reindex_embeddings(limit=100, force=True)
             results: dict[RagStrategy, list[str]] = {}
@@ -1322,10 +1304,7 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
             )
             context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
+                session=session,
             )
             recall = await context_service.retrieval.search(
                 query="durable-supersede-token",
@@ -1405,10 +1384,7 @@ def test_explicit_supersede_excludes_old_context_from_default_recall(
             )
             context_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
+                session=session,
             )
             recall = await context_service.retrieval.search(
                 query="explicit-recall-token",
@@ -1644,10 +1620,7 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
             )
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
+                session=session,
             )
             pack = await service.retrieval.search(
                 query="context-dedupe-token",
@@ -1701,12 +1674,9 @@ def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
             )
             service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
 
             before = await service.retrieval.search(
@@ -1764,23 +1734,17 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
             )
             old_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
             await old_service.maintenance.reindex_embeddings(limit=10)
 
             upgraded_service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
+                session=session,
                 embedding_provider=UpgradedPoolingEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
             )
             health = await upgraded_service.maintenance.rag_health_with_index_status()
             before = await upgraded_service.retrieval.search(
@@ -1820,66 +1784,56 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
 def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
     tmp_path: Path,
 ) -> None:
-    """Soft rebuild batches should update stale sources before current chunks."""
+    """Soft rebuild batches should update stale chunks before current chunks."""
 
     async def scenario() -> tuple[
         int,
         str,
         list[str | None],
-        list[str | None],
         dict[str, tuple[int, int, int]],
         dict[str, tuple[int, int, int]],
     ]:
         async with (
-            _temporary_database(tmp_path / "cross-source-soft-rebuild.db") as database,
+            _temporary_database(tmp_path / "soft-rebuild.db") as database,
             database.session() as session,
         ):
-            repository = SqlAlchemyContextRepository(session=session)
-            obsidian_source = SqlAlchemyObsidianContextSearchSource(session=session)
             obsidian_service = create_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Stale Obsidian Target",
-                    body="# Semantic Target\n\nsemantic-target belongs to the vault.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="stale_obsidian_target",
-                    project="omx-agent-adapter",
-                    frontmatter={"scope": "PROJECT"},
+            for note_id, title in (
+                ("stale_obsidian_target", "Stale Obsidian Target"),
+                ("current_obsidian_target", "Current Obsidian Target"),
+            ):
+                await obsidian_service.notes.save_note(
+                    ObsidianSaveNote(
+                        title=title,
+                        body=f"# {title}\n\nsemantic-target belongs to the vault.",
+                        alexandria_type=AlexandriaNoteType.CONTEXT,
+                        note_id=note_id,
+                        project="omx-agent-adapter",
+                        frontmatter={"scope": "PROJECT"},
+                    )
                 )
-            )
             old_service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=repository,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[obsidian_source],
             )
             await old_service.maintenance.reindex_embeddings(limit=10)
 
-            await seed_context(
-                session,
-                kind=ContextKind.RESEARCH,
-                title="Current Context Target",
-                summary="Already matches the upgraded fingerprint.",
-                content="# Current Context\n\nsemantic-target already current.",
-                project="omx-agent-adapter",
-                embedding_provider=UpgradedPoolingEmbeddingProvider(),
-            )
-            await session.commit()
-
             service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=repository,
                 embedding_provider=UpgradedPoolingEmbeddingProvider(),
                 vector_retrieval_enabled=True,
-                extra_search_sources=[obsidian_source],
+            )
+            await service.maintenance.reindex_embeddings(
+                limit=10, force=True, note_ids=["current_obsidian_target"]
             )
             report = await service.maintenance.soft_rebuild_embeddings(limit=1)
-            context_chunks = await session.scalars(select(ContextChunkORM))
             obsidian_chunks = await session.scalars(
                 select(ObsidianChunkORM).where(
                     func.length(func.trim(ObsidianChunkORM.text)) > 0
@@ -1889,7 +1843,6 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
         return (
             report.reindex.updated,
             report.after.embedding.value,
-            [chunk.embedding_pooling_mode for chunk in context_chunks.all()],
             [chunk.embedding_pooling_mode for chunk in obsidian_chunks.all()],
             {
                 status.source_name: (
@@ -1912,7 +1865,6 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
     (
         updated,
         after_status,
-        context_pooling,
         obsidian_pooling,
         source_status_before,
         source_status_after,
@@ -1920,12 +1872,10 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
 
     assert updated == 1
     assert after_status == RagHealthState.HEALTHY.value
-    assert context_pooling == ["mean-v2"]
-    assert obsidian_pooling == ["mean-v2"]
-    assert source_status_before["context_vault"] == (1, 1, 0)
-    assert source_status_before["obsidian_vault"] == (1, 0, 1)
-    assert source_status_after["context_vault"] == (1, 1, 0)
-    assert source_status_after["obsidian_vault"] == (1, 1, 0)
+    assert obsidian_pooling == ["mean-v2", "mean-v2"]
+    assert set(source_status_before) == {"obsidian_vault"}
+    assert source_status_before["obsidian_vault"] == (2, 1, 1)
+    assert source_status_after["obsidian_vault"] == (2, 2, 0)
 
 
 def test_context_service_get_and_archive_source_qualified_obsidian_context(
@@ -1960,15 +1910,18 @@ def test_context_service_get_and_archive_source_qualified_obsidian_context(
                 context_lifecycle=obsidian_service.context_lifecycle,
             )
             context_service = create_context_services(
+                session=session,
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                repository=SqlAlchemyContextRepository(session=session),
-                extra_search_sources=[
-                    SqlAlchemyObsidianContextSearchSource(session=session)
-                ],
-                canonical_context_repository=canonical_repository,
             )
-            fetched = await context_service.queries.get("obsidian:ctx_canonical")
-            archived = await context_service.lifecycle.archive("obsidian:ctx_canonical")
+            queries = ContextRecordQueryService(
+                repository=ContextRecordQueryStore(session=session),
+                canonical_repository=canonical_repository,
+            )
+            lifecycle = ContextRecordLifecycleService(
+                canonical_repository=canonical_repository
+            )
+            fetched = await queries.get("obsidian:ctx_canonical")
+            archived = await lifecycle.archive("obsidian:ctx_canonical")
             canonical = await obsidian_service.notes.reader.read_note("ctx_canonical")
             recall = await context_service.retrieval.search(
                 query="source-qualified-context-token",

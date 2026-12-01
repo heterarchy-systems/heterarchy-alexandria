@@ -128,10 +128,6 @@ def _selector(
 
     Args:
         note_id: Identifier for note.
-        path: Path used by this operation.
-
-    Returns:
-        ObsidianGraphNoteSelector result produced by selector.
     """
     normalized_note_id = _normalize_note_id(note_id)
     normalized_path = _normalize_path(path)
@@ -163,9 +159,6 @@ def _normalize_note_id(note_id: str | None) -> str | None:
 def _normalize_path(path: str | None) -> str | None:
     """Normalize path.
 
-    Args:
-        path: Path used by this operation.
-
     Returns:
         Normalized path.
     """
@@ -185,12 +178,7 @@ def _outgoing_diagnostics(
     """Resolve cached outgoing edges through the Rust graph authority.
 
     Args:
-        edges: Edges used by this operation.
-        notes: Notes used by this operation.
         include_resolved_targets: Whether to include resolved targets.
-
-    Returns:
-        ObsidianGraphOutgoingLinkDiagnostic result produced by outgoing diagnostics.
     """
     notes_wire: list[DiagnosticNoteWire] = [
         {
@@ -273,9 +261,6 @@ def _outgoing_diagnostics(
 
 def _note_aliases(note: ObsidianNote) -> tuple[str, ...]:
     """Decode the alias list used by the graph link-name authority.
-
-    Args:
-        note: Note used by this operation.
 
     Returns:
         Decoded alias tuple.

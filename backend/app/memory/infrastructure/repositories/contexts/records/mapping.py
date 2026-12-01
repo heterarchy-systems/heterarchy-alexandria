@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextRecord,
-)
+from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.event_enum.context_enums import (
     ContextContentFormat,
     ContextImportance,
@@ -16,23 +13,12 @@ from app.memory.domain.event_enum.context_enums import (
     MemoryFunction,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
-from app.memory.infrastructure.models.context_models import (
-    ContextChunkORM,
-    ContextORM,
-)
+from app.memory.infrastructure.models.context_models import ContextORM
 from app.shared.types.extra_types import JSONValue
 from app.shared.types.types_convert_utils import aware_utc_datetime
 
 
 def _json_object(value: dict[str, JSONValue]) -> ContextMetadataPayload:
-    """Execute json object.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        ContextMetadataPayload result produced by json object.
-    """
     metadata = ContextMetadataPayload()
     metadata.update(value.items())
     return metadata
@@ -106,26 +92,3 @@ def map_context_row(row: ContextORM) -> ContextRecord:
         memory_function=_memory_function(row.context_metadata),
     )
     return context
-
-
-def map_chunk_row(row: ContextChunkORM) -> ContextChunkRecord:
-    """Map a context chunk ORM row into a read model.
-
-    Args:
-        row: Context chunk ORM row.
-
-    Returns:
-        Context chunk read model.
-    """
-    chunk = ContextChunkRecord(
-        id=row.id,
-        context_id=row.context_id,
-        chunk_index=row.chunk_index,
-        heading=row.heading,
-        content=row.content,
-        token_count=row.token_count,
-        content_hash=row.content_hash,
-        chunk_metadata=_json_object(row.chunk_metadata),
-        created_at=aware_utc_datetime(row.created_at),
-    )
-    return chunk

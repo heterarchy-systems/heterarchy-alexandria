@@ -109,17 +109,6 @@ def _vault_move_report_json(
     skipped: Sequence[ObsidianVaultMoveSkip],
     verification: ObsidianVaultMoveVerification,
 ) -> JSONObject:
-    """Execute vault move report json.
-
-    Args:
-        status: Status value used by this operation.
-        moved: Moved used by this operation.
-        skipped: Skipped used by this operation.
-        verification: Verification used by this operation.
-
-    Returns:
-        JSONObject result produced by vault move report json.
-    """
     return {
         "status": status,
         "hard_delete_performed": False,
@@ -156,17 +145,6 @@ def _vault_move_report_markdown(
     skipped: Sequence[ObsidianVaultMoveSkip],
     verification: ObsidianVaultMoveVerification,
 ) -> str:
-    """Execute vault move report markdown.
-
-    Args:
-        status: Status value used by this operation.
-        moved: Moved used by this operation.
-        skipped: Skipped used by this operation.
-        verification: Verification used by this operation.
-
-    Returns:
-        str result produced by vault move report markdown.
-    """
     moved_lines = [
         f"- `{item.source_path}` -> `{item.destination_path}` — {item.reason}"
         for item in moved

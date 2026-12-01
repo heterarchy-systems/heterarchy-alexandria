@@ -16,7 +16,6 @@ class OperationalDataIntegrityStatus(StrEnum):
 class OperationalDataIntegrityWarningCode(StrEnum):
     """Stable warning codes emitted by the read-only integrity scan."""
 
-    LEGACY_TUPLE_COLLECTION = "LEGACY_TUPLE_COLLECTION"
     EMPTY_COLLECTION_SCALAR = "EMPTY_COLLECTION_SCALAR"
     INVALID_COLLECTION_TYPE = "INVALID_COLLECTION_TYPE"
     STRING_BOOLEAN = "STRING_BOOLEAN"

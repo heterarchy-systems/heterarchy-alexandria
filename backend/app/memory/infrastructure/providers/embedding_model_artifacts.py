@@ -28,8 +28,8 @@ def stream_embedding_model_artifacts(
     """Stream a pinned snapshot, importing HTTP acquisition only after a cache miss.
 
     Args:
-        cache_dir: Legacy explicit cache root supplied by the provider.
-        config: Captured legacy environment settings and token-file location.
+        cache_dir: Explicit cache root supplied by the provider.
+        config: Captured environment settings and token-file location.
         sink: Caller-owned builder that receives named assets and bounded chunks.
 
     Returns:
@@ -60,8 +60,8 @@ def stream_cached_embedding_model_artifacts(
     """Stream only a complete cached snapshot without acquisition side effects.
 
     Args:
-        cache_dir: Legacy explicit cache root supplied by the caller.
-        config: Captured legacy environment settings.
+        cache_dir: Explicit cache root supplied by the caller.
+        config: Captured environment settings.
         sink: Caller-owned receiver for bounded asset chunks.
 
     Returns:
@@ -88,7 +88,7 @@ def _resolve_cache_root(
     cache_dir: str | None,
     config: EmbeddingModelArtifactConfig,
 ) -> Path:
-    """Resolve the legacy cache root with its established precedence."""
+    """Resolve the cache root: HF_HOME, then explicit cache directory, then FastEmbed default."""
     if config.hf_home is not None:
         selected = config.hf_home
     elif cache_dir is not None:

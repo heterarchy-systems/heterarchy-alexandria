@@ -167,30 +167,6 @@ class ResumeMarkdownSections:
         value = ResumeMarkdownSections.key_value(sections, heading, key)
         return None if value == "none" else value
 
-    @staticmethod
-    def optional_lineage_key(
-        sections: dict[str, tuple[str, ...]],
-        key: str,
-    ) -> str | None:
-        """Return one optional lineage key that older bodies may omit entirely.
-
-        Args:
-            sections: Parsed sections by heading.
-            key: Canonical key name.
-
-        Returns:
-            The stored value, None when stored as ``none``, or None when the key
-            is absent (bodies sealed before the key existed).
-        """
-        lines = sections.get(ResumePackageHeading.LINEAGE.value)
-        if lines is None:
-            return None
-        for line in lines:
-            match = _KEY_LINE_PATTERN.match(line)
-            if match is not None and match.group(1) == key:
-                return None if match.group(2) == "none" else match.group(2)
-        return None
-
 
 class ResumePackageMarkdownParser:
     """Parse canonical package fields and attributed evidence records."""
@@ -298,8 +274,10 @@ class ResumePackageMarkdownParser:
                 ResumePackageHeading.LINEAGE.value,
                 ResumePackageField.DRAFT_HASH.value,
             ),
-            request_id=ResumeMarkdownSections.optional_lineage_key(
-                sections, ResumePackageField.REQUEST_ID.value
+            request_id=ResumeMarkdownSections.optional_key_value(
+                sections,
+                ResumePackageHeading.LINEAGE.value,
+                ResumePackageField.REQUEST_ID.value,
             ),
         )
 

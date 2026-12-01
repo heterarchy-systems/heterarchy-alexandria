@@ -1,7 +1,12 @@
-"""Encoding and lenient reading for maintenance DLQ retirement archives."""
+"""Strict encoding and decoding for maintenance DLQ retirement archives."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 
+from pydantic import ValidationError
+
+from app.operations.application.maintenance_job_queue import (
+    MaintenanceQueueUnavailableError,
+)
 from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterInspection,
     MaintenanceDeadLetterRetireResult,
@@ -14,17 +19,7 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
 from app.shared.serialization.model_codec import schema_payload
 from app.shared.types.extra_types import JSONObject, JSONValue
 
-from .archive_fields import (
-    archive_datetime_or_none,
-    archive_string,
-    archive_string_or_none,
-    archive_string_tuple,
-)
-from .archive_records import (
-    entry_from_archive,
-    job_from_archive,
-    request_from_archive,
-)
+from .archive_records import entry_from_archive, job_from_archive, request_from_archive
 from .archive_schemas import (
     ARCHIVE_KIND,
     ArchivedAttemptSchema,
@@ -35,7 +30,7 @@ from .archive_schemas import (
 
 
 class ArchiveCodec:
-    """Own the strict writer and legacy-tolerant DLQ archive reader."""
+    """Own the strict DLQ archive writer and its matching strict reader."""
 
     def encode(
         self,
@@ -121,86 +116,80 @@ class ArchiveCodec:
     def decode_inspection(
         self, archive: dict[str, JSONValue], archive_id: str
     ) -> MaintenanceDeadLetterInspection:
-        """Decode historical archive evidence through the lenient reader.
+        """Decode retained archive evidence through the strict archive schema.
 
         Args:
-            archive: Retained archive body, including supported partial records.
+            archive: Retained archive body written by `encode`.
             archive_id: Stable persisted archive identifier.
 
         Returns:
-            Historical inspection with existing compatibility defaults.
+            Retired inspection reconstructed from the archive.
+
+        Raises:
+            MaintenanceQueueUnavailableError: When the archive violates its schema.
         """
-        entry = entry_from_archive(archive)
-        job = job_from_archive(archive.get("original_job"))
-        request = request_from_archive(archive.get("source_request"))
-        outcome_value = archive_string(
-            value=archive.get("outcome_class"),
-            default=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME.value,
-        )
+        schema = _validated_archive(archive)
         try:
-            outcome_class = MaintenanceDeadLetterOutcomeClass(outcome_value)
-        except ValueError:
-            outcome_class = MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME
-        classification_value = archive.get("retirement_classification")
-        classification = None
-        if isinstance(classification_value, str):
-            try:
-                classification = MaintenanceDeadLetterRetirementClassification(
-                    classification_value
-                )
-            except ValueError:
-                classification = None
-        source_payload = archive.get("source_payload")
-        return MaintenanceDeadLetterInspection(
-            entry=entry,
-            original_job=job,
-            source_request=request,
-            source_payload=(
-                source_payload if isinstance(source_payload, dict) else None
-            ),
-            idempotency_keys=archive_string_tuple(archive.get("idempotency_keys")),
-            effect_identities=archive_string_tuple(archive.get("effect_identities")),
-            source_identity=archive_string(
-                value=archive.get("source_identity"), default="unavailable"
-            ),
-            retryable=False,
-            outcome_class=outcome_class,
-            recommended_action=MaintenanceDeadLetterRecommendedAction.ALREADY_RETIRED,
-            error_history=archive_string_tuple(archive.get("error_history")),
-            retired=True,
-            archive_id=archive_id,
-            retirement_reason=archive_string_or_none(archive.get("retirement_reason")),
-            retirement_classification=classification,
-            retired_by=archive_string_or_none(archive.get("retired_by")),
-            retired_at=archive_datetime_or_none(archive.get("retired_at")),
-        )
+            return MaintenanceDeadLetterInspection(
+                entry=entry_from_archive(schema),
+                original_job=job_from_archive(schema.original_job),
+                source_request=request_from_archive(schema.source_request),
+                source_payload=schema.source_payload,
+                idempotency_keys=tuple(schema.idempotency_keys),
+                effect_identities=tuple(schema.effect_identities),
+                source_identity=schema.source_identity,
+                retryable=False,
+                outcome_class=MaintenanceDeadLetterOutcomeClass(schema.outcome_class),
+                recommended_action=MaintenanceDeadLetterRecommendedAction.ALREADY_RETIRED,
+                error_history=tuple(schema.error_history),
+                retired=True,
+                archive_id=archive_id,
+                retirement_reason=schema.retirement_reason,
+                retirement_classification=MaintenanceDeadLetterRetirementClassification(
+                    schema.retirement_classification
+                ),
+                retired_by=schema.retired_by,
+                retired_at=datetime.fromisoformat(schema.retired_at),
+            )
+        except ValueError as exc:
+            raise _malformed_archive() from exc
 
     def decode_retirement(
         self, archive: dict[str, JSONValue], archive_id: str
     ) -> MaintenanceDeadLetterRetireResult:
-        """Decode the retirement result with its historical timestamp fallback."""
-        classification_raw = archive_string(
-            value=archive.get("retirement_classification"),
-            default=MaintenanceDeadLetterRetirementClassification.HISTORICAL_RESIDUAL.value,
-        )
+        """Decode the retirement result from the strict archive schema.
+
+        Raises:
+            MaintenanceQueueUnavailableError: When the archive violates its schema.
+        """
+        schema = _validated_archive(archive)
         try:
-            classification = MaintenanceDeadLetterRetirementClassification(
-                classification_raw
+            return MaintenanceDeadLetterRetireResult(
+                entry_id=schema.entry_id,
+                job_id=schema.job_id,
+                archive_id=archive_id,
+                retired_by=schema.retired_by,
+                retired_at=datetime.fromisoformat(schema.retired_at),
+                reason=schema.retirement_reason,
+                classification=MaintenanceDeadLetterRetirementClassification(
+                    schema.retirement_classification
+                ),
+                retired=True,
             )
-        except ValueError:
-            classification = (
-                MaintenanceDeadLetterRetirementClassification.HISTORICAL_RESIDUAL
-            )
-        retired_at = archive_datetime_or_none(
-            archive.get("retired_at")
-        ) or datetime.now(UTC)
-        return MaintenanceDeadLetterRetireResult(
-            entry_id=archive_string(value=archive.get("entry_id"), default=""),
-            job_id=archive_string(value=archive.get("job_id"), default=""),
-            archive_id=archive_id,
-            retired_by=archive_string(value=archive.get("retired_by"), default=""),
-            retired_at=retired_at,
-            reason=archive_string(value=archive.get("retirement_reason"), default=""),
-            classification=classification,
-            retired=True,
-        )
+        except ValueError as exc:
+            raise _malformed_archive() from exc
+
+
+def _malformed_archive() -> MaintenanceQueueUnavailableError:
+    """Build the fail-closed error for an archive that violates its schema."""
+    return MaintenanceQueueUnavailableError(
+        "DLQ retirement archive violates its schema"
+    )
+
+
+def _validated_archive(archive: dict[str, JSONValue]) -> MaintenanceDlqArchiveSchema:
+    """Validate one retained archive body against the writer's strict schema."""
+    try:
+        return MaintenanceDlqArchiveSchema.model_validate(archive)
+    except ValidationError as exc:
+        raise _malformed_archive() from exc

@@ -149,29 +149,12 @@ class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
 
 
 def _index_error_from_model(model: ObsidianFileORM) -> ObsidianIndexError:
-    """Execute index error from model.
-
-    Args:
-        model: Model used by this operation.
-
-    Returns:
-        ObsidianIndexError result produced by index error from model.
-    """
     error_text = model.error_message or "Unknown index error"
     stored_error_code = model.frontmatter_json.get("index_error_code")
-    if isinstance(stored_error_code, str):
-        try:
-            error_code = ObsidianIndexErrorCode(stored_error_code)
-        except ValueError:
-            error_code = ObsidianIndexErrorCode.INDEX_WRITE_FAILED
-        error_message = error_text
-    else:
-        legacy_code, separator, legacy_message = error_text.partition(":")
-        try:
-            error_code = ObsidianIndexErrorCode(legacy_code)
-        except ValueError:
-            error_code = ObsidianIndexErrorCode.INDEX_WRITE_FAILED
-        error_message = legacy_message if separator else error_text
+    try:
+        error_code = ObsidianIndexErrorCode(stored_error_code)
+    except ValueError:
+        error_code = ObsidianIndexErrorCode.INDEX_WRITE_FAILED
     stored_context_id = model.frontmatter_json.get("id")
     if isinstance(stored_context_id, str):
         context_id = stored_context_id
@@ -183,6 +166,6 @@ def _index_error_from_model(model: ObsidianFileORM) -> ObsidianIndexError:
         note_path=model.relative_path,
         context_id=context_id,
         error_code=error_code,
-        error_message=error_message.strip(),
+        error_message=error_text.strip(),
         detected_at=aware_utc_datetime(model.indexed_at),
     )

@@ -243,14 +243,7 @@ class ObsidianWriteNoteRequest(ObsidianSaveNoteRequest):
     frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE
 
     def to_write_command(self, write_mode: ObsidianWriteMode) -> ObsidianWriteNote:
-        """Convert the external request to an explicit application command.
-
-        Args:
-            write_mode: Value supplied to to_write_command.
-
-        Returns:
-            Result produced by to_write_command.
-        """
+        """Convert the external request to an explicit application command."""
         return ObsidianWriteNote(
             note=self.to_command(),
             write_mode=write_mode,
@@ -350,14 +343,6 @@ class ObsidianNoteWriteResponse(StrictSchemaModel):
 
 
 def _note_type(value: AlexandriaNoteType | str) -> AlexandriaNoteType:
-    """Execute note type.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        AlexandriaNoteType result produced by note type.
-    """
     if isinstance(value, AlexandriaNoteType):
         return value
     return AlexandriaNoteType(value)
@@ -366,14 +351,6 @@ def _note_type(value: AlexandriaNoteType | str) -> AlexandriaNoteType:
 def _optional_note_type(
     value: AlexandriaNoteType | str | None,
 ) -> AlexandriaNoteType | None:
-    """Execute optional note type.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        AlexandriaNoteType | None result produced by optional note type.
-    """
     if value is None:
         return None
     return _note_type(value)

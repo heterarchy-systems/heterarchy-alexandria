@@ -21,25 +21,19 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
 from app.shared.types.extra_types import JSONValue
 
 from .batch_identity import batch_operation_identity
-from .contracts import BatchIdentity, PayloadReader
+from .contracts import PayloadReader
 
 
 class LiveInspection:
-    """Own payload reads and identity derivation for live queue evidence."""
+    """Own staged payload reads for live queue evidence."""
 
-    def __init__(
-        self,
-        payload_reader: PayloadReader | None,
-        batch_identity: BatchIdentity | None,
-    ) -> None:
-        """Bind the existing source reader and identity policy.
+    def __init__(self, payload_reader: PayloadReader) -> None:
+        """Bind the existing staged batch payload reader.
 
         Args:
-            payload_reader: Optional staged batch payload reader.
-            batch_identity: Optional existing batch operation identity resolver.
+            payload_reader: Staged batch payload reader.
         """
         self._payload_reader = payload_reader
-        self._batch_identity = batch_identity or batch_operation_identity
 
     async def inspect(
         self, context: MaintenanceDeadLetterContext
@@ -60,13 +54,9 @@ class LiveInspection:
         if (
             source_request is not None
             and source_request.kind is MaintenanceJobKind.BATCH_NOTE_WRITE
-            and self._payload_reader is not None
         ):
             payload = await self._payload_reader(source_request.source_id)
-        idempotency_keys, effect_identities = _batch_effect_identities(
-            payload=payload,
-            identity=self._batch_identity,
-        )
+        idempotency_keys, effect_identities = _batch_effect_identities(payload)
         if (
             source_request is not None
             and source_request.kind is not MaintenanceJobKind.BATCH_NOTE_WRITE
@@ -176,17 +166,6 @@ class LiveInspection:
             recommended_action=MaintenanceDeadLetterRecommendedAction.RETRY_SAME_IDENTITY,
         )
 
-    def identity_for(self, operation: BatchWriteOperation) -> tuple[str, str]:
-        """Apply the existing batch identity policy to one operation.
-
-        Args:
-            operation: Validated retained batch operation.
-
-        Returns:
-            Stable idempotency key and effect identity.
-        """
-        return self._batch_identity(operation)
-
 
 def _inspection(
     context: MaintenanceDeadLetterContext,
@@ -276,7 +255,6 @@ def _valid_batch_payload(payload: dict[str, JSONValue]) -> bool:
 
 def _batch_effect_identities(
     payload: dict[str, JSONValue] | None,
-    identity: BatchIdentity,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if payload is None:
         return (), ()
@@ -288,7 +266,7 @@ def _batch_effect_identities(
     for raw_operation in operations:
         try:
             operation = BatchWriteOperation.from_payload(raw_operation)
-            key, effect = identity(operation)
+            key, effect = batch_operation_identity(operation)
         except BatchValidationError, TypeError, ValueError:
             return (), ()
         keys.append(key)

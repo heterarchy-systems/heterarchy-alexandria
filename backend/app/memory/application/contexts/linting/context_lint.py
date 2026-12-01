@@ -164,17 +164,7 @@ def _save_suggestion(
     content: str,
     summary: str,
 ) -> SaveSuggestionPayload:
-    """Save suggestion.
-
-    Args:
-        kind: Kind used by this operation.
-        scope: Scope used by this operation.
-        content: Content used by this operation.
-        summary: Summary used by this operation.
-
-    Returns:
-        SaveSuggestionPayload result produced by save suggestion.
-    """
+    """Save suggestion."""
     should_save = kind in {
         ContextKind.DECISION,
         ContextKind.BUG_ROOT_CAUSE,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.shared.serialization.orjson_codec import loads_json
 from app.shared.type_validation.frontmatter_metadata_enums import (
     BooleanField,
     StringCollectionField,
@@ -42,26 +43,47 @@ def normalize_string_collection(value: JSONValue) -> list[str]:
     return normalized
 
 
+def decode_frontmatter_objects(value: JSONValue | None) -> list[JSONValue]:
+    """Return the objects of a frontmatter list whose items may be JSON object text.
+
+    Frontmatter stores nested mappings as JSON object text, and the native
+    parser returns YAML mapping items in that same form.
+
+    Args:
+        value: Parsed frontmatter list value.
+
+    Returns:
+        Decoded items; non-list values yield an empty list and undecodable text
+        items are kept as text for the caller's schema validation to reject.
+    """
+    if not isinstance(value, list):
+        return []
+    decoded: list[JSONValue] = []
+    for item in value:
+        if isinstance(item, str) and item.lstrip().startswith("{"):
+            try:
+                decoded.append(loads_json(item))
+                continue
+            except ValueError:
+                pass
+        decoded.append(item)
+    return decoded
+
+
 def normalize_boolean_metadata(value: JSONValue) -> bool:
-    """Normalize only explicit boolean values and true/false strings.
+    """Validate that metadata is an explicit boolean value.
 
     Args:
         value: Raw JSON-compatible metadata value.
 
     Returns:
-        Canonical boolean value.
+        The boolean value.
 
     Raises:
-        ValueError: If the value is not true or false.
+        ValueError: If the value is not a boolean.
     """
     if isinstance(value, bool):
         return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized == "true":
-            return True
-        if normalized == "false":
-            return False
     raise ValueError("boolean metadata must be true or false")
 
 
@@ -97,7 +119,7 @@ def _string_collection_input(
         Sequence of candidate items to normalize.
 
     Raises:
-        ValueError: If `value` is not a string/sequence/null or uses a legacy collection literal.
+        ValueError: If `value` is not a string/sequence/null or is a serialized collection literal.
     """
     if value is None:
         return []
@@ -107,7 +129,9 @@ def _string_collection_input(
             and _looks_like_collection_representation(item.strip())
             for item in value
         ):
-            raise ValueError("string collection legacy representation is not accepted")
+            raise ValueError(
+                "string collection must not be a serialized collection literal"
+            )
         return value
     if not isinstance(value, str):
         raise ValueError("string collection must be a string, list, tuple, or null")
@@ -115,7 +139,9 @@ def _string_collection_input(
     if not stripped:
         return []
     if _looks_like_collection_representation(stripped):
-        raise ValueError("string collection legacy representation is not accepted")
+        raise ValueError(
+            "string collection must not be a serialized collection literal"
+        )
     return [stripped]
 
 

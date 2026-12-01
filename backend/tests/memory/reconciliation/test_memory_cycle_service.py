@@ -34,6 +34,7 @@ from app.memory.domain.entities.context_read_models import (
     ContextPack,
     ContextRecord,
     ContextSearchMatch,
+    RagDependencyHealth,
 )
 from app.memory.domain.entities.memory_compact import (
     MemoryCompact,
@@ -55,6 +56,7 @@ from app.memory.domain.event_enum.context_enums import (
     ContextScope,
     ContextSourceType,
     ContextStorageStatus,
+    RagHealthState,
     RagStrategy,
 )
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
@@ -334,9 +336,29 @@ def _preview(plan: object | None = None) -> ExistingMemoryPlanPreview:
     )
 
 
+class _RagReadiness:
+    """RAG readiness reader reporting one embedding state."""
+
+    def __init__(self, embedding: RagHealthState = RagHealthState.HEALTHY) -> None:
+        self._embedding = embedding
+
+    async def rag_health_with_index_status(self) -> RagDependencyHealth:
+        return RagDependencyHealth(
+            fts=RagHealthState.HEALTHY,
+            vector=RagHealthState.HEALTHY,
+            embedding=self._embedding,
+            default_strategy=RagStrategy.HYBRID,
+            model_name="test-model",
+            dimensions=3,
+            fingerprint={"provider": "test"},
+            warnings=[],
+        )
+
+
 def _service(
     tmp_path: Path,
     preview: ExistingMemoryPlanPreview | None,
+    rag_readiness: _RagReadiness | None = None,
 ) -> tuple[
     MemoryCycleService, _CompactService, _ReconciliationRepository, _ApplyService
 ]:
@@ -355,6 +377,7 @@ def _service(
         reconciliation_repository=repository,
         reconciliation_apply_service=apply_service,
         compact_service=compact_service,
+        rag_readiness=rag_readiness or _RagReadiness(),
         compact_policy=MemoryCompactReconciliationPolicy(),
         index_maintenance_coordinator=IndexMaintenanceCoordinator(),
         checkpoint_store=ObsidianReportBundleRunStore(tmp_path),
@@ -456,6 +479,33 @@ def test_memory_cycle_apply_clean_fixture_replays_after_restart(tmp_path: Path) 
         assert compact.mark_current_count == 1
         assert replayed.replayed is True
         assert compact.create_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_memory_cycle_keeps_compact_draft_while_rag_requires_reindex(
+    tmp_path: Path,
+) -> None:
+    """A safe cycle cannot promote CURRENT while embeddings need a reindex."""
+
+    async def scenario() -> None:
+        service, compact, _, _ = _service(
+            tmp_path,
+            _preview(),
+            _RagReadiness(RagHealthState.REINDEX_REQUIRED),
+        )
+        preview = await service.execute(_request(MemoryCycleOperation.DRY_RUN))
+        applied = await service.execute(
+            _request(
+                MemoryCycleOperation.APPLY,
+                expected_plan_hash=preview.plan_hash,
+            )
+        )
+
+        assert applied.compact_change is not None
+        assert applied.compact_change.status is MemoryCompactStatus.DRAFT
+        assert compact.create_count == 1
+        assert compact.mark_current_count == 0
 
     asyncio.run(scenario())
 

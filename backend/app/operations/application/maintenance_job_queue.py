@@ -31,11 +31,7 @@ class MaintenanceSubmissionRateLimitError(RuntimeError):
     """Raised when a caller exceeds the configured submission budget."""
 
     def __init__(self, retry_after_seconds: int) -> None:
-        """Initialize the explicit retry delay.
-
-        Args:
-            retry_after_seconds: Retry after seconds used by this operation.
-        """
+        """Initialize the explicit retry delay."""
         super().__init__("maintenance submission rate limit exceeded")
         self.retry_after_seconds = retry_after_seconds
 

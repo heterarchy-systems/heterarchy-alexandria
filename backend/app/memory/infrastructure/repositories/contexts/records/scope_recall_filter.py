@@ -69,11 +69,7 @@ def scope_recall_clause(
             )
     scope_clause = clauses[0] if len(clauses) == 1 else or_(*clauses)
     if identity_filter.workspace_id is None:
-        legacy_workspace_clause = or_(
-            columns.workspace_id.is_(None),
-            columns.workspace_id == "",
-        )
-        return and_(legacy_workspace_clause, scope_clause)
+        return and_(columns.workspace_id.is_(None), scope_clause)
     return and_(
         columns.workspace_id == bindparam("workspace_id"),
         scope_clause,

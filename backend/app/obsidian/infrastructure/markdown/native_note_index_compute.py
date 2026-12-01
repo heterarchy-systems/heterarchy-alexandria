@@ -128,7 +128,6 @@ def _decode_result(value: JSONValue, *, include_chunks: bool) -> NoteIndexComput
     """Decode result.
 
     Args:
-        value: Value being processed.
         include_chunks: Whether the request requires indexing chunks.
 
     Returns:
@@ -186,11 +185,7 @@ def _chunk(value: JSONValue, expected_index: int) -> ObsidianChunkIndex:
     """Execute chunk.
 
     Args:
-        value: Value being processed.
         expected_index: Expected index used for validation.
-
-    Returns:
-        ObsidianChunkIndex result produced by chunk.
     """
     chunk = _object(value, "chunk")
     chunk_index = chunk.get("chunk_index")
@@ -210,15 +205,6 @@ def _chunk(value: JSONValue, expected_index: int) -> ObsidianChunkIndex:
 
 
 def _sha256_hex(value: JSONObject, key: str) -> str:
-    """Execute sha256 hex.
-
-    Args:
-        value: Value being processed.
-        key: Key used by this operation.
-
-    Returns:
-        str result produced by sha256 hex.
-    """
     digest = _required_text(value, key)
     if len(digest) != 64 or any(
         character not in "0123456789abcdef" for character in digest
@@ -233,15 +219,6 @@ def _required_text(value: JSONObject, key: str) -> str:
 
 
 def _required_text_allow_empty(value: JSONObject, key: str) -> str:
-    """Execute required text allow empty.
-
-    Args:
-        value: Value being processed.
-        key: Key used by this operation.
-
-    Returns:
-        str result produced by required text allow empty.
-    """
     raw = value.get(key)
     if not isinstance(raw, str):
         raise ValueError(f"NATIVE_DOCUMENT_INDEX_OUTPUT_ERROR: invalid {key}")

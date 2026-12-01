@@ -21,11 +21,7 @@ class ReconciliationResultStore:
     """Persist and query the latest execution result for each plan."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize ReconciliationResultStore state and dependencies.
-
-        Args:
-            session: Active session used by this operation.
-        """
+        """Initialize ReconciliationResultStore state and dependencies."""
         self._session = session
 
     async def save_result(

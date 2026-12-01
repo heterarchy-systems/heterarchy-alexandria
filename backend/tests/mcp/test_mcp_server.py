@@ -22,7 +22,6 @@ from app.mcp_server.server_runtime import (
 )
 from app.mcp_server.tools.contexts.context_backend_gateway import (
     alexandria_archive_context,
-    alexandria_delete_context,
     alexandria_rag_status,
     alexandria_search,
     alexandria_supersede_context,
@@ -221,7 +220,6 @@ def test_mcp_backend_tool_gateway_are_async_http_boundaries() -> None:
         alexandria_search,
         ObsidianNoteBatchGateway.search_vault,
         alexandria_archive_context,
-        alexandria_delete_context,
         alexandria_rag_status,
         ObsidianNoteReadGateway.read_note,
         ObsidianNoteReadGateway.get_related_notes,
@@ -475,17 +473,7 @@ def test_memory_compact_gateway_supports_agent_reads_and_steward_primitives() ->
             ],
         )
         await alexandria_get_memory_compact(client, "compact/1")
-        await alexandria_review_memory_compact(
-            client,
-            "compact/1",
-            source_observations=[
-                {
-                    "source_id": "note-1",
-                    "detail_path": "/obsidian/notes/note-1",
-                    "current_source_hash": "hash-after",
-                }
-            ],
-        )
+        await alexandria_review_memory_compact(client, "compact/1")
 
     anyio.run(run_tools)
 
@@ -535,16 +523,7 @@ def test_memory_compact_gateway_supports_agent_reads_and_steward_primitives() ->
             }
         ],
     }
-    review_body = loads_json(calls[4].content or b"{}")
-    assert review_body == {
-        "source_observations": [
-            {
-                "source_id": "note-1",
-                "detail_path": "/obsidian/notes/note-1",
-                "current_source_hash": "hash-after",
-            }
-        ]
-    }
+    assert loads_json(calls[4].content or b"{}") == {}
 
 
 def test_mcp_obsidian_tools_map_to_vault_endpoints() -> None:
@@ -633,41 +612,6 @@ def test_mcp_graph_projection_tools_map_to_backend_endpoints() -> None:
     assert loads_json(calls[1].content or b"{}") == {}
 
 
-def test_mcp_explicit_note_write_normalizes_collection_input_before_http_forwarding() -> (
-    None
-):
-    """Explicit MCP writes should forward canonical arrays instead of repr strings."""
-    client, calls = _client()
-
-    anyio.run(
-        ObsidianNoteWriteGateway.create_note,
-        client,
-        "Metadata Integrity",
-        "# Metadata Integrity",
-        "context",
-        "path",
-        None,
-        "Contexts/Projects/Metadata Integrity.md",
-        "Evidence Intelligence",
-        " Evidence Intelligence ",
-        "active",
-        "mcp",
-        {
-            "artifact_refs": ("artifact-1", "artifact-2"),
-            "evidence_refs": (),
-            "source_of_truth": "TRUE",
-        },
-    )
-
-    request_body = loads_json(calls[0].content or b"{}")
-    assert request_body["tags"] == ["Evidence Intelligence"]
-    assert request_body["frontmatter"] == {
-        "artifact_refs": ["artifact-1", "artifact-2"],
-        "evidence_refs": [],
-        "source_of_truth": True,
-    }
-
-
 def test_mcp_explicit_note_writes_map_modes_and_identity_selectors() -> None:
     """Explicit note tools should preserve their operation-specific REST contract."""
     client, calls = _client()
@@ -734,7 +678,7 @@ def test_mcp_report_bundle_maps_idempotency_and_verification_contract() -> None:
             "title": "Ethereum Source",
             "path": "Contexts/Projects/Ethereum Source.md",
             "body": "# Ethereum Source",
-            "frontmatter": {"project": "crypto", "source_of_truth": "TRUE"},
+            "frontmatter": {"project": "crypto"},
         },
         [
             {
@@ -747,7 +691,7 @@ def test_mcp_report_bundle_maps_idempotency_and_verification_contract() -> None:
     assert calls[0].url.path == "/obsidian/report-bundles/upsert"
     body = loads_json(calls[0].content or b"{}")
     assert body["idempotency_key"] == "ethereum:2026-08-03"
-    assert body["source"]["frontmatter"]["source_of_truth"] is True
+    assert body["source"]["frontmatter"] == {"project": "crypto"}
     assert body["graph_owners"] == [
         {"path": "Indexes/Ethereum Month Index.md", "relation": "contains"}
     ]
@@ -786,30 +730,6 @@ def test_mcp_exact_path_and_canonical_identity_map_without_fuzzy_search() -> Non
         "date": "2026-08-03",
         "entity": "XRP",
     }
-
-
-def test_mcp_explicit_note_write_rejects_legacy_collection_repr() -> None:
-    """Explicit MCP writes must not reintroduce migrated repr strings."""
-    client, calls = _client()
-
-    with pytest.raises(ValueError, match="legacy"):
-        anyio.run(
-            ObsidianNoteWriteGateway.create_note,
-            client,
-            "Metadata Integrity",
-            "# Metadata Integrity",
-            "context",
-            "path",
-            None,
-            "Contexts/Projects/Metadata Integrity.md",
-            "Evidence Intelligence",
-            "('Evidence Intelligence', 'Market')",
-            "active",
-            "mcp",
-            None,
-        )
-
-    assert calls == []
 
 
 def test_mcp_memory_steward_readiness_combines_health_compact_and_review() -> None:
@@ -1615,18 +1535,6 @@ def test_mcp_vault_operation_tools_map_to_safe_vault_endpoints() -> None:
         "report_path": "Alexandria/_Ops/Vault/Reports/manual-apply",
         "verification_query": "Loose",
     }
-
-
-def test_mcp_context_delete_tool_maps_to_hard_delete_endpoint() -> None:
-    """Context delete MCP tool should call the guarded hard-delete endpoint."""
-    client, calls = _client()
-
-    _run_json(alexandria_delete_context(client, "ctx/1", True))
-
-    assert calls[0].method == "DELETE"
-    assert str(calls[0].url) == (
-        "http://backend:8000/memory/contexts/ctx%2F1?confirm=true"
-    )
 
 
 def test_mcp_context_supersede_tool_maps_to_canonical_endpoint() -> None:

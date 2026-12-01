@@ -26,7 +26,7 @@ class OperationalRuntimeProvenanceSnapshot:
 
 
 def unchecked_runtime_provenance_snapshot() -> OperationalRuntimeProvenanceSnapshot:
-    """Return a neutral runtime snapshot for legacy construction boundaries.
+    """Return a neutral runtime snapshot for a readiness probe that was not run.
 
     Returns:
         Unchecked runtime-provenance snapshot with no asserted build evidence.

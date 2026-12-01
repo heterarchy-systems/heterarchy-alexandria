@@ -25,7 +25,6 @@ from app.shared.schemas.common_schemas import (
     schema_list_default,
 )
 from app.shared.schemas.datetime_schemas import AwareTimestamp
-from app.shared.types.extra_types import JSONValue
 from app.shared.types.types_convert_utils import enum_value
 
 
@@ -159,16 +158,6 @@ class RecallRequestSchema(StrictSchemaModel):
         list[ContextRecallLifecycleStatus],
         Field(description="Optional lifecycle eligibility filter."),
     ] = schema_list_default()
-
-    @field_validator(
-        "include_scopes",
-        "include_lifecycle_statuses",
-        mode="before",
-    )
-    @classmethod
-    def normalize_optional_lists(cls, value: JSONValue) -> JSONValue:
-        """Normalize omitted/null optional enum lists to empty lists."""
-        return [] if value is None else value
 
     @field_validator(
         "query", "project", "workspace_id", "agent_id", "session_id", "user_id"

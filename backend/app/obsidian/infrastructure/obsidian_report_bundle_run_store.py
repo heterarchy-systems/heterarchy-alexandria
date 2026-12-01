@@ -36,22 +36,11 @@ class ObsidianReportBundleRunStore:
     """Persist non-canonical operation state outside the managed Markdown root."""
 
     def __init__(self, vault_path: Path) -> None:
-        """Initialize ObsidianReportBundleRunStore state and dependencies.
-
-        Args:
-            vault_path: Vault path used by this operation.
-        """
+        """Initialize ObsidianReportBundleRunStore state and dependencies."""
         self._root = vault_path / ".alexandria" / "report-bundle-runs"
 
     def load(self, idempotency_key: str) -> JSONObject | None:
-        """Load one checkpoint by an opaque idempotency key hash.
-
-        Args:
-            idempotency_key: Value supplied to load.
-
-        Returns:
-            Result produced by load.
-        """
+        """Load one checkpoint by an opaque idempotency key hash."""
         content = self._read_checkpoint(idempotency_key)
         if content is None:
             return None
@@ -68,12 +57,7 @@ class ObsidianReportBundleRunStore:
         return value
 
     def save(self, idempotency_key: str, record: JSONObject) -> None:
-        """Atomically replace one credential-free operation checkpoint.
-
-        Args:
-            idempotency_key: Value supplied to save.
-            record: Value supplied to save.
-        """
+        """Atomically replace one credential-free operation checkpoint."""
         self._root.mkdir(parents=True, exist_ok=True)
         destination = self._path(idempotency_key)
         descriptor, temporary_name = tempfile.mkstemp(
@@ -164,13 +148,5 @@ class ObsidianReportBundleRunStore:
         )
 
     def _path(self, idempotency_key: str) -> Path:
-        """Execute path.
-
-        Args:
-            idempotency_key: Idempotency key used by this operation.
-
-        Returns:
-            Path result produced by path.
-        """
         digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
         return self._root / f"{digest}.json"

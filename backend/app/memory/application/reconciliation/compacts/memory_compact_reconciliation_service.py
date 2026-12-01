@@ -47,7 +47,6 @@ class MemoryCompactReconciliationService:
 
         Args:
             temporal_recall_service: Temporal recall service dependency.
-            policy: Policy used by this operation.
         """
         self._temporal_recall_service = temporal_recall_service
         self._policy = policy

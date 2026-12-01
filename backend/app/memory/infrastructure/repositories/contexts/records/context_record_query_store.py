@@ -1,19 +1,18 @@
-"""SQL-backed Context record query store."""
+"""SQL-backed legacy Context row and change-log delta store."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.memory.domain.entities.context_change_log import ContextDeltaPage
-from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextRecord,
-)
+from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
-from app.memory.infrastructure.models.context_models import ContextChunkORM, ContextORM
+from app.memory.domain.repositories.contexts.context_record_query_repository import (
+    IContextRecordQueryRepository,
+)
+from app.memory.infrastructure.models.context_models import ContextORM
 from app.memory.infrastructure.repositories.contexts.change_log.context_change_log_reader import (
     MAX_CONTEXT_DELTA_ROWS,
     read_context_delta,
@@ -25,20 +24,16 @@ from app.memory.infrastructure.repositories.contexts.records.filters import (
     filtered_context_statement,
 )
 from app.memory.infrastructure.repositories.contexts.records.mapping import (
-    map_chunk_row,
     map_context_row,
 )
-from app.shared.exceptions.memory_context_exceptions import (
-    MemoryContextNotFoundError,
-    MemoryContextValidationError,
-)
+from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 
 
-class ContextRecordQueryStore(ContextSession):
-    """Read Context records, chunks, and change deltas from SQL storage."""
+class ContextRecordQueryStore(ContextSession, IContextRecordQueryRepository):
+    """Read legacy SQL Context rows and change-log deltas."""
 
     async def get(self, context_id: str) -> ContextRecord | None:
-        """Read one Context by identifier.
+        """Read one Context row by identifier.
 
         Args:
             context_id: Context identifier.
@@ -116,22 +111,6 @@ class ContextRecordQueryStore(ContextSession):
         rows = await self._session.execute(page)
         return [map_context_row(row) for row in rows.scalars().all()], (count or 0)
 
-    async def chunks(self, context_id: str) -> list[ContextChunkRecord]:
-        """Read ordered chunks for one Context.
-
-        Args:
-            context_id: Context identifier.
-
-        Returns:
-            Ordered Context chunks.
-        """
-        rows = await self._session.execute(
-            select(ContextChunkORM)
-            .where(ContextChunkORM.context_id == context_id)
-            .order_by(ContextChunkORM.chunk_index)
-        )
-        return [map_chunk_row(row) for row in rows.scalars().all()]
-
     async def context_delta(
         self,
         cursor_token: str | None,
@@ -161,22 +140,3 @@ class ContextRecordQueryStore(ContextSession):
             cursor_token=cursor_token,
             max_rows=max_rows,
         )
-
-
-async def require_context(
-    session: AsyncSession,
-    context_id: str,
-) -> ContextORM:
-    """Return one Context ORM model or raise not-found.
-
-    Args:
-        session: Active async database session.
-        context_id: Context identifier.
-
-    Returns:
-        Matching ORM Context model.
-    """
-    model = await session.get(ContextORM, context_id)
-    if model is None:
-        raise MemoryContextNotFoundError(f"Context not found: {context_id}")
-    return model

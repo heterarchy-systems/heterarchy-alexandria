@@ -140,7 +140,6 @@ def _requires_embedding_index_probe(
     """Execute requires embedding index probe.
 
     Args:
-        health: Health used by this operation.
         vector_retrieval_enabled: Whether vector retrieval is enabled.
 
     Returns:
@@ -158,16 +157,6 @@ def _health_with_embedding_index_status(
     index_status: RagHealthState,
     source_statuses: tuple[ContextEmbeddingSourceStatus, ...],
 ) -> RagDependencyHealth:
-    """Execute health with embedding index status.
-
-    Args:
-        health: Health used by this operation.
-        index_status: Index status used by this operation.
-        source_statuses: Source statuses used by this operation.
-
-    Returns:
-        RagDependencyHealth result produced by health with embedding index status.
-    """
     if index_status is not RagHealthState.REINDEX_REQUIRED:
         return replace(health, source_statuses=source_statuses)
     warning = (
@@ -191,11 +180,7 @@ def _embedding_index_status_probe_failed_health(
     """Execute embedding index status probe failed health.
 
     Args:
-        health: Health used by this operation.
         error: Error value being processed.
-
-    Returns:
-        RagDependencyHealth result produced by embedding index status probe failed health.
     """
     warning = (
         "Embedding index status check failed; vector recall is disabled until "
@@ -213,15 +198,6 @@ async def _embedding_source_statuses(
     provider: EmbeddingProvider,
     sources: list[IContextSearchSource],
 ) -> list[ContextEmbeddingSourceStatus]:
-    """Execute embedding source statuses.
-
-    Args:
-        provider: Provider used by this operation.
-        sources: Sources used by this operation.
-
-    Returns:
-        list[ContextEmbeddingSourceStatus] result produced by embedding source statuses.
-    """
     fingerprint = provider.fingerprint()
     return [
         await source.embedding_source_status(
@@ -238,15 +214,6 @@ async def _embedding_index_status(
     provider: EmbeddingProvider,
     sources: list[IContextSearchSource],
 ) -> RagHealthState:
-    """Execute embedding index status.
-
-    Args:
-        provider: Provider used by this operation.
-        sources: Sources used by this operation.
-
-    Returns:
-        RagHealthState result produced by embedding index status.
-    """
     fingerprint = provider.fingerprint()
     for source in sources:
         source_status = await source.embedding_index_status(

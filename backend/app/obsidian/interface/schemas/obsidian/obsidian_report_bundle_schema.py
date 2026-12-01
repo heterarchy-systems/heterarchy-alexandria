@@ -39,11 +39,7 @@ class ObsidianReportBundleSourceRequest(ObsidianSaveNoteRequest):
     alexandria_type: AlexandriaNoteType = AlexandriaNoteType.CONTEXT
 
     def to_command(self) -> ObsidianSaveNote:
-        """Apply generic Context defaults while preserving explicit metadata.
-
-        Returns:
-            Result produced by to_command.
-        """
+        """Apply generic Context defaults while preserving explicit metadata."""
         command = super().to_command()
         frontmatter = dict(command.frontmatter)
         project_value = command.project or frontmatter.get("project")
@@ -66,11 +62,7 @@ class ObsidianReportBundleOwnerRequest(StrictSchemaModel):
     ] = ObsidianRelationType.CONTAINS
 
     def to_command(self) -> ObsidianReportBundleOwner:
-        """Convert to an immutable owner contract.
-
-        Returns:
-            Result produced by to_command.
-        """
+        """Convert to an immutable owner contract."""
         return ObsidianReportBundleOwner(
             path=self.path,
             relation=ObsidianRelationType(self.relation),
@@ -98,11 +90,7 @@ class ObsidianReportBundleVerifyRequest(StrictSchemaModel):
     ] = True
 
     def to_command(self) -> ObsidianReportBundleVerify:
-        """Convert to an immutable verification contract.
-
-        Returns:
-            Result produced by to_command.
-        """
+        """Convert to an immutable verification contract."""
         return ObsidianReportBundleVerify(
             index_status=self.index_status,
             incoming_edges=self.incoming_edges,
@@ -135,11 +123,7 @@ class ObsidianReportBundleRequestSchema(StrictSchemaModel):
     ] = ObsidianReportBundleVerifyRequest()
 
     def to_command(self) -> ObsidianReportBundleRequest:
-        """Convert to the application report bundle command.
-
-        Returns:
-            Result produced by to_command.
-        """
+        """Convert to the application report bundle command."""
         return ObsidianReportBundleRequest(
             idempotency_key=self.idempotency_key,
             source=self.source.to_command(),

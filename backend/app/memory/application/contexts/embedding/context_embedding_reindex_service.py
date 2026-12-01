@@ -166,15 +166,8 @@ async def _select_embedding_source_batches(
     """Execute select embedding source batches.
 
     Args:
-        sources: Sources used by this operation.
-        provider: Provider used by this operation.
-        fingerprint_key: Fingerprint key used by this operation.
         limit: Maximum number of items to process or return.
         force: Whether to force the operation instead of using current state.
-        processed_by_source: Processed by source used by this operation.
-
-    Returns:
-        tuple[list[_EmbeddingSourceBatch], int] result produced by select embedding source batches.
     """
     source_batches: list[_EmbeddingSourceBatch] = []
     scanned = 0
@@ -211,15 +204,6 @@ async def _embed_documents(
     provider: EmbeddingProvider,
     texts: list[str],
 ) -> list[list[float]]:
-    """Execute embed documents.
-
-    Args:
-        provider: Provider used by this operation.
-        texts: Texts used by this operation.
-
-    Returns:
-        list[list[float]] result produced by embed documents.
-    """
     return await run_critical_sync(partial(provider.embed_documents, texts))
 
 
@@ -227,15 +211,6 @@ async def _embedding_updates(
     provider: EmbeddingProvider,
     chunks: list[ContextChunkRecord],
 ) -> list[ContextChunkEmbeddingUpdate]:
-    """Execute embedding updates.
-
-    Args:
-        provider: Provider used by this operation.
-        chunks: Chunks used by this operation.
-
-    Returns:
-        list[ContextChunkEmbeddingUpdate] result produced by embedding updates.
-    """
     if not chunks:
         return []
     document_texts = [
@@ -290,13 +265,5 @@ async def _embedding_updates(
 
 
 def _chunk_title(chunk: ContextChunkRecord) -> str | None:
-    """Execute chunk title.
-
-    Args:
-        chunk: Chunk used by this operation.
-
-    Returns:
-        str | None result produced by chunk title.
-    """
     title = chunk.chunk_metadata.get("title")
     return title if isinstance(title, str) else None

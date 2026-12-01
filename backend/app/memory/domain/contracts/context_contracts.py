@@ -5,10 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.memory.domain.event_enum.context_enums import (
-    ContextAccessActorType,
-    ContextAccessMethod,
-)
 from app.shared.types.embedding_types import EmbeddingVector
 from app.shared.types.extra_types import JSONObject
 
@@ -28,15 +24,3 @@ class ContextChunkEmbeddingUpdate:
     embedding_fingerprint_key: str
     embedding_fingerprint: JSONObject
     embedding_indexed_at: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ContextAccessCreate:
-    """Fields required to persist one context access event."""
-
-    context_id: str
-    accessed_at: datetime
-    actor_name: str
-    actor_type: ContextAccessActorType
-    access_method: ContextAccessMethod
-    source_surface: str | None

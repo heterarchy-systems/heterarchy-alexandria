@@ -62,7 +62,7 @@ def test_obsidian_save_schema_normalizes_metadata_at_http_boundary() -> None:
                 "frontmatter": {
                     "artifact_refs": ["artifact-1", "artifact-1", "artifact-2"],
                     "evidence_refs": ["evidence-1", "evidence-2"],
-                    "source_of_truth": "TrUe",
+                    "source_of_truth": True,
                 },
             }
         )
@@ -80,8 +80,10 @@ def test_obsidian_save_schema_normalizes_metadata_at_http_boundary() -> None:
     "value",
     ["('evidence-1', 'evidence-2')", "()", '["evidence-1"]'],
 )
-def test_obsidian_save_schema_rejects_legacy_collection_repr(value: str) -> None:
-    """HTTP saves must reject collection repr strings after migration."""
+def test_obsidian_save_schema_rejects_serialized_collection_literals(
+    value: str,
+) -> None:
+    """HTTP saves must reject serialized collection literal strings."""
     with pytest.raises(ValidationError):
         ObsidianSaveNoteRequest.model_validate_json(
             dumps_json(
@@ -95,11 +97,11 @@ def test_obsidian_save_schema_rejects_legacy_collection_repr(value: str) -> None
         )
 
 
-@pytest.mark.parametrize("value", ["yes", "1", 1])
+@pytest.mark.parametrize("value", ["yes", "1", 1, "true"])
 def test_obsidian_save_schema_rejects_ambiguous_boolean_metadata(
     value: str | int,
 ) -> None:
-    """HTTP saves must not use permissive truthy coercion for Boolean fields."""
+    """HTTP saves accept only JSON booleans for Boolean fields."""
     with pytest.raises(ValidationError):
         ObsidianSaveNoteRequest.model_validate_json(
             dumps_json(

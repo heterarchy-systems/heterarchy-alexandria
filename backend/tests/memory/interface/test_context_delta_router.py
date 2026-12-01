@@ -2,59 +2,38 @@
 
 from __future__ import annotations
 
-import os
 from base64 import urlsafe_b64encode
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from json import dumps
 from pathlib import Path
 
-import anyio
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession
-from tests.memory.context_seed import seed_context
+from tests.memory.obsidian_context_seed import (
+    create_canonical_context_over_http,
+    read_change_log,
+)
 
 from app.main import app
-from app.memory.domain.event_enum.context_enums import ContextKind
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
-from app.shared.infrastructure.database import Database
 
 
-@asynccontextmanager
-async def _database_session() -> AsyncIterator[AsyncSession]:
-    """Yield one PostgreSQL session fully contained in one event loop."""
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
-    try:
-        async with database.session() as session:
-            yield session
-    finally:
-        await database.shutdown()
-
-
-async def _seed_and_archive(session: AsyncSession, title: str) -> str:
-    """Seed one context and archive it through the hooked mutation site.
+def _create_archived_context(client: TestClient, title: str) -> str:
+    """Create one canonical Context and archive it through the API.
 
     Args:
-        session: Active async database session.
-        title: Seeded context title.
+        client: Test client bound to the application under test.
+        title: Context title.
 
     Returns:
-        Archived context identifier.
+        Canonical note identifier recorded in the change log.
     """
-    repository = SqlAlchemyContextRepository(session=session)
-    seeded = await seed_context(
-        session,
-        kind=ContextKind.HANDOFF,
+    context_id = create_canonical_context_over_http(
+        client,
         title=title,
-        content=f"# {title}\n\nArchived for the delta route.",
+        body=f"# {title}\n\nArchived for the delta route.",
+        project="delta-route",
     )
-    await session.commit()
-    await repository.archive(seeded.id)
-    await session.commit()
-    return seeded.id
+    archived = client.post(f"/memory/contexts/{context_id}/archive")
+    assert archived.status_code == 200, archived.text
+    return context_id.removeprefix("obsidian:")
 
 
 def _foreign_scope_token() -> str:
@@ -69,45 +48,42 @@ def _foreign_scope_token() -> str:
 
 def test_context_changes_route_returns_entries_after_archive(tmp_path: Path) -> None:
     """The delta route should expose change entries with bounded pagination."""
+    del tmp_path
 
-    async def seed_and_archive() -> str:
-        async with _database_session() as session:
-            return await _seed_and_archive(session, "Delta route handoff")
-
-    async def archive_one_more() -> None:
-        async with _database_session() as session:
-            await _seed_and_archive(session, "Delta route second")
-
-    context_id = anyio.run(seed_and_archive)
     with TestClient(app, raise_server_exceptions=False) as client:
-        initial = client.get("/memory/contexts/retrieval/changes")
-        paged = client.get("/memory/contexts/retrieval/changes", params={"max_rows": 1})
-        body_page = client.post(
-            "/memory/contexts/retrieval/changes", json={"max_rows": 2}
+        _, head = read_change_log(client)
+        note_id = _create_archived_context(client, "Delta route handoff")
+        second_note_id = _create_archived_context(client, "Delta route second")
+        paged = client.get(
+            "/memory/contexts/retrieval/changes",
+            params={"cursor_token": head, "max_rows": 1},
         )
-        _ = anyio.run(archive_one_more)
-        after_second = client.get("/memory/contexts/retrieval/changes")
-
-    assert initial.status_code == 200
-    initial_payload = initial.json()
-    assert initial_payload["has_more"] is False
-    assert initial_payload["next_cursor"]
+        body_page = client.post(
+            "/memory/contexts/retrieval/changes",
+            json={"cursor_token": head, "max_rows": 2},
+        )
+        entries, _ = read_change_log(client, head)
 
     assert paged.status_code == 200
     paged_payload = paged.json()
+    assert paged_payload["has_more"] is True
+    assert paged_payload["next_cursor"]
     assert len(paged_payload["entries"]) == 1
-    assert paged_payload["entries"][0]["context_id"] == context_id
-    assert paged_payload["entries"][0]["change_kind"] == "archived"
     assert len(paged_payload["entries"][0]["content_hash"]) == 64
     assert paged_payload["entries"][0]["sequence"] >= 1
 
     assert body_page.status_code == 200
+    assert len(body_page.json()["entries"]) == 2
 
-    assert after_second.status_code == 200
-    after_payload = after_second.json()
-    assert [entry["change_kind"] for entry in after_payload["entries"]] == [
-        "archived",
-        "archived",
+    assert [
+        (entry["context_id"], entry["change_kind"])
+        for entry in entries
+        if entry["context_id"] in {note_id, second_note_id}
+    ] == [
+        (note_id, "created"),
+        (note_id, "archived"),
+        (second_note_id, "created"),
+        (second_note_id, "archived"),
     ]
 
 

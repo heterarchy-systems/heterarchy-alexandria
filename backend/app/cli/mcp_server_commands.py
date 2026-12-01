@@ -42,13 +42,7 @@ class McpToolSmokeChecker:
         mcp_url: str | None,
         required_tools: Sequence[str],
     ) -> None:
-        """Initialize McpToolSmokeChecker state and dependencies.
-
-        Args:
-            settings: Settings used by this operation.
-            mcp_url: Mcp url used by this operation.
-            required_tools: Required tools used by this operation.
-        """
+        """Initialize McpToolSmokeChecker state and dependencies."""
         self._settings = settings
         self._endpoint = mcp_url or f"{settings.base_url.rstrip('/')}/mcp/"
         self._required_tools = tuple(required_tools)
@@ -115,11 +109,6 @@ class McpToolSmokeChecker:
         return result.model_dump(mode="json")
 
     def _headers(self) -> dict[str, str]:
-        """Execute headers.
-
-        Returns:
-            dict[str, str] result produced by headers.
-        """
         headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
@@ -134,11 +123,7 @@ class McpToolSmokeChecker:
         """Execute session headers.
 
         Args:
-            headers: Headers used by this operation.
             session_id: Identifier for session.
-
-        Returns:
-            dict[str, str] result produced by session headers.
         """
         list_headers = dict(headers)
         if session_id:
@@ -178,11 +163,6 @@ def _smoke_tools_command(
     required_tools = required_tool or list(DEFAULT_REQUIRED_MCP_TOOLS)
 
     async def operation() -> JSONValue:
-        """Execute operation.
-
-        Returns:
-            JSONValue result produced by operation.
-        """
         return await _mcp_smoke_tools(
             settings=McpApiConfig.from_env(),
             mcp_url=mcp_url,
@@ -202,16 +182,6 @@ async def _mcp_smoke_tools(
     mcp_url: str | None,
     required_tools: Sequence[str],
 ) -> JSONValue:
-    """Execute mcp smoke tools.
-
-    Args:
-        settings: Settings used by this operation.
-        mcp_url: Mcp url used by this operation.
-        required_tools: Required tools used by this operation.
-
-    Returns:
-        JSONValue result produced by mcp smoke tools.
-    """
     checker = McpToolSmokeChecker(
         settings=settings,
         mcp_url=mcp_url,

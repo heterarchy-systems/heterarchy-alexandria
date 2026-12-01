@@ -86,11 +86,8 @@ from app.memory.infrastructure.models.reconciliation_models import (
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
 )
-from app.memory.infrastructure.repositories.context_repository import (
-    SqlAlchemyContextRepository,
-)
-from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
-    SqlAlchemyObsidianContextSearchSource,
+from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
+    ContextRecordQueryStore,
 )
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
@@ -101,7 +98,6 @@ from app.memory.infrastructure.repositories.memory_reconciliation_repository imp
 from app.memory.interface.schemas.reconciliation.cycles.memory_cycle_response_schema import (
     MemoryCycleResponseSchema,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
@@ -113,6 +109,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -218,14 +215,16 @@ async def _build_cycle(
         context_lifecycle=obsidian.context_lifecycle,
     )
     context_service = create_context_services(
-        repository=SqlAlchemyContextRepository(session=session),
+        session=session,
         retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-        extra_search_sources=[SqlAlchemyObsidianContextSearchSource(session=session)],
-        canonical_context_repository=canonical_gateway,
         index_maintenance_coordinator=coordinator,
     )
+    query_service = ContextRecordQueryService(
+        repository=ContextRecordQueryStore(session=session),
+        canonical_repository=canonical_gateway,
+    )
     selected_contexts = _SelectedContextPort(
-        query_service=context_service.queries,
+        query_service=query_service,
         search_service=context_service.retrieval,
         records=records,
     )
@@ -250,7 +249,7 @@ async def _build_cycle(
         repository=compact_repository,
         source_reader=CanonicalMemoryCompactSourceReader(
             obsidian=obsidian.notes.reader,
-            contexts=context_service.queries,
+            contexts=query_service,
             context_health=context_service.maintenance,
             compacts=compact_repository,
         ),
@@ -269,11 +268,12 @@ async def _build_cycle(
         context_service=context_service.retrieval,
         source_fence=MemoryCycleSourceFence(
             source=obsidian.notes.reader,
-            context_reader=context_service.queries,
+            context_reader=query_service,
         ),
         reconciliation_repository=reconciliation_repository,
         reconciliation_apply_service=apply_service,
         compact_service=compact_service,
+        rag_readiness=context_service.maintenance,
         compact_policy=MemoryCompactReconciliationPolicy(),
         index_maintenance_coordinator=coordinator,
         checkpoint_store=ObsidianReportBundleRunStore(vault_path),
@@ -305,7 +305,7 @@ async def _save_context(
             frontmatter={
                 "scope": scope,
                 "visibility": scope,
-                "canonical_claims": json.dumps(claims, separators=(",", ":")),
+                "canonical_claims": claims,
                 "evidence_refs": [f"source:{note_id}"],
                 "agent_id": agent_id,
                 "user_id": user_id,

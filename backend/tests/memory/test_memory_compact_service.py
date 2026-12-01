@@ -23,6 +23,7 @@ from app.memory.domain.repositories.memory_compacts.memory_compact_repository_co
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
+from app.obsidian.infrastructure.markdown.frontmatter import parse_markdown_document
 from app.shared.exceptions.memory_compact_exceptions import MemoryCompactValidationError
 
 
@@ -112,14 +113,13 @@ def test_memory_compact_service_writes_obsidian_note_when_created(
         note_path = _compact_note_path(tmp_path / "vault", compact.id)
         note = note_path.read_text(encoding="utf-8")
 
-        assert note_path.exists()
-        assert "alexandria_type: 'memory_compact'" in note
-        assert f"id: '{compact.id}'" in note
-        assert "status: 'CURRENT'" in note
-        assert "source_refs:" in note
-        assert "tags:\n  - 'alexandria'\n  - 'memory-compact'" in note
-        assert "review_verdict: 'pass'" in note
-        assert "review_score:" in note
+        frontmatter = parse_markdown_document(note).frontmatter
+        assert frontmatter["alexandria_type"] == "memory_compact"
+        assert frontmatter["id"] == compact.id
+        assert frontmatter["status"] == "CURRENT"
+        assert frontmatter["tags"] == ("alexandria", "memory-compact")
+        assert frontmatter["review_verdict"] == "pass"
+        assert isinstance(frontmatter["source_refs"], str)
         loaded = await service.get(compact.id)
         assert loaded.review_verdict is MemoryCompactReviewVerdict.PASS
         assert loaded.review_score is not None
@@ -621,48 +621,6 @@ def test_current_memory_compact_requires_source_refs(tmp_path: Path) -> None:
                     source_refs=[],
                 )
             )
-
-    anyio.run(scenario)
-
-
-def test_memory_compact_service_lists_legacy_obsidian_notes(
-    tmp_path: Path,
-) -> None:
-    """Legacy Obsidian Memory Compact notes should stay visible to the API."""
-
-    async def scenario() -> None:
-        vault = tmp_path / "vault"
-        notes_dir = vault / "Alexandria" / "Memory Compacts" / "2026" / "05"
-        notes_dir.mkdir(parents=True)
-        (notes_dir / "legacy compact.md").write_text(
-            """---
-alexandria_type: memory_compact
-title: Legacy Compact
-id: legacy-compact
-project: heterarchy-alexandria
-status: current
-created: 2026-05-28
-tags:
-  - memory-compact
----
-# Legacy Compact
-
-Durable legacy summary.
-""",
-            encoding="utf-8",
-        )
-
-        service = _service(vault)
-        current = await service.current(project="heterarchy-alexandria")
-        listed, total = await service.list_compacts(project="heterarchy-alexandria")
-
-        assert total == 1
-        assert listed == [current]
-        assert current.id == "legacy-compact"
-        assert current.status is MemoryCompactStatus.CURRENT
-        assert current.markdown_body == "# Legacy Compact\n\nDurable legacy summary."
-        assert current.covered_from == datetime(2026, 5, 28, tzinfo=UTC)
-        assert current.covered_to == datetime(2026, 5, 28, tzinfo=UTC)
 
     anyio.run(scenario)
 

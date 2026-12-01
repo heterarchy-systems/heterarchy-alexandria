@@ -35,9 +35,6 @@ def _candidate_limit(limit: int) -> int:
 
     Args:
         limit: Maximum number of items to process or return.
-
-    Returns:
-        int result produced by candidate limit.
     """
     return max(limit, limit * OBSIDIAN_MATCH_LIMIT_MULTIPLIER)
 
@@ -48,27 +45,8 @@ def _obsidian_scope_recall_clause(
     note_type_column: ColumnElement[str],
     scope_filter: ScopeIdentity,
 ) -> ColumnElement[bool]:
-    """Execute obsidian scope recall clause.
-
-    Args:
-        frontmatter_column: Frontmatter column used by this operation.
-        project_column: Project column used by this operation.
-        note_type_column: Alexandria note type column used by this operation.
-        scope_filter: Scope filter used by this operation.
-
-    Returns:
-        ColumnElement[bool] result produced by obsidian scope recall clause.
-    """
 
     def extract(key: str) -> ColumnElement[str | None]:
-        """Execute extract.
-
-        Args:
-            key: Key used by this operation.
-
-        Returns:
-            ColumnElement[str | None] result produced by extract.
-        """
         return func.json_extract_path_text(frontmatter_column, key)
 
     scope_column = func.upper(func.nullif(func.trim(extract("scope")), ""))
@@ -116,9 +94,6 @@ def _recall_visibility_conditions(
 
     Args:
         include_lifecycle_statuses: Whether to include lifecycle statuses.
-
-    Returns:
-        tuple[ColumnElement[bool], ...] result produced by recall visibility conditions.
     """
     normalized_status = func.coalesce(
         func.nullif(func.lower(func.trim(ObsidianFileORM.status)), ""),
@@ -134,9 +109,4 @@ def _recall_visibility_conditions(
 
 
 def _default_recall_visibility_conditions() -> tuple[ColumnElement[bool], ...]:
-    """Execute default recall visibility conditions.
-
-    Returns:
-        tuple[ColumnElement[bool], ...] result produced by default recall visibility conditions.
-    """
     return _recall_visibility_conditions(None)

@@ -47,9 +47,6 @@ def exclude_none_field() -> FieldInfo:
     def is_none(value: object) -> bool:
         """Return whether none.
 
-        Args:
-            value: Value being processed.
-
         Returns:
             Whether none.
         """

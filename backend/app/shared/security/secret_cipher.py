@@ -24,26 +24,12 @@ _LOCAL_DEV_KEY_SEED = "heterarchy-alexandria-local-development-secret-v1"
 
 
 def _urlsafe_b64encode(value: bytes) -> str:
-    """Encode bytes for compact storage.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        str result produced by urlsafe b64encode.
-    """
+    """Encode bytes for compact storage."""
     return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
 
 def _urlsafe_b64decode(value: str) -> bytes:
-    """Decode unpadded URL-safe base64 text.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        bytes result produced by urlsafe b64decode.
-    """
+    """Decode unpadded URL-safe base64 text."""
     padding = "=" * (-len(value) % 4)
     try:
         return base64.b64decode(
@@ -56,14 +42,7 @@ def _urlsafe_b64decode(value: str) -> bytes:
 
 
 def _derive_key(raw_key: str) -> bytes:
-    """Derive a 256-bit AES key from an environment-provided key string.
-
-    Args:
-        raw_key: Raw key used by this operation.
-
-    Returns:
-        bytes result produced by derive key.
-    """
+    """Derive a 256-bit AES key from an environment-provided key string."""
     try:
         decoded = _urlsafe_b64decode(raw_key)
     except ValueError:
@@ -117,28 +96,14 @@ class SecretCipher:
         )
 
     def encrypt(self, value: str) -> str:
-        """Encrypt one secret string for database storage.
-
-        Args:
-            value: Value supplied to encrypt.
-
-        Returns:
-            str: Value produced by encrypt.
-        """
+        """Encrypt one secret string for database storage."""
         nonce = secrets.token_bytes(_NONCE_SIZE)
         ciphertext = AESGCM(self.key).encrypt(nonce, value.encode("utf-8"), None)
         payload = bytes([_PAYLOAD_VERSION]) + nonce + ciphertext
         return _urlsafe_b64encode(payload)
 
     def decrypt(self, stored_value: str) -> str:
-        """Decrypt one stored secret string.
-
-        Args:
-            stored_value: Value supplied to decrypt.
-
-        Returns:
-            str: Value produced by decrypt.
-        """
+        """Decrypt one stored secret string."""
         try:
             payload = _urlsafe_b64decode(stored_value)
         except ValueError as exc:

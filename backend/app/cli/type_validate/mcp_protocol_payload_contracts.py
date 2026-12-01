@@ -113,9 +113,6 @@ def _object_or_empty(payload: JSONValue) -> JSONObject:
 
     Args:
         payload: Validated payload for this operation.
-
-    Returns:
-        JSONObject result produced by object or empty.
     """
     if isinstance(payload, dict):
         return payload

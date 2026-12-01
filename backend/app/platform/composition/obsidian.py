@@ -17,9 +17,6 @@ from app.obsidian.application.service.notes.obsidian_context_lifecycle_service i
 from app.obsidian.application.service.notes.obsidian_index_error_repair_service import (
     ObsidianIndexErrorRepairService,
 )
-from app.obsidian.application.service.notes.obsidian_legacy_metadata_repair_service import (
-    ObsidianLegacyMetadataRepairService,
-)
 from app.obsidian.application.service.notes.obsidian_note_service import (
     ObsidianNoteService,
 )
@@ -64,7 +61,6 @@ class ObsidianRuntime:
     inventory: ObsidianVaultInventoryService
     moves: ObsidianVaultMoveService
     index_errors: ObsidianIndexErrorRepairService
-    legacy_metadata: ObsidianLegacyMetadataRepairService
 
 
 def create_obsidian_runtime(
@@ -172,10 +168,6 @@ def create_obsidian_runtime(
             vault_config_store=vault_config_store,
             reindex=vault.reindex,
             status=vault.status,
-        ),
-        legacy_metadata=ObsidianLegacyMetadataRepairService(
-            vault_config_store=vault_config_store,
-            reindex=vault.reindex,
         ),
     )
 

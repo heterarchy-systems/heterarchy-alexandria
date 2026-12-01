@@ -36,7 +36,6 @@ class VaultIndexDiagnostics:
         """Persist and append one structured per-note reindex failure.
 
         Args:
-            relative_path: Relative path used by this operation.
             context_id: Identifier for context.
             error: Error value being processed.
             errors: Mutable run-local error messages.
@@ -84,9 +83,6 @@ def index_error_code(
 
 def _safe_index_error_message(error_code: ObsidianIndexErrorCode) -> str:
     """Map an indexing error code to its stable, secret-safe message.
-
-    Args:
-        error_code: Error code used by this operation.
 
     Returns:
         Stable message for the error code.

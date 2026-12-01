@@ -6,15 +6,15 @@
 
 heterarchy-alexandria는 **로그인 없는 single-operator/local-first** 시스템이다.
 기본 온보딩에는 GPT/Codex OAuth나 provider credential이 필요하지 않으며,
-`ALEXANDRIA_OPERATOR_API_KEY` 하나가 보호된 MCP local-approval과 vault
-maintenance control-plane 작업을 보호한다.
+`SERVICE_MCP_LOCAL_APPROVAL_KEY` 하나가 backend의 MCP local-approval 확인에만 쓰인다.
+MCP client/CLI는 이 키가 필요 없고 `ALEXANDRIA_API_URL`만 있으면 된다.
 
 ## 전제
 
 - heterarchy-alexandria backend가 실행 가능하다.
 - `heterarchy-alexandria` CLI가 PATH에 있다.
 - Hermes Agent가 설치되어 있다.
-- operator key가 필요한 기능은 실제 secret을 문서에 남기지 않는다.
+- `SERVICE_MCP_LOCAL_APPROVAL_KEY` 같은 실제 secret은 문서에 남기지 않는다.
 - Docker/로컬 기본값은 localhost/private operator 사용을 전제로 한다. 외부 노출 전에는 VPN,
   reverse proxy auth, firewall allowlist, SSH tunnel 중 하나 이상의 access boundary를 둔다.
 
@@ -27,7 +27,6 @@ set +a
 
 export ALEXANDRIA_API_URL="${ALEXANDRIA_API_URL:-http://localhost:8000}"
 export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
-export ALEXANDRIA_OPERATOR_API_KEY="${ALEXANDRIA_OPERATOR_API_KEY:-}"
 
 curl -fsS "$ALEXANDRIA_API_URL/health/live"
 curl -fsS "$ALEXANDRIA_API_URL/operations/readiness" | jq
@@ -63,7 +62,7 @@ heterarchy-alexandria mcp smoke-tools --mcp-url "$ALEXANDRIA_API_URL/mcp/"
 
 ```bash
 ALEXANDRIA_CLI="$(command -v heterarchy-alexandria)"
-hermes mcp add alexandria   --command "$ALEXANDRIA_CLI"   --args mcp serve   --env ALEXANDRIA_API_URL="$ALEXANDRIA_API_URL"   --env ALEXANDRIA_OPERATOR_API_KEY="${ALEXANDRIA_OPERATOR_API_KEY:-}"   --env HERMES_HOME="$HERMES_HOME"
+hermes mcp add alexandria   --command "$ALEXANDRIA_CLI"   --args mcp serve   --env ALEXANDRIA_API_URL="$ALEXANDRIA_API_URL"   --env HERMES_HOME="$HERMES_HOME"
 
 hermes mcp test alexandria
 ```
@@ -73,7 +72,7 @@ hermes mcp test alexandria
 ## 흔한 오해
 
 - `mcp-config.json`만 있으면 Hermes가 tool을 자동 발견한다고 생각하면 안 된다.
-- operator key는 OAuth token이 아니다. MCP local-approval과 protected maintenance route에만 사용한다.
+- `SERVICE_MCP_LOCAL_APPROVAL_KEY`는 OAuth token이 아니다. backend가 MCP local OAuth approval 확인에만 사용한다.
 - Alexandria는 local memory 대체물이 아니다. local-first, Alexandria-when-needed가 기본 계약이다.
 - 장기기억 조회는 Memory Steward와 Context Vault MCP boundary를 사용한다.
 

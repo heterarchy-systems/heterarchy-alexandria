@@ -39,19 +39,7 @@ def frontmatter_for_explicit_write(
     mode: ObsidianFrontmatterMode,
     redaction_warnings: list[str],
 ) -> JSONObject:
-    """Merge caller fields while retaining server-owned identity and history.
-
-    Args:
-        payload: Value supplied to frontmatter_for_explicit_write.
-        note_id: Value supplied to frontmatter_for_explicit_write.
-        title: Value supplied to frontmatter_for_explicit_write.
-        existing: Value supplied to frontmatter_for_explicit_write.
-        mode: Value supplied to frontmatter_for_explicit_write.
-        redaction_warnings: Value supplied to frontmatter_for_explicit_write.
-
-    Returns:
-        Result produced by frontmatter_for_explicit_write.
-    """
+    """Merge caller fields while retaining server-owned identity and history."""
     incoming = dict(payload.frontmatter)
     if existing is None:
         merged = incoming
@@ -95,16 +83,7 @@ def write_is_unchanged(
     desired_frontmatter: JSONObject,
     desired_body: str,
 ) -> bool:
-    """Compare caller-visible canonical content without volatile history fields.
-
-    Args:
-        existing: Value supplied to write_is_unchanged.
-        desired_frontmatter: Value supplied to write_is_unchanged.
-        desired_body: Value supplied to write_is_unchanged.
-
-    Returns:
-        Result produced by write_is_unchanged.
-    """
+    """Compare caller-visible canonical content without volatile history fields."""
     indexed_body = "\n" + desired_body.rstrip("\n")
     return indexed_body == existing.body and _without_history(
         desired_frontmatter
@@ -116,16 +95,7 @@ def apply_write_history(
     existing: ObsidianNote | None,
     body: str,
 ) -> JSONObject:
-    """Apply protected timestamps, monotonic version, and body hash history.
-
-    Args:
-        frontmatter: Value supplied to apply_write_history.
-        existing: Value supplied to apply_write_history.
-        body: Value supplied to apply_write_history.
-
-    Returns:
-        Result produced by apply_write_history.
-    """
+    """Apply protected timestamps, monotonic version, and body hash history."""
     updated = dict(frontmatter)
     now = timestamp_text(datetime.now(UTC))
     body_hash = hash_text(body)
@@ -159,14 +129,6 @@ def apply_write_history(
 
 
 def _without_history(frontmatter: JSONObject) -> JSONObject:
-    """Execute without history.
-
-    Args:
-        frontmatter: Frontmatter used by this operation.
-
-    Returns:
-        JSONObject result produced by without history.
-    """
     return {
         key: value for key, value in frontmatter.items() if key not in _HISTORY_FIELDS
     }
@@ -174,14 +136,6 @@ def _without_history(frontmatter: JSONObject) -> JSONObject:
 
 # Broad type justified: parsed frontmatter scalars may have heterogeneous runtime types.
 def _version(value: object) -> int:
-    """Execute version.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        int result produced by version.
-    """
     if isinstance(value, bool):
         return 1
     if isinstance(value, int):
