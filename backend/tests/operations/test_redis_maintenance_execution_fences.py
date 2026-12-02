@@ -839,37 +839,102 @@ def test_missing_or_corrupt_state_is_not_acknowledged_or_reconstructed(
     anyio.run(scenario)
 
 
-def test_running_past_reclaim_idle_is_never_reexecuted(
+def test_renewed_running_attempt_is_never_reclaimed_or_reexecuted(
     isolated_redis_url: str,
 ) -> None:
-    """XAUTOCLAIM of idle RUNNING work cannot authorize a second execution."""
+    """A lease holder outlives the reclaim age without a second attempt."""
 
     async def scenario() -> None:
         client, config, submitter, consumer = _resources(isolated_redis_url)
-        effect_calls = 0
         try:
             submitted = await submitter.enqueue(_request())
             delivery = await consumer.receive("worker-a")
             assert delivery is not None
-            first_admission = await consumer.mark_running(delivery)
-            assert isinstance(first_admission, int)
-            effect_calls += 1
-            await _wait_for_pending_idle(client, config, delivery.stream_id, 1000)
-            reclaimed = await consumer.receive("worker-b")
-            assert reclaimed is None
+            attempt = await consumer.mark_running(delivery)
+            assert isinstance(attempt, int)
+            async with consumer.hold_lease(delivery, "worker-a"):
+                await anyio.sleep(config.retry_idle_seconds * 2.5)
+                assert await consumer.receive("worker-b") is None
             snapshot = await _snapshot(submitter, submitted.job_id)
-            second_admission = await consumer.mark_running(
-                MaintenanceJobDelivery(stream_id=delivery.stream_id, job=snapshot)
-            )
-            if isinstance(second_admission, int):
-                effect_calls += 1
-            assert second_admission is not None
-            assert not isinstance(second_admission, int)
-            assert effect_calls == 1
             assert snapshot.status is MaintenanceJobStatus.RUNNING
             assert snapshot.attempts == 1
             assert len(snapshot.attempt_history) == 1
-            assert await _pending_count(client, config) == 1
+            assert await consumer.mark_succeeded(
+                delivery,
+                attempt,
+                EmbeddingReindexJobResult(scanned=1, updated=1, skipped=0),
+            )
+            assert await _pending_count(client, config) == 0
+        finally:
+            await _close(client)
+
+    anyio.run(scenario)
+
+
+def test_abandoned_running_attempt_is_recovered_and_zombie_is_fenced(
+    isolated_redis_url: str,
+) -> None:
+    """A reclaimed RUNNING job becomes the next attempt; the old attempt cannot publish."""
+
+    async def scenario() -> None:
+        client, config, submitter, consumer = _resources(isolated_redis_url)
+        try:
+            submitted = await submitter.enqueue(_request())
+            delivery = await consumer.receive("worker-a")
+            assert delivery is not None
+            zombie_attempt = await consumer.mark_running(delivery)
+            assert isinstance(zombie_attempt, int)
+            await _wait_for_pending_idle(client, config, delivery.stream_id, 1000)
+            recovered = await consumer.receive("worker-b")
+            assert recovered is not None
+            assert recovered.stream_id == delivery.stream_id
+            assert recovered.job.status is MaintenanceJobStatus.RETRYING
+            assert recovered.job.attempt_history[-1].attempt == zombie_attempt
+            assert recovered.job.attempt_history[-1].error_summary is not None
+            next_attempt = await consumer.mark_running(recovered)
+            assert next_attempt == zombie_attempt + 1
+            result = EmbeddingReindexJobResult(scanned=1, updated=1, skipped=0)
+            assert not await consumer.mark_succeeded(delivery, zombie_attempt, result)
+            assert await consumer.mark_failed(delivery, zombie_attempt, "late") is None
+            current = await _snapshot(submitter, submitted.job_id)
+            assert current.status is MaintenanceJobStatus.RUNNING
+            assert current.attempts == next_attempt
+            assert [
+                (entry.attempt, entry.status) for entry in current.attempt_history
+            ] == [(1, "RUNNING"), (1, "RETRYING"), (2, "RUNNING")]
+            assert await consumer.mark_succeeded(recovered, next_attempt, result)
+            assert await _pending_count(client, config) == 0
+        finally:
+            await _close(client)
+
+    anyio.run(scenario)
+
+
+def test_abandoned_final_attempt_takes_the_terminal_failure_path(
+    isolated_redis_url: str,
+) -> None:
+    """Exhausted attempts dead-letter the abandoned attempt instead of retrying."""
+
+    async def scenario() -> None:
+        client, config, submitter, consumer = _resources(
+            isolated_redis_url,
+            max_attempts=1,
+        )
+        reader = _reader(client, config, submitter)
+        try:
+            submitted = await submitter.enqueue(_request())
+            delivery = await consumer.receive("worker-a")
+            assert delivery is not None
+            assert isinstance(await consumer.mark_running(delivery), int)
+            await _wait_for_pending_idle(client, config, delivery.stream_id, 1000)
+            assert await consumer.receive("worker-b") is None
+            failed = await _snapshot(submitter, submitted.job_id)
+            assert failed.status is MaintenanceJobStatus.FAILED
+            assert failed.attempts == 1
+            assert failed.attempt_history[-1].status == "FAILED"
+            entries = await reader.list_dead_letters(10)
+            assert [entry.job_id for entry in entries] == [submitted.job_id]
+            assert await _pending_count(client, config) == 0
         finally:
             await _close(client)
 
@@ -879,7 +944,7 @@ def test_running_past_reclaim_idle_is_never_reexecuted(
 def test_continuously_reclaimable_running_work_falls_through_to_fresh_work(
     isolated_redis_url: str,
 ) -> None:
-    """Fresh work progresses even when every receive reclaims unresolved work."""
+    """Fresh work progresses even when every receive reclaims unresolvable work."""
 
     async def scenario() -> None:
         client, config, submitter, consumer = _resources(isolated_redis_url)
@@ -890,6 +955,8 @@ def test_continuously_reclaimable_running_work_falls_through_to_fresh_work(
                 delivery = await consumer.receive("worker-a")
                 assert delivery is not None
                 assert isinstance(await consumer.mark_running(delivery), int)
+                # Unreadable status keeps the entry pending without a delivery.
+                await client.delete(f"{config.status_key_prefix}:{delivery.job.job_id}")
                 pending_deliveries.append(delivery)
             for index in range(4):
                 fresh = await submitter.enqueue(_request(f"fresh-{index}"))
@@ -908,6 +975,7 @@ def test_continuously_reclaimable_running_work_falls_through_to_fresh_work(
                 assert delivery is not None
                 assert delivery.job.job_id == fresh.job_id
                 assert isinstance(await consumer.mark_running(delivery), int)
+                await client.delete(f"{config.status_key_prefix}:{delivery.job.job_id}")
                 pending_deliveries.append(delivery)
             assert await _pending_count(client, config) == len(pending_deliveries)
         finally:

@@ -2,43 +2,16 @@
 
 from __future__ import annotations
 
-import pytest
-
 from app.obsidian.application.graph.diagnostics.obsidian_graph_link_renderer import (
     add_or_update_alexandria_links_section,
 )
 from app.obsidian.application.graph.relations.native_obsidian_graph_edge_builder import (
     create_native_obsidian_graph_edge_builder,
 )
-from app.obsidian.application.graph.relations.obsidian_graph_relation_targets import (
-    _relation_targets,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianEdgeSourceKind,
     ObsidianRelationType,
 )
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("{1: 2, 'path': ' A.md ', 'extra': {1, 2}}", [("A.md", None)]),
-        ("{'path': 'B.md', 'extra': b'legacy'}", [("B.md", None)]),
-        ("{'id': 'source', 'extra': 1j}", [(None, "source")]),
-        ("[('A.md', 'B.md')]", [("A.md", None), ("B.md", None)]),
-        ("{'path': 7, 'source_id': ' source ', 'id': 'fallback'}", [(None, "source")]),
-        ("{1: 2}", [(None, None)]),
-        ("{'path':", [("{'path':", None)]),
-    ],
-)
-def test_graph_relations_preserve_legacy_literal_targets(
-    value: str,
-    expected: list[tuple[str | None, str | None]],
-) -> None:
-    """Legacy literal extras keep their established target extraction semantics."""
-    targets = _relation_targets(value, field_name="source_refs")
-
-    assert [(target.path, target.note_id) for target in targets] == expected
 
 
 def test_graph_relations_parse_frontmatter_and_wikilinks() -> None:

@@ -77,7 +77,9 @@ are not created. A changed source invalidates a completed relation replay.
 Exact note reads reload canonical Markdown, never a cached body. They do not run
 reindex. Missing metadata produces `UNINDEXED` and a null index timestamp; changed
 source produces stale projection evidence. ID recovery uses bounded source
-discovery and refuses incomplete or ambiguous scans.
+discovery and refuses incomplete or ambiguous scans. A source scan covers up to
+20,000 notes by default and never more than 40,000 entries or 256 MiB in total;
+exceeding a limit fails the scan instead of returning a partial result.
 
 `GET /operations/capabilities` separately reports source, metadata, FTS, vector,
 embedding, graph and reconciliation. Unknown counts/revisions remain null, and an

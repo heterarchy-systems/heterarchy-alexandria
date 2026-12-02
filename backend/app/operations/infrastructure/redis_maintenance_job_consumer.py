@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import cast
 
@@ -38,7 +39,11 @@ from app.operations.infrastructure.maintenance_consumer.consumer_enums import (
 from app.operations.infrastructure.maintenance_consumer.delivery import (
     MaintenanceDeliveryReader,
 )
+from app.operations.infrastructure.maintenance_consumer.lease import (
+    MaintenanceDeliveryLease,
+)
 from app.operations.infrastructure.maintenance_consumer.policy import (
+    ABANDONED_ATTEMPT_SUMMARY,
     CONSUMER_LOGGER_NAME,
     MaintenanceConsumerSnapshotPolicy,
     MaintenanceDeliveryLogFields,
@@ -83,6 +88,7 @@ class RedisMaintenanceJobConsumer(MaintenanceJobConsumer):
         self._submitter = submitter
         self._delivery_reader = MaintenanceDeliveryReader(client, config, submitter)
         self._transitions = MaintenanceTransitionExecutor(client, config)
+        self._lease = MaintenanceDeliveryLease(client, config)
         self._readback = MaintenanceExecutionReadback(submitter)
 
     async def ensure_consumer_group(self) -> None:
@@ -103,18 +109,11 @@ class RedisMaintenanceJobConsumer(MaintenanceJobConsumer):
         try:
             claimed = await self._delivery_reader.claim_stale(consumer_name)
             if claimed is not None:
-                delivery = await self._delivery_reader.delivery_for(
+                stale = await self._admissible_stale_delivery(
                     claimed.stream_id, claimed.job_id
                 )
-                if (
-                    delivery is not None
-                    and delivery.job.stream_id == delivery.stream_id
-                    and (delivery.job.status is not MaintenanceJobStatus.RUNNING)
-                    and MaintenanceConsumerSnapshotPolicy.snapshot_consistent_for_admission(
-                        delivery.job
-                    )
-                ):
-                    return delivery
+                if stale is not None:
+                    return stale
             fresh = await cast(
                 Awaitable[RedisResponse],
                 self._client.xreadgroup(
@@ -135,6 +134,57 @@ class RedisMaintenanceJobConsumer(MaintenanceJobConsumer):
         return await self._delivery_reader.delivery_for(
             decoded.stream_id, decoded.job_id
         )
+
+    def hold_lease(
+        self, delivery: MaintenanceJobDelivery, consumer_name: str
+    ) -> AbstractAsyncContextManager[None]:
+        """Keep a running delivery from becoming reclaimable while it executes.
+
+        Args:
+            delivery: Admitted maintenance job and source stream identifier.
+            consumer_name: Redis Streams consumer that owns the pending entry.
+
+        Returns:
+            Context that renews the pending entry until it exits.
+        """
+        return self._lease.hold(delivery, consumer_name)
+
+    async def _admissible_stale_delivery(
+        self, stream_id: str, job_id: str
+    ) -> MaintenanceJobDelivery | None:
+        """Resolve a reclaimed delivery, retiring an abandoned RUNNING attempt first.
+
+        Running attempts renew their pending entry, so a RUNNING job reclaimed
+        after `retry_idle_seconds` lost its worker. The abandoned attempt is
+        failed under the attempt fence, which either schedules the next attempt
+        or takes the terminal failure path once attempts are exhausted.
+
+        Returns:
+            A QUEUED or RETRYING delivery ready for admission, otherwise None.
+        """
+        delivery = await self._delivery_reader.delivery_for(stream_id, job_id)
+        if (
+            delivery is not None
+            and delivery.job.status is MaintenanceJobStatus.RUNNING
+            and MaintenanceConsumerSnapshotPolicy.delivery_consistent_for_admission(
+                delivery
+            )
+        ):
+            outcome = await self.mark_failed(
+                delivery, delivery.job.attempts, ABANDONED_ATTEMPT_SUMMARY
+            )
+            if outcome is not False:
+                return None
+            delivery = await self._delivery_reader.delivery_for(stream_id, job_id)
+        if (
+            delivery is not None
+            and delivery.job.status is not MaintenanceJobStatus.RUNNING
+            and MaintenanceConsumerSnapshotPolicy.delivery_consistent_for_admission(
+                delivery
+            )
+        ):
+            return delivery
+        return None
 
     async def mark_running(
         self, delivery: MaintenanceJobDelivery

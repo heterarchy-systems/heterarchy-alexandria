@@ -73,7 +73,14 @@ a fresh DRAFT with newly observed source refs and review that draft; editing
 only the old body cannot cure a stale pinned source hash. A revision-only
 change with the same content hash still requires a fresh authoritative review.
 Do not reuse old
-scores or bypass RAG admission. A failed apply leaves the previous CURRENT in
+scores or bypass RAG admission. CURRENT creation and promotion are gated on RAG
+health: an unhealthy FTS, vector or embedding component (or any RAG warning)
+rejects the apply with HTTP 400 `blocked_by_rag_health`, listing `gate_status`,
+`components`, `warnings`, `recommended_recovery_tools` and `retryable`. Follow
+the recommended tools (`alexandria_rag_status`, then a queued
+`alexandria_reindex_context_embeddings` when reindex is required; see
+[Operational Sync](../operational-sync/SKILL.md)), wait for healthy RAG, then
+review and apply again; never work around the gate. A failed apply leaves the previous CURRENT in
 place. On an uncertain response, read the draft and project CURRENT before
 another promotion attempt.
 

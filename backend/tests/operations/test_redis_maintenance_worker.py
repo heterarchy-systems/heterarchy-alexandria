@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 from datetime import UTC, datetime
+from types import FrameType
 from typing import cast
 
 import anyio
@@ -30,6 +32,7 @@ from app.operations.infrastructure.redis_maintenance_job_consumer import (
 from app.operations.workers.redis_maintenance_worker import (
     maintenance_worker_lifespan,
 )
+from app.operations.workers.termination_signal import stop_on_termination_signal
 from app.platform.config.redis_config import MaintenanceQueueConfig
 from app.shared.infrastructure.database import Database
 
@@ -292,6 +295,34 @@ def test_consumer_loop_stops_while_receive_is_idle() -> None:
     anyio.run(scenario)
 
 
+def test_termination_signal_stops_intake_and_chains_the_server_handler() -> None:
+    """SIGTERM must stop receiving at once without bypassing the server's shutdown."""
+
+    async def scenario() -> tuple[bool, list[int], bool]:
+        server_signals: list[int] = []
+
+        def server_handler(signum: int, frame: FrameType | None) -> None:
+            del frame
+            server_signals.append(signum)
+
+        original = signal.signal(signal.SIGTERM, server_handler)
+        stop_event = asyncio.Event()
+        try:
+            with stop_on_termination_signal(stop_event):
+                signal.raise_signal(signal.SIGTERM)
+                await asyncio.wait_for(stop_event.wait(), timeout=1)
+            restored = signal.getsignal(signal.SIGTERM) is server_handler
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        return stop_event.is_set(), server_signals, restored
+
+    stopped, server_signals, restored = anyio.run(scenario)
+
+    assert stopped
+    assert server_signals == [signal.SIGTERM]
+    assert restored
+
+
 def test_consumer_loop_does_not_admit_delivery_received_during_shutdown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -310,11 +341,12 @@ def test_consumer_loop_does_not_admit_delivery_received_during_shutdown(
         async def record_execution(
             delivery: MaintenanceJobDelivery,
             consumer: RedisMaintenanceJobConsumer,
+            consumer_name: str,
             database: Database,
             container: ApplicationContainer,
         ) -> None:
             nonlocal executed
-            del delivery, consumer, database, container
+            del delivery, consumer, consumer_name, database, container
             executed = True
 
         monkeypatch.setattr(worker_module, "_process_delivery", record_execution)
@@ -343,10 +375,11 @@ def test_consumer_loop_drains_admitted_delivery_before_stopping(
         async def process_delivery(
             delivery: MaintenanceJobDelivery,
             consumer: RedisMaintenanceJobConsumer,
+            consumer_name: str,
             database: Database,
             container: ApplicationContainer,
         ) -> None:
-            del delivery, consumer, database, container
+            del delivery, consumer, consumer_name, database, container
             execution_started.set()
             await release_execution.wait()
 
@@ -438,10 +471,11 @@ def test_consumer_loop_survives_delivery_transition_failure(
         async def fail_delivery(
             current_delivery: MaintenanceJobDelivery,
             current_consumer: RedisMaintenanceJobConsumer,
+            consumer_name: str,
             database: Database,
             container: ApplicationContainer,
         ) -> None:
-            del current_delivery, current_consumer, database, container
+            del current_delivery, current_consumer, consumer_name, database, container
             raise MaintenanceQueueUnavailableError("transition unavailable")
 
         async def stop_after_failure(
@@ -510,6 +544,7 @@ def test_worker_does_not_execute_when_atomic_admission_is_rejected(
         await worker_module._process_delivery(
             delivery,
             cast(RedisMaintenanceJobConsumer, RejectedAdmissionConsumer()),
+            "worker-a",
             cast(Database, object()),
             cast(ApplicationContainer, object()),
         )

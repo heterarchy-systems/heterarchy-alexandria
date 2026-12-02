@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 
 from app.operations.domain.entities.maintenance_job import (
@@ -240,6 +241,22 @@ class MaintenanceJobConsumer(ABC):
 
         Returns:
             Persisted one-based attempt number, or a non-admission outcome.
+        """
+
+    @abstractmethod
+    def hold_lease(
+        self,
+        delivery: MaintenanceJobDelivery,
+        consumer_name: str,
+    ) -> AbstractAsyncContextManager[None]:
+        """Keep an admitted delivery from being reclaimed while it executes.
+
+        Args:
+            delivery: Admitted maintenance job and Redis stream identifier.
+            consumer_name: Redis Streams consumer that owns the pending entry.
+
+        Returns:
+            Context that renews the delivery's lease until it exits.
         """
 
     @abstractmethod

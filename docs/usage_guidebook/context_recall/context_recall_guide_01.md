@@ -10,7 +10,7 @@
 context 저장
 → FTS/HYBRID recall
 → Context Pack 확인
-→ UI에서 원문/chunk/RAG 상태 확인
+→ 원문 read/RAG 상태 확인
 ```
 
 ## 전제
@@ -21,13 +21,23 @@ context 저장
 
 ## 1. 첫 context 저장
 
+Obsidian vault가 유일한 source of truth이므로 저장은 Markdown note 쓰기다.
+논리 단위 note는 duplicate-safe `alexandria_verified_upsert`로 저장한다.
+
 ```text
-alexandria_create_note(
-  title="First Alexandria context",
-  body="Use Context Vault for durable decisions and handoffs.",
-  alexandria_type="context",
-  project="heterarchy-alexandria",
-  context_kind="DECISION",
+alexandria_verified_upsert(
+  request={
+    "identity": {
+      "project": "heterarchy-alexandria",
+      "report": "first-context",
+      "date": "2026-09-30",
+      "entity": "context-vault"
+    },
+    "title": "First Alexandria context",
+    "body": "Use Context Vault for durable decisions and handoffs.",
+    "alexandria_type": "context",
+    "idempotency_key": "first-context:context-vault:2026-09-30"
+  }
 )
 ```
 
@@ -61,15 +71,14 @@ curl -fsS http://127.0.0.1:8000/memory/contexts/rag/status | jq
 - `vector`/`embedding`이 degraded여도 FTS smoke test는 가능하다.
 - `HYBRID`는 vector/embedding 상태가 정상일 때 기본 전략으로 적합하다.
 
-## 4. UI에서 확인
-
-브라우저에서 확인한다.
+## 4. 원문과 상태 확인
 
 ```bash
 curl -fsS http://127.0.0.1:8000/operations/readiness | jq
 ```
 
-`/memory/contexts` API에서 저장된 context가 보여야 한다. FTS/vector/RAG 상태는
+저장한 note는 `alexandria_read_note`(또는 `alexandria_verify`)로 vault 원문을 읽어 확인한다.
+SQL context 목록 API(`GET /memory/contexts`)는 제거되었다. FTS/vector/RAG 상태는
 `/memory/contexts/rag/status` 또는 `alexandria_rag_status`로 확인한다.
 
 ## 흔한 실패
@@ -77,6 +86,6 @@ curl -fsS http://127.0.0.1:8000/operations/readiness | jq
 | 증상 | 확인 | 조치 |
 | --- | --- | --- |
 | backend 연결 실패 | `/health/ready` 확인 | backend 실행 또는 `--base-url` 수정 |
-| recall 결과 없음 | 저장 project/kind/query 확인 | `--project`를 빼고 다시 검색 |
+| recall 결과 없음 | 저장 project/query 확인 | `--project`를 빼고 다시 검색 |
 | vector degraded | `/memory/contexts/rag/status` 확인 | FTS_ONLY로 smoke test 후 embedding/pgvector 상태 점검 |
-| recall 결과가 비어 있음 | project/kind/filter 확인 | 더 좁은 query 또는 RAG 상태 확인 |
+| recall 결과가 비어 있음 | project/filter 확인 | 더 좁은 query 또는 RAG 상태 확인 |

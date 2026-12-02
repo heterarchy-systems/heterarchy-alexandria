@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -85,18 +84,15 @@ def _target_sequence_from_string(value: str) -> Sequence[object] | None:
 
 
 def _structured_value(value: str) -> object:
-    """Parse JSON or a serialized Python literal for subsequent runtime narrowing.
+    """Parse JSON text for subsequent runtime narrowing.
 
     Returns:
-        Literal result, including Python-repr metadata stored by existing vault notes, or None on parse failure.
+        Decoded JSON value, or None on parse failure.
     """
     try:
         return loads_json(value)
     except ValueError:
-        try:
-            return ast.literal_eval(value)
-        except SyntaxError, ValueError:
-            return None
+        return None
 
 
 def _target_from_mapping(

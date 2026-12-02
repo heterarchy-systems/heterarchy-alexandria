@@ -44,7 +44,7 @@ curl -fsS -X POST http://127.0.0.1:8000/memory/contexts/retrieval/search \
 
 - project/kind filter를 잠시 제거한다.
 - 저장한 context title/content에 query 단어가 있는지 확인한다.
-- `/contexts`에서 archive 상태인지 확인한다.
+- `alexandria_read_note`로 note frontmatter가 archived/superseded 상태인지 확인한다.
 
 ## Vector/RAG degraded
 

@@ -43,6 +43,7 @@ from app.operations.infrastructure.redis_maintenance_job_queue import (
     RedisMaintenanceJobSubmitter,
     create_maintenance_worker_client,
 )
+from app.operations.workers.termination_signal import stop_on_termination_signal
 from app.platform.config.redis_config import MaintenanceQueueConfig
 from app.shared.infrastructure.database import Database
 
@@ -74,22 +75,23 @@ async def maintenance_worker_lifespan(
     try:
         submitter = RedisMaintenanceJobSubmitter(client, config)
         consumer = RedisMaintenanceJobConsumer(client, config, submitter)
-        async with asyncio.TaskGroup() as task_group:
-            for worker_index in range(config.worker_concurrency):
-                task_group.create_task(
-                    _supervise_consumer(
-                        worker_index,
-                        stop_event,
-                        consumer,
-                        database,
-                        container,
-                    ),
-                    name=f"redis-maintenance-worker-{worker_index}",
-                )
-            try:
-                yield
-            finally:
-                stop_event.set()
+        with stop_on_termination_signal(stop_event):
+            async with asyncio.TaskGroup() as task_group:
+                for worker_index in range(config.worker_concurrency):
+                    task_group.create_task(
+                        _supervise_consumer(
+                            worker_index,
+                            stop_event,
+                            consumer,
+                            database,
+                            container,
+                        ),
+                        name=f"redis-maintenance-worker-{worker_index}",
+                    )
+                try:
+                    yield
+                finally:
+                    stop_event.set()
     finally:
         await client.aclose()
 
@@ -144,7 +146,9 @@ async def _consumer_loop(
         if delivery is None:
             continue
         try:
-            await _process_delivery(delivery, consumer, database, container)
+            await _process_delivery(
+                delivery, consumer, consumer_name, database, container
+            )
         except MaintenanceQueueUnavailableError:
             logger.exception("maintenance queue delivery transition failed")
             await _interruptible_sleep(stop_event, 2.0)
@@ -183,6 +187,7 @@ async def _receive_until_stopped(
 async def _process_delivery(
     delivery: MaintenanceJobDelivery,
     consumer: RedisMaintenanceJobConsumer,
+    consumer_name: str,
     database: Database,
     container: ApplicationContainer,
 ) -> None:
@@ -200,7 +205,8 @@ async def _process_delivery(
         return
     attempt = admission
     try:
-        result = await _execute_job(delivery, database, container)
+        async with consumer.hold_lease(delivery, consumer_name):
+            result = await _execute_job(delivery, database, container)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

@@ -21,7 +21,7 @@ Obsidian Markdown is the human-facing source of truth for reusable memory, skill
 Active public material is organized around:
 
 - `memory_compact`: durable summaries and project memory exposed through Memory Compact APIs and MCP tools.
-- `context` / `context_pack`: recall-oriented Context Vault records and RAG packets; public manual context-write/review routes stay removed.
+- `context` / `context_pack`: recall-oriented Context Vault records and RAG packets derived from the Obsidian vault index (there is no SQL context store); public manual context-write/review routes stay removed.
 - `obsidian note`: Markdown-backed memory, skill, and prompt artifacts created, indexed, searched, read, related, and moved through Obsidian HTTP/MCP surfaces.
 - `graph projection`: PostgreSQL-sourced, Rust-computed rebuildable graph read model.
 - `memory_steward`: readiness, CURRENT compact refresh, reconciliation, and review lifecycle.

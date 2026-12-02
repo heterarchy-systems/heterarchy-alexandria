@@ -21,6 +21,9 @@ from app.operations.infrastructure.maintenance_codec.history import (
 )
 
 CONSUMER_LOGGER_NAME = "app.operations.infrastructure.redis_maintenance_job_consumer"
+ABANDONED_ATTEMPT_SUMMARY = (
+    "RuntimeError: attempt abandoned; its worker stopped renewing the delivery"
+)
 
 
 class MaintenanceDeliveryLogFields(TypedDict, closed=True):
@@ -100,6 +103,23 @@ class MaintenanceConsumerSnapshotPolicy:
             and (snapshot.attempt_history[-1].status == snapshot.status.value)
             and (snapshot.error_summary == error_summary)
             and (snapshot.attempt_history[-1].error_summary == error_summary)
+        )
+
+    @staticmethod
+    def delivery_consistent_for_admission(delivery: MaintenanceJobDelivery) -> bool:
+        """Require a consistent snapshot of the generation this delivery carries.
+
+        Args:
+            delivery: Claimed stream delivery with its hydrated job snapshot.
+
+        Returns:
+            True if the snapshot belongs to the delivery's stream entry and is consistent.
+        """
+        return (
+            delivery.job.stream_id == delivery.stream_id
+            and MaintenanceConsumerSnapshotPolicy.snapshot_consistent_for_admission(
+                delivery.job
+            )
         )
 
     @staticmethod

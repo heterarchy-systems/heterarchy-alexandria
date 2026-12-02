@@ -41,6 +41,9 @@ CREDENTIAL_QUERY_PARAMETER_NAMES = frozenset(
 SECRET_FIELD_NAME_PATTERN = re.compile(
     r"(?i)(api[_-]?key|token|secret|password|credential|private[_-]?key)"
 )
+# Managed notes carry server-written SHA-256 digests such as ``content_hash``;
+# a 64-hex value declared under a ``*_hash`` key is provenance, not a credential.
+DECLARED_HASH_FIELD_PATTERN = re.compile(r"""^\s*["']?\w*_hash["']?\s*:\s*["']?$""")
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +205,11 @@ def _redact_long_values(content: str) -> tuple[str, int]:
         value = match.group(0)
         prefix = content[max(0, match.start() - 7) : match.start()].casefold()
         line_start = content.rfind("\n", 0, match.start()) + 1
-        credential_context = is_secret_field_name(content[line_start : match.start()])
+        line_prefix = content[line_start : match.start()]
+        credential_context = is_secret_field_name(line_prefix)
+        declared_hash_field = DECLARED_HASH_FIELD_PATTERN.match(line_prefix) is not None
         if (
-            prefix == "sha256:"
+            (prefix == "sha256:" or declared_hash_field)
             and not credential_context
             and re.fullmatch(r"[0-9a-fA-F]{64}", value)
         ):

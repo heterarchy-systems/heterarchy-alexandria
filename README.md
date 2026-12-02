@@ -41,7 +41,7 @@ The repository, Python distribution, CLI, runtime identity, and persistent inter
 - Streamable HTTP MCP endpoint at `POST /mcp/`
 - Minimal package CLI for launching MCP and checking memory readiness
 - MCP tools for Context Vault recall, RAG Context Packs, Memory Compact lifecycle, and Obsidian note/vault search, read, save, reindex, and safe move operations
-- PostgreSQL-backed operational storage for memory/reconciliation state, Local MCP OAuth, rebuildable Obsidian/Context lexical and pgvector indexes, and persistent graph rows
+- PostgreSQL-backed operational storage for memory/reconciliation state, Local MCP OAuth, rebuildable Obsidian vault lexical and pgvector indexes (embeddings live on the vault index), and persistent graph rows
 - Obsidian-backed Markdown notes under `SERVICE_OBSIDIAN_VAULT_PATH`
 
 Ordinary agents can use `recall`, `verified_upsert`, `relate`, `verify`, and
@@ -58,6 +58,9 @@ Removed legacy surfaces stay removed by contract tests:
 - SQLite-backed skill/prompt/harness CRUD
 - MinIO/object-storage archive/import/provider/health surfaces
 - public Context Vault lint/manual-save routes
+- the SQL Context lane (`contexts`/`context_chunks`/`context_access_events` tables, `GET /memory/contexts`, and the context-delete MCP tool); the Obsidian vault is the only source of truth
+- the memory-cycle MCP tool and existing-memory reconciliation preview/apply (`/memory/reconciliation/existing/*`)
+- legacy metadata repair routes (`/obsidian/metadata/legacy-repair`, `-plan`); index-error repair only recomputes content hashes
 
 ## Quick start
 

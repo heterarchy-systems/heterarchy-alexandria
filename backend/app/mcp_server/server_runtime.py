@@ -94,7 +94,9 @@ def build_mcp_server(
         "Inspect source durability separately from projection state. Preserve the "
         "same request/key on retry and resolve unknown mutation outcomes by durable "
         "readback. Low-level tools support advanced diagnostics. Submit embedding reindex work "
-        "through the maintenance queue and poll its job id. For incidents, "
+        "through the maintenance queue and poll its job id. CURRENT Memory "
+        "Compact promotion is blocked while RAG is unhealthy; follow the "
+        "recommended recovery tools. For incidents, "
         "inspect operational readiness and create a recovery plan before "
         "starting or retrying a recovery run."
     )

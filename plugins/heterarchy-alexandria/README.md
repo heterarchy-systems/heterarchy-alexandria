@@ -10,6 +10,10 @@ by ChatGPT. A visible skill or MCP declaration did not establish a web connectio
 Version 0.1.1 uses the app binding for web/mobile tool delivery. Account OAuth
 consent and actual tool invocation remain separate verification steps.
 
+Version 0.2.0 aligns the bundled skills with the Alexandria 0.2.0/0.3.0 server:
+the memory cycle, existing-memory reconciliation and SQL Context lane tools are
+removed, and CURRENT promotion is gated on RAG health.
+
 ## Build
 
 From the repository root, run:

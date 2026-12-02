@@ -196,6 +196,24 @@ def test_hash_syntax_does_not_exempt_credential_assignments(field: str) -> None:
     assert result.redaction_count > 0
 
 
+def test_declared_hash_frontmatter_fields_retain_digests() -> None:
+    digest = "a1b2c3d4" * 8
+    text = f"content_hash: {digest}\ninitial_content_hash: '{digest}'\n"
+    result = redact_secret_text(text)
+    assert result.redacted_content == text
+    assert result.redaction_count == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [f"password_hash: {'a1b2c3d4' * 8}", f"content_hash: {'g' * 64}"],
+)
+def test_declared_hash_fields_do_not_exempt_credentials_or_opaque_values(
+    line: str,
+) -> None:
+    assert redact_secret_text(line).redaction_count == 1
+
+
 @pytest.mark.parametrize("value", ["a1b2c3d4" * 8, "sha256:" + "g" * 64])
 def test_opaque_or_malformed_hash_like_values_still_redact(value: str) -> None:
     result = redact_secret_text(value)
