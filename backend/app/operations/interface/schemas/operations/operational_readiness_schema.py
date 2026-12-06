@@ -16,11 +16,9 @@ from app.operations.domain.entities.operational_readiness import (
     OperationalDatabaseSnapshot,
     OperationalGraphSnapshot,
     OperationalRagSnapshot,
-    OperationalReconciliationSnapshot,
     OperationalVaultSnapshot,
 )
 from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
-from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.types.extra_types import JSONObject
 
 
@@ -303,116 +301,4 @@ class OperationalRagSnapshotResponse(StrictSchemaModel):
                 for status in snapshot.source_statuses
             ],
             warnings=list(snapshot.warnings),
-        )
-
-
-class OperationalReconciliationSnapshotResponse(StrictSchemaModel):
-    """Memory reconciliation state in the operational readiness response."""
-
-    configured: Annotated[
-        bool,
-        Field(
-            description="Configured for this operational reconciliation snapshot response."
-        ),
-    ]
-    reachable: Annotated[
-        bool,
-        Field(
-            description="Reachable for this operational reconciliation snapshot response."
-        ),
-    ]
-    temporal_state_count: Annotated[
-        int,
-        Field(
-            description="Temporal state count for this operational reconciliation snapshot response."
-        ),
-    ]
-    total_plans: Annotated[
-        int,
-        Field(
-            description="Total plans for this operational reconciliation snapshot response."
-        ),
-    ]
-    pending_review_plans: Annotated[
-        int,
-        Field(
-            description="Pending review plans for this operational reconciliation snapshot response."
-        ),
-    ]
-    total_results: Annotated[
-        int,
-        Field(
-            description="Total results for this operational reconciliation snapshot response."
-        ),
-    ]
-    partial_apply_results: Annotated[
-        int,
-        Field(
-            description="Partial apply results for this operational reconciliation snapshot response."
-        ),
-    ]
-    failed_results: Annotated[
-        int,
-        Field(
-            description="Failed results for this operational reconciliation snapshot response."
-        ),
-    ]
-    open_conflicts: Annotated[
-        int,
-        Field(
-            description="Open conflicts for this operational reconciliation snapshot response."
-        ),
-    ]
-    reviewing_conflicts: Annotated[
-        int,
-        Field(
-            description="Reviewing conflicts for this operational reconciliation snapshot response."
-        ),
-    ]
-    hard_delete_results: Annotated[
-        int,
-        Field(
-            description="Hard delete results for this operational reconciliation snapshot response."
-        ),
-    ]
-    latest_failure_code: Annotated[
-        str | None,
-        Field(
-            description="Latest failure code for this operational reconciliation snapshot response."
-        ),
-    ]
-    latest_failure_at: Annotated[
-        AwareTimestamp | None,
-        Field(
-            description="Latest failure at for this operational reconciliation snapshot response."
-        ),
-    ]
-
-    @classmethod
-    def from_entity(
-        cls,
-        snapshot: OperationalReconciliationSnapshot,
-    ) -> OperationalReconciliationSnapshotResponse:
-        """Create response schema from reconciliation readiness state.
-
-        Args:
-            snapshot: Snapshot.
-
-        Returns:
-            OperationalReconciliationSnapshotResponse: Operation result.
-        """
-        return cls(
-            configured=snapshot.configured,
-            reachable=snapshot.reachable,
-            temporal_state_count=snapshot.temporal_state_count,
-            total_plans=snapshot.total_plans,
-            pending_review_plans=snapshot.pending_review_plans,
-            total_results=snapshot.total_results,
-            partial_apply_results=snapshot.partial_apply_results,
-            failed_results=snapshot.failed_results,
-            open_conflicts=snapshot.open_conflicts,
-            reviewing_conflicts=snapshot.reviewing_conflicts,
-            hard_delete_results=snapshot.hard_delete_results,
-            latest_failure_code=snapshot.latest_failure_code,
-            latest_failure_at=snapshot.latest_failure_at,
         )

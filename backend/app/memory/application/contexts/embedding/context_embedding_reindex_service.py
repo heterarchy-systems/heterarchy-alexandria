@@ -204,6 +204,15 @@ async def _embed_documents(
     provider: EmbeddingProvider,
     texts: list[str],
 ) -> list[list[float]]:
+    """Run synchronous document embedding inference on the bounded critical executor.
+
+    Args:
+        provider: Active local embedding provider instance.
+        texts: Ordered formatted document strings to embed.
+
+    Returns:
+        Ordered embedding vectors matching ``texts``.
+    """
     return await run_critical_sync(partial(provider.embed_documents, texts))
 
 
@@ -211,6 +220,18 @@ async def _embedding_updates(
     provider: EmbeddingProvider,
     chunks: list[ContextChunkRecord],
 ) -> list[ContextChunkEmbeddingUpdate]:
+    """Generate and normalize chunk embedding updates for one detached source batch.
+
+    Args:
+        provider: Active local embedding provider supplying vectors and fingerprint.
+        chunks: Selected Context chunk records requiring embedding computation.
+
+    Returns:
+        Validated ``ContextChunkEmbeddingUpdate`` payloads ready for persistence.
+
+    Raises:
+        MemoryContextValidationError: Vector count, dimensions, or norm failed validation.
+    """
     if not chunks:
         return []
     document_texts = [
@@ -255,9 +276,6 @@ async def _embedding_updates(
                 embedding_pooling_mode=fingerprint.pooling_mode,
                 embedding_normalize=fingerprint.normalize,
                 embedding_fingerprint_key=fingerprint.key(),
-                embedding_fingerprint=fingerprint.snapshot_payload(
-                    indexed_at=indexed_at
-                ),
                 embedding_indexed_at=indexed_at,
             )
         )
@@ -265,5 +283,13 @@ async def _embedding_updates(
 
 
 def _chunk_title(chunk: ContextChunkRecord) -> str | None:
+    """Extract the optional string document title from chunk metadata.
+
+    Args:
+        chunk: Context chunk read model carrying source metadata.
+
+    Returns:
+        Title string when present in ``chunk.chunk_metadata``, otherwise ``None``.
+    """
     title = chunk.chunk_metadata.get("title")
     return title if isinstance(title, str) else None

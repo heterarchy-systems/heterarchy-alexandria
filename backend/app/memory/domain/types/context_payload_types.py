@@ -80,33 +80,6 @@ class ContextLifecyclePayload(TypedDict, closed=True):
     superseded_by_context_id: str | None
 
 
-class ContextLintNormalizedPayload(TypedDict, closed=True):
-    """Normalized lint fields after boundary validation."""
-
-    kind: ContextKind
-    memory_function: MemoryFunction | None
-    title: str
-    summary: str
-    project: str | None
-    scope: ContextScope
-    workspace_id: str | None
-    agent_id: str | None
-    user_id: str | None
-    session_id: str | None
-    visibility: ContextScope
-    source_agent: str
-    tags: list[str]
-
-
-class SaveSuggestionPayload(TypedDict, closed=True):
-    """Agent-facing signal for whether content should become durable memory."""
-
-    should_save: bool
-    suggested_kind: ContextKind
-    suggested_scope: ContextScope
-    reason: str
-
-
 class ContextPayload(TypedDict, closed=True):
     """API payload for one stored context."""
 

@@ -33,8 +33,6 @@ docs/usage_guidebook/install_onboard/install_onboard_guide_01.md
 | --- | --- |
 | 한국어 | [../install_guides/ko/install.md](../install_guides/ko/install.md) |
 | English | [../install_guides/en/install.md](../install_guides/en/install.md) |
-| 简体中文 | [../install_guides/zh/install.md](../install_guides/zh/install.md) |
-| 日本語 | [../install_guides/ja/install.md](../install_guides/ja/install.md) |
 
 | 기능 | 가이드 | 목적 |
 | --- | --- | --- |

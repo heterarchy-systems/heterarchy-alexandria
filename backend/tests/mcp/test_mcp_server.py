@@ -116,28 +116,6 @@ def _run_json(awaitable: Awaitable[JSONValue]) -> JSONValue:
     return result
 
 
-def _compact_review_payload(
-    compact_id: str = "compact-1",
-    *,
-    verdict: str = "pass",
-) -> JSONValue:
-    return {
-        "compact_id": compact_id,
-        "verdict": verdict,
-        "total_score": 20 if verdict == "pass" else 12,
-        "max_score": 20,
-        "scores": [],
-        "missing_refs": [],
-        "contradictions": [],
-        "stale_reasons": [],
-        "recommended_actions": (
-            ["promote_or_keep_current"]
-            if verdict == "pass"
-            else ["revise_memory_compact"]
-        ),
-    }
-
-
 def test_mcp_vault_search_compacts_and_deduplicates_note_hits() -> None:
     """Vault search should return one metadata-only hit per note."""
     client, _ = _client_with_payload(
@@ -732,736 +710,47 @@ def test_mcp_exact_path_and_canonical_identity_map_without_fuzzy_search() -> Non
     }
 
 
-def test_mcp_memory_steward_readiness_combines_health_compact_and_review() -> None:
-    """Readiness should summarize second-brain health in one MCP response."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
+def test_mcp_memory_steward_readiness_delegates_to_single_backend_endpoint() -> None:
+    """Readiness MCP gateway should issue one GET /operations/memory-steward/readiness call."""
+    client, calls = _client_with_payload(
         {
-            "fts": "HEALTHY",
-            "vector": "HEALTHY",
-            "embedding": "HEALTHY",
-            "default_strategy": "HYBRID",
-            "warnings": [],
-        },
-        {
-            "id": "compact-1",
+            "ready": True,
+            "status": "ready",
             "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2026-07-15T00:00:00Z",
-        },
-        _compact_review_payload("compact-1"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
+            "rag": {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
+            "warnings": [],
+            "next_actions": [],
+        }
     )
 
     payload = _run_json(
         alexandria_memory_steward_readiness(
-            client, project="heterarchy-alexandria", max_compact_age_days=365_000
+            client, project="heterarchy-alexandria", max_compact_age_days=45
         )
     )
 
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    assert methods_and_paths == [
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-1/review"),
-    ]
+    assert len(calls) == 1
+    assert calls[0].method == "GET"
+    assert str(calls[0].url) == (
+        "http://backend:8000/operations/memory-steward/readiness"
+        "?max_compact_age_days=45&project=heterarchy-alexandria"
+    )
     assert payload["ready"] is True
     assert payload["status"] == "ready"
-    assert payload["current_memory_compact"]["id"] == "compact-1"
-    assert payload["current_memory_compact"]["max_age_days"] == 365_000
-    assert payload["current_memory_compact_review"]["verdict"] == "pass"
-    assert payload["warnings"] == []
-    assert payload["next_actions"] == []
 
 
-def test_mcp_memory_steward_readiness_flags_stale_current_compact() -> None:
-    """Readiness should fail closed when the current compact is too old."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
+def test_mcp_memory_steward_refresh_delegates_to_single_backend_endpoint() -> None:
+    """Refresh MCP gateway should issue one POST /operations/memory-steward/refresh-current-compact call."""
+    client, calls = _client_with_payload(
         {
-            "id": "compact-old",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-old"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_readiness(
-            client, project="heterarchy-alexandria", max_compact_age_days=30
-        )
-    )
-
-    assert payload["ready"] is False
-    assert payload["status"] == "needs_attention"
-    assert payload["current_memory_compact"]["id"] == "compact-old"
-    assert payload["current_memory_compact"]["max_age_days"] == 30
-    assert payload["current_memory_compact"]["age_days"] > 30
-    assert payload["warnings"] == ["current_memory_compact_stale"]
-    assert payload["next_actions"] == [
-        {
-            "priority": 20,
-            "code": "refresh_current_memory_compact",
-            "tool": "alexandria_memory_steward_refresh_current_compact",
-            "summary": "Refresh the CURRENT Memory Compact from readiness evidence.",
-            "dry_run_first": True,
+            "status": "draft_created",
+            "apply": True,
+            "force": False,
+            "refresh_required": True,
+            "blocked_reasons": [],
+            "blocked_next_actions": [],
+            "created": {"id": "compact-repair-draft", "status": "DRAFT"},
         }
-    ]
-
-
-def test_mcp_memory_steward_readiness_flags_missing_current_compact_timestamp() -> None:
-    """Readiness should preserve missing timestamp warnings from compact API."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-missing-timestamp",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2026-07-17T00:00:00Z",
-            "warnings": ["memory_compact_timestamp_missing"],
-        },
-        _compact_review_payload("compact-missing-timestamp"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_readiness(
-            client, project="heterarchy-alexandria", max_compact_age_days=365_000
-        )
-    )
-
-    assert payload["ready"] is False
-    assert payload["status"] == "needs_attention"
-    assert payload["current_memory_compact"]["id"] == "compact-missing-timestamp"
-    assert payload["warnings"] == ["current_memory_compact_timestamp_missing"]
-    assert payload["next_actions"] == [
-        {
-            "priority": 20,
-            "code": "refresh_current_memory_compact",
-            "tool": "alexandria_memory_steward_refresh_current_compact",
-            "summary": "Refresh the CURRENT Memory Compact from readiness evidence.",
-            "dry_run_first": True,
-        }
-    ]
-
-
-def test_mcp_memory_steward_readiness_flags_source_hash_changed_current_compact() -> (
-    None
-):
-    """Readiness should mark CURRENT stale when source evidence hash changed."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-source-changed",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2999-01-01T00:00:00Z",
-            "source_refs": [
-                {
-                    "source_type": "CONTEXT",
-                    "source_id": "ctx-1",
-                    "title": "Decision source",
-                    "detail_path": "/memory/contexts/ctx-1",
-                    "source_hash": "hash-before",
-                    "current_source_hash": "hash-after",
-                }
-            ],
-        },
-        _compact_review_payload("compact-source-changed"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_readiness(
-            client, project="heterarchy-alexandria", max_compact_age_days=30
-        )
-    )
-
-    assert payload["ready"] is False
-    assert payload["warnings"] == ["current_memory_compact_stale"]
-    assert (
-        payload["current_memory_compact"]["source_refs"][0]["source_hash"]
-        == "hash-before"
-    )
-    assert (
-        payload["current_memory_compact"]["source_refs"][0]["current_source_hash"]
-        == "hash-after"
-    )
-
-
-def test_mcp_memory_steward_readiness_flags_blocked_current_compact_review() -> None:
-    """Readiness should surface the latest CURRENT compact review verdict."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-blocked",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2999-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-blocked", verdict="blocked"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_readiness(
-            client, project="heterarchy-alexandria", max_compact_age_days=30
-        )
-    )
-
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    assert methods_and_paths == [
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-blocked/review"),
-    ]
-    assert payload["ready"] is False
-    assert payload["current_memory_compact_review"]["verdict"] == "blocked"
-    assert payload["warnings"] == ["current_memory_compact_review_blocked"]
-    assert payload["next_actions"] == [
-        {
-            "priority": 20,
-            "code": "refresh_current_memory_compact",
-            "tool": "alexandria_memory_steward_refresh_current_compact",
-            "summary": "Refresh the CURRENT Memory Compact from readiness evidence.",
-            "dry_run_first": True,
-        }
-    ]
-
-
-def test_mcp_memory_steward_readiness_returns_blocked_payload_when_rag_status_fails() -> (
-    None
-):
-    """Readiness should fail closed when RAG status cannot be loaded."""
-    calls: list[RecordedCall] = []
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(503, content=dumps_json({"detail": "rag unavailable"}))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_readiness(
-            client, project="heterarchy-alexandria", max_compact_age_days=30
-        )
-    )
-
-    paths = [str(request.url).removeprefix("http://backend:8000") for request in calls]
-    assert paths == ["/memory/contexts/rag/status"]
-    assert payload["ready"] is False
-    assert payload["status"] == "needs_attention"
-    assert payload["warnings"] == ["rag_status_unavailable"]
-    assert payload["rag"]["warnings"] == ["HTTP 503: rag unavailable"]
-    assert payload["next_actions"] == [
-        {
-            "priority": 10,
-            "code": "repair_rag_index",
-            "tool": "alexandria_reindex_vault",
-            "summary": "Repair or rebuild retrieval indexes before trusting answers.",
-            "dry_run_first": False,
-        }
-    ]
-
-
-def test_mcp_memory_steward_readiness_flags_attention_items() -> None:
-    """Readiness should surface degraded RAG and a missing CURRENT compact."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "REINDEX_REQUIRED", "embedding": "HEALTHY"},
-        {},
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(alexandria_memory_steward_readiness(client))
-
-    assert payload["ready"] is False
-    assert payload["status"] == "needs_attention"
-    assert payload["warnings"] == [
-        "rag_vector_not_healthy",
-        "current_memory_compact_missing",
-    ]
-    assert payload["next_actions"] == [
-        {
-            "priority": 10,
-            "code": "repair_rag_index",
-            "tool": "alexandria_reindex_vault",
-            "summary": "Repair or rebuild retrieval indexes before trusting answers.",
-            "dry_run_first": False,
-        },
-        {
-            "priority": 20,
-            "code": "refresh_current_memory_compact",
-            "tool": "alexandria_memory_steward_refresh_current_compact",
-            "summary": "Refresh the CURRENT Memory Compact from readiness evidence.",
-            "dry_run_first": True,
-        },
-    ]
-
-
-def test_mcp_memory_steward_refresh_current_compact_plans_stale_compact_refresh() -> (
-    None
-):
-    """Refresh tool should draft a CURRENT compact without mutating by default."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-old",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-old"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_refresh_current_compact(
-            client,
-            project="heterarchy-alexandria",
-            max_compact_age_days=30,
-            apply=False,
-            covered_to="2026-07-15T00:00:00Z",
-        )
-    )
-
-    paths = [str(request.url).removeprefix("http://backend:8000") for request in calls]
-    assert paths == [
-        "/memory/contexts/rag/status",
-        "/memory/compacts/current?project=heterarchy-alexandria",
-        "/memory/compacts/compact-old/review",
-    ]
-    assert payload["status"] == "refresh_required"
-    assert payload["created"] is None
-    assert payload["compact_draft"]["covered_from"] == "2000-01-01T00:00:00Z"
-    assert payload["compact_draft"]["covered_to"] == "2026-07-15T00:00:00Z"
-    assert payload["compact_draft"]["source_refs"][0]["source_id"] == "compact-old"
-    assert "current_memory_compact_stale" in payload["readiness"]["warnings"]
-
-
-def test_mcp_memory_steward_refresh_current_compact_applies_stale_compact_refresh() -> (
-    None
-):
-    """Refresh tool should create a CURRENT compact and re-check readiness when applied."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-old",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-old"),
-        {"id": "compact-new", "project": "heterarchy-alexandria", "status": "CURRENT"},
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-new",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2999-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-new"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_refresh_current_compact(
-            client,
-            project="heterarchy-alexandria",
-            max_compact_age_days=30,
-            apply=True,
-            covered_to="2026-07-15T00:00:00Z",
-        )
-    )
-
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    create_body = loads_json(calls[3].content or b"{}")
-    assert methods_and_paths == [
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-old/review"),
-        ("POST", "/memory/compacts"),
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-new/review"),
-    ]
-    assert create_body["project"] == "heterarchy-alexandria"
-    assert create_body["covered_from"] == "2000-01-01T00:00:00Z"
-    assert create_body["covered_to"] == "2026-07-15T00:00:00Z"
-    assert create_body["status"] == "CURRENT"
-    assert create_body["source_refs"][0]["source_id"] == "compact-old"
-    assert payload["status"] == "refreshed"
-    assert payload["created"]["id"] == "compact-new"
-    assert payload["post_refresh_readiness"]["ready"] is True
-
-
-def test_mcp_memory_steward_refresh_current_compact_blocks_apply_when_rag_unhealthy() -> (
-    None
-):
-    """Refresh apply should fail closed on RAG health even when force is requested."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "REINDEX_REQUIRED"},
-        {
-            "id": "compact-old",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-old"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_refresh_current_compact(
-            client,
-            project="heterarchy-alexandria",
-            max_compact_age_days=30,
-            apply=True,
-            force=True,
-            covered_to="2026-07-15T00:00:00Z",
-        )
-    )
-
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    assert methods_and_paths == [
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-old/review"),
-    ]
-    assert payload["status"] == "blocked_by_rag_health"
-    assert payload["created"] is None
-    assert payload["blocked_reasons"] == ["rag_embedding_not_healthy"]
-    assert payload["blocked_next_actions"] == [
-        {
-            "priority": 10,
-            "code": "repair_rag_index",
-            "tool": "alexandria_reindex_vault",
-            "summary": "Repair or rebuild retrieval indexes before trusting answers.",
-            "dry_run_first": False,
-        }
-    ]
-
-
-def test_mcp_memory_steward_refresh_current_compact_blocks_apply_on_rag_warnings() -> (
-    None
-):
-    """Refresh apply should fail closed when RAG status includes warnings."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {
-            "fts": "HEALTHY",
-            "vector": "HEALTHY",
-            "embedding": "HEALTHY",
-            "warnings": ["embedding index status check failed: REINDEX_REQUIRED"],
-        },
-        {
-            "id": "compact-old",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-old"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_refresh_current_compact(
-            client,
-            project="heterarchy-alexandria",
-            max_compact_age_days=30,
-            apply=True,
-            force=True,
-            covered_to="2026-07-15T00:00:00Z",
-        )
-    )
-
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    assert methods_and_paths == [
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-old/review"),
-    ]
-    assert payload["status"] == "blocked_by_rag_health"
-    assert payload["created"] is None
-    assert payload["blocked_reasons"] == ["rag_status_warnings_present"]
-    assert "rag_status_warnings_present" in payload["readiness"]["warnings"]
-    assert payload["readiness"]["rag"]["warnings"] == [
-        "embedding index status check failed: REINDEX_REQUIRED"
-    ]
-
-
-def test_mcp_memory_steward_refresh_current_compact_blocks_apply_when_rag_status_fails() -> (
-    None
-):
-    """Refresh apply should return a blocked plan when RAG status lookup fails."""
-    calls: list[RecordedCall] = []
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(503, content=dumps_json({"detail": "rag unavailable"}))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_refresh_current_compact(
-            client,
-            project="heterarchy-alexandria",
-            max_compact_age_days=30,
-            apply=True,
-            force=True,
-            covered_to="2026-07-15T00:00:00Z",
-        )
-    )
-
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    assert methods_and_paths == [("GET", "/memory/contexts/rag/status")]
-    assert payload["status"] == "blocked_by_rag_health"
-    assert payload["created"] is None
-    assert payload["blocked_reasons"] == ["rag_status_unavailable"]
-    assert payload["readiness"]["warnings"] == ["rag_status_unavailable"]
-
-
-def test_mcp_memory_steward_refresh_current_compact_blocks_apply_for_review_verdict() -> (
-    None
-):
-    """Refresh apply should not run when CURRENT compact review is blocked."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-blocked",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-blocked", verdict="blocked"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
-    )
-
-    payload = _run_json(
-        alexandria_memory_steward_refresh_current_compact(
-            client,
-            project="heterarchy-alexandria",
-            max_compact_age_days=30,
-            apply=True,
-            covered_to="2026-07-15T00:00:00Z",
-        )
-    )
-
-    methods_and_paths = [
-        (request.method, str(request.url).removeprefix("http://backend:8000"))
-        for request in calls
-    ]
-    assert methods_and_paths == [
-        ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/memory/compacts/current?project=heterarchy-alexandria"),
-        ("POST", "/memory/compacts/compact-blocked/review"),
-    ]
-    assert payload["status"] == "blocked_by_compact_review"
-    assert payload["created"] is None
-    assert payload["blocked_reasons"] == ["current_memory_compact_review_blocked"]
-    assert payload["blocked_next_actions"] == []
-
-
-def test_mcp_memory_steward_refresh_current_compact_allows_draft_only_for_review_verdict() -> (
-    None
-):
-    """Draft-only refresh should create a repair DRAFT even when CURRENT review is blocked."""
-    calls: list[RecordedCall] = []
-    responses: list[JSONValue] = [
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-blocked",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-blocked", verdict="blocked"),
-        {
-            "id": "compact-repair-draft",
-            "project": "heterarchy-alexandria",
-            "status": "DRAFT",
-        },
-        {"fts": "HEALTHY", "vector": "HEALTHY", "embedding": "HEALTHY"},
-        {
-            "id": "compact-blocked",
-            "project": "heterarchy-alexandria",
-            "status": "CURRENT",
-            "updated_at": "2000-01-01T00:00:00Z",
-        },
-        _compact_review_payload("compact-blocked", verdict="blocked"),
-    ]
-
-    async def fake_transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, content=dumps_json(responses[len(calls) - 1]))
-
-    client = AlexandriaApiClient(
-        McpApiConfig(
-            base_url="http://backend:8000",
-            timeout=12.0,
-        ),
-        transport=httpx.MockTransport(fake_transport),
     )
 
     payload = _run_json(
@@ -1475,11 +764,20 @@ def test_mcp_memory_steward_refresh_current_compact_allows_draft_only_for_review
         )
     )
 
-    create_body = loads_json(calls[3].content or b"{}")
-    assert create_body["status"] == "DRAFT"
+    assert len(calls) == 1
+    assert calls[0].method == "POST"
+    assert calls[0].url.path == "/operations/memory-steward/refresh-current-compact"
+    request_body = loads_json(calls[0].content or b"{}")
+    assert request_body == {
+        "project": "heterarchy-alexandria",
+        "max_compact_age_days": 30,
+        "apply": True,
+        "force": False,
+        "covered_to": "2026-07-15T00:00:00Z",
+        "draft_only": True,
+    }
     assert payload["status"] == "draft_created"
     assert payload["created"]["id"] == "compact-repair-draft"
-    assert payload["blocked_reasons"] == []
 
 
 def test_mcp_vault_operation_tools_map_to_safe_vault_endpoints() -> None:
@@ -1598,7 +896,7 @@ def test_mcp_v2_transport_security_allows_tunnel_host() -> None:
 
 
 def test_fastmcp_server_registers_required_alexandria_tools() -> None:
-    """MCP exposes typed agent composites alongside diagnostic primitives."""
+    """MCP exposes the exact 26 consolidated agent composites and operational tools."""
     client, _ = _client()
     server = build_mcp_server(client=client)
 
@@ -1615,65 +913,55 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
     for tool in tools:
         if tool.name in composite_names:
             assert tool.output_schema is not None
-    assert {
+    assert names == {
         "alexandria_recall",
+        "alexandria_context_brief",
+        "alexandria_rag_status",
         "alexandria_verified_upsert",
         "alexandria_verify",
+        "alexandria_get_mutation_outcome",
         "alexandria_relate",
         "alexandria_execute_managed_spec",
-        "alexandria_search",
-        "alexandria_context_brief",
-        "alexandria_memory_steward_readiness",
-        "alexandria_memory_steward_refresh_current_compact",
-        "alexandria_create_memory_resume_package",
-        "alexandria_get_memory_resume_package",
-        "alexandria_vault_inventory",
-        "alexandria_vault_path_search",
-        "alexandria_vault_move_plan",
-        "alexandria_vault_apply_moves",
-        "alexandria_operational_readiness",
-        "alexandria_recover",
         "alexandria_read_note",
-        "alexandria_read_note_raw",
-        "alexandria_repair_note_raw",
-        "alexandria_graph_list_issues",
-        "alexandria_batch_read_notes",
-        "alexandria_batch_validate_note_links",
-        "alexandria_batch_write_notes",
-        "alexandria_memory_steward_diagnose",
-        "alexandria_memory_steward_seal",
-        "alexandria_search_vault",
         "alexandria_create_note",
         "alexandria_update_note",
-        "alexandria_upsert_note",
-    } <= names
+        "alexandria_repair_note",
+        "alexandria_graph_care",
+        "alexandria_temporal_coverage",
+        "alexandria_vault_move_plan",
+        "alexandria_get_memory_compact",
+        "alexandria_edit_memory_compact_draft",
+        "alexandria_review_memory_compact_draft",
+        "alexandria_apply_reviewed_memory_compact",
+        "alexandria_memory_steward_readiness",
+        "alexandria_memory_steward_refresh_current_compact",
+        "alexandria_operational_readiness",
+        "alexandria_recover",
+        "alexandria_skill_contract_status",
+        "alexandria_reindex_context_embeddings",
+        "alexandria_maintenance_queue",
+    }
     assert {
         "alexandria_complete_skill_acquisition",
         "alexandria_ask_librarian",
-        "alexandria_librarian_brief_preview",
-        "alexandria_librarian_route_preview",
-        "alexandria_librarian_job_status",
-        "alexandria_librarian_oauth_start",
-        "alexandria_librarian_oauth_poll",
-        "alexandria_librarian_oauth_status",
-        "alexandria_librarian_oauth_refresh",
-        "alexandria_librarian_readiness",
-        "alexandria_librarian_refresh_current_compact",
-        "alexandria_librarian_review_queue",
-        "alexandria_librarian_review_move_plan",
-        "alexandria_librarian_review_apply_moves",
-        "alexandria_librarian_vault_inventory",
-        "alexandria_librarian_vault_path_search",
-        "alexandria_librarian_vault_move_plan",
-        "alexandria_librarian_vault_apply_moves",
-        "alexandria_ask_obsidian_librarian",
-        "alexandria_create_memory_compact",
-        "alexandria_mark_memory_compact_current",
-        "alexandria_archive_memory_compact",
-        "alexandria_review_memory_compact",
-        "alexandria_delete_memory_compact",
+        "alexandria_create_memory_resume_package",
+        "alexandria_get_memory_resume_package",
+        "alexandria_preview_memory_reconciliation",
         "alexandria_get_memory_reconciliation_result",
         "alexandria_mark_memory_conflict_reviewing",
+        "alexandria_search",
+        "alexandria_search_vault",
+        "alexandria_read_note_raw",
+        "alexandria_repair_note_raw",
+        "alexandria_upsert_note",
+        "alexandria_batch_read_notes",
+        "alexandria_batch_write_notes",
+        "alexandria_vault_inventory",
+        "alexandria_vault_path_search",
+        "alexandria_vault_apply_moves",
+        "alexandria_graph_list_issues",
+        "alexandria_memory_steward_diagnose",
+        "alexandria_memory_steward_seal",
     }.isdisjoint(names)
 
 
@@ -1713,8 +1001,8 @@ def test_mcp_tools_list_carries_stable_toolset_revision() -> None:
     assert _observed_toolset_revision(second) == revision
     names = {tool.name for tool in first}
     assert {
-        "alexandria_create_memory_resume_package",
-        "alexandria_get_memory_resume_package",
+        "alexandria_recall",
+        "alexandria_verified_upsert",
     } <= names
 
 

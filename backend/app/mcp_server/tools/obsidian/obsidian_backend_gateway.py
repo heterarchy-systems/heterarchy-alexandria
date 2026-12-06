@@ -353,7 +353,7 @@ class ObsidianNoteWriteGateway:
         Returns:
             Backend response with the repaired note.
         """
-        return await client.post(
+        response = await client.post(
             "/obsidian/notes/repair",
             {
                 "path": path,
@@ -361,6 +361,39 @@ class ObsidianNoteWriteGateway:
                 "raw_content": raw_content,
             },
         )
+        return _ObsidianGatewayPayloadHelper.strip_write_body_echo(response)
+
+    @staticmethod
+    async def patch_note_body(
+        client: AlexandriaApiClient,
+        path: str,
+        expected_content_hash: str,
+        replacements: list[dict[str, str]],
+    ) -> JSONValue:
+        """Apply bounded exact body replacements behind a raw-source SHA-256 CAS.
+
+        Args:
+            client: Backend HTTP client.
+            path: Vault-relative Markdown path of the note to patch.
+            expected_content_hash: Current raw-source SHA-256 hash.
+            replacements: Exact ``old_text`` to ``new_text`` replacement spans.
+
+        Returns:
+            Patch durability and hash receipt without body echo.
+        """
+        replacement_items: list[JSONValue] = [
+            {"old_text": str(item["old_text"]), "new_text": str(item["new_text"])}
+            for item in replacements
+        ]
+        response = await client.patch(
+            "/obsidian/notes/body-patch",
+            {
+                "path": path,
+                "expected_content_hash": expected_content_hash,
+                "replacements": replacement_items,
+            },
+        )
+        return _ObsidianGatewayPayloadHelper.strip_write_body_echo(response)
 
     @staticmethod
     async def upsert_report_bundle(
@@ -568,7 +601,26 @@ class _ObsidianGatewayPayloadHelper:
             payload["expected_content_hash"] = expected_content_hash
         if idempotency_key is not None:
             payload["idempotency_key"] = idempotency_key
-        return await client.post(endpoint, payload)
+        response = await client.post(endpoint, payload)
+        return _ObsidianGatewayPayloadHelper.strip_write_body_echo(response)
+
+    @staticmethod
+    def strip_write_body_echo(response: JSONValue) -> JSONValue:
+        """Omit full Markdown body echo on write receipts when caller supplied content.
+
+        Args:
+            response: Backend write response payload.
+
+        Returns:
+            Write receipt with ``body`` stripped and ``body_omitted=True`` stamped.
+        """
+        if not isinstance(response, dict) or "body" not in response:
+            return response
+        trimmed: JSONObject = {
+            key: value for key, value in response.items() if key != "body"
+        }
+        trimmed["body_omitted"] = True
+        return trimmed
 
     @staticmethod
     def selector_payloads(selectors: list[dict[str, str | None]]) -> JSONObject:

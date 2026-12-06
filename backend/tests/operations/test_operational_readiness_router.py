@@ -20,9 +20,6 @@ from app.memory.domain.entities.context_read_models import (
     ContextPack,
     RagDependencyHealth,
 )
-from app.memory.domain.entities.memory_reconciliation_diagnostics import (
-    MemoryReconciliationDiagnostics,
-)
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.obsidian.application.service.obsidian_service_ports import (
     ObsidianReadPort,
@@ -164,24 +161,6 @@ class _BackupOnlyObsidianService:
         raise AssertionError("backup must not open an index-status transaction")
 
 
-class _FakeReconciliationService:
-    async def snapshot(self) -> MemoryReconciliationDiagnostics:
-        return MemoryReconciliationDiagnostics(
-            reachable=True,
-            temporal_state_count=0,
-            total_plans=0,
-            pending_review_plans=0,
-            total_results=0,
-            partial_apply_results=0,
-            failed_results=0,
-            open_conflicts=0,
-            reviewing_conflicts=0,
-            hard_delete_results=0,
-            latest_failure_code=None,
-            latest_failure_at=None,
-        )
-
-
 def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) -> None:
     """GET handler should expose the read-only snapshot response contract."""
 
@@ -196,7 +175,6 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
                 database=database,
                 context_service=_FakeContextMaintenanceService(),
                 obsidian_vault=_FakeObsidianService(tmp_path),
-                reconciliation_service=None,
                 readiness_cache=NoopOperationalReadinessCache(),
                 graph_projection_service=HealthyGraphProjectionService(),
                 obsidian_data_integrity=None,
@@ -252,7 +230,6 @@ def test_operational_capabilities_keep_core_ready_without_embeddings(
                 database=database,
                 context_service=_FakeContextMaintenanceService(),
                 obsidian_vault=_FakeObsidianService(tmp_path),
-                reconciliation_service=None,
                 readiness_cache=NoopOperationalReadinessCache(),
                 graph_projection_service=HealthyGraphProjectionService(),
                 obsidian_data_integrity=None,
@@ -316,9 +293,6 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
             root_container.obsidian.recovery_sources.override(
                 providers.Object(_recovery_sources(_FakeObsidianService(tmp_path)))
             ),
-            root_container.memory.memory_reconciliation_readiness_service.override(
-                providers.Object(_FakeReconciliationService())
-            ),
             TestClient(app, raise_server_exceptions=False) as client,
         ):
             readiness_response = client.get("/operations/readiness")
@@ -331,7 +305,7 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
         default_app.state.container.wire(packages=_ROUTER_PACKAGES)
 
     assert readiness_response.status_code == 200
-    assert readiness_response.json()["reconciliation"]["configured"] is True
+    assert "reconciliation" not in readiness_response.json()
     assert capabilities_response.status_code == 200
     capabilities_payload = capabilities_response.json()
     assert capabilities_payload["core_memory"]["ready"] is True
@@ -342,7 +316,7 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
         "vector",
         "embedding",
         "graph",
-        "reconciliation",
     } <= capabilities_payload.keys()
+    assert "reconciliation" not in capabilities_payload
     assert recovery_response.status_code == 200
     assert recovery_response.json()["idempotency_key"] == "fastapi-di-contract"

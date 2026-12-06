@@ -1,4 +1,4 @@
-"""Register operational readiness and recovery MCP tools."""
+"""Register operational readiness, recovery, and skill-contract MCP tools."""
 
 from __future__ import annotations
 
@@ -6,6 +6,9 @@ from mcp.server import MCPServer
 
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.tools.backend_gateway_policy import DEFAULT_SOURCE_AGENT
+from app.mcp_server.tools.obsidian.vault_maintenance_backend_gateway import (
+    alexandria_reindex_vault,
+)
 from app.mcp_server.tools.operations.operations_backend_gateway import (
     alexandria_operational_readiness,
     alexandria_recover,
@@ -18,7 +21,7 @@ from app.shared.types.extra_types import JSONValue
 def register_operations_tools(
     server: MCPServer, api_client: AlexandriaApiClient
 ) -> None:
-    """Register operational readiness and recovery MCP tools.
+    """Register operational readiness, recovery, and skill-contract MCP tools.
 
     Args:
         server: MCPServer server receiving tool registrations.
@@ -27,7 +30,7 @@ def register_operations_tools(
 
     @server.tool(name="alexandria_operational_readiness")
     async def _tool_operational_readiness() -> JSONValue:
-        """Read operational database, vault, and RAG readiness.
+        """Read operational database, vault, graph, and RAG readiness.
 
         Returns:
             Backend operational readiness response.
@@ -42,20 +45,28 @@ def register_operations_tools(
         idempotency_key: str | None = None,
         parent_run_id: str | None = None,
         expected_plan_hash: str | None = None,
+        run_id: str | None = None,
+        reindex_vault: bool = False,
     ) -> JSONValue:
-        """Diagnose and plan recovery, or apply an explicit idempotent repair.
+        """Plan/apply recovery, read a persisted `run_id`, or trigger `reindex_vault`.
 
         Args:
-            dry_run: Keep recovery read-only when true; apply planned repairs when false.
+            dry_run: Keep recovery read-only when True; apply planned repairs when False.
             trigger: Recovery plan trigger source.
             actor: Operator or agent requesting the plan.
-            idempotency_key: Required when dry_run is false.
+            idempotency_key: Required when ``dry_run=False``.
             parent_run_id: Optional parent recovery run identifier.
             expected_plan_hash: Required unchanged plan hash when applying.
+            run_id: Existing recovery run id to inspect instead of planning/applying.
+            reindex_vault: Directly rebuild the Vault metadata index cache when True.
 
         Returns:
-            Backend recovery plan or run response.
+            Recovery plan, executed run, persisted run status, or reindex summary.
         """
+        if run_id is not None:
+            return await alexandria_recovery_run_status(api_client, run_id)
+        if reindex_vault:
+            return await alexandria_reindex_vault(api_client)
         return await alexandria_recover(
             api_client,
             dry_run=dry_run,
@@ -66,24 +77,9 @@ def register_operations_tools(
             expected_plan_hash=expected_plan_hash,
         )
 
-    @server.tool(name="alexandria_recovery_run_status")
-    async def _tool_recovery_run_status(run_id: str) -> JSONValue:
-        """Return a persisted operational recovery run by id.
-
-        Args:
-            run_id: Recovery run identifier.
-
-        Returns:
-            Backend recovery run response.
-        """
-        return await alexandria_recovery_run_status(
-            api_client,
-            run_id,
-        )
-
     @server.tool(name="alexandria_skill_contract_status")
     async def _tool_skill_contract_status() -> JSONValue:
-        """Compare repo skill bundles with the live runtime toolset.
+        """Compare repo skill bundles and Active mirrors with the live runtime toolset.
 
         Returns:
             Skill contract compatibility report payload.

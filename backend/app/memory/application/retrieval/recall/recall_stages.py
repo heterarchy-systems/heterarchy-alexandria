@@ -8,20 +8,20 @@ from dataclasses import dataclass
 from app.memory.application.contexts.records.context_service_ports import (
     ContextSearchDiagnosticsPort,
 )
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
-    MemoryTemporalRecallService,
-)
 from app.memory.application.retrieval.planning.context_scope_filter import (
     filter_context_matches,
 )
 from app.memory.application.retrieval.recall.recall_policy import RecallStagePolicy
-from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
-from app.memory.domain.contracts.memory_reconciliation_contracts import (
-    MemoryTemporalRecallRequest,
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
+    MemoryTemporalRecallService,
 )
+from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelectorResolver,
     RecallRequest,
+)
+from app.memory.domain.contracts.temporal_recall_contracts import (
+    MemoryTemporalRecallRequest,
 )
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
@@ -30,7 +30,7 @@ from app.memory.domain.entities.context_read_models import (
 from app.memory.domain.entities.recall import RecallStageTrace
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import RecallRoute, RecallStageStatus
-from app.memory.domain.event_enum.reconciliation_enums import MemoryTemporalRecallMode
+from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 
 

@@ -7,11 +7,11 @@ from app.cli.type_validate.command_options import (
     MemoryStewardReadinessOptions,
 )
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.shared.types.extra_types import JSONValue
+from app.shared.types.extra_types import JSONObject, JSONValue
 
 
 class _BackendMaintenanceGatewayAdapter:
-    """Expose only maintenance CLI operations while preserving deferred imports."""
+    """Expose maintenance CLI operations directly over backend steward endpoints."""
 
     async def alexandria_memory_steward_readiness(
         self,
@@ -19,7 +19,7 @@ class _BackendMaintenanceGatewayAdapter:
         project: str | None = None,
         max_compact_age_days: int = 30,
     ) -> JSONValue:
-        """Call the Memory Steward readiness backend operation.
+        """Call the Memory Steward readiness backend endpoint.
 
         Args:
             client: Backend HTTP client.
@@ -29,16 +29,10 @@ class _BackendMaintenanceGatewayAdapter:
         Returns:
             JSON-compatible readiness payload.
         """
-        # local import justified: CLI help must not import the broad MCP gateway.
-        from app.mcp_server.tools.memory_compacts.memory_steward_readiness_tools import (
-            alexandria_memory_steward_readiness,
-        )
-
-        return await alexandria_memory_steward_readiness(
-            client,
-            project=project,
-            max_compact_age_days=max_compact_age_days,
-        )
+        params: JSONObject = {"max_compact_age_days": max_compact_age_days}
+        if project is not None:
+            params["project"] = project
+        return await client.get("/operations/memory-steward/readiness", params=params)
 
     async def alexandria_memory_steward_refresh_current_compact(
         self,
@@ -49,7 +43,7 @@ class _BackendMaintenanceGatewayAdapter:
         force: bool = False,
         covered_to: str | None = None,
     ) -> JSONValue:
-        """Call the Memory Steward compact refresh backend operation.
+        """Call the Memory Steward compact refresh backend endpoint.
 
         Args:
             client: Backend HTTP client.
@@ -62,18 +56,18 @@ class _BackendMaintenanceGatewayAdapter:
         Returns:
             JSON-compatible compact refresh payload.
         """
-        # local import justified: CLI help must not import the broad MCP gateway.
-        from app.mcp_server.tools.memory_compacts.memory_steward_readiness_tools import (
-            alexandria_memory_steward_refresh_current_compact,
-        )
-
-        return await alexandria_memory_steward_refresh_current_compact(
-            client,
-            project=project,
-            max_compact_age_days=max_compact_age_days,
-            apply=apply,
-            force=force,
-            covered_to=covered_to,
+        payload: JSONObject = {
+            "max_compact_age_days": max_compact_age_days,
+            "apply": apply,
+            "force": force,
+        }
+        if project is not None:
+            payload["project"] = project
+        if covered_to is not None:
+            payload["covered_to"] = covered_to
+        return await client.post(
+            "/operations/memory-steward/refresh-current-compact",
+            payload,
         )
 
 
@@ -84,7 +78,11 @@ class MaintenanceGateway:
     """Call maintenance backend functions with shared client state."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize MaintenanceGateway state and dependencies."""
+        """Initialize MaintenanceGateway state and dependencies.
+
+        Args:
+            client: Shared backend API client.
+        """
         self._client = client
 
     async def readiness(self, options: MemoryStewardReadinessOptions) -> JSONValue:

@@ -62,7 +62,6 @@ def test_context_api_searches_canonical_context_and_exposes_rag_contracts(
             },
         )
         rag_response = client.get("/memory/contexts/rag/status")
-        reindex_response = client.post("/memory/contexts/retrieval/reindex")
 
     assert search_response.status_code == 200
     search_payload = search_response.json()
@@ -76,13 +75,6 @@ def test_context_api_searches_canonical_context_and_exposes_rag_contracts(
     assert rag_response.status_code == 200
     assert rag_response.json()["fts"] == "HEALTHY"
     assert rag_response.headers["X-Alexandria-Retrieval-Kernel-Authority"] == "test"
-    assert reindex_response.status_code == 409
-    assert reindex_response.json()["detail"]["error_code"] == (
-        "EMBEDDING_REINDEX_REQUIRES_QUEUE"
-    )
-    assert reindex_response.json()["detail"]["submission_endpoint"] == (
-        "/operations/maintenance/embedding-reindex/jobs"
-    )
 
 
 def test_context_api_gets_and_archives_source_qualified_obsidian_context(

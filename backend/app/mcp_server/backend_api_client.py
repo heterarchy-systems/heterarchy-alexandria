@@ -80,6 +80,18 @@ class AlexandriaApiClient:
         response = await self._request("POST", path, payload, None)
         return response
 
+    async def patch(self, path: str, payload: JSONObject) -> JSONValue:
+        """Send a PATCH request to the backend.
+
+        Args:
+            path: Backend path beginning with slash.
+            payload: JSON request body.
+
+        Returns:
+            Decoded JSON response.
+        """
+        return await self._request("PATCH", path, payload, None)
+
     async def post_query(
         self,
         path: str,

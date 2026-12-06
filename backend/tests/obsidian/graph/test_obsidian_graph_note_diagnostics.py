@@ -124,7 +124,6 @@ def _edge(
         relation=ObsidianRelationType.RELATED,
         confidence=0.8,
         source_kind=ObsidianEdgeSourceKind.WIKILINK,
-        created_at=_NOW,
         indexed_at=_NOW,
     )
 
@@ -532,13 +531,11 @@ def _orm_edge(edge_id: str) -> ObsidianEdgeORM:
     return ObsidianEdgeORM(
         edge_id=edge_id,
         source_note_id="source",
-        source_path="Alexandria/Source.md",
         target_note_id=None,
         target_path="Alexandria/Missing.md",
         relation="wikilink",
         confidence=0.5,
         source_kind="wikilink",
-        created_at=_NOW,
         indexed_at=_NOW,
     )
 

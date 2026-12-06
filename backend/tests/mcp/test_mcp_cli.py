@@ -34,13 +34,16 @@ class FakeMcpServer:
         self.runs.append((transport, dict(kwargs)))
 
 
-def test_cli_maintenance_gateway_defers_backend_tool_gateway_import() -> None:
-    """CLI import should not load the broad backend gateway just to render help."""
-    sys.modules.pop("app.mcp_server.backend_tool_gateway", None)
+def test_cli_maintenance_gateway_defers_steward_tools_import() -> None:
+    """CLI import should not load the MCP server runtime just to render help."""
+    target_module = (
+        "app.mcp_server.tools.memory_compacts.memory_steward_readiness_tools"
+    )
+    sys.modules.pop(target_module, None)
 
     importlib.reload(cli_maintenance_gateway)
 
-    assert "app.mcp_server.backend_tool_gateway" not in sys.modules
+    assert target_module not in sys.modules
 
 
 def test_cli_type_contracts_use_str_enums() -> None:

@@ -163,7 +163,6 @@ def _chunk(
         embedding_pooling_mode=None,
         embedding_normalize=None,
         embedding_fingerprint_key=None,
-        embedding_fingerprint_json=None,
         embedding_indexed_at=None,
         created_at=NOW,
     )

@@ -30,17 +30,6 @@ _REBUILD_GRAPH_STATUSES: frozenset[str] = frozenset(
         OperationalGraphProjectionStatus.UNKNOWN.value,
     }
 )
-_RECONCILIATION_WARNINGS: frozenset[str] = frozenset(
-    {
-        _WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value,
-        _WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value,
-        _WarnCode.MEMORY_RECONCILIATION_OPEN_CONFLICTS.value,
-        _WarnCode.MEMORY_RECONCILIATION_REVIEWS_IN_PROGRESS.value,
-        _WarnCode.MEMORY_RECONCILIATION_PARTIAL_APPLY_PRESENT.value,
-        _WarnCode.MEMORY_RECONCILIATION_FAILED_RESULTS_PRESENT.value,
-        _WarnCode.MEMORY_RECONCILIATION_HARD_DELETE_DETECTED.value,
-    }
-)
 
 
 def steps(
@@ -56,19 +45,6 @@ def steps(
     Returns:
         Ordered list of planned recovery steps.
     """
-    if _reconciliation_only_issue(list(readiness.warnings)):
-        return [
-            RecoveryPlanStep(
-                RecoveryStepCode.INSPECT_MEMORY_RECONCILIATION.value,
-                "Inspect reconciliation diagnostics without rebuilding storage",
-                False,
-            ),
-            RecoveryPlanStep(
-                RecoveryStepCode.CURRENT_READINESS_CHECK.value,
-                "Check current readiness after independent diagnostics",
-                False,
-            ),
-        ]
     if not readiness.database.reachable:
         return [
             RecoveryPlanStep(
@@ -250,19 +226,3 @@ def bounded_error_note_paths(
         Bounded, de-duplicated note paths in stable order.
     """
     return list(dict.fromkeys(index_errors))[:_MAX_PLANNED_NOTE_REPAIRS]
-
-
-def _reconciliation_only_issue(warnings: list[str]) -> bool:
-    """Return whether readiness contains only reconciliation-domain warnings.
-
-    Args:
-        warnings: Collected readiness warning codes.
-
-    Returns:
-        True when warnings are non-empty and all belong to memory reconciliation.
-    """
-    return bool(warnings) and all(
-        warning in _RECONCILIATION_WARNINGS
-        or warning.startswith("memory_reconciliation_")
-        for warning in warnings
-    )

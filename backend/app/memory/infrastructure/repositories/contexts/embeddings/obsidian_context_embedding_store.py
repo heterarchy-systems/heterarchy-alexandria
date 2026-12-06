@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -27,7 +28,10 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
 )
+from app.shared.serialization.orjson_codec import loads_json
 from app.shared.types.extra_types import JSONObject
+
+_JSON_OBJECT_ADAPTER = TypeAdapter(JSONObject)
 
 
 def _current_embedding_condition(
@@ -199,38 +203,51 @@ class ObsidianContextEmbeddingStore:
                 ),
             )
         )
-        fingerprint_rows = await self._session.execute(
-            select(
-                ObsidianChunkORM.embedding_provider,
-                ObsidianChunkORM.embedding_model,
-                ObsidianChunkORM.embedding_provider_version,
-                ObsidianChunkORM.embedding_pooling_mode,
-                ObsidianChunkORM.embedding_normalize,
-                ObsidianChunkORM.embedding_dimensions,
+        fingerprint_keys = (
+            await self._session.scalars(
+                select(ObsidianChunkORM.embedding_fingerprint_key)
+                .join(
+                    ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id
+                )
+                .where(
+                    *_default_recall_visibility_conditions(),
+                    func.length(func.trim(ObsidianChunkORM.text)) > 0,
+                    ObsidianChunkORM.embedding_fingerprint_key.is_not(None),
+                )
+                .distinct()
             )
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(
-                *_default_recall_visibility_conditions(),
-                func.length(func.trim(ObsidianChunkORM.text)) > 0,
-                ObsidianChunkORM.embedding_fingerprint_key.is_not(None),
+        ).all()
+        stored_fingerprints: list[JSONObject] = []
+        non_json_keys: list[str] = []
+        for raw_key in fingerprint_keys:
+            if raw_key is None:
+                continue
+            decoded_fingerprint = _decode_fingerprint_key(raw_key)
+            if decoded_fingerprint is not None:
+                stored_fingerprints.append(decoded_fingerprint)
+            else:
+                non_json_keys.append(raw_key)
+        if non_json_keys:
+            fallback_rows = await self._session.execute(
+                select(
+                    ObsidianChunkORM.embedding_provider,
+                    ObsidianChunkORM.embedding_model,
+                    ObsidianChunkORM.embedding_provider_version,
+                    ObsidianChunkORM.embedding_pooling_mode,
+                    ObsidianChunkORM.embedding_normalize,
+                    ObsidianChunkORM.embedding_dimensions,
+                )
+                .join(
+                    ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id
+                )
+                .where(
+                    *_default_recall_visibility_conditions(),
+                    func.length(func.trim(ObsidianChunkORM.text)) > 0,
+                    ObsidianChunkORM.embedding_fingerprint_key.in_(non_json_keys),
+                )
+                .distinct()
             )
-            .distinct()
-        )
-        total = total_rows or 0
-        current = current_rows or 0
-        stale = max(total - current, 0)
-        missing = missing_rows or 0
-        return ContextEmbeddingSourceStatus(
-            source_name="obsidian_vault",
-            status=RagHealthState.HEALTHY
-            if stale == 0
-            else RagHealthState.REINDEX_REQUIRED,
-            total_rows=total,
-            current_rows=current,
-            stale_rows=stale,
-            missing_rows=missing,
-            current_fingerprint=current_fingerprint,
-            stored_fingerprints=tuple(
+            stored_fingerprints.extend(
                 _fingerprint_payload(
                     provider=provider,
                     model=model,
@@ -246,8 +263,23 @@ class ObsidianContextEmbeddingStore:
                     pooling_mode,
                     normalize,
                     stored_dimensions,
-                ) in fingerprint_rows.all()
-            ),
+                ) in fallback_rows.all()
+            )
+        total = total_rows or 0
+        current = current_rows or 0
+        stale = max(total - current, 0)
+        missing = missing_rows or 0
+        return ContextEmbeddingSourceStatus(
+            source_name="obsidian_vault",
+            status=RagHealthState.HEALTHY
+            if stale == 0
+            else RagHealthState.REINDEX_REQUIRED,
+            total_rows=total,
+            current_rows=current,
+            stale_rows=stale,
+            missing_rows=missing,
+            current_fingerprint=current_fingerprint,
+            stored_fingerprints=tuple(stored_fingerprints),
         )
 
     async def update_chunk_embeddings(
@@ -282,11 +314,27 @@ class ObsidianContextEmbeddingStore:
             chunk.embedding_pooling_mode = update.embedding_pooling_mode
             chunk.embedding_normalize = update.embedding_normalize
             chunk.embedding_fingerprint_key = update.embedding_fingerprint_key
-            chunk.embedding_fingerprint_json = update.embedding_fingerprint
             chunk.embedding_indexed_at = update.embedding_indexed_at
             updated += 1
         await self._session.flush()
         return updated
+
+
+def _decode_fingerprint_key(raw_key: str) -> JSONObject | None:
+    """Decode a canonical JSON embedding fingerprint key into its 7-key JSONObject.
+
+    Args:
+        raw_key: Non-null ``embedding_fingerprint_key`` text stored on an Obsidian chunk.
+
+    Returns:
+        Decoded ``JSONObject`` preserving ``document_input_format``, or ``None`` when
+        the stored key is non-JSON or not a JSON object.
+    """
+    try:
+        decoded = loads_json(raw_key)
+        return _JSON_OBJECT_ADAPTER.validate_python(decoded)
+    except ValidationError, ValueError:
+        return None
 
 
 def _fingerprint_payload(
@@ -297,6 +345,19 @@ def _fingerprint_payload(
     normalize: bool | None,
     dimensions: int | None,
 ) -> JSONObject:
+    """Build a fallback 6-key fingerprint payload from legacy column metadata.
+
+    Args:
+        provider: Stored embedding provider identifier.
+        model: Stored embedding model identifier.
+        provider_version: Stored provider implementation version.
+        pooling_mode: Stored vector pooling mode identifier.
+        normalize: Whether stored vectors were L2-normalized.
+        dimensions: Stored embedding vector dimension count.
+
+    Returns:
+        JSON-compatible fallback fingerprint metadata object.
+    """
     return {
         "provider": provider,
         "model": model,

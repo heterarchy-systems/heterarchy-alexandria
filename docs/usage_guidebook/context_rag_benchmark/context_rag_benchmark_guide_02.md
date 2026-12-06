@@ -1,8 +1,6 @@
 # Context RAG 성능·검색 품질 기준선 가이드 02
 
-이 문서는 MCP v2 modernization 이후 Alexandria의 **검색 정확도와 응답시간을 같은 실행에서 측정하는 현재 가이드**다.
-
-과거 SQLite/sqlite-vec 기준 측정은 [context_rag_benchmark_guide_01.md](context_rag_benchmark_guide_01.md)에 역사적 기록으로 남긴다. 현재 runtime authority는 다음과 같다.
+이 문서는 MCP v2 modernization 이후 Alexandria의 **검색 정확도와 응답시간을 같은 실행에서 측정하는 현재 가이드**다. 현재 runtime authority는 다음과 같다.
 
 ```text
 Obsidian Markdown

@@ -159,30 +159,6 @@ def next_actions(
         _WarnCode.ALEXANDRIA_ROOT_NOT_FOUND.value,
     } & warning_set:
         return [_NextAction.INSPECT_VAULT_CONFIGURATION.value]
-    reconciliation_actions: list[str] = []
-    if _WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value in warning_set:
-        reconciliation_actions.append(
-            _NextAction.INSPECT_MEMORY_RECONCILIATION_REPOSITORY.value
-        )
-    if {
-        _WarnCode.MEMORY_RECONCILIATION_PARTIAL_APPLY_PRESENT.value,
-        _WarnCode.MEMORY_RECONCILIATION_FAILED_RESULTS_PRESENT.value,
-    } & warning_set:
-        reconciliation_actions.append(
-            _NextAction.INSPECT_MEMORY_RECONCILIATION_FAILURES.value
-        )
-    if _WarnCode.MEMORY_RECONCILIATION_HARD_DELETE_DETECTED.value in warning_set:
-        reconciliation_actions.append(
-            _NextAction.AUDIT_MEMORY_RECONCILIATION_INTEGRITY.value
-        )
-    if {
-        _WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value,
-        _WarnCode.MEMORY_RECONCILIATION_OPEN_CONFLICTS.value,
-        _WarnCode.MEMORY_RECONCILIATION_REVIEWS_IN_PROGRESS.value,
-    } & warning_set:
-        reconciliation_actions.append(_NextAction.REVIEW_MEMORY_RECONCILIATION.value)
-    if reconciliation_actions:
-        return list(dict.fromkeys(reconciliation_actions))
     if status is OperationalReadinessStatus.RECOVERY_REQUIRED:
         return [_NextAction.START_RECOVERY_RUN.value]
     return [_NextAction.NO_RECOVERY_REQUIRED.value]

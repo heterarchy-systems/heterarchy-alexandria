@@ -141,7 +141,7 @@ def normalized_context_frontmatter(identity: ObsidianContextIdentity) -> JSONObj
         Canonical frontmatter fields for Markdown persistence.
     """
     provenance = identity.provenance
-    return {
+    result: JSONObject = {
         "scope": identity.scope.value,
         "project": identity.project,
         "workspace_id": identity.workspace_id,
@@ -189,9 +189,12 @@ def normalized_context_frontmatter(identity: ObsidianContextIdentity) -> JSONObj
         "valid_to": (
             None if identity.valid_to is None else identity.valid_to.isoformat()
         ),
-        "reconciliation_candidate_id": identity.reconciliation_candidate_id,
-        "conflict_set_ids": list(identity.conflict_set_ids),
     }
+    if identity.reconciliation_candidate_id is not None:
+        result["reconciliation_candidate_id"] = identity.reconciliation_candidate_id
+    if identity.conflict_set_ids:
+        result["conflict_set_ids"] = list(identity.conflict_set_ids)
+    return result
 
 
 def context_content_hash(content: str) -> str:

@@ -2,11 +2,10 @@
 
 Reads never write: delta queries allocate no sequences and insert no rows.
 Ordering is by the global ``sequence`` column only; ``recorded_at`` is
-metadata and never participates in ordering. Because the high-water sequence
-advances only inside the transaction that inserts the matching change row,
-a committed cursor can never point past a committed change (no gap can hide
-undelivered entries); sequences left unused by rolled-back transactions are
-skipped without breaking the ordering contract.
+metadata and never participates in ordering. Sequences are allocated by
+PostgreSQL's native ``IDENTITY`` sequence on ``context_change_log.sequence``,
+remaining strictly monotonic across deletes and skipping gaps left by
+rolled-back transactions without breaking the ordering contract.
 """
 
 from __future__ import annotations

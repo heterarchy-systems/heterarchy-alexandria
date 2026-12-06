@@ -59,12 +59,6 @@ class OperationalReadinessNextAction(StrEnum):
     REINDEX_EMBEDDINGS = "reindex_embeddings"
     INSPECT_DATABASE = "inspect_database"
     INSPECT_RECOVERY_RUN = "inspect_recovery_run"
-    INSPECT_MEMORY_RECONCILIATION_REPOSITORY = (
-        "inspect_memory_reconciliation_repository"
-    )
-    REVIEW_MEMORY_RECONCILIATION = "review_memory_reconciliation"
-    INSPECT_MEMORY_RECONCILIATION_FAILURES = "inspect_memory_reconciliation_failures"
-    AUDIT_MEMORY_RECONCILIATION_INTEGRITY = "audit_memory_reconciliation_integrity"
     REBUILD_AND_REDEPLOY_RUNTIME = "rebuild_and_redeploy_runtime"
     INSPECT_RETRIEVAL_CANARY = "inspect_retrieval_canary"
     REFRESH_PROJECTION_INTEGRITY = "refresh_projection_integrity"
@@ -77,7 +71,7 @@ class OperationalReadinessNextAction(StrEnum):
     INSPECT_OBSIDIAN_SOURCE_STORAGE = "inspect_obsidian_source_storage"
     INSPECT_OBSIDIAN_INDEX_STORAGE = "inspect_obsidian_index_storage"
     PLAN_INDEX_ERROR_REPAIRS = "plan_index_error_repairs"
-    ALEXANDRIA_GRAPH_LIST_ISSUES = "alexandria_graph_list_issues"
+    ALEXANDRIA_GRAPH_LIST_ISSUES = "alexandria_graph_care"
     RESTORE_POSTGRESQL_FROM_BACKUP = "restore_postgresql_from_backup"
     RESOLVE_RECOVERY_BLOCKERS = "resolve_recovery_blockers"
     START_RECOVERY_RUN = "start_recovery_run"
@@ -130,23 +124,6 @@ class OperationalReadinessWarningCode(StrEnum):
     RAG_EMBEDDING_NOT_HEALTHY = "rag_embedding_not_healthy"
     RAG_DEFAULT_STRATEGY_NOT_HYBRID = "rag_default_strategy_not_hybrid"
     RAG_STATUS_WARNINGS_PRESENT = "rag_status_warnings_present"
-    MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE = (
-        "memory_reconciliation_repository_unreachable"
-    )
-    MEMORY_RECONCILIATION_REVIEW_REQUIRED = "memory_reconciliation_review_required"
-    MEMORY_RECONCILIATION_OPEN_CONFLICTS = "memory_reconciliation_open_conflicts"
-    MEMORY_RECONCILIATION_REVIEWS_IN_PROGRESS = (
-        "memory_reconciliation_reviews_in_progress"
-    )
-    MEMORY_RECONCILIATION_PARTIAL_APPLY_PRESENT = (
-        "memory_reconciliation_partial_apply_present"
-    )
-    MEMORY_RECONCILIATION_FAILED_RESULTS_PRESENT = (
-        "memory_reconciliation_failed_results_present"
-    )
-    MEMORY_RECONCILIATION_HARD_DELETE_DETECTED = (
-        "memory_reconciliation_hard_delete_detected"
-    )
     RUNTIME_PROVENANCE_UNVERIFIED = "runtime_provenance_unverified"
     RUNTIME_REVISION_UNVERIFIED = "runtime_revision_unverified"
     NATIVE_REVISION_UNVERIFIED = "native_revision_unverified"

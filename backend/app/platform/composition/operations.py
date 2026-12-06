@@ -7,9 +7,6 @@ from redis.asyncio import Redis
 from app.memory.application.integration.context_projection_integrity_service import (
     ContextProjectionIntegrityService,
 )
-from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
-    MemoryReconciliationReadinessService,
-)
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterReader,
     MaintenanceDeadLetterWriter,
@@ -129,7 +126,6 @@ def create_operational_readiness_service(
     database: Database,
     context_retrieval_runtime: ContextRetrievalRuntime,
     obsidian_runtime: ObsidianRuntime,
-    reconciliation_service: MemoryReconciliationReadinessService | None,
     readiness_cache: OperationalReadinessCache,
     projection_integrity_service: ContextProjectionIntegrityService,
     runtime_provenance_service: OperationalRuntimeProvenanceService,
@@ -142,7 +138,6 @@ def create_operational_readiness_service(
         database: Shared database lifecycle coordinator.
         context_retrieval_runtime: Request-scoped Context retrieval graph.
         obsidian_runtime: Request-scoped canonical source graph.
-        reconciliation_service: Optional memory reconciliation diagnostics service.
         readiness_cache: Bounded fail-open readiness cache.
         projection_integrity_service: Persisted projection-integrity reader.
         runtime_provenance_service: Application-scoped immutable provenance probe.
@@ -161,7 +156,6 @@ def create_operational_readiness_service(
         context_service=context_retrieval_runtime.maintenance,
         obsidian_vault=obsidian_runtime.vault,
         obsidian_data_integrity=obsidian_runtime.inventory,
-        reconciliation_service=reconciliation_service,
         readiness_cache=readiness_cache,
         runtime_provenance_service=runtime_provenance_service,
         retrieval_canary_service=retrieval_canary_service,

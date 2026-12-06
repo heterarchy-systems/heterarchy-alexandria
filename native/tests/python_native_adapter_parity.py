@@ -18,13 +18,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
 sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.memory.domain.contracts.memory_reconciliation_candidate_compute_contracts import (  # noqa: E402
-    ReconciliationCandidateComputeItem,
-    ReconciliationCandidateComputePolicy,
-)
-from app.memory.infrastructure.providers.native_memory_reconciliation_candidate_compute_provider import (  # noqa: E402
-    create_native_memory_reconciliation_candidate_compute_provider,
-)
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (  # noqa: E402
     ObsidianGraphProjectionSourceBuilder,
 )
@@ -76,24 +69,12 @@ def main() -> int:
         _full_note_index_cutover_rehearsal()
         _graph_edge_parity()
         anyio.run(_graph_projection_parity)
-        _reconciliation_candidate_parity()
     print(
         "python-native-adapter-parity: PASS "
         "document_cases=5 chunk_cases=5 hash_cases=5 note_index_cases=5 "
-        "full_note_index_cutover_cases=1 graph_edge_cases=5 graph_projection_cases=1 "
-        "reconciliation_candidate_cases=1"
+        "full_note_index_cutover_cases=1 graph_edge_cases=5 graph_projection_cases=1"
     )
     return 0
-
-
-
-
-
-
-
-
-
-
 
 
 def _document_parity() -> None:
@@ -212,48 +193,6 @@ def _graph_edge_parity() -> None:
         second = builder.build(note_id=note_id, relative_path=relative_path, alexandria_root=root, frontmatter=frontmatter, body=body)
         if first != second or any(len(edge.edge_id) != 64 for edge in first):
             raise AssertionError(f"graph-edge native adapter contract mismatch for {relative_path!r}")
-
-
-def _reconciliation_candidate_parity() -> None:
-    provider = create_native_memory_reconciliation_candidate_compute_provider()
-    result = provider.discover(
-        items=(
-            ReconciliationCandidateComputeItem(
-                item_id="old",
-                embedding=(1.0, 0.0),
-                valid_from=datetime(2026, 8, 1, tzinfo=UTC),
-                valid_to=datetime(2026, 8, 20, tzinfo=UTC),
-                blocking_keys=("topic",),
-                graph_neighbors=("shared", "x"),
-            ),
-            ReconciliationCandidateComputeItem(
-                item_id="new",
-                embedding=(0.8, 0.6),
-                valid_from=datetime(2026, 8, 10, tzinfo=UTC),
-                valid_to=datetime(2026, 8, 30, tzinfo=UTC),
-                blocking_keys=("topic",),
-                graph_neighbors=("shared", "y"),
-                lineage_ancestors=("old",),
-            ),
-        ),
-        policy=ReconciliationCandidateComputePolicy(
-            vector_similarity_threshold=0.75,
-            graph_similarity_threshold=0.3,
-            max_block_size=16,
-            max_candidates_per_item=8,
-        ),
-    )
-    if len(result.candidate_pairs) != 1:
-        raise AssertionError("reconciliation adapter must return one candidate pair")
-    pair = result.candidate_pairs[0]
-    if (pair.left_id, pair.right_id) != ("new", "old"):
-        raise AssertionError(f"unexpected candidate identities: {pair!r}")
-    if pair.lineage != "left_descends_from_right":
-        raise AssertionError(f"unexpected lineage evidence: {pair.lineage!r}")
-    if not pair.temporal_overlap or pair.vector_similarity != 0.8:
-        raise AssertionError(f"unexpected candidate evidence: {pair!r}")
-
-
 
 
 class _GraphSource:

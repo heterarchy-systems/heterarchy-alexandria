@@ -8,10 +8,10 @@ from pathlib import Path
 import anyio
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
-from app.mcp_server.tools.memory_compacts.memory_steward_compact_refresh import (
+from app.operations.application.steward.memory_steward_compact_refresh import (
     refresh_compact_payload,
 )
-from app.mcp_server.type_validate.memory.memory_steward_readiness_schemas import (
+from app.operations.interface.schemas.operations.steward.memory_steward_compact_schema import (
     CompactSourceRefPayload,
     CurrentCompactPayload,
     RagStatusPayload,

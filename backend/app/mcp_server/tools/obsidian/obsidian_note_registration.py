@@ -1,16 +1,14 @@
-"""Register Obsidian note and graph MCP tools."""
+"""Register canonical Obsidian note read, write, anchor-patch, and repair MCP tools."""
 
 from __future__ import annotations
 
 from mcp.server import MCPServer
 
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.mcp_server.tools.backend_gateway_policy import DEFAULT_CONTEXT_SEARCH_LIMIT
 from app.mcp_server.tools.obsidian.frontmatter_repair_backend_gateway import (
     alexandria_repair_frontmatter,
 )
 from app.mcp_server.tools.obsidian.obsidian_backend_gateway import (
-    ObsidianNoteBatchGateway,
     ObsidianNoteReadGateway,
     ObsidianNoteWriteGateway,
 )
@@ -22,15 +20,14 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 )
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_source_schema import (
     ObsidianFrontmatterRepairRequest,
-    ObsidianFrontmatterRepairResponse,
 )
-from app.shared.types.extra_types import JSONObject, JSONValue
+from app.shared.types.extra_types import JSONValue
 
 
 def register_obsidian_note_tools(
     server: MCPServer, api_client: AlexandriaApiClient
 ) -> None:
-    """Register Obsidian note and graph MCP tools.
+    """Register focused Obsidian note read, write, patch, and repair MCP tools.
 
     Args:
         server: MCPServer server receiving tool registrations.
@@ -41,140 +38,23 @@ def register_obsidian_note_tools(
     async def _tool_read_note(
         note_id: str | None = None,
         path: str | None = None,
+        raw: bool = False,
     ) -> JSONValue:
-        """Read one Alexandria-managed Obsidian note by id or path.
+        """Read one Alexandria-managed Obsidian note by id or path (`raw=True` for raw bytes).
 
         Args:
             note_id: Canonical note identifier, if reading by id.
             path: Vault-relative Markdown path, if reading by path.
+            raw: Read exact raw source even when frontmatter fails to parse.
 
         Returns:
-            Parsed note metadata, frontmatter, and Markdown body payload.
+            Parsed note payload, or raw Markdown bytes and hash when ``raw=True``.
         """
+        if raw:
+            return await ObsidianNoteReadGateway.read_note_raw(
+                api_client, note_id, path
+            )
         return await ObsidianNoteReadGateway.read_note(api_client, note_id, path)
-
-    @server.tool(name="alexandria_read_note_raw")
-    async def _tool_read_note_raw(
-        note_id: str | None = None,
-        path: str | None = None,
-    ) -> JSONValue:
-        """Read one note's raw source even when frontmatter fails to parse.
-
-        Args:
-            note_id: Canonical note identifier, if reading by id.
-            path: Vault-relative Markdown path, if reading by path.
-
-        Returns:
-            Raw Markdown content and current content hash for CAS repair.
-        """
-        return await ObsidianNoteReadGateway.read_note_raw(api_client, note_id, path)
-
-    @server.tool(name="alexandria_repair_frontmatter")
-    async def _tool_repair_frontmatter(
-        request: ObsidianFrontmatterRepairRequest,
-    ) -> ObsidianFrontmatterRepairResponse:
-        """Repair one note's frontmatter while preserving durable body bytes.
-
-        Use this instead of alexandria_repair_note_raw when only the
-        frontmatter is stale or malformed: the body bytes survive exactly,
-        server-owned caller fields are rejected, and redaction
-        placeholders are refused.
-
-        Args:
-            request: Validated frontmatter repair request.
-
-        Returns:
-            Before/after hash evidence with body preservation proof.
-        """
-        return await alexandria_repair_frontmatter(api_client, request)
-
-    @server.tool(name="alexandria_repair_note_raw")
-    async def _tool_repair_note_raw(
-        path: str,
-        expected_content_hash: str,
-        raw_content: str,
-    ) -> JSONValue:
-        """Replace one note's raw source after CAS and parse validation.
-
-        Use together with alexandria_read_note_raw to recover a malformed
-        note in place: read the raw text, fix the frontmatter or body, and
-        submit the full replacement against the current content hash.
-
-        Args:
-            path: Vault-relative Markdown path of the note to repair.
-            expected_content_hash: Content hash of the current raw bytes.
-            raw_content: Full replacement Markdown source.
-
-        Returns:
-            Repaired note metadata and updated content hash.
-        """
-        return await ObsidianNoteWriteGateway.repair_note_raw(
-            api_client,
-            path,
-            expected_content_hash,
-            raw_content,
-        )
-
-    @server.tool(name="alexandria_check_path_exists")
-    async def _tool_check_path_exists(path: str) -> JSONValue:
-        """Check one exact managed path and return existence, id, and index status.
-
-        Args:
-            path: Vault-relative Markdown path to inspect.
-
-        Returns:
-            Path existence, canonical note id, and current index status payload.
-        """
-        return await ObsidianNoteReadGateway.check_path_exists(api_client, path)
-
-    @server.tool(name="alexandria_resolve_canonical_identity")
-    async def _tool_resolve_canonical_identity(
-        project: str,
-        report: str,
-        date: str,
-        entity: str,
-        edition: str | None = None,
-    ) -> JSONValue:
-        """Resolve report aliases and logical identity into one canonical path.
-
-        Args:
-            project: Project scope slug or name.
-            report: Report type or alias to normalize.
-            date: ISO date string for the report edition.
-            entity: Target entity or subject identifier.
-            edition: Optional edition qualifier when multiple runs exist.
-
-        Returns:
-            Canonical logical identity, resolved vault path, and existing note status.
-        """
-        return await ObsidianNoteReadGateway.resolve_canonical_identity(
-            api_client,
-            project,
-            report,
-            date,
-            entity,
-            edition,
-        )
-
-    @server.tool(name="alexandria_get_related_notes")
-    async def _tool_get_related_notes(
-        note_id: str | None = None,
-        path: str | None = None,
-        limit: int = DEFAULT_CONTEXT_SEARCH_LIMIT,
-    ) -> JSONValue:
-        """Read graph-related Obsidian notes by id or path.
-
-        Args:
-            note_id: Canonical note identifier, if querying by id.
-            path: Vault-relative Markdown path, if querying by path.
-            limit: Maximum number of related notes to return.
-
-        Returns:
-            Graph-related note records connected to the target note.
-        """
-        return await ObsidianNoteReadGateway.get_related_notes(
-            api_client, note_id, path, limit
-        )
 
     @server.tool(name="alexandria_create_note")
     async def _tool_create_note(
@@ -192,13 +72,13 @@ def register_obsidian_note_tools(
         frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
         idempotency_key: str | None = None,
     ) -> JSONValue:
-        """Create once per request identity; reject another request at an existing target.
+        """Create once per request identity without echoing the full body back.
 
         Args:
             title: Human-readable note title.
             body: Markdown body content without frontmatter fences.
             alexandria_type: Canonical Alexandria note classification.
-            match_by: Selector mode (id or path) used to guard against collisions.
+            match_by: Selector mode (note_id or path) guarding against collisions.
             note_id: Explicit note identifier when matching or assigning by id.
             path: Vault-relative destination path under the Alexandria root.
             project: Optional project scope associated with the note.
@@ -207,10 +87,10 @@ def register_obsidian_note_tools(
             source: Provenance source label recorded in frontmatter.
             frontmatter: Additional custom frontmatter key-value pairs.
             frontmatter_mode: Merge or replace strategy for custom frontmatter.
-            idempotency_key: Retry-stable mutation identity; retain it after a lost response.
+            idempotency_key: Retry-stable mutation identity.
 
         Returns:
-            Created note payload with canonical id, path, and content hash.
+            Created note receipt with canonical id, path, and content hash.
         """
         return await ObsidianNoteWriteGateway.create_note(
             api_client,
@@ -231,42 +111,115 @@ def register_obsidian_note_tools(
 
     @server.tool(name="alexandria_update_note")
     async def _tool_update_note(
-        title: str,
-        body: str,
-        alexandria_type: AlexandriaNoteType,
-        match_by: ObsidianWriteMatchBy,
+        match_by: ObsidianWriteMatchBy = ObsidianWriteMatchBy.PATH,
         note_id: str | None = None,
         path: str | None = None,
+        expected_content_hash: str | None = None,
+        old_text: str | None = None,
+        new_text: str | None = None,
+        replacements: list[dict[str, str]] | None = None,
+        title: str | None = None,
+        body: str | None = None,
+        alexandria_type: AlexandriaNoteType | None = None,
         project: str | None = None,
         tags: list[str] | str | None = None,
         status: str | None = None,
         source: str | None = None,
         frontmatter: dict[str, JSONValue] | None = None,
         frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
-        expected_content_hash: str | None = None,
         idempotency_key: str | None = None,
+        upsert: bool = False,
     ) -> JSONValue:
-        """Update by exact id or path; never infer a move or replacement target.
+        """Patch exact body spans (`old_text`/`new_text`) or update/upsert a note by selector.
+
+        Prefer ``old_text`` + ``new_text`` (or ``replacements``) with ``path`` and
+        the raw SHA-256 ``expected_content_hash`` for targeted edits without
+        resending or echoing full bodies. Pass ``title``, ``body``, and
+        ``alexandria_type`` for full-note updates (or ``upsert=True``).
 
         Args:
-            title: Updated human-readable note title.
-            body: Updated Markdown body content without frontmatter fences.
-            alexandria_type: Canonical Alexandria note classification.
-            match_by: Exact selector mode (id or path) locating the existing note.
+            match_by: Exact selector mode (note_id or path) for full note writes.
             note_id: Target note identifier when matching by id.
-            path: Target vault-relative Markdown path when matching by path.
+            path: Target vault-relative Markdown path.
+            expected_content_hash: Current content hash required for CAS verification.
+            old_text: Single unique body span to replace in place.
+            new_text: Replacement text for ``old_text`` (empty string deletes span).
+            replacements: Up to 8 ``{"old_text", "new_text"}`` body span patches.
+            title: Updated human-readable note title for full note writes.
+            body: Updated Markdown body for full note writes.
+            alexandria_type: Canonical Alexandria note classification for full writes.
             project: Optional updated project scope.
             tags: Optional updated tag list or comma-separated tag string.
             status: Optional updated lifecycle status.
             source: Optional updated provenance source label.
             frontmatter: Optional custom frontmatter fields to merge or replace.
             frontmatter_mode: Merge or replace strategy for custom frontmatter.
-            expected_content_hash: Current content hash required for CAS verification.
-            idempotency_key: Retry-stable mutation identity; retain it after a lost response.
+            idempotency_key: Retry-stable mutation identity for full note writes.
+            upsert: Create or update when True; update existing only when False.
 
         Returns:
-            Updated note payload with canonical id, path, and new content hash.
+            Compact mutation receipt with updated content hash and no body echo.
         """
+        if old_text is not None or replacements is not None:
+            conflicting_fields = [
+                name
+                for name, value in (
+                    ("title", title),
+                    ("body", body),
+                    ("alexandria_type", alexandria_type),
+                    ("frontmatter", frontmatter),
+                    ("tags", tags),
+                    ("status", status),
+                    ("project", project),
+                    ("source", source),
+                )
+                if value is not None
+            ]
+            if conflicting_fields:
+                joined = ", ".join(conflicting_fields)
+                raise ValueError(
+                    "Anchor body patch cannot be combined with full-note fields: "
+                    f"{joined}"
+                )
+            if path is None or expected_content_hash is None:
+                raise ValueError(
+                    "Anchor body patch requires path and expected_content_hash"
+                )
+            spans: list[dict[str, str]] = (
+                list(replacements) if replacements is not None else []
+            )
+            if old_text is not None:
+                if new_text is None:
+                    raise ValueError("new_text is required when old_text is supplied")
+                spans.insert(0, {"old_text": old_text, "new_text": new_text})
+            return await ObsidianNoteWriteGateway.patch_note_body(
+                api_client,
+                path=path,
+                expected_content_hash=expected_content_hash,
+                replacements=spans,
+            )
+        if title is None or body is None or alexandria_type is None:
+            raise ValueError(
+                "Full note update/upsert requires title, body, and alexandria_type"
+            )
+        if upsert:
+            return await ObsidianNoteWriteGateway.upsert_note(
+                api_client,
+                title,
+                body,
+                alexandria_type.value,
+                match_by.value,
+                note_id,
+                path,
+                project,
+                tags,
+                status,
+                source,
+                frontmatter,
+                frontmatter_mode.value,
+                expected_content_hash,
+                idempotency_key=idempotency_key,
+            )
         return await ObsidianNoteWriteGateway.update_note(
             api_client,
             title,
@@ -285,137 +238,50 @@ def register_obsidian_note_tools(
             idempotency_key=idempotency_key,
         )
 
-    @server.tool(name="alexandria_upsert_note")
-    async def _tool_upsert_note(
-        title: str,
-        body: str,
-        alexandria_type: AlexandriaNoteType,
-        match_by: ObsidianWriteMatchBy,
-        note_id: str | None = None,
-        path: str | None = None,
-        project: str | None = None,
-        tags: list[str] | str | None = None,
-        status: str | None = None,
-        source: str | None = None,
-        frontmatter: dict[str, JSONValue] | None = None,
-        frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
-        expected_content_hash: str | None = None,
-        idempotency_key: str | None = None,
+    @server.tool(name="alexandria_repair_note")
+    async def _tool_repair_note(
+        path: str,
+        expected_content_hash: str,
+        replacement_frontmatter: dict[str, JSONValue] | None = None,
+        raw_content: str | None = None,
     ) -> JSONValue:
-        """Create or update by one exact selector and reject identity conflicts.
+        """Repair frontmatter only (preserving body bytes) or full raw source behind CAS.
+
+        Supply ``replacement_frontmatter`` when only frontmatter needs repair so
+        body bytes survive untouched; supply ``raw_content`` (from
+        ``alexandria_read_note(raw=True)``) only when frontmatter fences are broken.
 
         Args:
-            title: Human-readable note title.
-            body: Markdown body content without frontmatter fences.
-            alexandria_type: Canonical Alexandria note classification.
-            match_by: Exact selector mode (id or path) used to locate or create the note.
-            note_id: Target note identifier when matching by id.
-            path: Target vault-relative Markdown path when matching by path.
-            project: Optional project scope associated with the note.
-            tags: Optional tag list or comma-separated tag string.
-            status: Optional lifecycle status recorded in frontmatter.
-            source: Optional provenance source label recorded in frontmatter.
-            frontmatter: Optional custom frontmatter fields to merge or replace.
-            frontmatter_mode: Merge or replace strategy for custom frontmatter.
-            expected_content_hash: Current content hash when updating an existing note.
-            idempotency_key: Retry-stable mutation identity; retain it after a lost response.
+            path: Vault-relative Markdown path of the note to repair.
+            expected_content_hash: Raw-source SHA-256 hash from raw read.
+            replacement_frontmatter: Replacement frontmatter mapping preserving body bytes.
+            raw_content: Full replacement Markdown source for unparseable fences.
 
         Returns:
-            Upserted note payload with canonical id, path, and content hash.
+            Repair receipt with before/after hash and index status evidence.
         """
-        return await ObsidianNoteWriteGateway.upsert_note(
+        if (replacement_frontmatter is None) == (raw_content is None):
+            raise ValueError(
+                "Provide exactly one of replacement_frontmatter or raw_content"
+            )
+        if replacement_frontmatter is not None:
+            result = await alexandria_repair_frontmatter(
+                api_client,
+                ObsidianFrontmatterRepairRequest(
+                    path=path,
+                    expected_content_hash=expected_content_hash,
+                    replacement_frontmatter=replacement_frontmatter,
+                    preserve_body_bytes=True,
+                ),
+            )
+            return result.model_dump(mode="json")
+        if raw_content is None:
+            raise ValueError(
+                "raw_content is required when replacement_frontmatter is omitted"
+            )
+        return await ObsidianNoteWriteGateway.repair_note_raw(
             api_client,
-            title,
-            body,
-            alexandria_type.value,
-            match_by.value,
-            note_id,
             path,
-            project,
-            tags,
-            status,
-            source,
-            frontmatter,
-            frontmatter_mode.value,
             expected_content_hash,
-            idempotency_key=idempotency_key,
+            raw_content,
         )
-
-    @server.tool(name="alexandria_upsert_report_bundle")
-    async def _tool_upsert_report_bundle(
-        idempotency_key: str,
-        source: dict[str, JSONValue],
-        graph_owners: list[dict[str, JSONValue]],
-        reindex: bool = True,
-        verify_index_status: bool = True,
-        verify_incoming_edges: bool = True,
-        verify_duplicates: bool = True,
-    ) -> JSONValue:
-        """Idempotently upsert Source and owner links, rebuild, and verify graph.
-
-        Args:
-            idempotency_key: Retry-stable bundle mutation identity.
-            source: Source note specification to create or update.
-            graph_owners: Owner notes and wikilink updates referencing the source note.
-            reindex: Whether to reindex modified notes and rebuild the graph projection.
-            verify_index_status: Whether to verify all bundle notes indexed cleanly.
-            verify_incoming_edges: Whether to verify expected incoming graph edges exist.
-            verify_duplicates: Whether to check for duplicate identity or content conflicts.
-
-        Returns:
-            Bundle execution receipt with source, owner, and verification results.
-        """
-        return await ObsidianNoteWriteGateway.upsert_report_bundle(
-            api_client,
-            idempotency_key,
-            source,
-            graph_owners,
-            reindex,
-            verify_index_status,
-            verify_incoming_edges,
-            verify_duplicates,
-        )
-
-    @server.tool(name="alexandria_batch_read_notes")
-    async def _tool_batch_read_notes(
-        selectors: list[dict[str, str | None]],
-    ) -> JSONValue:
-        """Read many notes independently by path or note_id.
-
-        Args:
-            selectors: List of note selectors, each with path or note_id.
-
-        Returns:
-            Per-item read results. One item's failure does not fail the batch.
-        """
-        return await ObsidianNoteBatchGateway.batch_read_notes(api_client, selectors)
-
-    @server.tool(name="alexandria_batch_validate_note_links")
-    async def _tool_batch_validate_note_links(
-        selectors: list[dict[str, str | None]],
-    ) -> JSONValue:
-        """Validate outgoing links for many notes independently.
-
-        Args:
-            selectors: List of note selectors.
-
-        Returns:
-            Per-item validation outcomes. One item's failure does not fail the batch.
-        """
-        return await ObsidianNoteBatchGateway.batch_validate_note_links(
-            api_client, selectors
-        )
-
-    @server.tool(name="alexandria_batch_write_notes")
-    async def _tool_batch_write_notes(
-        operations: list[JSONObject],
-    ) -> JSONValue:
-        """Apply many independent CAS writes with per-item outcomes.
-
-        Args:
-            operations: List of write operations with per-item CAS.
-
-        Returns:
-            Per-item write outcomes. One item's conflict does not fail the batch.
-        """
-        return await ObsidianNoteBatchGateway.batch_write_notes(api_client, operations)

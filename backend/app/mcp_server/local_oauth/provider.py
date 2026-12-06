@@ -182,8 +182,8 @@ class LocalMcpOAuthProvider(
                 resource=resource,
                 expires_at=now + self._settings.approval_ttl_seconds,
                 approval_attempts=0,
-                consumed_at=None,
-            )
+            ),
+            now=now,
         )
         query = urlencode(OAuthApprovalQuery(request_id=request_id))
         return f"{self._settings.issuer_url.rstrip('/')}/approve?{query}"

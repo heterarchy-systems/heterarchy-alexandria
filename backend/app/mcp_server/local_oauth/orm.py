@@ -21,10 +21,10 @@ class McpOAuthClientORM(Base):
     secret_expires_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
-class McpOAuthAuthorizationRequestORM(Base):
-    """Pending authorization request awaiting local operator approval."""
+class McpOAuthAuthorizationORM(Base):
+    """Pending operator approval request and its issued one-time auth code."""
 
-    __tablename__ = "mcp_oauth_authorization_requests"
+    __tablename__ = "mcp_oauth_authorizations"
 
     request_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     client_id: Mapped[str] = mapped_column(
@@ -44,7 +44,9 @@ class McpOAuthAuthorizationRequestORM(Base):
     resource: Mapped[str] = mapped_column(Text, nullable=False)
     expires_at: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     approval_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    consumed_at: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    code_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True, unique=True
+    )
 
 
 class McpOAuthPairingCodeORM(Base):
@@ -56,29 +58,6 @@ class McpOAuthPairingCodeORM(Base):
     expires_at: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     consumed_at: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer, nullable=False)
-
-
-class McpOAuthAuthorizationCodeORM(Base):
-    """Hashed one-time authorization code state."""
-
-    __tablename__ = "mcp_oauth_authorization_codes"
-
-    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    client_id: Mapped[str] = mapped_column(
-        String(128),
-        ForeignKey("mcp_oauth_clients.client_id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    scopes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
-    code_challenge: Mapped[str] = mapped_column(String(256), nullable=False)
-    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
-    redirect_uri_provided_explicitly: Mapped[bool] = mapped_column(
-        Boolean, nullable=False
-    )
-    resource: Mapped[str] = mapped_column(Text, nullable=False)
-    expires_at: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
-    consumed_at: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
 
 class McpOAuthTokenORM(Base):

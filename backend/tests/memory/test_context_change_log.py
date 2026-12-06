@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from json import dumps
-from typing import cast
 
 import anyio
 from sqlalchemy import text
@@ -114,9 +113,9 @@ def _foreign_scope_token(
 
 
 def test_context_change_log_migration_owns_tables_and_checked_kinds() -> None:
-    """Alembic migrations should own both change-log tables with pinned kinds."""
+    """Alembic migrations should own context_change_log with PG IDENTITY and no meta table."""
 
-    async def scenario() -> tuple[set[str], set[str], list[str]]:
+    async def scenario() -> tuple[set[str], set[str], list[str], tuple[str, str]]:
         engine = create_async_engine(os.environ["DATABASE_URL"])
         try:
             async with engine.connect() as connection:
@@ -161,27 +160,71 @@ def test_context_change_log_migration_owns_tables_and_checked_kinds() -> None:
                     .scalars()
                     .all()
                 )
-                return set(tables), set(columns), list(constraints)
+                identity_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT is_identity, identity_generation "
+                            "FROM information_schema.columns "
+                            "WHERE table_schema = 'public' "
+                            "AND table_name = 'context_change_log' "
+                            "AND column_name = 'sequence'"
+                        )
+                    )
+                ).one()
+                return (
+                    set(tables),
+                    set(columns),
+                    list(constraints),
+                    (str(identity_row[0]), str(identity_row[1])),
+                )
         finally:
             await engine.dispose()
 
-    tables, columns, constraints = anyio.run(scenario)
+    tables, columns, constraints, identity_spec = anyio.run(scenario)
 
-    assert tables == {"context_change_log", "context_change_log_meta"}
+    assert tables == {"context_change_log"}
     assert {
         "context_change_log.sequence",
         "context_change_log.context_id",
         "context_change_log.change_kind",
         "context_change_log.content_hash",
         "context_change_log.recorded_at",
-        "context_change_log_meta.singleton_id",
-        "context_change_log_meta.high_water_seq",
     } <= columns
-    assert set(constraints) == {
-        "ck_context_change_log_change_kind",
-        "ck_context_change_log_meta_singleton",
-        "ck_context_change_log_meta_non_negative",
-    }
+    assert not any(col.startswith("context_change_log_meta.") for col in columns)
+    assert set(constraints) == {"ck_context_change_log_change_kind"}
+    assert identity_spec == ("YES", "BY DEFAULT")
+
+
+def test_context_change_log_identity_sequence_stays_monotonic_across_deletes() -> None:
+    """Deleting change-log rows must never reuse or regress allocated sequences."""
+
+    async def scenario() -> tuple[int, int]:
+        async with _postgres_session() as session:
+            await _record_change(
+                session, "obsidian:seq-first", ContextChangeKind.CREATED, "# First"
+            )
+            await _record_change(
+                session, "obsidian:seq-second", ContextChangeKind.UPDATED, "# Second"
+            )
+            await session.commit()
+            before_delete = await _full_delta_page(session)
+            highest_before = before_delete.entries[-1].sequence
+
+            await session.execute(text("DELETE FROM context_change_log"))
+            await session.commit()
+
+            await _record_change(
+                session, "obsidian:seq-third", ContextChangeKind.ARCHIVED, "# Third"
+            )
+            await session.commit()
+            after_delete = await _full_delta_page(session)
+            await session.commit()
+            return highest_before, after_delete.entries[0].sequence
+
+    highest_before, sequence_after_delete = anyio.run(scenario)
+
+    assert highest_before == 2
+    assert sequence_after_delete == 3
 
 
 def test_context_delta_empty_log_returns_fresh_cursor_without_entries() -> None:
@@ -315,7 +358,7 @@ def test_context_delta_rejects_corrupt_foreign_and_stale_cursors() -> None:
     async def scenario() -> tuple[str, str, str]:
         async with _postgres_session() as session:
             repository = await _repository(session)
-            outcomes = []
+            outcomes: list[str] = []
             for token in (
                 "not-a-valid-cursor-token!!!",
                 _foreign_scope_token("other-consumer-scope"),
@@ -329,7 +372,7 @@ def test_context_delta_rejects_corrupt_foreign_and_stale_cursors() -> None:
                 except ContextChangeCursorResyncRequiredError:
                     outcomes.append("resync")
             await session.commit()
-            return cast(tuple[str, str, str], tuple(outcomes))
+            return (outcomes[0], outcomes[1], outcomes[2])
 
     corrupt, foreign_scope, stale_version = anyio.run(scenario)
 

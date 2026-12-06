@@ -22,10 +22,10 @@ from tests.memory.context_retrieval_kernel_test_provider import (
 from tests.memory.context_services import create_context_services
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
+from app.memory.application.retrieval.recall.recall_service import RecallService
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
-from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import (
@@ -37,9 +37,6 @@ from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
     RagStrategy,
-)
-from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
-    SqlAlchemyMemoryReconciliationRepository,
 )
 from app.memory.interface.schemas.context.context_mapping import pack_payload
 from app.memory.interface.schemas.context.context_search_schema import (
@@ -237,7 +234,6 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
             await session.commit()
             temporal_service = MemoryTemporalRecallService(
                 context_service=context_service.retrieval,
-                repository=SqlAlchemyMemoryReconciliationRepository(session),
             )
             recall_service = RecallService(
                 context_service=context_service.retrieval,

@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.container import ApplicationContainer
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
@@ -22,7 +22,6 @@ from app.memory.interface.schemas.context.context_brief_schema import (
     ContextBriefResponse,
 )
 from app.memory.interface.schemas.context.context_delta_schema import (
-    ContextDeltaRequest,
     ContextDeltaResponse,
 )
 from app.memory.interface.schemas.context.context_index_schema import (
@@ -39,7 +38,6 @@ from app.memory.interface.schemas.context.context_search_schema import (
     ContextSearchRequest,
 )
 from app.platform.composition.memory import ContextRetrievalRuntime
-from app.platform.config.app_config import AppConfig
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.exceptions.route_exceptions import CONTEXT_ROUTE_EXCEPTION_MAPPING
 from app.shared.type_validation.strict_json_body import model_validate_json_body
@@ -179,46 +177,6 @@ async def rag_status(
 
 
 @router.post(
-    "/retrieval/reindex",
-    status_code=status.HTTP_409_CONFLICT,
-    description=(
-        "Reject direct CPU-heavy embedding reindex execution. Submit the "
-        "operation through the bounded Redis Streams maintenance queue instead."
-    ),
-    summary="Reject direct embedding reindex execution",
-)
-@inject
-async def reindex_context_embeddings(
-    app_config: Annotated[AppConfig, Depends(Provide[ApplicationContainer.app_config])],
-    limit: int = Query(default=100, ge=1, le=1000),
-    force: bool = Query(default=False),
-) -> None:
-    """Reject direct embedding execution so the API cannot bypass the queue.
-
-    Args:
-        limit: Maximum chunks to reindex in this batch.
-        force: Whether to rebuild existing embeddings even if model metadata matches.
-        app_config: Common service settings used for the diagnostic response header.
-
-    Raises:
-        HTTPException: Always, with the queue submission endpoint.
-    """
-    del limit, force
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail={
-            "error_code": "EMBEDDING_REINDEX_REQUIRES_QUEUE",
-            "message": (
-                "Embedding reindex must be submitted to the bounded Redis "
-                "Streams maintenance queue."
-            ),
-            "submission_endpoint": "/operations/maintenance/embedding-reindex/jobs",
-        },
-        headers={"X-Alexandria-Service": app_config.app_name},
-    )
-
-
-@router.post(
     "/retrieval/soft-rebuild",
     response_model=ContextSoftRebuildResponse,
     status_code=status.HTTP_200_OK,
@@ -316,42 +274,4 @@ async def read_context_changes(
     """
     page = await service.context_delta(cursor_token=cursor_token, max_rows=max_rows)
     http_response.headers["X-Alexandria-Change-Log-Scope"] = CONTEXT_CHANGE_LOG_SCOPE
-    return ContextDeltaResponse.model_validate(_delta_payload(page))
-
-
-@router.post(
-    "/retrieval/changes",
-    response_model=ContextDeltaResponse,
-    status_code=status.HTTP_200_OK,
-    description=(
-        "Return one bounded, sequence-ordered page of PG-observed Context "
-        "mutations (created, updated, superseded, archived, deleted) recorded "
-        "in the durable change log. Reads never mutate the log."
-    ),
-    summary="Read Context change deltas",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def read_context_changes_by_body(
-    request: Annotated[
-        ContextDeltaRequest, Depends(model_validate_json_body(ContextDeltaRequest))
-    ],
-    service: Annotated[
-        ContextRecordQueryService,
-        Depends(Provide[ApplicationContainer.memory.context_query_service]),
-    ],
-) -> ContextDeltaResponse:
-    """Read one bounded Context change-log delta page from a strict body.
-
-    Args:
-        request: Delta read request with optional cursor and page size.
-        service: Context application service.
-
-    Returns:
-        Delta page with entries, next cursor, and has-more flag.
-    """
-    page = await service.context_delta(
-        cursor_token=request.cursor_token,
-        max_rows=request.max_rows,
-    )
     return ContextDeltaResponse.model_validate(_delta_payload(page))

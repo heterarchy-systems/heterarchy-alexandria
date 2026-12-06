@@ -65,7 +65,6 @@ class LocalOAuthAuthorizationRequestRecord:
     resource: str
     expires_at: int
     approval_attempts: int
-    consumed_at: int | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 
 from app.shared.serialization.orjson_codec import dumps_canonical_json
 from app.shared.types.extra_types import JSONObject
@@ -44,18 +43,3 @@ class EmbeddingFingerprint:
             Stable JSON key excluding generated/index timestamps.
         """
         return dumps_canonical_json(self.identity_payload()).decode("utf-8")
-
-    def snapshot_payload(self, indexed_at: datetime) -> JSONObject:
-        """Return persisted fingerprint metadata for one generated embedding.
-
-        Args:
-            indexed_at: Timestamp when the embedding was generated and stored.
-
-        Returns:
-            JSON-compatible fingerprint snapshot.
-        """
-        payload = self.identity_payload()
-        timestamp = indexed_at.isoformat()
-        payload["generated_at"] = timestamp
-        payload["indexed_at"] = timestamp
-        return payload

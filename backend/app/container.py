@@ -63,6 +63,9 @@ from app.operations.application.skill_contract.skill_contract_status_service imp
 from app.operations.application.skill_contract.skill_publication_policy import (
     configured_skill_runtime_provider,
 )
+from app.operations.application.steward.memory_steward_compact_service import (
+    MemoryStewardCompactService,
+)
 from app.operations.application.steward.memory_steward_service import (
     MemoryStewardDiagnoseService,
     MemoryStewardSealService,
@@ -393,11 +396,15 @@ class ApplicationContainer(containers.DeclarativeContainer):
         database=database,
         context_retrieval_runtime=memory.context_retrieval_runtime,
         obsidian_runtime=obsidian.obsidian_runtime,
-        reconciliation_service=memory.memory_reconciliation_readiness_service,
         readiness_cache=operational_readiness_cache,
         projection_integrity_service=obsidian.context_projection_integrity_service,
         runtime_provenance_service=operational_runtime_provenance_service,
         graph_projection_service=obsidian.graph_projection_rebuild_service,
+    )
+    memory_steward_compact_service = providers.Factory(
+        MemoryStewardCompactService,
+        context_readiness=memory.context_maintenance_service,
+        compact_service=memory.memory_compact_service,
     )
     memory_steward_diagnose_service = providers.Factory(
         MemoryStewardDiagnoseService,

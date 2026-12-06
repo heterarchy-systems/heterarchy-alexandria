@@ -135,7 +135,6 @@ def _readiness_service(
             context_service, query="Alexandria readiness canary", limit=3
         ),
         obsidian_vault=_HealthyVaultObsidianService(tmp_path),
-        reconciliation_service=None,
         readiness_cache=NoopOperationalReadinessCache(),
         graph_projection_service=HealthyGraphProjectionService(),
         obsidian_data_integrity=None,
@@ -236,7 +235,7 @@ def test_steward_router_handlers_expose_http_contract(tmp_path: Path) -> None:
         "blocking": False,
         "count": 1,
         "detail_operation": "alexandria_operational_readiness",
-        "recommended_operation": "alexandria_memory_steward_seal",
+        "recommended_operation": "alexandria_memory_steward_readiness",
     } in diagnostics
     readiness_payload = seal_payload["readiness"]
     assert isinstance(readiness_payload, dict)

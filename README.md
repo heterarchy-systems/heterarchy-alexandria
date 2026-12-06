@@ -265,10 +265,6 @@ http://127.0.0.1:8000/mcp/
 - `oauth2`: the service only verifies JWT bearer tokens issued by an external
   authorization server through issuer/audience/JWKS configuration.
 
-The OpenAI Codex OAuth routes under `/settings/connections/{provider_id}/oauth/*`
-serve a different direction: they authorize the backend to call a provider. MCP
-OAuth authorizes ChatGPT or another MCP client to call `heterarchy-alexandria`.
-
 For the default `none` mode, keep the backend bound to `127.0.0.1` and connect
 an MCP client directly to the URL above. No custom operator header is required.
 
@@ -297,7 +293,7 @@ SHA-256 lookup hashes; dynamic client secrets are encrypted with the configured
 `SERVICE_SECRET_ENCRYPTION_KEY`.
 
 Public hosts expose only the MCP/OAuth protocol routes and `/health/live`.
-Operator surfaces such as `/connect`, `/settings/connections`, `/operations`,
+Operator surfaces such as `/connect`, `/connect/mcp`, `/operations`,
 API documentation, and ordinary backend REST routes remain localhost-only.
 Use `http://127.0.0.1:8000/connect` for local administration; do not publish the
 Hub itself as the MCP endpoint.

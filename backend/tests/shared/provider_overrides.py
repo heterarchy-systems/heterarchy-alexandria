@@ -13,12 +13,7 @@ from app.main import app
 _PROVIDER_CONTAINER_BY_NAME: Final[dict[str, str]] = {
     "context_maintenance_service": "memory",
     "memory_compact_service": "memory",
-    "reconciliation_preview_service": "memory",
-    "reconciliation_apply_service": "memory",
-    "reconciliation_query_service": "memory",
     "memory_temporal_recall_service": "memory",
-    "memory_compact_reconciliation_service": "memory",
-    "memory_conflict_service": "memory",
     "obsidian_runtime": "obsidian",
 }
 

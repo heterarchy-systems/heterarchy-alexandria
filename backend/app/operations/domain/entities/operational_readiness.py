@@ -83,25 +83,6 @@ class OperationalRagSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
-class OperationalReconciliationSnapshot:
-    """Memory reconciliation state used by operational readiness."""
-
-    configured: bool
-    reachable: bool
-    temporal_state_count: int
-    total_plans: int
-    pending_review_plans: int
-    total_results: int
-    partial_apply_results: int
-    failed_results: int
-    open_conflicts: int
-    reviewing_conflicts: int
-    hard_delete_results: int
-    latest_failure_code: str | None
-    latest_failure_at: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
 class OperationalCompileReceiptSnapshot:
     """Latest knowledge compile receipt surfaced as readiness evidence."""
 
@@ -130,7 +111,6 @@ class OperationalReadinessSnapshot:
     vault: OperationalVaultSnapshot
     database: OperationalDatabaseSnapshot
     rag: OperationalRagSnapshot
-    reconciliation: OperationalReconciliationSnapshot
     active_recovery_run_id: str | None
     last_successful_recovery_run_id: str | None
     warnings: tuple[str, ...]

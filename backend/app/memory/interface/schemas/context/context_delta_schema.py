@@ -7,21 +7,6 @@ from pydantic import Field
 from app.shared.schemas.common_schemas import StrictSchemaModel
 
 
-class ContextDeltaRequest(StrictSchemaModel):
-    """Payload for one bounded Context change-log delta read."""
-
-    cursor_token: Annotated[
-        str | None,
-        Field(
-            description="Opaque cursor token from a previous delta page; omit for a fresh read."
-        ),
-    ] = None
-    max_rows: Annotated[
-        int,
-        Field(description="Maximum change entries for this delta page.", ge=1, le=64),
-    ] = 32
-
-
 class ContextChangeEntryResponse(StrictSchemaModel):
     """One recorded Context mutation identity record."""
 

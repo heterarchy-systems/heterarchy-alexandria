@@ -54,7 +54,8 @@ LABEL org.opencontainers.image.created=${ALEXANDRIA_BUILD_TIMESTAMP}
 
 ENV SERVICE_RUNTIME_REVISION=${ALEXANDRIA_BUILD_REVISION} \
     SERVICE_RUNTIME_EXPECTED_REVISION=${ALEXANDRIA_BUILD_REVISION} \
-    SERVICE_RUNTIME_BUILD_TIMESTAMP=${ALEXANDRIA_BUILD_TIMESTAMP}
+    SERVICE_RUNTIME_BUILD_TIMESTAMP=${ALEXANDRIA_BUILD_TIMESTAMP} \
+    SERVICE_SKILL_BUNDLE_ROOT=/app/skills_alexandria
 
 WORKDIR /app
 
@@ -70,6 +71,7 @@ COPY backend/pyproject.toml backend/uv.lock* ./
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/app ./app
 COPY backend/migrations ./migrations
+COPY skills_alexandria ./skills_alexandria
 COPY --chmod=755 backend/swarm-entrypoint.sh /usr/local/bin/alexandria-swarm-app
 COPY --from=native-builder \
     /src/native/target/release/libheterarchy_alexandria_native.so \

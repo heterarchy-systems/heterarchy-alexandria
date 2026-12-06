@@ -88,9 +88,6 @@ class ObsidianChunkORM(Base):
     embedding_fingerprint_key: Mapped[str | None] = mapped_column(
         String(1024), nullable=True, index=True
     )
-    embedding_fingerprint_json: Mapped[dict[str, JSONValue] | None] = mapped_column(
-        "embedding_fingerprint", JSON, nullable=True
-    )
     embedding_indexed_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )
@@ -117,7 +114,6 @@ class ObsidianEdgeORM(Base):
         nullable=False,
         index=True,
     )
-    source_path: Mapped[str] = mapped_column(String(1024), nullable=False, index=True)
     target_note_id: Mapped[str | None] = mapped_column(
         String(255), nullable=True, index=True
     )
@@ -125,5 +121,4 @@ class ObsidianEdgeORM(Base):
     relation: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
     source_kind: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     indexed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)

@@ -194,13 +194,11 @@ def _edge(
     return ObsidianEdgeORM(
         edge_id=edge_id,
         source_note_id=source_note_id,
-        source_path=f"Alexandria/Contexts/{source_note_id}.md",
         target_note_id=target_note_id,
         target_path=target_path,
         relation="related",
         confidence=0.8,
         source_kind="frontmatter",
-        created_at=_NOW,
         indexed_at=_NOW,
     )
 
@@ -320,7 +318,8 @@ def test_builder_resolves_unique_obsidian_filename_targets() -> None:
                             source_note_id="source",
                             target_note_id=None,
                             target_path="Alexandria/Contexts/Target.md",
-                        )
+                        ),
+                        source_path="Alexandria/Contexts/source.md",
                     ),
                 )
 

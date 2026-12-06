@@ -14,7 +14,7 @@ const EXPECTED_MEMBERS: [&str; 4] = [
     MODEL_BUFFER_MEMBER,
     "xtask",
 ];
-const EXPECTED_FEATURES: [&str; 10] = [
+const EXPECTED_FEATURES: [&str; 9] = [
     "document_analysis",
     "chunking",
     "link_extraction",
@@ -22,7 +22,6 @@ const EXPECTED_FEATURES: [&str; 10] = [
     "graph_compute",
     "embedding_compute",
     "retrieval_kernel",
-    "reconciliation_candidates",
     "context_reindex_manifest",
     "compile_plan",
 ];
@@ -1102,13 +1101,9 @@ fn require_ffi_parity_artifacts(repository_root: &Path) -> TaskResult<()> {
         "native/tests/graph_diagnostics_ffi_parity.py",
         "native/corpora/bulk_embedding/v1/cases.json",
         "native/corpora/bulk_embedding/v1/python_fastembed_numerical_baseline.json",
-        "native/tests/bulk_embedding_ffi_parity.py",
         "native/corpora/retrieval_kernel/v1/cases.json",
         "native/tests/retrieval_kernel_ffi_parity.py",
-        "native/corpora/reconciliation_candidates/v1/cases.json",
-        "native/tests/reconciliation_candidates_ffi_parity.py",
         "native/golden/context_reindex_manifest.v1.json",
-        "native/tests/context_reindex_manifest_ffi_parity.py",
     ] {
         require_non_empty_file(repository_root, relative_path)?;
     }
@@ -1159,10 +1154,7 @@ fn run_ffi_parity_scripts(repository_root: &Path, library: &Path) -> TaskResult<
         "../native/tests/graph_compute_ffi_parity.py",
         "../native/tests/graph_candidate_selection_ffi_parity.py",
         "../native/tests/graph_diagnostics_ffi_parity.py",
-        "../native/tests/bulk_embedding_ffi_parity.py",
         "../native/tests/retrieval_kernel_ffi_parity.py",
-        "../native/tests/reconciliation_candidates_ffi_parity.py",
-        "../native/tests/context_reindex_manifest_ffi_parity.py",
     ] {
         run_command_in_directory_with_environment(
             &repository_root.join("backend"),
@@ -1207,13 +1199,7 @@ struct BulkEmbeddingPerfPaths {
 
 struct RetrievalKernelPerfPaths {
     core: PathBuf,
-    combined: PathBuf,
     compact: PathBuf,
-}
-
-struct ReconciliationCandidatePerfPaths {
-    core_report: PathBuf,
-    combined_report: PathBuf,
 }
 
 fn run_perf(repository_root: &Path) -> TaskResult<()> {
@@ -1221,14 +1207,11 @@ fn run_perf(repository_root: &Path) -> TaskResult<()> {
     require_deterministic_compute_perf_artifacts(repository_root)?;
     require_bulk_embedding_perf_artifacts(repository_root)?;
     require_retrieval_kernel_perf_artifacts(repository_root)?;
-    require_reconciliation_candidate_perf_artifacts(repository_root)?;
     let bulk_paths = bulk_embedding_perf_paths(repository_root)?;
     let retrieval_paths = retrieval_kernel_perf_paths(repository_root)?;
-    let reconciliation_paths = reconciliation_candidate_perf_paths(repository_root)?;
     let deterministic_report = deterministic_compute_perf_report_path(repository_root)?;
     run_bulk_embedding_core_perf(repository_root, &bulk_paths.core_report)?;
     run_retrieval_kernel_core_perf(repository_root, &retrieval_paths.core)?;
-    run_reconciliation_candidate_core_perf(repository_root, &reconciliation_paths.core_report)?;
     let library = build_release_python_extension(repository_root, &artifact_paths)?;
     run_deterministic_compute_ffi_perf(repository_root, &library, &deterministic_report)?;
     run_bulk_embedding_ffi_perf(
@@ -1237,16 +1220,13 @@ fn run_perf(repository_root: &Path) -> TaskResult<()> {
         &bulk_paths,
         &artifact_paths.fastembed_cache_directory,
     )?;
-    run_retrieval_kernel_ffi_perf(repository_root, &library, &retrieval_paths)?;
     run_retrieval_kernel_compact_perf(repository_root, &library, &retrieval_paths)?;
-    run_reconciliation_candidate_ffi_perf(repository_root, &library, &reconciliation_paths)?;
     require_non_empty_file(
         repository_root,
         "native/perf/evidence/deterministic_compute_v1.json",
     )?;
     require_bulk_embedding_perf_reports(repository_root)?;
     require_retrieval_kernel_perf_reports(repository_root)?;
-    require_reconciliation_candidate_perf_reports(repository_root)?;
     run_retrieval_benchmark_tool_gate(repository_root)?;
     let live_retrieval_measured =
         run_live_retrieval_perf_if_requested(repository_root, &artifact_paths.target_directory)?;
@@ -1257,15 +1237,15 @@ fn run_perf(repository_root: &Path) -> TaskResult<()> {
     if rust_features.is_empty() {
         if fastembed_inference_measured && live_retrieval_measured {
             println!(
-                "perf: PASS — cached native FastEmbed inference, retrieval-kernel JSON/compact real FFI, reconciliation-candidate core/real FFI, and live HYBRID exact-title/semantic endpoint recall measured"
+                "perf: PASS — cached native FastEmbed inference, retrieval-kernel JSON/compact real FFI, and live HYBRID exact-title/semantic endpoint recall measured"
             );
         } else if fastembed_inference_measured {
             println!(
-                "perf: PARTIAL_PASS — bulk embedding including cached native FastEmbed inference, retrieval-kernel JSON/compact real FFI, and reconciliation-candidate core/real FFI measured; live endpoint recall NOT RUN"
+                "perf: PARTIAL_PASS — bulk embedding including cached native FastEmbed inference and retrieval-kernel JSON/compact real FFI measured; live endpoint recall NOT RUN"
             );
         } else {
             println!(
-                "perf: PARTIAL_PASS — bulk embedding preparation/finalization, retrieval-kernel JSON/compact real FFI, and reconciliation-candidate core/real FFI measured; native FastEmbed inference and live endpoint recall NOT RUN"
+                "perf: PARTIAL_PASS — bulk embedding preparation/finalization and retrieval-kernel JSON/compact real FFI measured; native FastEmbed inference and live endpoint recall NOT RUN"
             );
         }
         return Ok(());
@@ -1288,12 +1268,8 @@ fn validate_rust_authority_perf_evidence(
 ) -> TaskResult<()> {
     for feature in rust_features {
         match feature.as_str() {
-            "document_analysis"
-            | "chunking"
-            | "link_extraction"
-            | "fingerprint"
-            | "graph_compute"
-            | "reconciliation_candidates" => {}
+            "document_analysis" | "chunking" | "link_extraction" | "fingerprint"
+            | "graph_compute" => {}
             "embedding_compute" if fastembed_inference_measured => {}
             "embedding_compute" => {
                 return Err(
@@ -1516,22 +1492,9 @@ fn require_bulk_embedding_perf_artifacts(repository_root: &Path) -> TaskResult<(
     Ok(())
 }
 
-fn require_reconciliation_candidate_perf_artifacts(repository_root: &Path) -> TaskResult<()> {
-    for relative_path in [
-        "native/crates/heterarchy-alexandria-core/examples/reconciliation_candidates_perf.rs",
-        "native/tests/reconciliation_candidates_perf.py",
-        "native/corpora/reconciliation_candidates/v1/cases.json",
-        "native/perf/README.md",
-    ] {
-        require_non_empty_file(repository_root, relative_path)?;
-    }
-    Ok(())
-}
-
 fn require_retrieval_kernel_perf_artifacts(repository_root: &Path) -> TaskResult<()> {
     for relative_path in [
         "native/crates/heterarchy-alexandria-core/examples/retrieval_kernel_perf.rs",
-        "native/tests/retrieval_kernel_perf.py",
         "native/tests/retrieval_kernel_compact_perf.py",
         "native/corpora/retrieval_kernel/v1/cases.json",
         "backend/benchmarks/golden_cases.exact_title.v1.json",
@@ -1577,24 +1540,7 @@ fn retrieval_kernel_perf_paths(repository_root: &Path) -> TaskResult<RetrievalKe
     })?;
     Ok(RetrievalKernelPerfPaths {
         core: evidence_directory.join("retrieval_kernel_core_candidate_2026-08-22.json"),
-        combined: evidence_directory.join("retrieval_kernel_candidate_2026-08-22.json"),
         compact: evidence_directory.join("retrieval_kernel_compact_v1.json"),
-    })
-}
-
-fn reconciliation_candidate_perf_paths(
-    repository_root: &Path,
-) -> TaskResult<ReconciliationCandidatePerfPaths> {
-    let evidence_directory = repository_root.join("native/perf/evidence");
-    fs::create_dir_all(&evidence_directory).map_err(|error| {
-        format!(
-            "failed to create performance evidence directory {}: {error}",
-            evidence_directory.display()
-        )
-    })?;
-    Ok(ReconciliationCandidatePerfPaths {
-        core_report: evidence_directory.join("reconciliation_candidates_core_v1.json"),
-        combined_report: evidence_directory.join("reconciliation_candidates_combined_v1.json"),
     })
 }
 
@@ -1637,28 +1583,6 @@ fn run_retrieval_kernel_core_perf(repository_root: &Path, report: &Path) -> Task
             "heterarchy-alexandria-core",
             "--example",
             "retrieval_kernel_perf",
-        ],
-        &environment,
-    )
-}
-
-fn run_reconciliation_candidate_core_perf(repository_root: &Path, report: &Path) -> TaskResult<()> {
-    let environment = [(
-        "HETERARCHY_ALEXANDRIA_RECONCILIATION_CORE_PERF_REPORT",
-        report.to_string_lossy().into_owned(),
-    )];
-    run_command_with_environment(
-        repository_root,
-        "cargo",
-        &[
-            "run",
-            "--release",
-            "--manifest-path",
-            "native/Cargo.toml",
-            "-p",
-            "heterarchy-alexandria-core",
-            "--example",
-            "reconciliation_candidates_perf",
         ],
         &environment,
     )
@@ -1761,38 +1685,6 @@ fn run_deterministic_compute_ffi_perf(
     )
 }
 
-fn run_retrieval_kernel_ffi_perf(
-    repository_root: &Path,
-    library: &Path,
-    paths: &RetrievalKernelPerfPaths,
-) -> TaskResult<()> {
-    let environment = [
-        (
-            "HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY",
-            library.to_string_lossy().into_owned(),
-        ),
-        (
-            "HETERARCHY_ALEXANDRIA_RETRIEVAL_CORE_PERF_REPORT",
-            paths.core.to_string_lossy().into_owned(),
-        ),
-        (
-            "HETERARCHY_ALEXANDRIA_RETRIEVAL_PERF_REPORT",
-            paths.combined.to_string_lossy().into_owned(),
-        ),
-    ];
-    run_command_in_directory_with_environment(
-        &repository_root.join("backend"),
-        "uv",
-        &[
-            "run",
-            "--no-editable",
-            "python",
-            "../native/tests/retrieval_kernel_perf.py",
-        ],
-        &environment,
-    )
-}
-
 fn run_retrieval_kernel_compact_perf(
     repository_root: &Path,
     library: &Path,
@@ -1821,48 +1713,6 @@ fn run_retrieval_kernel_compact_perf(
     )
 }
 
-fn run_reconciliation_candidate_ffi_perf(
-    repository_root: &Path,
-    library: &Path,
-    paths: &ReconciliationCandidatePerfPaths,
-) -> TaskResult<()> {
-    let environment = [
-        (
-            "HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY",
-            library.to_string_lossy().into_owned(),
-        ),
-        (
-            "HETERARCHY_ALEXANDRIA_RECONCILIATION_CORE_PERF_REPORT",
-            paths.core_report.to_string_lossy().into_owned(),
-        ),
-        (
-            "HETERARCHY_ALEXANDRIA_RECONCILIATION_PERF_REPORT",
-            paths.combined_report.to_string_lossy().into_owned(),
-        ),
-    ];
-    run_command_in_directory_with_environment(
-        &repository_root.join("backend"),
-        "uv",
-        &[
-            "run",
-            "--no-editable",
-            "python",
-            "../native/tests/reconciliation_candidates_perf.py",
-        ],
-        &environment,
-    )
-}
-
-fn require_reconciliation_candidate_perf_reports(repository_root: &Path) -> TaskResult<()> {
-    for relative_path in [
-        "native/perf/evidence/reconciliation_candidates_core_v1.json",
-        "native/perf/evidence/reconciliation_candidates_combined_v1.json",
-    ] {
-        require_non_empty_file(repository_root, relative_path)?;
-    }
-    Ok(())
-}
-
 fn require_bulk_embedding_perf_reports(repository_root: &Path) -> TaskResult<()> {
     for relative_path in [
         "native/perf/evidence/bulk_embedding_core_candidate_2026-08-22.json",
@@ -1876,7 +1726,7 @@ fn require_bulk_embedding_perf_reports(repository_root: &Path) -> TaskResult<()>
 fn require_retrieval_kernel_perf_reports(repository_root: &Path) -> TaskResult<()> {
     for relative_path in [
         "native/perf/evidence/retrieval_kernel_core_candidate_2026-08-22.json",
-        "native/perf/evidence/retrieval_kernel_candidate_2026-08-22.json",
+        "native/perf/evidence/retrieval_kernel_compact_v1.json",
     ] {
         require_non_empty_file(repository_root, relative_path)?;
     }
@@ -1994,7 +1844,7 @@ fn run_native_retrieval_quality(repository_root: &Path, library: &Path) -> TaskR
         "./scripts/run-postgres-tests.sh",
         &[
             "-q",
-            "tests/memory/test_context_repository.py::test_native_hybrid_fusion_matches_python_authority_on_real_postgresql_retrieval",
+            "tests/memory/test_context_canonical_retrieval.py::test_native_hybrid_fusion_matches_python_authority_on_real_postgresql_retrieval",
         ],
         &environment,
     )

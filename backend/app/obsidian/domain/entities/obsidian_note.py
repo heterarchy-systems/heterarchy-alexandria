@@ -203,7 +203,6 @@ class ObsidianEdge:
     relation: ObsidianRelationType
     confidence: float
     source_kind: ObsidianEdgeSourceKind
-    created_at: datetime
     indexed_at: datetime
 
 

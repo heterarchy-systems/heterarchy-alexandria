@@ -33,7 +33,6 @@ from app.operations.interface.schemas.operations.operational_readiness_schema im
     OperationalDatabaseSnapshotResponse,
     OperationalGraphSnapshotResponse,
     OperationalRagSnapshotResponse,
-    OperationalReconciliationSnapshotResponse,
     OperationalVaultSnapshotResponse,
 )
 from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
@@ -158,12 +157,6 @@ class OperationalReadinessSnapshotResponse(StrictSchemaModel):
         OperationalRagSnapshotResponse,
         Field(description="RAG for this operational readiness snapshot response."),
     ]
-    reconciliation: Annotated[
-        OperationalReconciliationSnapshotResponse,
-        Field(
-            description="Reconciliation for this operational readiness snapshot response."
-        ),
-    ]
     runtime: Annotated[
         OperationalRuntimeProvenanceResponse,
         Field(
@@ -247,9 +240,6 @@ class OperationalReadinessSnapshotResponse(StrictSchemaModel):
             vault=OperationalVaultSnapshotResponse.from_entity(snapshot.vault),
             database=OperationalDatabaseSnapshotResponse.from_entity(snapshot.database),
             rag=OperationalRagSnapshotResponse.from_entity(snapshot.rag),
-            reconciliation=OperationalReconciliationSnapshotResponse.from_entity(
-                snapshot.reconciliation
-            ),
             runtime=OperationalRuntimeProvenanceResponse.from_entity(snapshot.runtime),
             retrieval_canary=OperationalRetrievalCanarySnapshotResponse.from_entity(
                 snapshot.retrieval_canary

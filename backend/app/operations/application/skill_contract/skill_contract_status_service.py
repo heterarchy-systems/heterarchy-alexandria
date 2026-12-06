@@ -291,9 +291,26 @@ class SkillContractStatusService:
         return result
 
     def _skill_root(self) -> Path | None:
-        """Resolve the configured or repository-local skill bundle root."""
+        """Resolve the configured, container-local, or repository-local skill bundle root."""
         override = self._config.skill_bundle_root
         if override:
             return Path(override)
-        default = Path(__file__).resolve().parents[5] / "skills_alexandria"
-        return default if default.is_dir() else None
+        return _resolve_default_skill_root(Path(__file__).resolve())
+
+
+def _resolve_default_skill_root(module_path: Path) -> Path | None:
+    """Resolve container-local or repository-local skill bundle root.
+
+    Args:
+        module_path: Resolved filesystem path of the status service module.
+
+    Returns:
+        Existing ``skills_alexandria`` directory path, or None if absent.
+    """
+    parents = module_path.parents
+    for index in (4, 5):
+        if index < len(parents):
+            candidate = parents[index] / "skills_alexandria"
+            if candidate.is_dir():
+                return candidate
+    return None

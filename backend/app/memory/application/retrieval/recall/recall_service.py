@@ -5,9 +5,6 @@ from __future__ import annotations
 from app.memory.application.contexts.records.context_service_ports import (
     ContextSearchDiagnosticsPort,
 )
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
-    MemoryTemporalRecallService,
-)
 from app.memory.application.retrieval.recall.recall_historical import (
     HistoricalRecallCascade,
 )
@@ -22,6 +19,9 @@ from app.memory.application.retrieval.recall.recall_result import (
 )
 from app.memory.application.retrieval.recall.recall_stages import (
     RecallStageExecutor,
+)
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
+    MemoryTemporalRecallService,
 )
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelectorResolver,

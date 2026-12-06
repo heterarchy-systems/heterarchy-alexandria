@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import asyncio
 
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
-    MemoryTemporalRecallService,
-)
 from app.memory.application.retrieval.recall.recall_policy import (
     RecallMatchPolicy,
     RecallScopePolicy,
@@ -16,10 +13,13 @@ from app.memory.application.retrieval.recall.recall_result import (
     build_recall_result,
     with_provenance,
 )
-from app.memory.domain.contracts.memory_reconciliation_contracts import (
-    MemoryTemporalRecallRequest,
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
+    MemoryTemporalRecallService,
 )
 from app.memory.domain.contracts.recall_contracts import RecallRequest
+from app.memory.domain.contracts.temporal_recall_contracts import (
+    MemoryTemporalRecallRequest,
+)
 from app.memory.domain.entities.recall import (
     RecallMatch,
     RecallResult,
@@ -32,7 +32,7 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallScopeMode,
     RecallStageStatus,
 )
-from app.memory.domain.event_enum.reconciliation_enums import MemoryTemporalRecallMode
+from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 
 

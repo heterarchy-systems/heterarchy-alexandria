@@ -17,65 +17,20 @@ from app.memory.application.contexts.records.context_record_query_service import
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
-from app.memory.application.memory_compacts.resume_package.resume_package_service import (
-    MemoryResumePackageService,
-)
 from app.memory.application.memory_compacts.review.memory_compact_source_gateway import (
     CanonicalMemoryCompactSourceReader,
 )
-from app.memory.application.reconciliation.candidates.context_memory_candidate_recall_source import (
-    ContextMemoryCandidateRecallSource,
-)
-from app.memory.application.reconciliation.candidates.memory_candidate_recall_service import (
-    MemoryCandidateRecallService,
-)
-from app.memory.application.reconciliation.candidates.memory_candidate_service import (
-    MemoryCandidateService,
-)
-from app.memory.application.reconciliation.candidates.memory_evolution_candidate_evidence_service import (
-    MemoryEvolutionCandidateEvidenceService,
-)
-from app.memory.application.reconciliation.candidates.memory_relation_classifier import (
-    MemoryRelationClassifier,
-)
-from app.memory.application.reconciliation.compacts.memory_compact_reconciliation_policy import (
-    MemoryCompactReconciliationPolicy,
-)
-from app.memory.application.reconciliation.compacts.memory_compact_reconciliation_service import (
-    MemoryCompactReconciliationService,
-)
-from app.memory.application.reconciliation.conflicts.memory_conflict_service import (
-    MemoryConflictService,
-)
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
-    MemoryTemporalRecallService,
-)
-from app.memory.application.reconciliation.plans.memory_reconciliation_apply_service import (
-    MemoryReconciliationApplyService,
-)
-from app.memory.application.reconciliation.plans.memory_reconciliation_plan_service import (
-    MemoryReconciliationPlanService,
-)
-from app.memory.application.reconciliation.plans.memory_reconciliation_preview_service import (
-    MemoryReconciliationPreviewService,
-)
-from app.memory.application.reconciliation.plans.memory_reconciliation_query_service import (
-    MemoryReconciliationQueryService,
-)
-from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
-    MemoryReconciliationReadinessService,
-)
 from app.memory.application.retrieval.embeddings.embedding_factory import (
     create_embedding_provider,
+)
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
+    MemoryTemporalRecallService,
 )
 from app.memory.infrastructure.context_embedding_batch_transaction import (
     SqlAlchemyContextEmbeddingBatchTransaction,
 )
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
-)
-from app.memory.infrastructure.providers.native_memory_reconciliation_candidate_compute_provider import (
-    create_native_memory_reconciliation_candidate_compute_provider,
 )
 from app.memory.infrastructure.repositories.contexts.change_log.obsidian_context_change_recorder import (
     record_obsidian_context_change,
@@ -89,12 +44,6 @@ from app.memory.infrastructure.repositories.contexts.search.obsidian_search_sour
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
-from app.memory.infrastructure.repositories.memory_reconciliation_readiness_repository import (
-    SqlAlchemyMemoryReconciliationReadinessRepository,
-)
-from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
-    SqlAlchemyMemoryReconciliationRepository,
-)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -104,7 +53,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 from app.platform.composition.memory import (
     create_context_retrieval_runtime,
     create_obsidian_canonical_context_gateway,
-    create_obsidian_memory_canonical_mutation_gateway,
 )
 from app.platform.composition.obsidian import (
     create_obsidian_runtime,
@@ -151,7 +99,6 @@ class MemoryContainer(containers.DeclarativeContainer):
     retrieval_kernel_provider = providers.Singleton(
         create_native_context_retrieval_kernel_provider
     )
-    context_reindex_manifest_validator = providers.Singleton()
     context_embedding_batch_transaction = providers.Factory(
         SqlAlchemyContextEmbeddingBatchTransaction,
         session=db_session,
@@ -221,81 +168,7 @@ class MemoryContainer(containers.DeclarativeContainer):
             compacts=memory_compact_repo,
         ),
     )
-    memory_resume_package_service = providers.Factory(
-        MemoryResumePackageService,
-        compact_service=memory_compact_service,
-        evidence_source=context_query_service,
-    )
-    reconciliation_readiness_repo = providers.Factory(
-        SqlAlchemyMemoryReconciliationReadinessRepository,
-        session=db_session,
-    )
-    reconciliation_repo = providers.Factory(
-        SqlAlchemyMemoryReconciliationRepository,
-        session=db_session,
-    )
-    reconciliation_candidate_service = providers.Factory(MemoryCandidateService)
-    reconciliation_candidate_compute_provider = providers.Singleton(
-        create_native_memory_reconciliation_candidate_compute_provider
-    )
-    reconciliation_candidate_evidence_service = providers.Factory(
-        MemoryEvolutionCandidateEvidenceService,
-        provider=reconciliation_candidate_compute_provider,
-        embedding_provider=embedding_provider,
-    )
-    reconciliation_recall_source = providers.Factory(
-        ContextMemoryCandidateRecallSource,
-        search_service=context_search_service,
-    )
-    reconciliation_recall_service = providers.Factory(
-        MemoryCandidateRecallService,
-        recall_source=reconciliation_recall_source,
-        repository=reconciliation_repo,
-    )
-    reconciliation_classifier = providers.Factory(
-        MemoryRelationClassifier,
-    )
-    reconciliation_plan_service = providers.Factory(MemoryReconciliationPlanService)
-    reconciliation_preview_service = providers.Factory(
-        MemoryReconciliationPreviewService,
-        candidate_service=reconciliation_candidate_service,
-        recall_service=reconciliation_recall_service,
-        candidate_evidence_service=reconciliation_candidate_evidence_service,
-        classifier=reconciliation_classifier,
-        plan_service=reconciliation_plan_service,
-        repository=reconciliation_repo,
-    )
-    reconciliation_canonical_gateway = providers.Factory(
-        create_obsidian_memory_canonical_mutation_gateway,
-        obsidian_runtime=obsidian_runtime,
-    )
-    reconciliation_apply_service = providers.Factory(
-        MemoryReconciliationApplyService,
-        repository=reconciliation_repo,
-        canonical_gateway=reconciliation_canonical_gateway,
-    )
-    reconciliation_query_service = providers.Factory(
-        MemoryReconciliationQueryService,
-        repository=reconciliation_repo,
-    )
     memory_temporal_recall_service = providers.Factory(
         MemoryTemporalRecallService,
         context_service=context_search_service,
-        repository=reconciliation_repo,
-    )
-    memory_compact_reconciliation_policy = providers.Factory(
-        MemoryCompactReconciliationPolicy
-    )
-    memory_compact_reconciliation_service = providers.Factory(
-        MemoryCompactReconciliationService,
-        temporal_recall_service=memory_temporal_recall_service,
-        policy=memory_compact_reconciliation_policy,
-    )
-    memory_reconciliation_readiness_service = providers.Factory(
-        MemoryReconciliationReadinessService,
-        repository=reconciliation_readiness_repo,
-    )
-    memory_conflict_service = providers.Factory(
-        MemoryConflictService,
-        repository=reconciliation_repo,
     )

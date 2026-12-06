@@ -111,10 +111,6 @@ class OperationalCapabilitySnapshotResponse(StrictSchemaModel):
         OperationalCapabilityResponse,
         Field(description="Graph capability evidence."),
     ]
-    reconciliation: Annotated[
-        OperationalCapabilityResponse,
-        Field(description="Reconciliation capability evidence."),
-    ]
 
     @classmethod
     def from_entity(
@@ -136,7 +132,4 @@ class OperationalCapabilitySnapshotResponse(StrictSchemaModel):
             vector=OperationalCapabilityResponse.from_entity(snapshot.vector),
             embedding=OperationalCapabilityResponse.from_entity(snapshot.embedding),
             graph=OperationalCapabilityResponse.from_entity(snapshot.graph),
-            reconciliation=OperationalCapabilityResponse.from_entity(
-                snapshot.reconciliation
-            ),
         )

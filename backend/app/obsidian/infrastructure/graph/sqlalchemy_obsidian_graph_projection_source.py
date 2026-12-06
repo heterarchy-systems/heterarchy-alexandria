@@ -47,7 +47,15 @@ class SqlAlchemyObsidianGraphProjectionSource(IObsidianGraphProjectionSourceRepo
         Returns:
             Typed edge rows from the Obsidian graph cache.
         """
-        rows = await self._session.scalars(
-            select(ObsidianEdgeORM).order_by(ObsidianEdgeORM.edge_id)
+        rows = await self._session.execute(
+            select(ObsidianEdgeORM, ObsidianFileORM.relative_path)
+            .join(
+                ObsidianFileORM,
+                ObsidianFileORM.note_id == ObsidianEdgeORM.source_note_id,
+            )
+            .order_by(ObsidianEdgeORM.edge_id)
         )
-        return tuple(edge_from_model(model) for model in rows.all())
+        return tuple(
+            edge_from_model(model, source_path=source_path)
+            for model, source_path in rows.all()
+        )

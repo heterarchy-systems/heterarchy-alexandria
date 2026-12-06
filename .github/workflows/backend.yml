@@ -19,6 +19,8 @@ on:
       - ".github/workflows/container-release.yml"
       - ".github/scripts/**"
       - "deploy/**"
+      - "skills_alexandria/**"
+      - "plugins/**"
   push:
     branches:
       - main
@@ -38,6 +40,8 @@ on:
       - ".github/workflows/container-release.yml"
       - ".github/scripts/**"
       - "deploy/**"
+      - "skills_alexandria/**"
+      - "plugins/**"
 
 permissions:
   contents: read

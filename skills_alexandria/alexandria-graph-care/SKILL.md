@@ -14,14 +14,15 @@ store or reproduce graph compute in client-side Python.
 
 ## Identify the kind of debt
 
-Read `alexandria_get_graph_projection_status` and, for missing/ambiguous links,
-`alexandria_graph_list_issues`. Projection `status=ready` and link `issue_total=0`
-do not prove orphan debt is zero. If projection is uninitialized/unavailable,
-repair it through [Operational Sync](../operational-sync/SKILL.md) before making
-a resolution claim.
+Read `alexandria_graph_care(action="projection_status")` and, for missing or
+ambiguous links, `alexandria_graph_care(action="list_issues")`. Projection
+`status=ready` and link `issue_total=0` do not prove orphan debt is zero. If
+projection is uninitialized or unavailable, repair it with
+`alexandria_graph_care(action="rebuild_projection")` or through
+[Operational Sync](../operational-sync/SKILL.md) before making a resolution claim.
 
 ```json
-{"tool":"alexandria_list_graph_orphans","arguments":{"request":{"project":"heterarchy-alexandria","limit":50}}}
+{"tool":"alexandria_graph_care","arguments":{"action":"list_orphans","project":"heterarchy-alexandria","limit":50}}
 ```
 
 Page using the returned `next_cursor`, preserving the same project/filter.
@@ -36,7 +37,7 @@ ownership. Archive/historical standalone notes can be intentional.
 Read one exact seed note before requesting candidates:
 
 ```json
-{"tool":"alexandria_suggest_graph_relations","arguments":{"request":{"note_id":"exact-existing-note-id","limit":10}}}
+{"tool":"alexandria_graph_care","arguments":{"action":"suggest_relations","note_id":"exact-existing-note-id","limit":10}}
 ```
 
 Use a note ID or canonical path; maximum 50 suggestions. Inspect candidate
@@ -58,7 +59,7 @@ outcomes through receipts before retry.
 When the task calls for accepting a standalone node:
 
 ```json
-{"tool":"alexandria_acknowledge_graph_orphan","arguments":{"request":{"note_id":"exact-existing-note-id","decision":"ACKNOWLEDGED_STANDALONE","reason":"Intentional archived reference; no canonical parent required.","acknowledged_by":"task-operator"}}}
+{"tool":"alexandria_graph_care","arguments":{"action":"acknowledge_orphan","note_id":"exact-existing-note-id","decision":"ACKNOWLEDGED_STANDALONE","reason":"Intentional archived reference; no canonical parent required.","acknowledged_by":"task-operator"}}
 ```
 
 `IGNORED_WITH_REASON` requires a reason. Acknowledgement is persisted provenance,
@@ -67,7 +68,7 @@ not debt deletion. An existing different decision is a conflict.
 After an authorized repair and current projection verification, use:
 
 ```json
-{"tool":"alexandria_get_graph_orphan_status","arguments":{"request":{"note_id":"exact-existing-note-id"}}}
+{"tool":"alexandria_graph_care","arguments":{"action":"orphan_status","note_id":"exact-existing-note-id"}}
 ```
 
 OPEN/acknowledged statuses describe current debt. RESOLVED requires a verified,

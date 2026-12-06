@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
-from app.memory.domain.entities.memory_reconciliation_diagnostics import (
-    MemoryReconciliationDiagnostics,
-)
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionStatusReport,
 )
@@ -13,7 +10,6 @@ from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
 from app.operations.domain.entities.operational_readiness import (
     OperationalGraphSnapshot,
     OperationalRagSnapshot,
-    OperationalReconciliationSnapshot,
     OperationalVaultSnapshot,
 )
 from app.operations.domain.event_enum.operational_readiness_enums import (
@@ -108,52 +104,4 @@ def rag_snapshot(health: RagDependencyHealth) -> OperationalRagSnapshot:
         fingerprint=health.fingerprint,
         source_statuses=tuple(health.source_statuses),
         warnings=tuple(health.warnings),
-    )
-
-
-def reconciliation_snapshot(
-    diagnostics: MemoryReconciliationDiagnostics | None,
-    configured: bool,
-    reachable: bool = True,
-) -> OperationalReconciliationSnapshot:
-    """Project memory reconciliation diagnostics into a readiness snapshot.
-
-    Args:
-        diagnostics: Memory reconciliation diagnostics, if available.
-        configured: Whether reconciliation is configured.
-        reachable: Whether the reconciliation repository is reachable.
-
-    Returns:
-        Operational reconciliation readiness snapshot.
-    """
-    if diagnostics is None:
-        return OperationalReconciliationSnapshot(
-            configured=configured,
-            reachable=reachable,
-            temporal_state_count=0,
-            total_plans=0,
-            pending_review_plans=0,
-            total_results=0,
-            partial_apply_results=0,
-            failed_results=0,
-            open_conflicts=0,
-            reviewing_conflicts=0,
-            hard_delete_results=0,
-            latest_failure_code=None,
-            latest_failure_at=None,
-        )
-    return OperationalReconciliationSnapshot(
-        configured=True,
-        reachable=diagnostics.reachable,
-        temporal_state_count=diagnostics.temporal_state_count,
-        total_plans=diagnostics.total_plans,
-        pending_review_plans=diagnostics.pending_review_plans,
-        total_results=diagnostics.total_results,
-        partial_apply_results=diagnostics.partial_apply_results,
-        failed_results=diagnostics.failed_results,
-        open_conflicts=diagnostics.open_conflicts,
-        reviewing_conflicts=diagnostics.reviewing_conflicts,
-        hard_delete_results=diagnostics.hard_delete_results,
-        latest_failure_code=diagnostics.latest_failure_code,
-        latest_failure_at=diagnostics.latest_failure_at,
     )

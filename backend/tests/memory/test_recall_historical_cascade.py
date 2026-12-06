@@ -15,26 +15,26 @@ from app.memory.application.contexts.records.context_search_service import (
 from app.memory.application.contexts.records.context_service_ports import (
     ContextSearchDiagnosticsPort,
 )
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
+from app.memory.application.retrieval.recall.recall_service import RecallService
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
-from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
-from app.memory.domain.contracts.memory_reconciliation_contracts import (
-    MemoryTemporalRecallRequest,
-)
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelector,
     RecallExactSelectorResolver,
     RecallRequest,
 )
+from app.memory.domain.contracts.temporal_recall_contracts import (
+    MemoryTemporalRecallRequest,
+)
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
-from app.memory.domain.entities.memory_reconciliation import (
+from app.memory.domain.entities.recall import RecallResult
+from app.memory.domain.entities.temporal_recall_entities import (
     MemoryTemporalRecallMatch,
     MemoryTemporalRecallPack,
     MemoryTemporalState,
 )
-from app.memory.domain.entities.recall import RecallResult
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextRecallLifecycleStatus,
@@ -48,7 +48,7 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallScopeMode,
     RecallStageStatus,
 )
-from app.memory.domain.event_enum.reconciliation_enums import MemoryTemporalRecallMode
+from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 from app.memory.interface.schemas.context.recall_response_schema import (
     RecallResponseSchema,
 )

@@ -31,8 +31,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_DIRECTORY = REPOSITORY_ROOT / "native/corpora/bulk_embedding/v1"
 NUMERICAL_BASELINE_NAME = "python_fastembed_numerical_baseline.json"
 MODULE_NAME = "heterarchy_alexandria_native"
-SCALES = (1, 16, 100, 1_000)
-SAMPLE_COUNT = 7
 INFERENCE_SCALES = (1, 16, 64)
 INFERENCE_SAMPLE_COUNT = 3
 INFERENCE_THREADS = 4
@@ -45,14 +43,6 @@ type JsonValue = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 class NativeModule(FastEmbedRuntimeModule, Protocol):
     """Real extension functions measured by this performance harness."""
-
-    def prepare_bulk_embedding_batch_json(self, payload: bytes) -> bytes: ...
-
-    def finalize_bulk_embedding_batch_json(self, payload: bytes) -> bytes: ...
-
-
-class ScenarioReport(dict[str, JsonValue]):
-    """Named report type for one measured input cardinality."""
 
 
 def main() -> int:
@@ -68,16 +58,13 @@ def main() -> int:
         prefix="heterarchy-alexandria-native-"
     ) as directory:
         native = _load_native_module(Path(directory))
-        scenarios = [
-            _measure_scenario(native, model, item_count) for item_count in SCALES
-        ]
         native_inference = _measure_inference_if_cached(native)
 
     report: dict[str, JsonValue] = {
-        "schema_version": 4,
+        "schema_version": 5,
         "feature": "bulk_embedding",
         "authority": "rust",
-        "scope": "native_preparation_finalization_real_ffi_and_cached_fastembed_bootstrap_warm_inference",
+        "scope": "direct_core_and_cached_fastembed_bootstrap_warm_inference",
         "generated_at": datetime.now(UTC).isoformat(),
         "environment": {
             "platform": platform.platform(),
@@ -87,13 +74,11 @@ def main() -> int:
         },
         "model_contract": model,
         "direct_core": core_report,
-        "native_ffi_scenarios": [dict(value) for value in scenarios],
         "native_inference": native_inference,
         "interpretation": [
-            "Native FFI timing includes strict JSON decode, Rust compute, and JSON encode.",
             "The post-cutover performance harness does not retain a Python embedding compute oracle.",
-            "Functional parity is enforced by immutable pre-cutover corpora and real native FFI gates.",
-            "Cached inference timing measures only the Rust FastEmbed production compute path.",
+            "Functional parity is enforced by immutable pre-cutover corpora and real native runtime gates.",
+            "Cached inference timing measures only the Rust FastEmbed production session compute path.",
             "Bootstrap timing separates artifact stream transfer (Python IO and bounded native chunk copies), native finish validation/identity hashing/ORT initialization, first inference, and warm batches.",
         ],
     }
@@ -104,8 +89,7 @@ def main() -> int:
     )
     inference_status = _require_string(native_inference, "status")
     print(
-        f"bulk-embedding-perf: PASS scenarios={len(scenarios)} "
-        f"report={report_path} inference={inference_status.upper()}"
+        f"bulk-embedding-perf: PASS report={report_path} inference={inference_status.upper()}"
     )
     return 0
 
@@ -255,60 +239,6 @@ def _median_elapsed_ns_samples(
     return float(statistics.median(samples))
 
 
-def _measure_scenario(
-    native: NativeModule,
-    model: dict[str, JsonValue],
-    item_count: int,
-) -> ScenarioReport:
-    request = _request(model, item_count)
-    preparation_payload: dict[str, JsonValue] = {
-        "contract_version": 1,
-        "embedding_version": 1,
-        "request": request,
-    }
-    preparation_encoded = _encode(preparation_payload)
-    native_preparation = _load_json_bytes(
-        native.prepare_bulk_embedding_batch_json(preparation_encoded)
-    )
-    inference_batches = _zero_inference_batches(native_preparation)
-    finalization_payload: dict[str, JsonValue] = {
-        **preparation_payload,
-        "inference_batches": inference_batches,
-    }
-    finalization_encoded = _encode(finalization_payload)
-    native_result = _load_json_bytes(
-        native.finalize_bulk_embedding_batch_json(finalization_encoded)
-    )
-    _validate_native_inference_result(native_result, expected_count=item_count)
-
-    iterations = _iteration_count(item_count)
-    native_prepare_ns = _median_elapsed_ns(
-        lambda: len(native.prepare_bulk_embedding_batch_json(preparation_encoded)),
-        iterations,
-    )
-    native_finalize_ns = _median_elapsed_ns(
-        lambda: len(native.finalize_bulk_embedding_batch_json(finalization_encoded)),
-        iterations,
-    )
-    if native_prepare_ns <= 0 or native_finalize_ns <= 0:
-        raise AssertionError("performance timing must be positive")
-
-    return ScenarioReport(
-        item_count=item_count,
-        iterations=iterations,
-        native_ffi_prepare_median_milliseconds=_nanoseconds_to_milliseconds(
-            native_prepare_ns
-        ),
-        native_ffi_finalize_median_milliseconds=_nanoseconds_to_milliseconds(
-            native_finalize_ns
-        ),
-        native_prepare_request_bytes=len(preparation_encoded),
-        native_prepare_response_bytes=len(_encode(native_preparation)),
-        native_finalize_request_bytes=len(finalization_encoded),
-        native_finalize_response_bytes=len(_encode(native_result)),
-    )
-
-
 def _current_model_contract() -> dict[str, JsonValue]:
     structural_corpus = _structural_corpus_path()
     corpus = _load_json_object(structural_corpus)
@@ -356,53 +286,9 @@ def _request(
     }
 
 
-def _zero_inference_batches(
-    preparation: Mapping[str, JsonValue],
-) -> list[JsonValue]:
-    model = _require_object(preparation.get("model"))
-    dimensions = _require_int(model, "dimensions")
-    batches = _require_list(preparation, "batches")
-    result: list[JsonValue] = []
-    for raw_batch in batches:
-        batch = _require_object(raw_batch)
-        items = _require_list(batch, "items")
-        result.append(
-            {
-                "batch_index": _require_int(batch, "batch_index"),
-                "vectors": [[0.0] * dimensions for _ in items],
-            }
-        )
-    return result
-
-
-def _median_elapsed_ns(operation: Callable[[], int], iterations: int) -> float:
-    samples: list[int] = []
-    for _ in range(2):
-        _consume_integer(operation())
-    for _ in range(SAMPLE_COUNT):
-        started = time.perf_counter_ns()
-        accumulator = 0
-        for _ in range(iterations):
-            accumulator ^= operation()
-        elapsed = time.perf_counter_ns() - started
-        _consume_integer(accumulator)
-        samples.append(elapsed // iterations)
-    return float(statistics.median(samples))
-
-
 def _consume_integer(value: int) -> None:
     if value < 0:
         raise AssertionError("unreachable negative benchmark accumulator")
-
-
-def _iteration_count(item_count: int) -> int:
-    if item_count <= 1:
-        return 1_000
-    if item_count <= 16:
-        return 300
-    if item_count <= 100:
-        return 50
-    return 5
 
 
 def _nanoseconds_to_milliseconds(value: float) -> float:

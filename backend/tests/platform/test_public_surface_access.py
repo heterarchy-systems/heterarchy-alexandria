@@ -36,7 +36,7 @@ def _create_local_access_test_app() -> FastAPI:
     test_app = FastAPI()
     install_public_surface_access_middleware(test_app)
 
-    @test_app.get("/settings/connections")
+    @test_app.get("/connect/mcp")
     async def local_management_route() -> Response:
         return Response(status_code=204)
 
@@ -52,8 +52,11 @@ def test_public_host_exposes_only_mcp_oauth_protocol_routes() -> None:
                 "/": client.get("/"),
                 "/connect": client.get("/connect"),
                 "/connect/status": client.get("/connect/status"),
-                "/settings/connections": client.get("/settings/connections"),
+                "/connect/mcp": client.get("/connect/mcp"),
                 "/operations/readiness": client.get("/operations/readiness"),
+                "/operations/skills/contract-status": client.get(
+                    "/operations/skills/contract-status"
+                ),
                 "/docs": client.get("/docs"),
             }
             live = client.get("/health/live")
@@ -69,8 +72,9 @@ def test_public_host_exposes_only_mcp_oauth_protocol_routes() -> None:
         "/": 403,
         "/connect": 403,
         "/connect/status": 403,
-        "/settings/connections": 403,
+        "/connect/mcp": 403,
         "/operations/readiness": 403,
+        "/operations/skills/contract-status": 403,
         "/docs": 403,
     }
     assert all(
@@ -85,6 +89,6 @@ def test_public_host_exposes_only_mcp_oauth_protocol_routes() -> None:
 def test_localhost_retains_operator_surface_access() -> None:
     """A local host must bypass the public-host restriction."""
     with TestClient(_create_local_access_test_app()) as client:
-        response = client.get("/settings/connections")
+        response = client.get("/connect/mcp")
 
     assert response.status_code == 204

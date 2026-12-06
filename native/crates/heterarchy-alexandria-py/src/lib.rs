@@ -3,20 +3,14 @@
 //! This crate must remain a narrow Python/Rust boundary and must not own domain compute.
 
 mod bulk_embedding_runtime_wire;
-mod bulk_embedding_wire;
 mod compile_plan_wire;
-mod context_reindex_manifest_wire;
 mod document_index_wire;
 mod fastembed_runtime;
 mod graph_diagnostics_wire;
 mod graph_traversal_wire;
-mod reconciliation_candidate_wire;
 mod retrieval_kernel_compact;
-mod retrieval_kernel_wire;
 
-use bulk_embedding_wire::{finalize_bulk_embedding_payload, prepare_bulk_embedding_payload};
 use compile_plan_wire::{compile_plan_payload, resolve_note_targets_payload};
-use context_reindex_manifest_wire::compute_context_reindex_manifest_payload;
 use document_index_wire::compute_document_index_batch_payload;
 use fastembed_runtime::{
     EMBEDDING_RUNTIME_CONTRACT_VERSION, MultilingualE5RuntimeBuilder, MultilingualE5Session,
@@ -49,12 +43,10 @@ use heterarchy_alexandria_core::reference_extraction::{
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use reconciliation_candidate_wire::compute_reconciliation_candidates_payload;
 use retrieval_kernel_compact::{
     retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
     retrieval_merge_hybrid_indices_with_trace, retrieval_rank_best_indices,
 };
-use retrieval_kernel_wire::compute_retrieval_kernel_payload;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -389,60 +381,12 @@ fn select_graph_projection_candidates_json<'python>(
 }
 
 #[pyfunction]
-fn prepare_bulk_embedding_batch_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || prepare_bulk_embedding_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
-}
-
-#[pyfunction]
-fn finalize_bulk_embedding_batch_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || finalize_bulk_embedding_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
-}
-
-#[pyfunction]
 fn create_multilingual_e5_runtime_builder(
     python: Python<'_>,
     threads: usize,
 ) -> PyResult<Py<MultilingualE5RuntimeBuilder>> {
     let builder = create_runtime_builder(threads).map_err(PyValueError::new_err)?;
     Py::new(python, builder)
-}
-
-#[pyfunction]
-fn compute_retrieval_kernel_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || compute_retrieval_kernel_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
-}
-
-#[pyfunction]
-fn compute_context_reindex_manifest_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || compute_context_reindex_manifest_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
 }
 
 #[pyfunction]
@@ -465,18 +409,6 @@ fn compile_plan_json<'python>(
     let owned_payload = payload.to_vec();
     let encoded = python
         .detach(move || compile_plan_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
-}
-
-#[pyfunction]
-fn compute_reconciliation_candidates_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || compute_reconciliation_candidates_payload(&owned_payload))
         .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(python, &encoded))
 }
@@ -840,17 +772,15 @@ pub mod heterarchy_alexandria_native {
     #[pymodule_export]
     use super::{
         MultilingualE5RuntimeBuilder, MultilingualE5Session, analyze_document_batch_json,
-        chunk_markdown_batch_json, compile_plan_json, compute_context_reindex_manifest_json,
-        compute_contract_version, compute_document_index_batch_json,
-        compute_graph_diagnostics_json, compute_graph_json, compute_hash_batch_json,
-        compute_reconciliation_candidates_json, compute_retrieval_kernel_json,
-        create_multilingual_e5_runtime_builder, embedding_runtime_contract_version,
-        extract_reference_batch_json, feature_authority_schema_version,
-        finalize_bulk_embedding_batch_json, native_build_profile, native_git_revision,
-        native_package_version, prepare_bulk_embedding_batch_json, read_graph_projection_json,
-        resolve_note_targets_json, retrieval_hybrid_candidate_limit,
-        retrieval_merge_hybrid_indices, retrieval_merge_hybrid_indices_with_trace,
-        retrieval_rank_best_indices, select_graph_projection_candidates_json,
+        chunk_markdown_batch_json, compile_plan_json, compute_contract_version,
+        compute_document_index_batch_json, compute_graph_diagnostics_json, compute_graph_json,
+        compute_hash_batch_json, create_multilingual_e5_runtime_builder,
+        embedding_runtime_contract_version, extract_reference_batch_json,
+        feature_authority_schema_version, native_build_profile, native_git_revision,
+        native_package_version, read_graph_projection_json, resolve_note_targets_json,
+        retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
+        retrieval_merge_hybrid_indices_with_trace, retrieval_rank_best_indices,
+        select_graph_projection_candidates_json,
     };
 }
 
@@ -891,6 +821,18 @@ mod tests {
             builder.call_method0("close")?;
             assert!(module.getattr("embed_multilingual_e5_query").is_err());
             assert!(module.getattr("run_bulk_embedding_batch_json").is_err());
+            assert!(module.getattr("prepare_bulk_embedding_batch_json").is_err());
+            assert!(
+                module
+                    .getattr("finalize_bulk_embedding_batch_json")
+                    .is_err()
+            );
+            assert!(module.getattr("compute_retrieval_kernel_json").is_err());
+            assert!(
+                module
+                    .getattr("compute_context_reindex_manifest_json")
+                    .is_err()
+            );
             Ok(())
         })
     }

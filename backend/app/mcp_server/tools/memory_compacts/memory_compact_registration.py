@@ -1,4 +1,4 @@
-"""Register read-only Memory Compact MCP tools."""
+"""Register Memory Compact read, draft edit, review, and promotion MCP tools."""
 
 from __future__ import annotations
 
@@ -20,12 +20,46 @@ from app.shared.types.extra_types import JSONValue
 def register_memory_compact_tools(
     server: MCPServer, api_client: AlexandriaApiClient
 ) -> None:
-    """Register read-only compact discovery tools for requesting agents.
+    """Register compact read, semantic draft edit, review, and promotion tools.
 
     Args:
         server: MCPServer server receiving tool registrations.
         api_client: Backend HTTP API client used by callbacks.
     """
+
+    @server.tool(name="alexandria_get_memory_compact")
+    async def _tool_get_memory_compact(
+        project: str | None = None,
+        compact_id: str | None = None,
+        list_artifacts: bool = False,
+        status: MemoryCompactStatus | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> JSONValue:
+        """Read the CURRENT compact (`compact_id=None`), one compact by id, or list compacts.
+
+        Args:
+            project: Optional project scope filter.
+            compact_id: Exact Memory Compact identifier when reading one artifact.
+            list_artifacts: List paginated compact artifacts instead of a single read.
+            status: Optional lifecycle filter when ``list_artifacts=True``.
+            limit: Page size when ``list_artifacts=True``.
+            offset: Pagination offset when ``list_artifacts=True``.
+
+        Returns:
+            Selected or CURRENT Memory Compact payload, or paginated list.
+        """
+        if list_artifacts:
+            return await alexandria_list_memory_compact_artifacts(
+                api_client,
+                project=project,
+                status=status,
+                limit=limit,
+                offset=offset,
+            )
+        if compact_id is not None:
+            return await alexandria_get_memory_compact(api_client, compact_id)
+        return await alexandria_get_current_memory_compact(api_client, project)
 
     @server.tool(name="alexandria_edit_memory_compact_draft")
     async def _tool_edit_memory_compact_draft(
@@ -45,71 +79,15 @@ def register_memory_compact_tools(
             api_client, compact_id, markdown_body, expected_draft_hash
         )
 
-    @server.tool(name="alexandria_list_memory_compact_artifacts")
-    async def _tool_list_memory_compact_artifacts(
-        project: str | None = None,
-        status: MemoryCompactStatus | None = None,
-        limit: int = 20,
-        offset: int = 0,
-    ) -> JSONValue:
-        """List durable Memory Compact artifacts.
-
-        Args:
-            project: Optional project scope filter.
-            status: Optional lifecycle status filter (DRAFT, CURRENT, SUPERSEDED).
-            limit: Maximum number of compact artifacts to return.
-            offset: Pagination offset into the matching artifact list.
-
-        Returns:
-            Paginated list of matching Memory Compact artifacts.
-        """
-        return await alexandria_list_memory_compact_artifacts(
-            api_client,
-            project=project,
-            status=status,
-            limit=limit,
-            offset=offset,
-        )
-
-    @server.tool(name="alexandria_get_current_memory_compact")
-    async def _tool_get_current_memory_compact(
-        project: str | None = None,
-    ) -> JSONValue:
-        """Read the current Memory Compact for a project.
-
-        Args:
-            project: Optional project scope whose CURRENT compact is requested.
-
-        Returns:
-            Active CURRENT Memory Compact artifact for the project, if present.
-        """
-        return await alexandria_get_current_memory_compact(api_client, project)
-
-    @server.tool(name="alexandria_get_memory_compact")
-    async def _tool_get_memory_compact(compact_id: str) -> JSONValue:
-        """Read one selected Memory Compact by id.
-
-        Args:
-            compact_id: Canonical Memory Compact identifier.
-
-        Returns:
-            Requested Memory Compact artifact payload.
-        """
-        return await alexandria_get_memory_compact(api_client, compact_id)
-
     @server.tool(name="alexandria_review_memory_compact_draft")
     async def _tool_review_memory_compact_draft(compact_id: str) -> JSONValue:
-        """Review one Memory Compact draft with the quality rubric.
-
-        The returned receipt includes the evidence an apply needs; the
-        apply tool's expected_review_hash binds that receipt to the exact
-        reviewed body.
+        """Review one Memory Compact draft with the 20/20 quality rubric.
 
         Args:
             compact_id: Memory Compact identifier.
 
         Returns:
-            Backend Memory Compact review response.
+            Review receipt with item scores and ``review_hash`` fence.
         """
         return await alexandria_review_memory_compact(api_client, compact_id)
 
@@ -118,17 +96,14 @@ def register_memory_compact_tools(
         compact_id: str,
         expected_review_hash: str,
     ) -> JSONValue:
-        """Apply a reviewed draft behind the review-receipt hash fence.
-
-        Promotion is refused when the body or review drifted after the
-        review; the previous CURRENT compact stays in place on refusal.
+        """Promote a reviewed draft behind its review-receipt hash and RAG gates.
 
         Args:
             compact_id: Memory Compact identifier.
             expected_review_hash: Reviewed-receipt hash from the prior review.
 
         Returns:
-            Backend Memory Compact response for the promoted compact.
+            Promoted CURRENT Memory Compact payload.
         """
         return await alexandria_mark_memory_compact_current(
             api_client,

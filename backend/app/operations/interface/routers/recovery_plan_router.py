@@ -9,9 +9,6 @@ from app.container import ApplicationContainer
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
-from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_service import (
-    MemoryReconciliationReadinessService,
-)
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
 )
@@ -50,12 +47,6 @@ async def recovery_plan(
         ObsidianRecoverySources,
         Depends(Provide[ApplicationContainer.obsidian.recovery_sources]),
     ],
-    reconciliation_service: Annotated[
-        MemoryReconciliationReadinessService | None,
-        Depends(
-            Provide[ApplicationContainer.memory.memory_reconciliation_readiness_service]
-        ),
-    ],
     graph_projection_service: Annotated[
         ObsidianGraphProjectionRebuildService,
         Depends(
@@ -74,7 +65,6 @@ async def recovery_plan(
         database: Shared database coordinator.
         context_service: Context/RAG service.
         obsidian_recovery_sources: Fresh Obsidian recovery source capabilities.
-        reconciliation_service: Memory reconciliation diagnostics service.
         graph_projection_service: Graph projection status service.
 
     Returns:
@@ -85,7 +75,6 @@ async def recovery_plan(
         context_service=context_service,
         obsidian_vault=obsidian_recovery_sources.vault,
         obsidian_data_integrity=obsidian_recovery_sources.data_integrity,
-        reconciliation_service=reconciliation_service,
         graph_projection_service=graph_projection_service,
         embedding_recovery_callback=None if callbacks is None else callbacks.embedding,
         graph_rebuild_callback=None if callbacks is None else callbacks.graph,

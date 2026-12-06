@@ -11,12 +11,12 @@ from mcp.server.transport_security import TransportSecuritySettings
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.local_oauth.approval import register_local_oauth_approval_route
 from app.mcp_server.local_oauth.runtime import LocalMcpOAuthRuntime
+from app.mcp_server.schema_optimizer import optimize_mcp_server_schemas
 from app.mcp_server.tools.contexts.context_lifecycle_registration import (
     register_context_lifecycle_tools,
 )
 from app.mcp_server.tools.contexts.context_recall_registration import (
     register_context_brief_tool,
-    register_context_recall_tools,
 )
 from app.mcp_server.tools.contexts.recall_registration import (
     register_high_level_recall_tool,
@@ -26,9 +26,6 @@ from app.mcp_server.tools.managed_spec.managed_spec_registration import (
 )
 from app.mcp_server.tools.memory_compacts.memory_compact_registration import (
     register_memory_compact_tools,
-)
-from app.mcp_server.tools.memory_compacts.memory_resume_package_registration import (
-    register_memory_resume_package_tools,
 )
 from app.mcp_server.tools.memory_compacts.memory_steward_registration import (
     register_memory_steward_tools,
@@ -53,9 +50,6 @@ from app.mcp_server.tools.operations.maintenance_registration import (
 )
 from app.mcp_server.tools.operations.operations_registration import (
     register_operations_tools,
-)
-from app.mcp_server.tools.reconciliation.memory_reconciliation_registration import (
-    register_memory_reconciliation_tools,
 )
 from app.mcp_server.toolset_revision import ToolsetRevisionMCPServer
 from app.mcp_server.type_validate.mcp_transport_enums import McpTransport
@@ -116,11 +110,8 @@ def build_mcp_server(
             server=server,
             approval_service=local_oauth_runtime.approval_service,
         )
-    register_memory_reconciliation_tools(server, api_client)
-    register_context_recall_tools(server, api_client)
     register_context_brief_tool(server, api_client)
     register_memory_compact_tools(server, api_client)
-    register_memory_resume_package_tools(server, api_client)
     register_memory_steward_tools(server, api_client)
     register_context_lifecycle_tools(server, api_client)
     register_operations_tools(server, api_client)
@@ -132,6 +123,7 @@ def build_mcp_server(
     register_verified_upsert_tools(server, api_client)
     register_obsidian_relation_tools(server, api_client)
     register_managed_spec_tools(server, api_client)
+    optimize_mcp_server_schemas(server)
     return server
 
 

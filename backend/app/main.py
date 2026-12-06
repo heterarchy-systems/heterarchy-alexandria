@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -25,6 +26,7 @@ from app.mcp_server.interface.routers.protected_resource_metadata_router import 
     router as protected_resource_metadata_router,
 )
 from app.mcp_server.local_oauth.runtime import build_local_mcp_oauth_runtime
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
@@ -41,12 +43,6 @@ from app.memory.interface.routers.context_retrieval_router import (
 from app.memory.interface.routers.context_router import router as context_router
 from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
-)
-from app.memory.interface.routers.memory_reconciliation_router import (
-    router as memory_reconciliation_router,
-)
-from app.memory.interface.routers.memory_resume_package_router import (
-    router as memory_resume_package_router,
 )
 from app.obsidian.interface.routers.managed_spec_router import (
     router as managed_spec_router,
@@ -168,7 +164,7 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     embedding_config = container.embedding_config()
     # Validate every service feature before serving, without opening resources.
     container.vault_config()
-    mcp_api_client = AlexandriaApiClient(container.mcp_api_config())
+    mcp_api_config = container.mcp_api_config()
     container.memory.context_query_service.enable_async_mode()
     container.memory.context_lifecycle_service.enable_async_mode()
     container.memory.context_retrieval_runtime.enable_async_mode()
@@ -266,6 +262,16 @@ def create_app(container: ApplicationContainer) -> FastAPI:
             lifecycle.dependencies.mark_starting(PlatformDependency.REDIS)
             lifecycle.mark_running()
             await refresh_dependency_health()
+            mcp_api_client = AlexandriaApiClient(
+                McpApiConfig(
+                    base_url="http://127.0.0.1:8000",
+                    timeout=mcp_api_config.timeout,
+                ),
+                transport=httpx.ASGITransport(
+                    app=_app,
+                    raise_app_exceptions=False,
+                ),
+            )
             async with (
                 mcp_streamable_http_lifespan(
                     client=mcp_api_client,
@@ -366,8 +372,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     app.include_router(context_retrieval_router)
     app.include_router(context_recall_router)
     app.include_router(memory_compact_router)
-    app.include_router(memory_resume_package_router)
-    app.include_router(memory_reconciliation_router)
     app.include_router(obsidian_router)
     app.include_router(managed_spec_router)
     app.include_router(obsidian_settings_router)

@@ -16,7 +16,6 @@ class RecoveryStepCode(StrEnum):
     GRAPH_REVALIDATE = "GRAPH_REVALIDATE"
     LINK_REVALIDATE = "LINK_REVALIDATE"
     DLQ_RECONCILE = "DLQ_RECONCILE"
-    INSPECT_MEMORY_RECONCILIATION = "inspect_memory_reconciliation"
     INSPECT_POSTGRESQL_BACKUP_RESTORE = "inspect_postgresql_backup_restore"
 
 

@@ -93,7 +93,7 @@ h1 {
 
 .status-strip {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   margin: 52px 0 18px;
   border: 1px solid var(--line);
   background: rgba(29, 30, 26, 0.84);
@@ -127,7 +127,7 @@ h1 {
 
 .grid {
   display: grid;
-  grid-template-columns: 1.06fr 0.94fr;
+  grid-template-columns: 1fr;
   gap: 18px;
 }
 
@@ -147,7 +147,6 @@ h1 {
   box-shadow: var(--shadow);
 }
 
-.card-openai { border-top: 5px solid var(--orange); }
 .card-mcp { border-top: 5px solid var(--blue); }
 .admin-card { min-height: auto; }
 

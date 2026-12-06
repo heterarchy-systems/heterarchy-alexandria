@@ -60,12 +60,25 @@ def test_dlq_retire_sends_bounded_provenance_fields() -> None:
 
 
 def test_mcp_registers_dlq_lifecycle_tools() -> None:
-    client, _ = _client()
+    client, calls = _client()
     server = build_mcp_server(client=client)
     names = {tool.name for tool in anyio.run(server.list_tools)}
+    assert "alexandria_maintenance_queue" in names
     assert {
         "alexandria_maintenance_dlq_inspect",
         "alexandria_maintenance_dlq_retry",
         "alexandria_maintenance_dlq_reconcile",
         "alexandria_maintenance_dlq_retire",
-    } <= names
+    }.isdisjoint(names)
+
+    queue_tool = server._tool_manager.get_tool("alexandria_maintenance_queue")
+    assert queue_tool is not None
+    anyio.run(
+        queue_tool.run,
+        {"action": "dlq_inspect", "entry_id": "7/0"},
+        None,
+        True,
+    )
+    assert str(calls[0].url) == (
+        "http://backend:8000/operations/maintenance/dead-letters/7%2F0"
+    )

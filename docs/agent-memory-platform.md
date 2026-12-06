@@ -110,8 +110,6 @@ full `sha256:` references, including in the stored source and durable checkpoint
 
 ## Evidence boundaries
 
-The implementation matrix, measured costs and executed gates are recorded in
-[the implementation plan](plans/2026-09-08-agent-memory-platform.md). Fixture
-embedding tests prove PostgreSQL/native routing, not live model quality. Local
+Fixture embedding tests prove PostgreSQL/native routing, not live model quality. Local
 schema registration does not imply an already-running deployment or connected
 plugin has reloaded the new implementation.

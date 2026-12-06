@@ -21,14 +21,13 @@ from tests.memory.test_high_level_recall import _ExactEmpty, _TemporalFake
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
+from app.memory.application.retrieval.recall.recall_service import RecallService
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
-from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.domain.contracts.recall_contracts import RecallRequest
-from app.memory.domain.entities.memory_reconciliation import (
+from app.memory.domain.entities.temporal_recall_entities import (
     MemoryTemporalRecallPack,
-    MemoryTemporalState,
 )
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
@@ -41,10 +40,7 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallRoute,
     RecallScopeMode,
 )
-from app.memory.domain.event_enum.reconciliation_enums import MemoryTemporalRecallMode
-from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
-    SqlAlchemyMemoryReconciliationRepository,
-)
+from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 from app.shared.infrastructure.database import Database
 
 
@@ -174,7 +170,7 @@ def test_real_postgres_current_recall_filters_superseded_context(
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
-            old = await seed_obsidian_context(
+            _ = await seed_obsidian_context(
                 session,
                 vault_path,
                 note_id="recall_old",
@@ -183,6 +179,11 @@ def test_real_postgres_current_recall_filters_superseded_context(
                 project="alexandria",
                 scope=ContextScope.PROJECT,
                 kind=ContextKind.RESEARCH,
+                extra_frontmatter={
+                    "recorded_at": "2026-01-01T00:00:00Z",
+                    "observed_at": "2026-01-01T00:00:00Z",
+                    "valid_from": "2026-01-01T00:00:00Z",
+                },
             )
             current = await seed_obsidian_context(
                 session,
@@ -193,36 +194,35 @@ def test_real_postgres_current_recall_filters_superseded_context(
                 project="alexandria",
                 scope=ContextScope.PROJECT,
                 kind=ContextKind.RESEARCH,
+                extra_frontmatter={
+                    "recorded_at": "2026-07-02T00:00:00Z",
+                    "observed_at": "2026-07-02T00:00:00Z",
+                    "valid_from": "2026-07-02T00:00:00Z",
+                    "supersedes_context_id": "recall_old",
+                },
+            )
+            _ = await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="recall_old",
+                title="Old architecture decision",
+                body="# Old architecture\n\nsemantic-target evidence.",
+                project="alexandria",
+                scope=ContextScope.PROJECT,
+                kind=ContextKind.RESEARCH,
+                status="superseded",
+                extra_frontmatter={
+                    "recorded_at": "2026-01-01T00:00:00Z",
+                    "observed_at": "2026-01-01T00:00:00Z",
+                    "valid_from": "2026-01-01T00:00:00Z",
+                    "valid_to": "2026-07-01T00:00:00Z",
+                    "superseded_by_context_id": "recall_current",
+                },
             )
             await context_service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
-            temporal_repository = SqlAlchemyMemoryReconciliationRepository(session)
-            await temporal_repository.upsert_temporal_state(
-                MemoryTemporalState(
-                    context_id=old,
-                    recorded_at=datetime(2026, 1, 1, tzinfo=UTC),
-                    observed_at=datetime(2026, 1, 1, tzinfo=UTC),
-                    valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-                    valid_to=datetime(2026, 7, 1, tzinfo=UTC),
-                    is_current=False,
-                    superseded_by=(current,),
-                )
-            )
-            await temporal_repository.upsert_temporal_state(
-                MemoryTemporalState(
-                    context_id=current,
-                    recorded_at=datetime(2026, 7, 2, tzinfo=UTC),
-                    observed_at=datetime(2026, 7, 2, tzinfo=UTC),
-                    valid_from=datetime(2026, 7, 2, tzinfo=UTC),
-                    valid_to=None,
-                    is_current=True,
-                    supersedes=(old,),
-                )
-            )
-            await session.commit()
             temporal_service = MemoryTemporalRecallService(
                 context_service=context_service.retrieval,
-                repository=temporal_repository,
             )
             recall = RecallService(
                 context_service=context_service.retrieval,

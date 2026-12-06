@@ -86,7 +86,7 @@ another promotion attempt.
 
 ## Verify the final body
 
-Read project CURRENT with `alexandria_get_current_memory_compact(project=...)`.
+Read project CURRENT with `alexandria_get_memory_compact(project=...)`.
 Require the expected identity, one CURRENT for the project, the final semantic
 body, `review_attestation_status="VERIFIED"`, and matching
 `reviewed_body_hash`/`current_body_hash` plus the admitted `review_receipt_hash`.

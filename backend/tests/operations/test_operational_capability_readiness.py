@@ -154,15 +154,6 @@ class _FailingProjection:
         raise AssertionError("projection must be skipped after database failure")
 
 
-class _FailingReconciliation:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def snapshot(self) -> object:
-        self.calls += 1
-        raise AssertionError("reconciliation must be skipped after database failure")
-
-
 class _SourceOnlyObsidian(_Obsidian):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
@@ -330,7 +321,6 @@ def test_database_failure_skips_all_database_dependent_readiness_probes(
     obsidian = _SourceOnlyObsidian(tmp_path)
     graph = _FailingGraph()
     projection = _FailingProjection()
-    reconciliation = _FailingReconciliation()
 
     async def unavailable(
         _self: OperationalDatabaseProbe,
@@ -346,7 +336,6 @@ def test_database_failure_skips_all_database_dependent_readiness_probes(
         database=cast(Database, object()),
         context_service=context,
         obsidian_vault=obsidian,
-        reconciliation_service=reconciliation,
         projection_integrity_service=projection,
         graph_projection_service=graph,
         obsidian_data_integrity=None,
@@ -360,4 +349,3 @@ def test_database_failure_skips_all_database_dependent_readiness_probes(
     assert context.calls == 0
     assert graph.calls == 0
     assert projection.calls == 0
-    assert reconciliation.calls == 0

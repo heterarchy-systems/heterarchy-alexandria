@@ -43,7 +43,23 @@ SECRET_FIELD_NAME_PATTERN = re.compile(
 )
 # Managed notes carry server-written SHA-256 digests such as ``content_hash``;
 # a 64-hex value declared under a ``*_hash`` key is provenance, not a credential.
-DECLARED_HASH_FIELD_PATTERN = re.compile(r"""^\s*["']?\w*_hash["']?\s*:\s*["']?$""")
+DECLARED_HASH_FIELD_PATTERN = re.compile(
+    r"""(?:^|[{,\s])["']?(?P<key>[A-Za-z0-9_]*_hash)["']?\s*:\s*["']?$"""
+)
+_ALEXANDRIA_IDENTIFIER_PATTERN = re.compile(r"alexandria_[a-z0-9_]+")
+_POSIX_PATH_SEGMENT_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+_SAFE_POSIX_PATH_EXTENSIONS = (
+    ".md",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".toml",
+    ".py",
+    ".rs",
+    ".sh",
+    ".sql",
+    ".txt",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +213,7 @@ def _redact_non_url_text(content: str) -> tuple[str, int]:
 
 
 def _redact_long_values(content: str) -> tuple[str, int]:
-    """Preserve explicitly typed SHA-256 references after credential redaction."""
+    """Preserve declared SHA-256 digests, Alexandria tool IDs, and relative doc paths."""
     count = 0
 
     def replace(match: re.Match[str]) -> str:
@@ -207,17 +223,44 @@ def _redact_long_values(content: str) -> tuple[str, int]:
         line_start = content.rfind("\n", 0, match.start()) + 1
         line_prefix = content[line_start : match.start()]
         credential_context = is_secret_field_name(line_prefix)
-        declared_hash_field = DECLARED_HASH_FIELD_PATTERN.match(line_prefix) is not None
-        if (
-            (prefix == "sha256:" or declared_hash_field)
-            and not credential_context
-            and re.fullmatch(r"[0-9a-fA-F]{64}", value)
-        ):
-            return value
+        hash_match = DECLARED_HASH_FIELD_PATTERN.search(line_prefix)
+        declared_hash_field = hash_match is not None and not is_secret_field_name(
+            hash_match.group("key")
+        )
+        if not credential_context:
+            if (prefix == "sha256:" or declared_hash_field) and re.fullmatch(
+                r"[0-9a-fA-F]{64}", value
+            ):
+                return value
+            if _ALEXANDRIA_IDENTIFIER_PATTERN.fullmatch(value) is not None:
+                return value
+            if _is_safe_relative_posix_path(value):
+                return value
         count += 1
         return "<REDACTED_LONG_VALUE>"
 
     return LONG_TOKEN_PATTERN.sub(replace, content), count
+
+
+def _is_safe_relative_posix_path(value: str) -> bool:
+    """Return whether a long value is a safe multi-segment relative source/doc path.
+
+    Args:
+        value: Candidate matched by ``LONG_TOKEN_PATTERN``.
+
+    Returns:
+        True when ``value`` is a relative POSIX path with bounded segments and
+        an allowlisted source/documentation extension.
+    """
+    if "/" not in value or not _is_internal_wikilink_path(value):
+        return False
+    segments = value.split("/")
+    if not all(
+        len(segment) < 48 and _POSIX_PATH_SEGMENT_PATTERN.fullmatch(segment)
+        for segment in segments
+    ):
+        return False
+    return segments[-1].casefold().endswith(_SAFE_POSIX_PATH_EXTENSIONS)
 
 
 def _redacted_authorization_header(match: re.Match[str]) -> str:

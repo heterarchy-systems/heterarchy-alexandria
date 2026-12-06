@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianChunkORM
 from app.shared.types.embedding_types import EmbeddingVector
-from app.shared.types.extra_types import JSONObject
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +24,6 @@ class ExistingChunkEmbedding:
     pooling_mode: str | None
     normalize: bool | None
     fingerprint_key: str | None
-    fingerprint: JSONObject | None
     indexed_at: datetime | None
 
 
@@ -62,7 +60,6 @@ async def existing_chunk_embeddings(
             pooling_mode=chunk.embedding_pooling_mode,
             normalize=chunk.embedding_normalize,
             fingerprint_key=chunk.embedding_fingerprint_key,
-            fingerprint=chunk.embedding_fingerprint_json,
             indexed_at=chunk.embedding_indexed_at,
         )
     return embeddings

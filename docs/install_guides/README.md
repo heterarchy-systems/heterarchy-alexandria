@@ -18,4 +18,4 @@ heterarchy-alexandria now supports backend/CLI/MCP setup only. The old web front
 
 Use root `.` when the vault itself is the Alexandria workspace. Otherwise Alexandria creates/manages an `Alexandria/` folder inside the vault.
 
-Active install guides are maintained in English and Korean. The Japanese and Chinese pages are currently unmaintained placeholders until real translations are added.
+Active install guides are maintained in English (`en/install.md`) and Korean (`ko/install.md`).

@@ -8,17 +8,12 @@ from app.shared.exceptions.common_exceptions import (
     BoundaryValidationError,
     IndexMaintenanceConflictError,
 )
-from app.shared.exceptions.connections_exceptions import (
-    ConnectionsProviderUnsupportedError,
-    ConnectionsResourceNotFoundError,
-)
 from app.shared.exceptions.exception_decorators import RouteExceptionStatusMapping
 from app.shared.exceptions.memory_compact_exceptions import (
     CurrentCompactRagGateBlockedError,
     MemoryCompactNotFoundError,
     MemoryCompactReviewConflictError,
     MemoryCompactValidationError,
-    MemoryResumePackageRequestConflictError,
 )
 from app.shared.exceptions.memory_context_exceptions import (
     ContextChangeCursorInvalidError,
@@ -37,26 +32,12 @@ from app.shared.exceptions.obsidian_exceptions import (
     ObsidianWriteTargetNotFoundError,
 )
 
-CONNECTIONS_PROVIDER_TEST_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
-    ConnectionsResourceNotFoundError: (
-        status.HTTP_404_NOT_FOUND,
-        "Provider not found",
-    ),
-}
-
 MEMORY_COMPACT_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
     BoundaryValidationError: status.HTTP_400_BAD_REQUEST,
     MemoryCompactNotFoundError: status.HTTP_404_NOT_FOUND,
     MemoryCompactValidationError: status.HTTP_400_BAD_REQUEST,
     MemoryCompactReviewConflictError: status.HTTP_409_CONFLICT,
-    MemoryResumePackageRequestConflictError: status.HTTP_409_CONFLICT,
     CurrentCompactRagGateBlockedError: status.HTTP_400_BAD_REQUEST,
-}
-
-CONNECTIONS_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
-    BoundaryValidationError: status.HTTP_400_BAD_REQUEST,
-    ConnectionsProviderUnsupportedError: status.HTTP_400_BAD_REQUEST,
-    ConnectionsResourceNotFoundError: status.HTTP_404_NOT_FOUND,
 }
 
 CONTEXT_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {

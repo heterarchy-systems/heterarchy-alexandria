@@ -16,7 +16,6 @@ from app.mcp_server.tools.obsidian.verified_upsert.verified_upsert_backend_gatew
 )
 from app.obsidian.interface.schemas.obsidian.obsidian_mutation_outcome_schema import (
     ObsidianMutationOutcomeRequestSchema,
-    ObsidianMutationOutcomeResponseSchema,
 )
 from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema import (
     ObsidianVerifiedUpsertRequestSchema,
@@ -25,6 +24,7 @@ from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema imp
     ObsidianVerifiedUpsertVerificationResponse,
 )
 from app.shared.type_validation.strict_json_arg import json_mode_arg
+from app.shared.types.extra_types import JSONValue
 
 
 def register_verified_upsert_tools(
@@ -58,7 +58,7 @@ def register_verified_upsert_tools(
     @server.tool(name="alexandria_get_mutation_outcome")
     async def _tool_get_mutation_outcome(
         request: ObsidianMutationOutcomeRequestSchema,
-    ) -> ObsidianMutationOutcomeResponseSchema:
+    ) -> JSONValue:
         """Resolve one fenced mutation outcome before any retry decision.
 
         Args:
@@ -67,7 +67,8 @@ def register_verified_upsert_tools(
         Returns:
             Resolved mutation outcome receipt and retry guidance.
         """
-        return await alexandria_get_mutation_outcome(api_client, request)
+        result = await alexandria_get_mutation_outcome(api_client, request)
+        return result.model_dump(mode="json")
 
     @server.tool(name="alexandria_verify")
     async def _tool_verify(

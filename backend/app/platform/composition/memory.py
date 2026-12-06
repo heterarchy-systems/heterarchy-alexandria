@@ -20,9 +20,6 @@ from app.memory.application.contexts.records.context_search_service import (
 from app.memory.application.integration.obsidian_canonical_context_gateway import (
     ObsidianCanonicalContextGateway,
 )
-from app.memory.application.reconciliation.runtime.obsidian_memory_canonical_mutation_gateway import (
-    ObsidianMemoryCanonicalMutationGateway,
-)
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
@@ -118,23 +115,5 @@ def create_obsidian_canonical_context_gateway(
     """
     return ObsidianCanonicalContextGateway(
         reader=obsidian_runtime.notes.reader,
-        context_lifecycle=obsidian_runtime.context_lifecycle,
-    )
-
-
-def create_obsidian_memory_canonical_mutation_gateway(
-    obsidian_runtime: ObsidianRuntime,
-) -> ObsidianMemoryCanonicalMutationGateway:
-    """Bind reconciliation writes to the current canonical source owners.
-
-    Args:
-        obsidian_runtime: Fresh Obsidian source graph in the current session.
-
-    Returns:
-        Gateway with explicit read, save and Context lifecycle capabilities.
-    """
-    return ObsidianMemoryCanonicalMutationGateway(
-        reader=obsidian_runtime.notes.reader,
-        save_note=obsidian_runtime.notes.save_note,
         context_lifecycle=obsidian_runtime.context_lifecycle,
     )

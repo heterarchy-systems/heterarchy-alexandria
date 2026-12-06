@@ -8,6 +8,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     CheckConstraint,
+    Identity,
     Integer,
     LargeBinary,
     String,
@@ -39,7 +40,11 @@ class ContextChangeLogORM(Base):
 
     __tablename__ = "context_change_log"
 
-    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    sequence: Mapped[int] = mapped_column(
+        BigInteger,
+        Identity(always=False),
+        primary_key=True,
+    )
     context_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     change_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     content_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
@@ -50,31 +55,6 @@ class ContextChangeLogORM(Base):
             "change_kind IN "
             f"({_enum_values_sql(tuple(item.value for item in ContextChangeKind))})",
             name="ck_context_change_log_change_kind",
-        ),
-    )
-
-
-class ContextChangeLogMetaORM(Base):
-    """Singleton high-water allocator for the Context change log.
-
-    ``high_water_seq`` advances only inside the same transaction that inserts
-    the corresponding change row, so committed sequences never precede their
-    change and gaps from rolled-back transactions are acceptable.
-    """
-
-    __tablename__ = "context_change_log_meta"
-
-    singleton_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    high_water_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
-
-    __table_args__ = (
-        CheckConstraint(
-            "singleton_id = 1",
-            name="ck_context_change_log_meta_singleton",
-        ),
-        CheckConstraint(
-            "high_water_seq >= 0",
-            name="ck_context_change_log_meta_non_negative",
         ),
     )
 

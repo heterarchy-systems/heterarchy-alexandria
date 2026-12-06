@@ -24,19 +24,23 @@ from sqlalchemy import select
 from tests.config_test_data import mcp_config_values
 
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.mcp_server.local_oauth.contracts import LocalMcpOAuthSettings
+from app.mcp_server.local_oauth.contracts import (
+    LocalMcpOAuthSettings,
+    LocalOAuthAuthorizationRequestRecord,
+)
 from app.mcp_server.local_oauth.local_oauth_enums import (
     LocalOAuthClientConnectionStatus,
+    LocalOAuthTokenKind,
 )
 from app.mcp_server.local_oauth.orm import (
-    McpOAuthAuthorizationCodeORM,
-    McpOAuthAuthorizationRequestORM,
+    McpOAuthAuthorizationORM,
     McpOAuthClientORM,
     McpOAuthPairingCodeORM,
     McpOAuthTokenORM,
 )
 from app.mcp_server.local_oauth.provider import LocalMcpOAuthProvider
 from app.mcp_server.local_oauth.provider_approval import LocalOAuthApprovalError
+from app.mcp_server.local_oauth.repository import create_local_mcp_oauth_repositories
 from app.mcp_server.local_oauth.runtime import (
     LocalMcpOAuthRuntime,
     build_local_mcp_oauth_runtime,
@@ -276,8 +280,8 @@ def test_local_oauth_provider_issues_rotates_and_revokes_hashed_tokens(
 
             async with database.session() as session:
                 client_row = await session.get(McpOAuthClientORM, "client-1")
-                code_rows = tuple(
-                    (await session.execute(select(McpOAuthAuthorizationCodeORM)))
+                authorization_rows = tuple(
+                    (await session.execute(select(McpOAuthAuthorizationORM)))
                     .scalars()
                     .all()
                 )
@@ -291,7 +295,7 @@ def test_local_oauth_provider_issues_rotates_and_revokes_hashed_tokens(
                 )
             assert client_row is not None
             assert client_row.client_secret_ciphertext != "dynamic-client-secret"
-            assert all(row.code_hash != code for row in code_rows)
+            assert all(row.code_hash != code for row in authorization_rows)
             raw_tokens = {
                 first_access,
                 first_refresh,
@@ -324,13 +328,8 @@ def test_local_oauth_provider_issues_rotates_and_revokes_hashed_tokens(
 
             async with database.session() as session:
                 client_row = await session.get(McpOAuthClientORM, "client-1")
-                request_rows = tuple(
-                    (await session.execute(select(McpOAuthAuthorizationRequestORM)))
-                    .scalars()
-                    .all()
-                )
-                code_rows = tuple(
-                    (await session.execute(select(McpOAuthAuthorizationCodeORM)))
+                authorization_rows = tuple(
+                    (await session.execute(select(McpOAuthAuthorizationORM)))
                     .scalars()
                     .all()
                 )
@@ -338,8 +337,7 @@ def test_local_oauth_provider_issues_rotates_and_revokes_hashed_tokens(
                     (await session.execute(select(McpOAuthTokenORM))).scalars().all()
                 )
             assert client_row is None
-            assert request_rows == ()
-            assert code_rows == ()
+            assert authorization_rows == ()
             assert token_rows == ()
         finally:
             await database.shutdown()
@@ -485,3 +483,202 @@ def test_local_oauth_http_flow_enforces_pkce_and_bearer_auth(tmp_path: Path) -> 
             assert refreshed.json()["access_token"] != token_payload["access_token"]
     finally:
         anyio.run(database.shutdown)
+
+
+def test_local_oauth_write_flows_prune_expired_consumed_and_revoked_state() -> None:
+    """OAuth writes deterministically prune stale rows while keeping EXPIRED status."""
+
+    async def scenario() -> None:
+        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
+        await database.initialize()
+        now = 2_000_000
+        try:
+            repositories = create_local_mcp_oauth_repositories(
+                session_factory=database.session_factory()
+            )
+            await repositories.clients.save_client(
+                client_id="gc-client",
+                client_secret_ciphertext=None,
+                metadata={"client_name": "GC Client"},
+                issued_at=now - 1000,
+                secret_expires_at=None,
+            )
+            await repositories.clients.save_client(
+                client_id="expired-client",
+                client_secret_ciphertext=None,
+                metadata={"client_name": "Expired Client"},
+                issued_at=now - 1000,
+                secret_expires_at=None,
+            )
+
+            # Seed expired authorization request, expired issued code, consumed & expired pairing codes,
+            # expired access token, prior revoked token, and two expired refresh tokens on expired-client.
+            async with database.session_factory()() as session, session.begin():
+                session.add_all(
+                    (
+                        McpOAuthAuthorizationORM(
+                            request_id="expired-pending",
+                            client_id="gc-client",
+                            client_name="GC Client",
+                            state=None,
+                            scopes=["alexandria:mcp"],
+                            code_challenge=CHALLENGE,
+                            redirect_uri="https://chatgpt.com/oauth/callback",
+                            redirect_uri_provided_explicitly=True,
+                            resource=RESOURCE,
+                            expires_at=now - 10,
+                            approval_attempts=0,
+                            code_hash=None,
+                        ),
+                        McpOAuthAuthorizationORM(
+                            request_id="expired-code",
+                            client_id="gc-client",
+                            client_name="GC Client",
+                            state=None,
+                            scopes=["alexandria:mcp"],
+                            code_challenge=CHALLENGE,
+                            redirect_uri="https://chatgpt.com/oauth/callback",
+                            redirect_uri_provided_explicitly=True,
+                            resource=RESOURCE,
+                            expires_at=now,
+                            approval_attempts=0,
+                            code_hash="expired-code-hash",
+                        ),
+                        McpOAuthPairingCodeORM(
+                            code_hash="consumed-pairing-hash",
+                            expires_at=now + 300,
+                            consumed_at=now - 5,
+                            created_at=now - 10,
+                        ),
+                        McpOAuthPairingCodeORM(
+                            code_hash="expired-pairing-hash",
+                            expires_at=now - 1,
+                            consumed_at=None,
+                            created_at=now - 20,
+                        ),
+                        McpOAuthTokenORM(
+                            token_hash="expired-access-hash",
+                            token_kind=LocalOAuthTokenKind.ACCESS.value,
+                            family_id="fam-old",
+                            client_id="gc-client",
+                            scopes=["alexandria:mcp"],
+                            resource=RESOURCE,
+                            expires_at=now - 1,
+                            revoked_at=None,
+                            created_at=now - 100,
+                        ),
+                        McpOAuthTokenORM(
+                            token_hash="revoked-refresh-hash",
+                            token_kind=LocalOAuthTokenKind.REFRESH.value,
+                            family_id="fam-revoked",
+                            client_id="gc-client",
+                            scopes=["alexandria:mcp"],
+                            resource=RESOURCE,
+                            expires_at=now + 1000,
+                            revoked_at=now - 1,
+                            created_at=now - 100,
+                        ),
+                        McpOAuthTokenORM(
+                            token_hash="expired-refresh-older",
+                            token_kind=LocalOAuthTokenKind.REFRESH.value,
+                            family_id="fam-exp-1",
+                            client_id="expired-client",
+                            scopes=["alexandria:mcp"],
+                            resource=RESOURCE,
+                            expires_at=now - 50,
+                            revoked_at=None,
+                            created_at=now - 200,
+                        ),
+                        McpOAuthTokenORM(
+                            token_hash="expired-refresh-latest",
+                            token_kind=LocalOAuthTokenKind.REFRESH.value,
+                            family_id="fam-exp-2",
+                            client_id="expired-client",
+                            scopes=["alexandria:mcp"],
+                            resource=RESOURCE,
+                            expires_at=now - 10,
+                            revoked_at=None,
+                            created_at=now - 100,
+                        ),
+                    )
+                )
+
+            # Creating a new pairing code removes all prior expired/consumed pairing codes and expired authorizations.
+            await repositories.authorizations.create_pairing_code(
+                code_hash="fresh-pairing-hash",
+                expires_at=now + 300,
+                now=now,
+            )
+            await repositories.authorizations.create_authorization_request(
+                record=LocalOAuthAuthorizationRequestRecord(
+                    request_id="active-req",
+                    client_id="gc-client",
+                    client_name="GC Client",
+                    state="s1",
+                    scopes=("alexandria:mcp",),
+                    code_challenge=CHALLENGE,
+                    redirect_uri="https://chatgpt.com/oauth/callback",
+                    redirect_uri_provided_explicitly=True,
+                    resource=RESOURCE,
+                    expires_at=now + 300,
+                    approval_attempts=0,
+                ),
+                now=now,
+            )
+            approved = await repositories.authorizations.approve_authorization_request(
+                request_id="active-req",
+                code="raw-code",
+                code_hash="active-code-hash",
+                code_expires_at=now + 300,
+                now=now,
+                max_approval_attempts=3,
+                pairing_code_hash="fresh-pairing-hash",
+            )
+            assert approved is not None
+            exchanged = await repositories.grants.exchange_authorization_code(
+                code_hash="active-code-hash",
+                access_token_hash="live-access-hash",
+                refresh_token_hash="live-refresh-hash",
+                family_id="fam-live",
+                access_expires_at=now + 3600,
+                refresh_expires_at=now + 86400,
+                now=now,
+            )
+            assert exchanged is not None
+
+            async with database.session_factory()() as session:
+                auth_ids = tuple(
+                    (
+                        await session.scalars(
+                            select(McpOAuthAuthorizationORM.request_id)
+                        )
+                    ).all()
+                )
+                pairing_hashes = tuple(
+                    (
+                        await session.scalars(select(McpOAuthPairingCodeORM.code_hash))
+                    ).all()
+                )
+                token_hashes = set(
+                    (await session.scalars(select(McpOAuthTokenORM.token_hash))).all()
+                )
+
+            assert auth_ids == ()
+            assert pairing_hashes == ("fresh-pairing-hash",)
+            assert token_hashes == {
+                "live-access-hash",
+                "live-refresh-hash",
+                "expired-refresh-latest",
+            }
+            connections = {
+                item.client_id: item.status
+                for item in await repositories.clients.list_client_connections(now=now)
+            }
+            assert connections == {
+                "gc-client": LocalOAuthClientConnectionStatus.CONNECTED,
+                "expired-client": LocalOAuthClientConnectionStatus.EXPIRED,
+            }
+        finally:
+            await database.shutdown()
+
+    anyio.run(scenario)

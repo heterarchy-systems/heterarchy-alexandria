@@ -415,7 +415,7 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
         current = _payload(
             await _run_tool(
                 server,
-                "alexandria_get_current_memory_compact",
+                "alexandria_get_memory_compact",
                 {"project": "wp15-public-roundtrip"},
             )
         )

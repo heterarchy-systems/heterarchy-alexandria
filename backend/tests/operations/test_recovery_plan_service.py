@@ -134,18 +134,6 @@ def test_combined_search_failure_rebuilds_each_required_projection_once() -> Non
     ]
 
 
-def test_reconciliation_only_issue_never_rebuilds_storage() -> None:
-    readiness = _readiness(warnings=("memory_reconciliation_open_conflicts",))
-
-    steps = plan_steps(readiness)
-
-    assert [step.code for step in steps] == [
-        "inspect_memory_reconciliation",
-        "CURRENT_READINESS_CHECK",
-    ]
-    assert all(step.mutates_state is False for step in steps)
-
-
 def test_vault_source_failures_block_automatic_recovery() -> None:
     readiness = _readiness(vault_exists=False, root_exists=False)
 

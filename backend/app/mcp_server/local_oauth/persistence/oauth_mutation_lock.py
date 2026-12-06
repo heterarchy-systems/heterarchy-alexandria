@@ -24,7 +24,7 @@ async def lock_oauth_mutation(session: AsyncSession) -> None:
     The transaction context releases this PostgreSQL lock at commit or rollback.
     Every OAuth mutation acquires this aggregate lock before taking row locks.
     """
-    isolation: object = await session.scalar(text("SHOW transaction_isolation"))
+    isolation: str | None = await session.scalar(text("SHOW transaction_isolation"))
     if isolation != "read committed":
         raise RuntimeError(
             "Local MCP OAuth mutations require READ COMMITTED transactions"

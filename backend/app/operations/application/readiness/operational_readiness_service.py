@@ -13,9 +13,6 @@ from app.memory.application.contexts.records.context_service_ports import (
 from app.memory.application.integration.context_projection_integrity_service import (
     ContextProjectionIntegrityService,
 )
-from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_ports import (
-    MemoryReconciliationReadinessPort,
-)
 from app.memory.domain.entities.context_projection_integrity import (
     ContextProjectionIntegritySnapshot,
     unchecked_context_projection_integrity_snapshot,
@@ -63,7 +60,6 @@ from app.operations.application.readiness.policy.operational_readiness_policy im
 from app.operations.application.readiness.policy.operational_subsystem_snapshots import (
     graph_snapshot_from_status,
     rag_snapshot,
-    reconciliation_snapshot,
 )
 from app.operations.domain.entities.operational_data_integrity import (
     OperationalDataIntegritySnapshot,
@@ -75,7 +71,6 @@ from app.operations.domain.entities.operational_readiness import (
     OperationalGraphSnapshot,
     OperationalRagSnapshot,
     OperationalReadinessSnapshot,
-    OperationalReconciliationSnapshot,
     OperationalVaultSnapshot,
 )
 from app.operations.domain.entities.operational_retrieval_canary import (
@@ -97,7 +92,6 @@ from app.shared.infrastructure.database import Database
 
 __all__ = (
     "ContextReadinessPort",
-    "MemoryReconciliationReadinessPort",
     "ObsidianReadinessPort",
     "OperationalReadinessService",
 )
@@ -137,7 +131,6 @@ class OperationalReadinessService:
         database: Database,
         context_service: ContextReadinessPort,
         obsidian_vault: ObsidianReadinessPort,
-        reconciliation_service: MemoryReconciliationReadinessPort | None = None,
         readiness_cache: OperationalReadinessCache | None = None,
         ignore_active_recovery_run_id: str | None = None,
         runtime_provenance_service: OperationalRuntimeProvenanceService | None = None,
@@ -157,7 +150,6 @@ class OperationalReadinessService:
             context_service: Context/RAG service.
             obsidian_vault: Obsidian vault readiness owner.
             obsidian_data_integrity: Optional canonical source inventory for integrity checks.
-            reconciliation_service: Optional reconciliation diagnostics service.
             readiness_cache: Optional fail-open short-lived snapshot cache.
             ignore_active_recovery_run_id: Active run id to ignore for internal
                 verification.
@@ -175,7 +167,6 @@ class OperationalReadinessService:
         self._context_service = context_service
         self._obsidian_vault = obsidian_vault
         self._obsidian_data_integrity = obsidian_data_integrity
-        self._reconciliation_service = reconciliation_service
         self._readiness_cache = readiness_cache
         self._ignore_active_recovery_run_id = ignore_active_recovery_run_id
         self._runtime_provenance_service = runtime_provenance_service
@@ -241,9 +232,7 @@ class OperationalReadinessService:
             graph,
             dep_warnings,
         ) = await self._probe_database_dependents(database)
-        reconciliation, compile_receipt = await self._probe_reconciliation_and_receipt(
-            database
-        )
+        compile_receipt = await self._probe_compile_receipt()
         warnings = readiness_warnings(
             database=database,
             vault=vault,
@@ -251,7 +240,6 @@ class OperationalReadinessService:
             runtime=runtime,
             retrieval_canary=retrieval_canary,
             projection_integrity=projection_integrity,
-            reconciliation=reconciliation,
         )
         warnings.extend(w for w in (*vault_warnings, *dep_warnings) if w is not None)
         if active_recovery_run_id is not None:
@@ -275,7 +263,6 @@ class OperationalReadinessService:
             vault=vault,
             database=database,
             rag=rag,
-            reconciliation=reconciliation,
             active_recovery_run_id=active_recovery_run_id,
             last_successful_recovery_run_id=last_successful_recovery_run_id(),
             warnings=tuple(warnings),
@@ -411,27 +398,12 @@ class OperationalReadinessService:
             tuple(warnings),
         )
 
-    async def _probe_reconciliation_and_receipt(
-        self,
-        database: OperationalDatabaseSnapshot,
-    ) -> tuple[OperationalReconciliationSnapshot, OperationalCompileReceiptSnapshot]:
-        """Probe memory reconciliation status and latest compile receipt.
-
-        Args:
-            database: Current database reachability snapshot.
+    async def _probe_compile_receipt(self) -> OperationalCompileReceiptSnapshot:
+        """Probe the latest persisted knowledge compile receipt.
 
         Returns:
-            Tuple of memory reconciliation and compile-receipt snapshots.
+            Compile-receipt readiness snapshot.
         """
-        reconciliation = reconciliation_snapshot(
-            None, configured=self._reconciliation_service is not None, reachable=False
-        )
-        if self._reconciliation_service is not None and database.reachable:
-            try:
-                diagnostics = await self._reconciliation_service.snapshot()
-                reconciliation = reconciliation_snapshot(diagnostics, configured=True)
-            except MemoryContextDomainError, OSError, SQLAlchemyError:
-                pass
         try:
             raw_receipt = await self._obsidian_vault.latest_compile_receipt()
             compile_receipt = compile_receipt_snapshot(
@@ -450,4 +422,4 @@ class OperationalReadinessService:
                 status=CompileReceiptStatus.INVALID,
                 blockers=(_WarnCode.COMPILE_RECEIPT_INVALID.value,),
             )
-        return reconciliation, compile_receipt
+        return compile_receipt

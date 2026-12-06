@@ -13,6 +13,7 @@ from app.shared.utils.secret_redaction import (
 
 _FRONTMATTER_KEY_PATTERN = re.compile(r"^\s*(?:-\s*)?([^:#][^:]*)\s*:")
 _FALSE_SECRET_AUDIT_FIELDS = frozenset({"secret_values_recorded"})
+_SHA256_HEX_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def redacted_frontmatter(frontmatter: JSONObject) -> tuple[JSONObject, list[str]]:
@@ -96,6 +97,13 @@ def _redacted_mapping(value: dict[str, JSONValue]) -> tuple[JSONObject, list[str
             continue
         if is_secret_field_name(field_name) and item not in (None, ""):
             warnings.append("potential secret-like frontmatter field was redacted")
+            continue
+        if (
+            field_name.endswith("_hash")
+            and isinstance(item, str)
+            and _SHA256_HEX_PATTERN.fullmatch(item) is not None
+        ):
+            payload[field_name] = item
             continue
         redacted_item, item_warnings = _redacted_json(item)
         payload[field_name] = redacted_item

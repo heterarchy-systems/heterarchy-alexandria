@@ -15,9 +15,6 @@ import anyio.to_thread
 from app.memory.application.contexts.records.context_service_ports import (
     ContextReadinessPort,
 )
-from app.memory.application.reconciliation.runtime.memory_reconciliation_readiness_ports import (
-    MemoryReconciliationReadinessPort,
-)
 from app.obsidian.application.service.obsidian_service_ports import (
     ObsidianDataIntegrityPort,
     ObsidianReadinessPort,
@@ -72,7 +69,6 @@ class RecoveryPlanService:
         database: Database,
         context_service: ContextReadinessPort,
         obsidian_vault: ObsidianReadinessPort,
-        reconciliation_service: MemoryReconciliationReadinessPort | None = None,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
         obsidian_data_integrity: ObsidianDataIntegrityPort | None = None,
@@ -89,7 +85,6 @@ class RecoveryPlanService:
             context_service: Context/RAG service.
             obsidian_vault: Obsidian readiness owner.
             obsidian_data_integrity: Optional canonical source inventory.
-            reconciliation_service: Optional memory reconciliation diagnostics.
             graph_projection_service: Graph projection status boundary.
             embedding_recovery_callback: Existing bounded embedding recovery owner.
             graph_rebuild_callback: Existing graph projection rebuild owner.
@@ -101,7 +96,6 @@ class RecoveryPlanService:
         self._context_service = context_service
         self._obsidian_vault = obsidian_vault
         self._obsidian_data_integrity = obsidian_data_integrity
-        self._reconciliation_service = reconciliation_service
         self._graph_projection_service = graph_projection_service
         self._embedding_recovery_callback = embedding_recovery_callback
         self._graph_rebuild_callback = graph_rebuild_callback
@@ -123,7 +117,6 @@ class RecoveryPlanService:
             context_service=self._context_service,
             obsidian_vault=self._obsidian_vault,
             obsidian_data_integrity=self._obsidian_data_integrity,
-            reconciliation_service=self._reconciliation_service,
             graph_projection_service=self._graph_projection_service,
         )
         readiness = await readiness_service.snapshot()

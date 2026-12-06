@@ -201,31 +201,6 @@ contains = "class PythonContextHybridFusionProvider("
 path = "backend/app/memory/containers.py"
 contains = "PythonContextHybridFusionProvider"
 
-[features.reconciliation_candidates]
-authority = "rust"
-python_retirement = "complete"
-legacy_inventory_complete = true
-golden_corpora = [
-    "native/corpora/reconciliation_candidates/v1/cases.json",
-]
-forbidden_python_imports_when_rust = []
-
-[[features.reconciliation_candidates.legacy_python_markers]]
-path = "native/tests/generate_reconciliation_candidate_corpus.py"
-contains = "def discover_baseline("
-
-[[features.reconciliation_candidates.legacy_python_markers]]
-path = "native/tests/reconciliation_candidates_ffi_parity.py"
-contains = "GENERATOR_PATH"
-
-[[features.reconciliation_candidates.legacy_python_markers]]
-path = "native/tests/reconciliation_candidates_perf.py"
-contains = "discover_baseline"
-
-[[features.reconciliation_candidates.legacy_python_markers]]
-path = "native/tests/reconciliation_candidates_perf.py"
-contains = "python_baseline_milliseconds"
-
 [features.context_reindex_manifest]
 authority = "rust"
 python_retirement = "complete"

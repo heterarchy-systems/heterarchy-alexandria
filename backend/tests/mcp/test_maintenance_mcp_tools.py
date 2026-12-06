@@ -140,8 +140,8 @@ def test_dead_letter_replay_gateway_uses_one_encoded_path_segment() -> None:
 
 
 def test_fastmcp_registers_queued_reindex_and_job_observation_tools() -> None:
-    """The public MCP surface should expose submission and observation together."""
-    client, _ = _client()
+    """The public MCP surface should expose submission and unified queue observation."""
+    client, calls = _client()
     server = build_mcp_server(client=client)
 
     tools = anyio.run(server.list_tools)
@@ -149,10 +149,21 @@ def test_fastmcp_registers_queued_reindex_and_job_observation_tools() -> None:
 
     assert {
         "alexandria_reindex_context_embeddings",
+        "alexandria_maintenance_queue",
+    } <= names
+    assert {
         "alexandria_get_maintenance_job",
         "alexandria_get_maintenance_queue_status",
         "alexandria_list_maintenance_dead_letters",
         "alexandria_purge_maintenance_dead_letters",
         "alexandria_replay_maintenance_dead_letter",
         "alexandria_submit_batch_note_write_job",
-    } <= names
+    }.isdisjoint(names)
+
+    queue_tool = server._tool_manager.get_tool("alexandria_maintenance_queue")
+    assert queue_tool is not None
+    anyio.run(queue_tool.run, {"action": "queue_status"}, None, True)
+    assert calls[0].method == "GET"
+    assert (
+        str(calls[0].url) == "http://backend:8000/operations/maintenance/queue/status"
+    )

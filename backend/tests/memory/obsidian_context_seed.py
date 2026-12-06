@@ -39,6 +39,7 @@ async def seed_obsidian_context(
     tags: Sequence[str] = (),
     status: str = "active",
     alexandria_root: str = "Alexandria",
+    extra_frontmatter: JSONObject | None = None,
 ) -> str:
     """Save and index one canonical Context note, then commit it.
 
@@ -74,6 +75,8 @@ async def seed_obsidian_context(
     }
     frontmatter: JSONObject = {"scope": resolved_scope.value}
     frontmatter.update({key: value for key, value in identity.items() if value})
+    if extra_frontmatter is not None:
+        frontmatter.update(extra_frontmatter)
     runtime = create_obsidian_runtime(
         repository=create_obsidian_index_repositories(session=session),
         vault_path=str(vault_path),

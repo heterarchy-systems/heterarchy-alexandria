@@ -6,8 +6,8 @@
 Current production ownership comes from the [feature authority registry](../feature_authority.toml),
 not from benchmark prose. It records Rust authority with Python retirement
 complete for `document_analysis`, `chunking`, `link_extraction`, `fingerprint`,
-`graph_compute`, `compile_plan`, `embedding_compute`, `retrieval_kernel`,
-`reconciliation_candidates`, and `context_reindex_manifest`. The observations
+`graph_compute`, `compile_plan`, `embedding_compute`, `retrieval_kernel`, and
+`context_reindex_manifest`. The observations
 below are historical, machine-specific evidence. They do not establish current
 performance or change the registry's authority declarations.
 
@@ -37,15 +37,6 @@ with multi-megabyte payloads at 50,000 candidates per lane. These measurements
 describe that JSON boundary and run; the report's rejection of that candidate
 does not describe current production authority. The current registry assigns
 `retrieval_kernel` to Rust.
-
-The reconciliation-candidate report used blocks of eight hard-negative items at
-1k, 10k, and 100k scale. That run recorded 350,000 comparisons for 100,000
-items, compared with 4,999,950,000 theoretical global pairs (0.007% of all-pairs
-work). Its release PyO3 boundary was faster than the equivalent Python baseline
-at those measured scales and preserved exact result parity for the report's
-cases. The evidence covered bounded candidate discovery; it did not establish
-final reconciliation semantics or current performance. The current registry
-assigns `reconciliation_candidates` to Rust.
 
 A separate retrieval-boundary candidate used compact PyO3 tuple/index calls for
 hybrid fusion instead of JSON. That report kept Python Context/Chunk DTOs in

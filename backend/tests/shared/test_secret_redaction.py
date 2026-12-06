@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.shared.utils.secret_redaction import (
@@ -218,3 +220,69 @@ def test_declared_hash_fields_do_not_exempt_credentials_or_opaque_values(
 def test_opaque_or_malformed_hash_like_values_still_redact(value: str) -> None:
     result = redact_secret_text(value)
     assert result.redaction_count == 1
+
+
+def test_shipped_skill_markdown_and_repo_paths_survive_redaction() -> None:
+    """All 7 shipped SKILL.md texts and their repo_path values must not redact."""
+    repo_root = Path(__file__).resolve().parents[3]
+    skill_files = sorted((repo_root / "skills_alexandria").glob("*/SKILL.md"))
+    assert len(skill_files) == 7
+
+    for skill_file in skill_files:
+        raw = skill_file.read_text(encoding="utf-8")
+        body_result = redact_secret_text(raw)
+        assert body_result.blocked is False, skill_file
+        assert body_result.redaction_count == 0, skill_file
+        assert body_result.redacted_content == raw
+
+        repo_path = skill_file.relative_to(repo_root).as_posix()
+        path_result = redact_secret_text(repo_path)
+        assert path_result.blocked is False, repo_path
+        assert path_result.redaction_count == 0, repo_path
+        assert path_result.redacted_content == repo_path
+
+
+def test_inline_json_declared_hashes_preserve_sha256_and_redact_secret_hashes() -> None:
+    """Inline JSON non-secret *_hash digests stay intact while secret hashes redact."""
+    digest = "a1b2c3d4" * 8
+    safe_json = (
+        f'{{"expected_draft_hash":"{digest}","expected_review_hash":"{digest}"}}'
+    )
+    safe_result = redact_secret_text(safe_json)
+    assert safe_result.redaction_count == 0
+    assert safe_result.redacted_content == safe_json
+
+    for unsafe in (
+        f'{{"secret_hash":"{digest}"}}',
+        f'{{"password_hash":"{digest}"}}',
+        f'{{"expected_draft_hash":"{"g" * 64}"}}',
+    ):
+        unsafe_result = redact_secret_text(unsafe)
+        assert unsafe_result.redaction_count == 1
+        assert "<REDACTED_LONG_VALUE>" in unsafe_result.redacted_content
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9/abcdef1234567890abcdef",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abcdef1234567890/note.md",
+        "api_key=skills_alexandria/alexandria-current-refresh/SKILL.md",
+        "api_key: alexandria_memory_steward_refresh_current_compact",
+        "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abcdef1234567890",
+        "secret_hash: " + ("a1b2c3d4" * 8),
+    ],
+)
+def test_base64_slash_tokens_and_credentials_still_redact(text: str) -> None:
+    """Non-doc slash tokens and credential contexts must remain redacted."""
+    result = redact_secret_text(text)
+    assert result.blocked is False
+    assert result.redaction_count >= 1
+    assert result.redacted_content != text
+
+
+def test_dotenv_lines_still_block() -> None:
+    """High-risk .env snippets must remain hard-blocked."""
+    result = redact_secret_text(".env\nDATABASE_URL=postgres://secret")
+    assert result.blocked is True
+    assert result.redacted_content == BLOCKED_SECRET_PLACEHOLDER

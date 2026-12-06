@@ -11,13 +11,11 @@ from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
 from app.operations.application.readiness.policy.operational_subsystem_snapshots import (
     graph_snapshot_from_status,
     rag_snapshot,
-    reconciliation_snapshot,
     vault_snapshot,
 )
 from app.operations.domain.entities.operational_readiness import (
     OperationalDatabaseSnapshot,
     OperationalRagSnapshot,
-    OperationalReconciliationSnapshot,
     OperationalVaultSnapshot,
 )
 from app.operations.domain.entities.operational_retrieval_canary import (
@@ -39,7 +37,6 @@ __all__ = (
     "readiness_blockers",
     "readiness_status",
     "readiness_warnings",
-    "reconciliation_snapshot",
     "vault_snapshot",
 )
 
@@ -92,10 +89,6 @@ _BLOCKING_WARNING_CODES = (
             _WarnCode.RAG_DEFAULT_STRATEGY_NOT_HYBRID.value,
             _WarnCode.RAG_STATUS_WARNINGS_PRESENT.value,
             _WarnCode.RECOVERY_IN_PROGRESS.value,
-            _WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value,
-            _WarnCode.MEMORY_RECONCILIATION_PARTIAL_APPLY_PRESENT.value,
-            _WarnCode.MEMORY_RECONCILIATION_FAILED_RESULTS_PRESENT.value,
-            _WarnCode.MEMORY_RECONCILIATION_HARD_DELETE_DETECTED.value,
         }
     )
     | _RUNTIME_DRIFT_WARNINGS
@@ -111,7 +104,6 @@ def readiness_warnings(
     runtime: OperationalRuntimeProvenanceSnapshot,
     retrieval_canary: OperationalRetrievalCanarySnapshot,
     projection_integrity: ContextProjectionIntegritySnapshot,
-    reconciliation: OperationalReconciliationSnapshot,
 ) -> list[str]:
     """Collect readiness warning codes across subsystem snapshots.
 
@@ -122,7 +114,6 @@ def readiness_warnings(
         runtime: Runtime build provenance snapshot.
         retrieval_canary: Retrieval canary snapshot.
         projection_integrity: Persisted Obsidian-to-Context projection state.
-        reconciliation: Memory reconciliation snapshot.
 
     Returns:
         Ordered list of warning code strings.
@@ -162,20 +153,6 @@ def readiness_warnings(
         and rag.warnings
     ):
         warnings.append(_WarnCode.RAG_STATUS_WARNINGS_PRESENT.value)
-    if reconciliation.configured and not reconciliation.reachable:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value)
-    if reconciliation.pending_review_plans > 0:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value)
-    if reconciliation.open_conflicts > 0:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_OPEN_CONFLICTS.value)
-    if reconciliation.reviewing_conflicts > 0:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_REVIEWS_IN_PROGRESS.value)
-    if reconciliation.partial_apply_results > 0:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_PARTIAL_APPLY_PRESENT.value)
-    if reconciliation.failed_results > 0:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_FAILED_RESULTS_PRESENT.value)
-    if reconciliation.hard_delete_results > 0:
-        warnings.append(_WarnCode.MEMORY_RECONCILIATION_HARD_DELETE_DETECTED.value)
     if runtime.checked:
         warnings.extend(
             warning
@@ -300,21 +277,6 @@ def next_actions(
         actions.append(_NextAction.INSPECT_DATABASE.value)
     if _WarnCode.RECOVERY_IN_PROGRESS.value in warning_set:
         actions.append(_NextAction.INSPECT_RECOVERY_RUN.value)
-    if _WarnCode.MEMORY_RECONCILIATION_REPOSITORY_UNREACHABLE.value in warning_set:
-        actions.append(_NextAction.INSPECT_MEMORY_RECONCILIATION_REPOSITORY.value)
-    if {
-        _WarnCode.MEMORY_RECONCILIATION_REVIEW_REQUIRED.value,
-        _WarnCode.MEMORY_RECONCILIATION_OPEN_CONFLICTS.value,
-        _WarnCode.MEMORY_RECONCILIATION_REVIEWS_IN_PROGRESS.value,
-    } & warning_set:
-        actions.append(_NextAction.REVIEW_MEMORY_RECONCILIATION.value)
-    if {
-        _WarnCode.MEMORY_RECONCILIATION_PARTIAL_APPLY_PRESENT.value,
-        _WarnCode.MEMORY_RECONCILIATION_FAILED_RESULTS_PRESENT.value,
-    } & warning_set:
-        actions.append(_NextAction.INSPECT_MEMORY_RECONCILIATION_FAILURES.value)
-    if _WarnCode.MEMORY_RECONCILIATION_HARD_DELETE_DETECTED.value in warning_set:
-        actions.append(_NextAction.AUDIT_MEMORY_RECONCILIATION_INTEGRITY.value)
     if warning_set & _RUNTIME_DRIFT_WARNINGS:
         actions.append(_NextAction.REBUILD_AND_REDEPLOY_RUNTIME.value)
     if warning_set & _RETRIEVAL_CANARY_WARNINGS:

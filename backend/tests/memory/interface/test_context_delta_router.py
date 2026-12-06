@@ -58,10 +58,6 @@ def test_context_changes_route_returns_entries_after_archive(tmp_path: Path) -> 
             "/memory/contexts/retrieval/changes",
             params={"cursor_token": head, "max_rows": 1},
         )
-        body_page = client.post(
-            "/memory/contexts/retrieval/changes",
-            json={"cursor_token": head, "max_rows": 2},
-        )
         entries, _ = read_change_log(client, head)
 
     assert paged.status_code == 200
@@ -71,9 +67,6 @@ def test_context_changes_route_returns_entries_after_archive(tmp_path: Path) -> 
     assert len(paged_payload["entries"]) == 1
     assert len(paged_payload["entries"][0]["content_hash"]) == 64
     assert paged_payload["entries"][0]["sequence"] >= 1
-
-    assert body_page.status_code == 200
-    assert len(body_page.json()["entries"]) == 2
 
     assert [
         (entry["context_id"], entry["change_kind"])
@@ -99,10 +92,6 @@ def test_context_changes_route_maps_cursor_errors_typed(tmp_path: Path) -> None:
             "/memory/contexts/retrieval/changes",
             params={"cursor_token": _foreign_scope_token()},
         )
-        body_corrupt = client.post(
-            "/memory/contexts/retrieval/changes", json={"cursor_token": "@@@"}
-        )
 
     assert corrupt.status_code == 400
     assert foreign.status_code == 409
-    assert body_corrupt.status_code == 400

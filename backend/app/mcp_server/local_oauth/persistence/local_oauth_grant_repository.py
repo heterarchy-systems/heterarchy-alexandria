@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.mcp_server.local_oauth.contracts import (
@@ -11,11 +11,15 @@ from app.mcp_server.local_oauth.contracts import (
 )
 from app.mcp_server.local_oauth.local_oauth_enums import LocalOAuthTokenKind
 from app.mcp_server.local_oauth.orm import (
-    McpOAuthAuthorizationCodeORM,
+    McpOAuthAuthorizationORM,
     McpOAuthTokenORM,
 )
 from app.mcp_server.local_oauth.persistence.oauth_mutation_lock import (
     lock_oauth_mutation,
+)
+from app.mcp_server.local_oauth.persistence.oauth_state_gc import (
+    prune_oauth_authorizations,
+    prune_oauth_tokens,
 )
 
 
@@ -39,16 +43,20 @@ class LocalOAuthGrantRepository:
         """Load one active authorization code by its hashed lookup key.
 
         Args:
-            raw_code: Value supplied to get_authorization_code.
-            code_hash: Value supplied to get_authorization_code.
-            now: Value supplied to get_authorization_code.
+            raw_code: Opaque authorization code value presented by the client.
+            code_hash: SHA-256 hex digest of the authorization code for DB lookup.
+            now: Current Unix epoch timestamp in seconds for expiry validation.
+
         Returns:
-            LocalOAuthAuthorizationCodeRecord | None: Value produced by get_authorization_code."""
+            Matching active authorization code record, or None when absent or expired.
+        """
         async with self._session_factory() as session:
-            row = await session.get(
-                entity=McpOAuthAuthorizationCodeORM, ident=code_hash
+            row = await session.scalar(
+                select(McpOAuthAuthorizationORM).where(
+                    McpOAuthAuthorizationORM.code_hash == code_hash
+                )
             )
-        if row is None or row.consumed_at is not None or row.expires_at <= now:
+        if row is None or row.expires_at <= now:
             return None
         return LocalOAuthAuthorizationCodeRecord(
             code=raw_code,
@@ -74,36 +82,29 @@ class LocalOAuthGrantRepository:
         """Consume a code and atomically persist its access/refresh token pair.
 
         Args:
-            code_hash: Value supplied to exchange_authorization_code.
-            access_token_hash: Value supplied to exchange_authorization_code.
-            refresh_token_hash: Value supplied to exchange_authorization_code.
-            family_id: Value supplied to exchange_authorization_code.
-            access_expires_at: Value supplied to exchange_authorization_code.
-            refresh_expires_at: Value supplied to exchange_authorization_code.
-            now: Value supplied to exchange_authorization_code.
+            code_hash: SHA-256 hex digest of the authorization code being redeemed.
+            access_token_hash: SHA-256 hex digest of the newly issued access token.
+            refresh_token_hash: SHA-256 hex digest of the newly issued refresh token.
+            family_id: Stable token-family identifier shared by the issued pair.
+            access_expires_at: Access token expiration Unix epoch in seconds.
+            refresh_expires_at: Refresh token expiration Unix epoch in seconds.
+            now: Current Unix epoch timestamp in seconds.
+
         Returns:
-            LocalOAuthAuthorizationCodeRecord | None: Value produced by exchange_authorization_code."""
+            Consumed authorization code metadata, or None when unavailable or expired.
+        """
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
-            row = await session.get(
-                entity=McpOAuthAuthorizationCodeORM, ident=code_hash
+            await prune_oauth_authorizations(session=session, now=now)
+            row = await session.scalar(
+                select(McpOAuthAuthorizationORM).where(
+                    McpOAuthAuthorizationORM.code_hash == code_hash
+                )
             )
-            if row is None or row.consumed_at is not None or row.expires_at <= now:
+            if row is None or row.expires_at <= now:
+                await prune_oauth_tokens(session=session, now=now)
                 return None
-            row.consumed_at = now
-            _add_token_pair(
-                session=session,
-                client_id=row.client_id,
-                scopes=row.scopes,
-                resource=row.resource,
-                family_id=family_id,
-                access_token_hash=access_token_hash,
-                refresh_token_hash=refresh_token_hash,
-                access_expires_at=access_expires_at,
-                refresh_expires_at=refresh_expires_at,
-                now=now,
-            )
-            return LocalOAuthAuthorizationCodeRecord(
+            exchanged = LocalOAuthAuthorizationCodeRecord(
                 code="",
                 client_id=row.client_id,
                 scopes=tuple(row.scopes),
@@ -113,6 +114,22 @@ class LocalOAuthGrantRepository:
                 resource=row.resource,
                 expires_at=row.expires_at,
             )
+            await session.delete(row)
+            _add_token_pair(
+                session=session,
+                client_id=exchanged.client_id,
+                scopes=list(exchanged.scopes),
+                resource=exchanged.resource,
+                family_id=family_id,
+                access_token_hash=access_token_hash,
+                refresh_token_hash=refresh_token_hash,
+                access_expires_at=access_expires_at,
+                refresh_expires_at=refresh_expires_at,
+                now=now,
+            )
+            await session.flush()
+            await prune_oauth_tokens(session=session, now=now)
+            return exchanged
 
     async def get_token(
         self,
@@ -124,12 +141,14 @@ class LocalOAuthGrantRepository:
         """Load one active opaque token by its hashed lookup key.
 
         Args:
-            raw_token: Value supplied to get_token.
-            token_hash: Value supplied to get_token.
-            token_kind: Value supplied to get_token.
-            now: Value supplied to get_token.
+            raw_token: Opaque bearer or refresh token presented by the caller.
+            token_hash: SHA-256 hex digest of the presented token.
+            token_kind: Expected token kind (access or refresh).
+            now: Current Unix epoch timestamp in seconds for expiry checks.
+
         Returns:
-            LocalOAuthTokenRecord | None: Value produced by get_token."""
+            Active token record when unrevoked and unexpired, otherwise None.
+        """
         async with self._session_factory() as session:
             row = await session.get(entity=McpOAuthTokenORM, ident=token_hash)
         if (
@@ -162,15 +181,17 @@ class LocalOAuthGrantRepository:
         """Revoke one token family and atomically issue its rotated pair.
 
         Args:
-            old_refresh_hash: Value supplied to rotate_refresh_token.
-            access_token_hash: Value supplied to rotate_refresh_token.
-            refresh_token_hash: Value supplied to rotate_refresh_token.
-            scopes: Value supplied to rotate_refresh_token.
-            access_expires_at: Value supplied to rotate_refresh_token.
-            refresh_expires_at: Value supplied to rotate_refresh_token.
-            now: Value supplied to rotate_refresh_token.
+            old_refresh_hash: SHA-256 hex digest of the presented refresh token.
+            access_token_hash: SHA-256 hex digest of the replacement access token.
+            refresh_token_hash: SHA-256 hex digest of the replacement refresh token.
+            scopes: Requested scope tuple validated as a subset of granted scopes.
+            access_expires_at: Replacement access token expiration Unix epoch in seconds.
+            refresh_expires_at: Replacement refresh token expiration Unix epoch in seconds.
+            now: Current Unix epoch timestamp in seconds.
+
         Returns:
-            LocalOAuthTokenRecord | None: Value produced by rotate_refresh_token."""
+            Rotated refresh token record summary, or None when invalid or revoked.
+        """
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
             old_row = await session.get(entity=McpOAuthTokenORM, ident=old_refresh_hash)
@@ -202,6 +223,8 @@ class LocalOAuthGrantRepository:
                 refresh_expires_at=refresh_expires_at,
                 now=now,
             )
+            await session.flush()
+            await prune_oauth_tokens(session=session, now=now)
             return LocalOAuthTokenRecord(
                 token="",
                 token_kind=LocalOAuthTokenKind.REFRESH,
@@ -216,21 +239,23 @@ class LocalOAuthGrantRepository:
         """Revoke both access and refresh tokens belonging to one family.
 
         Args:
-            token_hash: Value supplied to revoke_token_family.
-            now: Value supplied to revoke_token_family."""
+            token_hash: SHA-256 hex digest of the access or refresh token to revoke.
+            now: Current Unix epoch timestamp in seconds recorded as revoked_at.
+        """
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
             row = await session.get(entity=McpOAuthTokenORM, ident=token_hash)
-            if row is None:
-                return
-            await session.execute(
-                update(McpOAuthTokenORM)
-                .where(
-                    McpOAuthTokenORM.family_id == row.family_id,
-                    McpOAuthTokenORM.revoked_at.is_(None),
+            if row is not None:
+                await session.execute(
+                    update(McpOAuthTokenORM)
+                    .where(
+                        McpOAuthTokenORM.family_id == row.family_id,
+                        McpOAuthTokenORM.revoked_at.is_(None),
+                    )
+                    .values(revoked_at=now)
                 )
-                .values(revoked_at=now)
-            )
+            await session.flush()
+            await prune_oauth_tokens(session=session, now=now)
 
 
 def _add_token_pair(
@@ -245,19 +270,19 @@ def _add_token_pair(
     refresh_expires_at: int,
     now: int,
 ) -> None:
-    """Execute add token pair.
+    """Stage a linked access and refresh token pair on the active session.
 
     Args:
-        session: Active session used by this operation.
-        client_id: Identifier for client.
-        scopes: Scopes used by this operation.
-        resource: Resource used by this operation.
-        family_id: Identifier for family.
-        access_token_hash: Access token hash used by this operation.
-        refresh_token_hash: Refresh token hash used by this operation.
-        access_expires_at: Access expires at used by this operation.
-        refresh_expires_at: Refresh expires at used by this operation.
-        now: Now used by this operation.
+        session: Active async database session owning the mutation transaction.
+        client_id: Registered OAuth client identifier owning the token family.
+        scopes: Granted OAuth scope strings persisted on both token rows.
+        resource: Protected MCP resource URI bound to the token pair.
+        family_id: Shared token-family identifier for rotation and revocation.
+        access_token_hash: SHA-256 hex digest of the issued access token.
+        refresh_token_hash: SHA-256 hex digest of the issued refresh token.
+        access_expires_at: Access token expiration Unix epoch in seconds.
+        refresh_expires_at: Refresh token expiration Unix epoch in seconds.
+        now: Creation Unix epoch timestamp in seconds.
     """
     session.add_all(
         (

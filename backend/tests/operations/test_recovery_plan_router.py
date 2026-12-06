@@ -7,8 +7,13 @@ from pathlib import Path
 from typing import cast
 
 import anyio
+from tests.operations.operational_readiness_fakes import HealthyGraphProjectionService
+
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
+from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
+    ObsidianGraphProjectionRebuildService,
+)
 from app.obsidian.application.service.obsidian_service_ports import (
     ObsidianReadPort,
     ObsidianReadinessPort,
@@ -84,7 +89,10 @@ def test_recovery_plan_route_returns_read_only_plan_payload(tmp_path: Path) -> N
             obsidian_recovery_sources=_recovery_sources(
                 _FakeObsidianService(tmp_path / "vault")
             ),
-            reconciliation_service=None,
+            graph_projection_service=cast(
+                ObsidianGraphProjectionRebuildService,
+                HealthyGraphProjectionService(),
+            ),
             callbacks=None,
         )
         return response.model_dump(mode="json")

@@ -288,9 +288,6 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
                     embedding_fingerprint_key=None
                     if embedding is None
                     else embedding.fingerprint_key,
-                    embedding_fingerprint_json=None
-                    if embedding is None
-                    else embedding.fingerprint,
                     embedding_indexed_at=None
                     if embedding is None
                     else embedding.indexed_at,
@@ -304,35 +301,48 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         payload: ObsidianNoteIndex,
         now: datetime,
     ) -> None:
-        """Execute replace edges.
+        """Replace outbound graph edges for one indexed note using batched target lookup.
 
         Args:
-            payload: Validated payload for this operation.
+            payload: Validated indexed note payload containing outbound edges.
+            now: Shared UTC index timestamp for the write transaction.
         """
         await self._session.execute(
             delete(ObsidianEdgeORM).where(
                 ObsidianEdgeORM.source_note_id == payload.note_id
             )
         )
+        unresolved_paths = tuple(
+            dict.fromkeys(
+                edge.target_path
+                for edge in payload.edges
+                if edge.target_note_id is None and edge.target_path
+            )
+        )
+        resolved_note_ids_by_path: dict[str, str] = {}
+        if unresolved_paths:
+            rows = await self._session.execute(
+                select(ObsidianFileORM.relative_path, ObsidianFileORM.note_id).where(
+                    ObsidianFileORM.relative_path.in_(unresolved_paths)
+                )
+            )
+            resolved_note_ids_by_path = dict(rows.tuples().all())
         edge_models: list[ObsidianEdgeORM] = []
         for edge in payload.edges:
-            target_note_id = edge.target_note_id
-            if target_note_id is None:
-                target = await get_obsidian_file_by_path(
-                    session=self._session, relative_path=edge.target_path
-                )
-                target_note_id = None if target is None else target.note_id
+            target_note_id = (
+                edge.target_note_id
+                if edge.target_note_id is not None
+                else resolved_note_ids_by_path.get(edge.target_path)
+            )
             edge_models.append(
                 ObsidianEdgeORM(
                     edge_id=edge.edge_id,
                     source_note_id=edge.source_note_id,
-                    source_path=edge.source_path,
                     target_note_id=target_note_id,
                     target_path=edge.target_path,
                     relation=edge.relation.value,
                     confidence=edge.confidence,
                     source_kind=edge.source_kind.value,
-                    created_at=now,
                     indexed_at=now,
                 )
             )

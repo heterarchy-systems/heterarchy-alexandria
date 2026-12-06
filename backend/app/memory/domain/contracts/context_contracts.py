@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from app.shared.types.embedding_types import EmbeddingVector
-from app.shared.types.extra_types import JSONObject
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -22,5 +21,4 @@ class ContextChunkEmbeddingUpdate:
     embedding_pooling_mode: str
     embedding_normalize: bool
     embedding_fingerprint_key: str
-    embedding_fingerprint: JSONObject
     embedding_indexed_at: datetime

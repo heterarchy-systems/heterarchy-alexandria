@@ -37,4 +37,3 @@ class OperationalCapabilitySnapshot:
     vector: OperationalCapability
     embedding: OperationalCapability
     graph: OperationalCapability
-    reconciliation: OperationalCapability

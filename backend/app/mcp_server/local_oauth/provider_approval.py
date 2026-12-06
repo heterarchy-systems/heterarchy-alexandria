@@ -66,7 +66,7 @@ class LocalMcpOAuthApprovalService:
             request_id=request_id
         )
         now = current_epoch_seconds()
-        if record is None or record.consumed_at is not None or record.expires_at <= now:
+        if record is None or record.expires_at <= now:
             raise LocalOAuthApprovalError(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail="OAuth approval request is invalid or expired",

@@ -247,3 +247,33 @@ def test_duplicate_lifecycle_key_and_raw_invalid_enum_are_safely_quarantined(
 
     assert error_codes.count(ObsidianIndexErrorCode.FRONTMATTER_PARSE_ERROR) == 2
     assert "token-should-not-be-reflected" not in messages
+
+
+def test_skill_mirror_frontmatter_preserves_repo_path_and_sha256_while_redacting_secrets() -> (
+    None
+):
+    """Canonical skill mirror metadata survives redaction while secret hashes stay blocked."""
+    digest = "a1b2c3d4" * 8
+    safe_skill_meta = {
+        "repo_path": "skills_alexandria/alexandria-current-refresh/SKILL.md",
+        "skill_source_hash": digest,
+        "skill_published_body_hash": digest,
+    }
+    redacted, warnings = redacted_frontmatter(safe_skill_meta)
+    assert redacted == safe_skill_meta
+    assert warnings == []
+
+    # Secret-named *_hash fields, non-hex hashes, and base64 slash tokens must still redact.
+    unsafe_redacted, unsafe_warnings = redacted_frontmatter(
+        {
+            "secret_hash": digest,
+            "password_hash": digest,
+            "skill_source_hash": "g" * 64,
+            "repo_path": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9/abcdef1234567890abcdef",
+        }
+    )
+    assert "secret_hash" not in unsafe_redacted
+    assert "password_hash" not in unsafe_redacted
+    assert unsafe_redacted["skill_source_hash"] == "<REDACTED_LONG_VALUE>"
+    assert unsafe_redacted["repo_path"] == "<REDACTED_LONG_VALUE>"
+    assert unsafe_warnings

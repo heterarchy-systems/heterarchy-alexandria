@@ -26,7 +26,7 @@ class NativeModule(Protocol):
 
     def compute_contract_version(self) -> int: ...
 
-    def compute_retrieval_kernel_json(self, payload: bytes) -> bytes: ...
+    def retrieval_hybrid_candidate_limit(self, limit: int) -> int: ...
 
     def retrieval_merge_hybrid_indices(
         self,
@@ -45,6 +45,12 @@ class NativeModule(Protocol):
         tuple[int, int, int, int, int, int, int, int, int, int, int],
     ]: ...
 
+    def retrieval_rank_best_indices(
+        self,
+        candidates: list[tuple[str, float]],
+        limit: int,
+    ) -> list[tuple[int, float]]: ...
+
 
 def main() -> int:
     corpus = _load_json_object(CORPUS_PATH)
@@ -60,32 +66,22 @@ def main() -> int:
         native = _load_native_module(Path(directory))
         if native.compute_contract_version() != 1:
             raise AssertionError("native compute contract version must be 1")
+        if hasattr(native, "compute_retrieval_kernel_json"):
+            raise AssertionError("superseded compute_retrieval_kernel_json is still exposed")
 
         for raw_case in _require_list(corpus, "candidate_limit_cases"):
             case = _require_object(raw_case)
-            result = _compute(
-                native,
-                {
-                    "operation": "hybrid_candidate_limit",
-                    "limit": _require_int(case, "limit"),
-                },
+            actual_limit = native.retrieval_hybrid_candidate_limit(
+                _require_int(case, "limit")
             )
             call_count += 1
-            _assert_response(result, "hybrid_candidate_limit", case["expected"])
+            if actual_limit != _require_int(case, "expected"):
+                raise AssertionError(
+                    f"hybrid_candidate_limit mismatch: {actual_limit!r} != {case['expected']!r}"
+                )
 
         for raw_case in _require_list(corpus, "fusion_cases"):
             case = _require_object(raw_case)
-            result = _compute(
-                native,
-                {
-                    "operation": "merge_hybrid",
-                    "limit": _require_int(case, "limit"),
-                    "fts_candidates": _require_list(case, "fts_matches"),
-                    "vector_candidates": _require_list(case, "vector_matches"),
-                },
-            )
-            call_count += 1
-            _assert_response(result, "merge_hybrid", case["expected"])
             compact = native.retrieval_merge_hybrid_indices(
                 _context_ids(_require_list(case, "fts_matches")),
                 _context_ids(_require_list(case, "vector_matches")),
@@ -117,68 +113,39 @@ def main() -> int:
 
         for raw_case in _require_list(corpus, "best_match_cases"):
             case = _require_object(raw_case)
-            result = _compute(
-                native,
-                {
-                    "operation": "rank_best",
-                    "limit": _require_int(case, "limit"),
-                    "candidates": _require_list(case, "matches"),
-                },
+            candidates = [
+                (
+                    _require_string(_require_object(match), "context_id"),
+                    _require_float(_require_object(match), "score"),
+                )
+                for match in _require_list(case, "matches")
+            ]
+            actual_best = native.retrieval_rank_best_indices(
+                candidates,
+                _require_int(case, "limit"),
             )
             call_count += 1
-            _assert_response(result, "rank_best", case["expected"])
-
-        for raw_case in _require_list(corpus, "cosine_cases"):
-            case = _require_object(raw_case)
-            result = _compute(
-                native,
-                {
-                    "operation": "cosine_similarity",
-                    "left": _require_list(case, "left"),
-                    "right": _require_list(case, "right"),
-                },
-            )
-            call_count += 1
-            _assert_response(result, "cosine_similarity", case["expected"])
+            expected_best = [
+                (
+                    _require_int(_require_object(row), "candidate_index"),
+                    _require_float(_require_object(row), "score"),
+                )
+                for row in _require_list(case, "expected")
+            ]
+            if actual_best != expected_best:
+                raise AssertionError(
+                    f"compact rank_best mismatch: {actual_best!r} != {expected_best!r}"
+                )
 
     print(
         "retrieval-kernel-ffi-parity: PASS "
         f"candidate_limit={len(_require_list(corpus, 'candidate_limit_cases'))} "
-        f"fusion={len(_require_list(corpus, 'fusion_cases'))} "
         f"compact_fusion={len(_require_list(corpus, 'fusion_cases'))} "
         f"compact_trace_fusion={len(_require_list(corpus, 'fusion_cases'))} "
         f"best={len(_require_list(corpus, 'best_match_cases'))} "
-        f"cosine={len(_require_list(corpus, 'cosine_cases'))} "
         f"call_count={call_count}"
     )
     return 0
-
-
-def _compute(
-    native: NativeModule,
-    request: dict[str, JsonValue],
-) -> dict[str, JsonValue]:
-    payload: dict[str, JsonValue] = {
-        "contract_version": 1,
-        "retrieval_version": 1,
-        "request": request,
-    }
-    return _load_json_bytes(native.compute_retrieval_kernel_json(_encode(payload)))
-
-
-def _assert_response(
-    response: dict[str, JsonValue],
-    operation: str,
-    expected: JsonValue,
-) -> None:
-    if response.get("contract_version") != 1:
-        raise AssertionError(f"{operation}: unexpected contract version")
-    if response.get("retrieval_version") != 1:
-        raise AssertionError(f"{operation}: unexpected retrieval version")
-    if response.get("operation") != operation:
-        raise AssertionError(f"{operation}: operation identity drift")
-    if response.get("result") != expected:
-        raise AssertionError(f"{operation}: real-extension result mismatch")
 
 
 def _context_ids(matches: list[JsonValue]) -> list[str]:
@@ -298,18 +265,17 @@ def _native_library_path() -> Path:
     raise FileNotFoundError(f"native extension artifact is missing under {target}")
 
 
-def _encode(value: dict[str, JsonValue]) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-
-
 def _load_json_object(path: Path) -> dict[str, JsonValue]:
     return _require_object(
         cast(JsonValue, json.loads(path.read_text(encoding="utf-8")))
     )
 
 
-def _load_json_bytes(value: bytes) -> dict[str, JsonValue]:
-    return _require_object(cast(JsonValue, json.loads(value)))
+def _require_float(value: dict[str, JsonValue], key: str) -> float:
+    candidate = value.get(key)
+    if isinstance(candidate, bool) or not isinstance(candidate, int | float):
+        raise TypeError(f"expected JSON number at {key}")
+    return float(candidate)
 
 
 def _require_object(value: JsonValue) -> dict[str, JsonValue]:

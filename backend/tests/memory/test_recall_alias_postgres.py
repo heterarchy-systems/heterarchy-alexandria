@@ -16,17 +16,14 @@ from tests.memory.context_retrieval_kernel_test_provider import (
 )
 from tests.memory.context_services import create_context_services
 
-from app.memory.application.reconciliation.conflicts.memory_temporal_recall_service import (
+from app.memory.application.retrieval.recall.recall_service import RecallService
+from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
-from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import RecallOutcome, RecallScopeMode
-from app.memory.infrastructure.repositories.memory_reconciliation_repository import (
-    SqlAlchemyMemoryReconciliationRepository,
-)
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import (
@@ -127,7 +124,6 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                 )
                 temporal_service = MemoryTemporalRecallService(
                     context_service=context_service.retrieval,
-                    repository=SqlAlchemyMemoryReconciliationRepository(session),
                 )
                 recall_service = RecallService(
                     context_service=context_service.retrieval,

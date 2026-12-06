@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import Select, func, select, text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from app.mcp_server.local_oauth.contracts import (
     LocalMcpOAuthSettings,
@@ -18,8 +24,7 @@ from app.mcp_server.local_oauth.contracts import (
 )
 from app.mcp_server.local_oauth.local_oauth_enums import LocalOAuthTokenKind
 from app.mcp_server.local_oauth.orm import (
-    McpOAuthAuthorizationCodeORM,
-    McpOAuthAuthorizationRequestORM,
+    McpOAuthAuthorizationORM,
     McpOAuthClientORM,
     McpOAuthPairingCodeORM,
     McpOAuthTokenORM,
@@ -40,9 +45,14 @@ _SCOPES = ["alexandria:mcp", "offline_access"]
 _WAIT_TIMEOUT_SECONDS = 5.0
 
 
+type _RowLockSelect = (
+    Select[tuple[McpOAuthAuthorizationORM]] | Select[tuple[McpOAuthTokenORM]]
+)
+
+
 def _session_factory(
     database_url: str,
-) -> tuple[object, async_sessionmaker[AsyncSession], str]:
+) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession], str]:
     application_name = f"oauth-race-{uuid4().hex}"
     engine = create_async_engine(
         database_url,
@@ -91,13 +101,13 @@ async def _wait_for_lock_waiters(
     )
 
 
-async def _run_two_while_row_is_locked(
+async def _run_two_while_row_is_locked[FirstT, SecondT](
     session_factory: async_sessionmaker[AsyncSession],
     application_name: str,
-    row_lock_query: object,
-    first_operation: Callable[[], Awaitable[object]],
-    second_operation: Callable[[], Awaitable[object]],
-) -> tuple[object, object]:
+    row_lock_query: _RowLockSelect,
+    first_operation: Callable[[], Awaitable[FirstT]],
+    second_operation: Callable[[], Awaitable[SecondT]],
+) -> tuple[FirstT, SecondT]:
     """Hold one row lock until both OAuth transactions are queued in PostgreSQL."""
     async with session_factory() as blocker:
         await blocker.begin()
@@ -112,10 +122,17 @@ async def _run_two_while_row_is_locked(
             await asyncio.gather(first, second, return_exceptions=True)
             raise
         await blocker.rollback()
-    results = await asyncio.gather(first, second, return_exceptions=True)
-    failures = [result for result in results if isinstance(result, BaseException)]
+    first_result, second_result = await asyncio.gather(
+        first, second, return_exceptions=True
+    )
+    failures = [
+        result
+        for result in (first_result, second_result)
+        if isinstance(result, BaseException)
+    ]
     assert failures == []
-    first_result, second_result = results
+    assert not isinstance(first_result, BaseException)
+    assert not isinstance(second_result, BaseException)
     return first_result, second_result
 
 
@@ -125,16 +142,19 @@ async def _seed_authorization_code(
     await _seed_client(session_factory)
     async with session_factory() as session, session.begin():
         session.add(
-            McpOAuthAuthorizationCodeORM(
-                code_hash=code_hash,
+            McpOAuthAuthorizationORM(
+                request_id=f"code:{code_hash}",
                 client_id=_CLIENT_NAME,
+                client_name="OAuth race test",
+                state=None,
                 scopes=_SCOPES,
                 code_challenge="pkce-challenge",
                 redirect_uri="https://client.example/callback",
                 redirect_uri_provided_explicitly=True,
                 resource=_RESOURCE,
                 expires_at=now + 600,
-                consumed_at=None,
+                approval_attempts=0,
+                code_hash=code_hash,
             )
         )
 
@@ -205,7 +225,9 @@ def test_concurrent_authorization_code_exchange_consumes_one_code_once() -> None
             await _seed_authorization_code(sessions, code_hash, now)
             repository = LocalOAuthGrantRepository(sessions)
 
-            async def exchange(access: str, refresh: str, family: str):
+            async def exchange(
+                access: str, refresh: str, family: str
+            ) -> LocalOAuthAuthorizationCodeRecord | None:
                 return await repository.exchange_authorization_code(
                     code_hash=code_hash,
                     access_token_hash=hash_opaque_value(access),
@@ -219,8 +241,8 @@ def test_concurrent_authorization_code_exchange_consumes_one_code_once() -> None
             first, second = await _run_two_while_row_is_locked(
                 sessions,
                 application_name,
-                select(McpOAuthAuthorizationCodeORM)
-                .where(McpOAuthAuthorizationCodeORM.code_hash == code_hash)
+                select(McpOAuthAuthorizationORM)
+                .where(McpOAuthAuthorizationORM.code_hash == code_hash)
                 .with_for_update(),
                 lambda: exchange("access-1", "refresh-1", "family-1"),
                 lambda: exchange("access-2", "refresh-2", "family-2"),
@@ -243,8 +265,6 @@ def test_concurrent_authorization_code_exchange_consumes_one_code_once() -> None
         finally:
             await engine.dispose()
 
-    import os
-
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
 
@@ -263,7 +283,7 @@ def test_concurrent_refresh_rotation_issues_one_replacement_pair() -> None:
             )
             repository = LocalOAuthGrantRepository(sessions)
 
-            async def rotate(generation: str):
+            async def rotate(generation: str) -> LocalOAuthTokenRecord | None:
                 return await repository.rotate_refresh_token(
                     old_refresh_hash=refresh_hash,
                     access_token_hash=hash_opaque_value(f"{generation}-access"),
@@ -288,8 +308,6 @@ def test_concurrent_refresh_rotation_issues_one_replacement_pair() -> None:
         finally:
             await engine.dispose()
 
-    import os
-
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
 
@@ -308,7 +326,7 @@ def test_concurrent_refresh_rotation_and_revocation_leave_no_active_tokens() -> 
             )
             repository = LocalOAuthGrantRepository(sessions)
 
-            async def rotate():
+            async def rotate() -> LocalOAuthTokenRecord | None:
                 return await repository.rotate_refresh_token(
                     old_refresh_hash=refresh_hash,
                     access_token_hash=hash_opaque_value("rotated-access"),
@@ -319,7 +337,7 @@ def test_concurrent_refresh_rotation_and_revocation_leave_no_active_tokens() -> 
                     now=now,
                 )
 
-            async def revoke():
+            async def revoke() -> None:
                 await repository.revoke_token_family(access_hash, now)
 
             rotation_result, _ = await _run_two_while_row_is_locked(
@@ -335,8 +353,6 @@ def test_concurrent_refresh_rotation_and_revocation_leave_no_active_tokens() -> 
             assert await _family_token_state(sessions, family_id) == (expected_rows, 0)
         finally:
             await engine.dispose()
-
-    import os
 
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
@@ -441,8 +457,6 @@ def test_client_delete_and_refresh_rotation_share_mutation_lock_across_stores() 
             await asyncio.gather(*tasks, return_exceptions=True)
             await engine.dispose()
 
-    import os
-
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
 
@@ -474,13 +488,15 @@ def test_oauth_mutation_rejects_non_read_committed_isolation() -> None:
                 0,
             )
             async with sessions() as session:
-                code = await session.get(McpOAuthAuthorizationCodeORM, code_hash)
+                code = await session.scalar(
+                    select(McpOAuthAuthorizationORM).where(
+                        McpOAuthAuthorizationORM.code_hash == code_hash
+                    )
+                )
             assert code is not None
-            assert code.consumed_at is None
+            assert code.code_hash == code_hash
         finally:
             await engine.dispose()
-
-    import os
 
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
@@ -536,7 +552,7 @@ async def _seed_authorization_request(
     await _seed_client(session_factory)
     async with session_factory() as session, session.begin():
         session.add(
-            McpOAuthAuthorizationRequestORM(
+            McpOAuthAuthorizationORM(
                 request_id=request_id,
                 client_id=_CLIENT_NAME,
                 client_name="OAuth race test",
@@ -548,7 +564,7 @@ async def _seed_authorization_request(
                 resource=_RESOURCE,
                 expires_at=now + 600,
                 approval_attempts=0,
-                consumed_at=None,
+                code_hash=None,
             )
         )
 
@@ -570,14 +586,14 @@ def test_cancellation_releases_aggregate_lock_while_code_row_remains_blocked() -
             await blocker.begin()
             assert (
                 await blocker.scalar(
-                    select(McpOAuthAuthorizationCodeORM)
-                    .where(McpOAuthAuthorizationCodeORM.code_hash == code_hash)
+                    select(McpOAuthAuthorizationORM)
+                    .where(McpOAuthAuthorizationORM.code_hash == code_hash)
                     .with_for_update()
                 )
                 is not None
             )
 
-            async def exchange_code() -> object:
+            async def exchange_code() -> LocalOAuthAuthorizationCodeRecord | None:
                 return await grant_repository.exchange_authorization_code(
                     code_hash=code_hash,
                     access_token_hash=hash_opaque_value("cancelled-access"),
@@ -604,26 +620,32 @@ def test_cancellation_releases_aggregate_lock_while_code_row_remains_blocked() -
                 )
 
             async with sessions() as verification:
-                code = await verification.get(McpOAuthAuthorizationCodeORM, code_hash)
+                code = await verification.scalar(
+                    select(McpOAuthAuthorizationORM).where(
+                        McpOAuthAuthorizationORM.code_hash == code_hash
+                    )
+                )
                 pairing_count = await verification.scalar(
                     select(func.count()).select_from(McpOAuthPairingCodeORM)
                 )
             assert code is not None
-            assert code.consumed_at is None
+            assert code.code_hash == code_hash
             assert pairing_count == 1
             await blocker.rollback()
             async with sessions() as verification:
-                code = await verification.get(McpOAuthAuthorizationCodeORM, code_hash)
+                code = await verification.scalar(
+                    select(McpOAuthAuthorizationORM).where(
+                        McpOAuthAuthorizationORM.code_hash == code_hash
+                    )
+                )
                 tokens = await _family_token_state(sessions, "cancelled-family")
             assert code is not None
-            assert code.consumed_at is None
+            assert code.code_hash == code_hash
             assert tokens == (0, 0)
         finally:
             await blocker.rollback()
             await blocker.close()
             await engine.dispose()
-
-    import os
 
     asyncio.run(scenario(os.environ["DATABASE_URL"]))
 
@@ -658,8 +680,8 @@ def test_approval_rechecks_failed_attempt_limit_after_aggregate_lock_wait() -> N
             await blocker.begin()
             assert (
                 await blocker.scalar(
-                    select(McpOAuthAuthorizationRequestORM)
-                    .where(McpOAuthAuthorizationRequestORM.request_id == request_id)
+                    select(McpOAuthAuthorizationORM)
+                    .where(McpOAuthAuthorizationORM.request_id == request_id)
                     .with_for_update()
                 )
                 is not None
@@ -698,21 +720,22 @@ def test_approval_rechecks_failed_attempt_limit_after_aggregate_lock_wait() -> N
             assert rejected.value.status_code == 429
             async with sessions() as session:
                 request = await session.get(
-                    McpOAuthAuthorizationRequestORM,
+                    McpOAuthAuthorizationORM,
                     request_id,
                 )
                 issued_codes = await session.scalar(
                     select(func.count())
-                    .select_from(McpOAuthAuthorizationCodeORM)
-                    .where(McpOAuthAuthorizationCodeORM.client_id == _CLIENT_NAME)
+                    .select_from(McpOAuthAuthorizationORM)
+                    .where(
+                        McpOAuthAuthorizationORM.client_id == _CLIENT_NAME,
+                        McpOAuthAuthorizationORM.code_hash.is_not(None),
+                    )
                 )
             assert request is not None
             assert request.approval_attempts == 1
-            assert request.consumed_at is None
+            assert request.code_hash is None
             assert issued_codes == 0
         finally:
             await engine.dispose()
-
-    import os
 
     asyncio.run(scenario(os.environ["DATABASE_URL"]))

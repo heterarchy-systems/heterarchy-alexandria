@@ -18,7 +18,7 @@ from app.platform.middleware.database_session import (
     mark_database_transaction_read_only,
 )
 
-router = APIRouter(prefix="/skills", tags=["operations-skills"])
+router = APIRouter(prefix="/operations/skills", tags=["operations-skills"])
 
 
 @router.get(

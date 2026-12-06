@@ -72,7 +72,6 @@ def capability_snapshot(
         readiness.rag.embedding, "embedding", readiness
     )
     graph = _SubsystemCapabilityClassifier.graph_capability(readiness)
-    reconciliation = _SubsystemCapabilityClassifier.reconciliation_capability(readiness)
     return OperationalCapabilitySnapshot(
         checked_at=readiness.checked_at,
         core_memory=core,
@@ -83,12 +82,11 @@ def capability_snapshot(
         vector=vector,
         embedding=embedding,
         graph=graph,
-        reconciliation=reconciliation,
     )
 
 
 class _SubsystemCapabilityClassifier:
-    """Classify individual storage, index, RAG, graph, and reconciliation capabilities."""
+    """Classify individual storage, index, RAG, and graph capabilities."""
 
     @staticmethod
     def source_capability(
@@ -273,49 +271,6 @@ class _SubsystemCapabilityClassifier:
             freshness=OperationalCapabilityFreshness.UNKNOWN,
         )
 
-    @staticmethod
-    def reconciliation_capability(
-        readiness: OperationalReadinessSnapshot,
-    ) -> OperationalCapability:
-        """Classify reconciliation reachability and existing diagnostics.
-
-        Args:
-            readiness: Full operational readiness snapshot.
-
-        Returns:
-            Reconciliation capability classification.
-        """
-        reconciliation = readiness.reconciliation
-        if not reconciliation.configured:
-            return OperationalCapability(
-                state=OperationalCapabilityState.OPTIONAL,
-                ready=False,
-                blockers=(),
-                warnings=("reconciliation_unconfigured",),
-            )
-        if not reconciliation.reachable:
-            return OperationalCapability(
-                state=OperationalCapabilityState.BLOCKED,
-                ready=False,
-                blockers=("reconciliation_unreachable",),
-                warnings=(),
-            )
-        warnings: list[str] = []
-        if reconciliation.open_conflicts or reconciliation.reviewing_conflicts:
-            warnings.append("reconciliation_review_required")
-        if reconciliation.failed_results:
-            warnings.append("reconciliation_failures_present")
-        return OperationalCapability(
-            state=(
-                OperationalCapabilityState.DEGRADED
-                if warnings
-                else OperationalCapabilityState.READY
-            ),
-            ready=not warnings,
-            blockers=(),
-            warnings=tuple(warnings),
-        )
-
 
 class _CoreSemanticCapabilityEvaluator:
     """Derive freshness, blockers, and warnings for core and semantic capability lanes."""
@@ -406,11 +361,6 @@ class _CoreSemanticCapabilityEvaluator:
             or readiness.vault.error_notes is None
         ):
             warnings.append("metadata_index_unknown")
-        reconciliation = readiness.reconciliation
-        if reconciliation.configured and not reconciliation.reachable:
-            warnings.append("memory_reconciliation_repository_unreachable")
-        if reconciliation.open_conflicts or reconciliation.reviewing_conflicts:
-            warnings.append("memory_reconciliation_review_required")
         return warnings
 
     @staticmethod

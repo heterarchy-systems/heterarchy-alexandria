@@ -151,19 +151,6 @@ class ObsidianContextLifecycleStatus(StrEnum):
         """
         return (cls.ACTIVE.value, cls.CURRENT.value)
 
-    @classmethod
-    def default_excluded_values(cls) -> tuple[str, ...]:
-        """Return known status values excluded from default Context recall.
-
-        Returns:
-            Status values excluded from default recall.
-        """
-        return tuple(
-            status.value
-            for status in cls
-            if status.value not in cls.default_recall_values()
-        )
-
     def is_default_recall_visible(self) -> bool:
         """Return whether this lifecycle status belongs in default recall.
 

@@ -55,18 +55,8 @@ cover/
 *.mo
 *.pot
 
-# Django stuff:
+# Logs
 *.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-
-# Flask stuff:
-instance/
-.webassets-cache
-
-# Scrapy stuff:
-.scrapy
 
 # Sphinx documentation
 docs/_build/
@@ -75,77 +65,15 @@ docs/_build/
 .pybuilder/
 target/
 
-# Jupyter Notebook
+# Jupyter Notebook / IPython
 .ipynb_checkpoints
-
-# IPython
 profile_default/
 ipython_config.py
-
-# pyenv
-#   For a library or package, you might want to ignore these files since the code is
-#   intended to run in multiple environments; otherwise, check them in:
-# .python-version
-
-# pipenv
-#   According to pypa/pipenv#598, it is recommended to include Pipfile.lock in version control.
-#   However, in case of collaboration, if having platform-specific dependencies or dependencies
-#   having no cross-platform support, pipenv may install dependencies that don't work, or not
-#   install all needed dependencies.
-# Pipfile.lock
-
-# UV
-#   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
-#   This is especially recommended for binary packages to ensure reproducibility, and is more
-#   commonly ignored for libraries.
-# uv.lock
-
-# poetry
-#   Similar to Pipfile.lock, it is generally recommended to include poetry.lock in version control.
-#   This is especially recommended for binary packages to ensure reproducibility, and is more
-#   commonly ignored for libraries.
-#   https://python-poetry.org/docs/basic-usage/#commit-your-poetrylock-file-to-version-control
-# poetry.lock
-# poetry.toml
-
-# pdm
-#   Similar to Pipfile.lock, it is generally recommended to include pdm.lock in version control.
-#   pdm recommends including project-wide configuration in pdm.toml, but excluding .pdm-python.
-#   https://pdm-project.org/en/latest/usage/project/#working-with-version-control
-# pdm.lock
-# pdm.toml
-.pdm-python
-.pdm-build/
-
-# pixi
-#   Similar to Pipfile.lock, it is generally recommended to include pixi.lock in version control.
-# pixi.lock
-#   Pixi creates a virtual environment in the .pixi directory, just like venv module creates one
-#   in the .venv directory. It is recommended not to include this directory in version control.
-.pixi
-
-# PEP 582; used by e.g. github.com/David-OConnor/pyflow and github.com/pdm-project/pdm
-__pypackages__/
-
-# Celery stuff
-celerybeat-schedule
-celerybeat.pid
 
 # Redis
 *.rdb
 *.aof
 *.pid
-
-# RabbitMQ
-mnesia/
-rabbitmq/
-rabbitmq-data/
-
-# ActiveMQ
-activemq-data/
-
-# SageMath parsed files
-*.sage.py
 
 # Environments
 .env
@@ -212,41 +140,14 @@ tempCodeRunnerFile.py
 # PyPI configuration file
 .pypirc
 
-# Marimo
-marimo/_static/
-marimo/_lsp/
-__marimo__/
-
-# Streamlit
-.streamlit/secrets.toml
-
-# Next.js
-.next
-node_modules/
-
-# Backend runtime SQLite databases
-backend/**/*.db
-backend/**/*.db-*
-backend/**/*.sqlite
-backend/**/*.sqlite-*
-backend/**/*.sqlite3
-backend/**/*.sqlite3-*
-
-
 # Local agent runtime state
 .agent-remote/
-
 dev_timeline/
 
-# Local/generated planning docs stay out of git; only shared assets are kept.
+# Local/generated planning docs stay out of git; only canonical docs and shared assets are kept.
 docs/*
 !docs/agent-memory-platform.md
-!docs/project_subject/
-!docs/project_subject/**
-!docs/project_remaining_work/
-!docs/project_remaining_work/**
-!docs/plans/
-!docs/plans/**
+!docs/backend_lib.md
 !docs/assets/
 !docs/assets/**
 !docs/install_guides/
@@ -257,19 +158,12 @@ docs/*
 # Local heterarchy-alexandria runtime data: embedding/vector caches and
 # downloaded model cache files are machine-local state and must not be committed.
 backend/data/
-.comx-agent/
-.chatgpt2codex/
-.playwright-mcp/
-# Playwright demo recordings (generated locally)
-docs/assets/demo/recordings/
 backend/.smoke/
-docs/jobs/**
-
-docs/deprecated/**
-.codex/**
-.codegraph/
 backend/.fastembed_cache
-
+docs/jobs/**
+docs/deprecated/**
+.codex/
+.codegraph/
 .agents/
 
 # Finder metadata is local-only.
@@ -277,6 +171,6 @@ backend/.fastembed_cache
 
 # build target symlinks (SSD cache convention)
 native/target
-.codex/
+
 # Feature settings contain local deployment values and credentials.
 module_setting_envs/*_settings.env

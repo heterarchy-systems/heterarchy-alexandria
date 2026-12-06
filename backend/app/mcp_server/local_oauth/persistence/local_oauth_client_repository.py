@@ -18,14 +18,14 @@ from app.mcp_server.local_oauth.local_oauth_enums import (
     LocalOAuthTokenKind,
 )
 from app.mcp_server.local_oauth.orm import (
-    McpOAuthAuthorizationCodeORM,
-    McpOAuthAuthorizationRequestORM,
+    McpOAuthAuthorizationORM,
     McpOAuthClientORM,
     McpOAuthTokenORM,
 )
 from app.mcp_server.local_oauth.persistence.oauth_mutation_lock import (
     lock_oauth_mutation,
 )
+from app.mcp_server.local_oauth.persistence.oauth_state_gc import prune_oauth_tokens
 from app.shared.types.extra_types import JSONObject, JSONValue
 
 
@@ -157,6 +157,8 @@ class LocalOAuthClientRepository:
             )
             for row in rows:
                 row.expires_at += extension_seconds
+            await session.flush()
+            await prune_oauth_tokens(session=session, now=now)
             return len(rows)
 
     async def delete_client(self, client_id: str) -> bool:
@@ -174,8 +176,7 @@ class LocalOAuthClientRepository:
             if row is None:
                 return False
             for child_model in (
-                McpOAuthAuthorizationRequestORM,
-                McpOAuthAuthorizationCodeORM,
+                McpOAuthAuthorizationORM,
                 McpOAuthTokenORM,
             ):
                 await session.execute(
@@ -234,7 +235,6 @@ class LocalOAuthConnectionProjection:
             ),
             issued_at=client_row.issued_at,
             status=LocalOAuthConnectionProjection.connection_status(
-                refresh_rows=refresh_rows,
                 unrevoked_refresh_rows=unrevoked_refresh_rows,
                 active_refresh_rows=active_refresh_rows,
             ),
@@ -255,14 +255,12 @@ class LocalOAuthConnectionProjection:
 
     @staticmethod
     def connection_status(
-        refresh_rows: tuple[McpOAuthTokenORM, ...],
         unrevoked_refresh_rows: tuple[McpOAuthTokenORM, ...],
         active_refresh_rows: tuple[McpOAuthTokenORM, ...],
     ) -> LocalOAuthClientConnectionStatus:
         """Classify a client from its refresh-token lifecycle state.
 
         Args:
-            refresh_rows: All refresh-token rows.
             unrevoked_refresh_rows: Refresh-token rows that are not revoked.
             active_refresh_rows: Unrevoked refresh tokens that have not expired.
 

@@ -2,22 +2,19 @@
 
 Every call must run on the caller's active mutation session so the change
 record commits (or rolls back) together with the Context mutation it
-describes; the sequence allocator advances inside that same transaction.
+describes; PostgreSQL allocates strictly monotonic sequence numbers via
+the native ``IDENTITY`` sequence on ``context_change_log.sequence`` without
+locking a singleton counter row.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.memory.domain.event_enum.context_enums import ContextChangeKind
-from app.memory.infrastructure.models.context_models import (
-    ContextChangeLogMetaORM,
-    ContextChangeLogORM,
-)
+from app.memory.infrastructure.models.context_models import ContextChangeLogORM
 from app.shared.compute.native_text_hashing import hash_text
 
 
@@ -50,20 +47,8 @@ async def record_context_change(
         content_hash: Post-change content digest.
         recorded_at: Mutation timestamp shared with the mutated row.
     """
-    await session.execute(
-        pg_insert(ContextChangeLogMetaORM)
-        .values(singleton_id=1, high_water_seq=0)
-        .on_conflict_do_nothing(index_elements=[ContextChangeLogMetaORM.singleton_id])
-    )
-    allocated = await session.execute(
-        update(ContextChangeLogMetaORM)
-        .where(ContextChangeLogMetaORM.singleton_id == 1)
-        .values(high_water_seq=ContextChangeLogMetaORM.high_water_seq + 1)
-        .returning(ContextChangeLogMetaORM.high_water_seq)
-    )
     session.add(
         ContextChangeLogORM(
-            sequence=allocated.scalar_one(),
             context_id=context_id,
             change_kind=change_kind.value,
             content_hash=content_hash,
