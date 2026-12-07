@@ -202,6 +202,7 @@ def temporal_state_from_context_metadata(
         valid_to=valid_to,
         is_current=(
             not context.is_archived
+            and (valid_from is None or valid_from <= reference_now)
             and (valid_to is None or valid_to > reference_now)
             and not superseded_by
         ),

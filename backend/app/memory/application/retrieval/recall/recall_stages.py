@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.memory.application.contexts.records.context_service_ports import (
@@ -12,6 +13,7 @@ from app.memory.application.retrieval.planning.context_scope_filter import (
     filter_context_matches,
 )
 from app.memory.application.retrieval.recall.recall_policy import RecallStagePolicy
+from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -51,6 +53,7 @@ class RecallStageExecutor:
         context_service: ContextSearchDiagnosticsPort,
         temporal_recall_service: MemoryTemporalRecallService,
         exact_selector_resolver: RecallExactSelectorResolver,
+        session_rollback: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Initialize the existing retrieval and temporal authorities.
 
@@ -58,10 +61,12 @@ class RecallStageExecutor:
             context_service: Context search service dependency.
             temporal_recall_service: Temporal recall projection service dependency.
             exact_selector_resolver: Canonical source-read adapter for exact selectors.
+            session_rollback: Optional async rollback callback after failed SQL stages.
         """
         self._context_service = context_service
         self._temporal_recall_service = temporal_recall_service
         self._exact_selector_resolver = exact_selector_resolver
+        self._session_rollback = session_rollback
 
     async def resolve_exact(
         self,
@@ -103,6 +108,7 @@ class RecallStageExecutor:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            await safe_session_rollback(self._session_rollback)
             return _StageOutput(
                 matches=(),
                 trace=RecallStageTrace(
@@ -167,6 +173,7 @@ class RecallStageExecutor:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            await safe_session_rollback(self._session_rollback)
             return _StageOutput(
                 matches=tuple(filtered),
                 trace=RecallStageTrace(
@@ -263,6 +270,7 @@ class RecallStageExecutor:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            await safe_session_rollback(self._session_rollback)
             return _StageOutput(
                 matches=(),
                 trace=RecallStageTrace(

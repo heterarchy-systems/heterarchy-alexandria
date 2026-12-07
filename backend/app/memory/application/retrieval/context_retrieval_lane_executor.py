@@ -220,6 +220,7 @@ class ContextRetrievalLaneExecutor:
         Returns:
             First non-empty variant ranked to the requested Context limit.
         """
+        original_query = recall.original_query or recall.query
         for query_variant in context_query_variants(recall.query):
             if collector is not None:
                 collector.fts_query_variants_attempted += 1
@@ -227,6 +228,7 @@ class ContextRetrievalLaneExecutor:
             variant_recall = ContextFtsRecall(
                 query=query_variant,
                 recall_filter=recall.recall_filter,
+                original_query=original_query,
             )
             for source in self._search_sources:
                 source_matches = await source.search_fts(variant_recall)

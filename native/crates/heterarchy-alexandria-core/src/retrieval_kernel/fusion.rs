@@ -208,8 +208,8 @@ where
 ///
 /// Duplicate contexts inside one lane are ignored after their original lane position has
 /// already consumed a rank. FTS is processed before vector candidates. Cross-lane evidence
-/// uses the maximum contribution rather than a sum, and equal contributions keep the first
-/// representative.
+/// retains the stronger single-lane reciprocal-rank contribution without double-counting noisy
+/// fallback matches, and equal contributions keep the first representative.
 ///
 /// # Errors
 ///

@@ -357,6 +357,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         context_service=memory.context_search_service,
         temporal_recall_service=memory.memory_temporal_recall_service,
         exact_selector_resolver=recall_exact_selector_resolver,
+        session_rollback=db_session.provided.rollback,
     )
     operational_runtime_provenance_service = providers.Singleton(
         OperationalRuntimeProvenanceService,

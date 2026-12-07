@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,10 +21,18 @@ from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
+from app.memory.domain.contracts.context_recall_contracts import (
+    ContextRecallFilter,
+    ContextVectorRecall,
+    validated_scope_identity,
+)
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import RecallOutcome, RecallScopeMode
+from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_query_store import (
+    ObsidianContextQueryStore,
+)
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import (
@@ -38,6 +47,7 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 )
 from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.shared.infrastructure.database import Database
+from app.shared.types.embedding_types import EMBEDDING_VECTOR_DIMENSIONS
 from app.shared.types.extra_types import JSONValue
 
 
@@ -351,3 +361,282 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
             await database.shutdown()
 
     anyio.run(scenario)
+
+
+def test_postgres_filtered_hnsw_vector_recall_avoids_topk_starvation() -> None:
+    """Filtered HNSW vector recall returns selective project matches via iterative scan."""
+
+    def unit_vector(angle: float, *, target_axis: int) -> tuple[float, ...]:
+        values = [0.0] * EMBEDDING_VECTOR_DIMENSIONS
+        values[0] = math.cos(angle)
+        values[target_axis] = math.sin(angle)
+        return tuple(values)
+
+    async def scenario() -> tuple[
+        tuple[str, str, str],
+        list[str],
+        list[str],
+        list[float],
+        list[float],
+        str,
+        int,
+    ]:
+        database = Database(os.environ["DATABASE_URL"], create_schema=True)
+        await database.initialize()
+        now = datetime(2026, 12, 7, tzinfo=UTC)
+        model_name = "hnsw-iterative-scan-test"
+        fingerprint_key = "hnsw-iterative-scan-fp"
+        query_vector = unit_vector(0.0, target_axis=1)
+        try:
+            async with database.session() as write_session:
+                # 260 noise chunks in project-a sit closer to query_vector than
+                # any project-b chunk, exceeding hnsw.ef_search=200 globally.
+                chunks_to_add: list[ObsidianChunkORM] = []
+                for idx in range(260):
+                    note_id = f"noise-a-{idx:03d}"
+                    write_session.add(
+                        ObsidianFileORM(
+                            note_id=note_id,
+                            relative_path=f"Alexandria/Noise/{note_id}.md",
+                            alexandria_type="context",
+                            title=f"Noise A {idx}",
+                            status="current",
+                            tags=["noise"],
+                            project="project-a",
+                            content_hash=f"{idx:064x}",
+                            frontmatter_json={"scope": "PROJECT"},
+                            body=f"Noise note {idx} in project-a.",
+                            index_status="indexed",
+                            size_bytes=64,
+                            modified_at=now,
+                            indexed_at=now,
+                        )
+                    )
+                    chunks_to_add.append(
+                        ObsidianChunkORM(
+                            id=f"chunk-{note_id}",
+                            note_id=note_id,
+                            chunk_index=0,
+                            heading_path="# Noise",
+                            text=f"Noise chunk {idx} in project-a.",
+                            token_count=5,
+                            content_hash=f"{idx + 1000:064x}",
+                            embedding=unit_vector(
+                                0.01 + 0.0005 * idx,
+                                target_axis=1,
+                            ),
+                            embedding_model=model_name,
+                            embedding_dimensions=EMBEDDING_VECTOR_DIMENSIONS,
+                            embedding_provider="TEST",
+                            embedding_fingerprint_key=fingerprint_key,
+                            embedding_indexed_at=now,
+                            created_at=now,
+                        )
+                    )
+                for idx in range(6):
+                    note_id = f"target-b-{idx}"
+                    write_session.add(
+                        ObsidianFileORM(
+                            note_id=note_id,
+                            relative_path=f"Alexandria/Target/{note_id}.md",
+                            alexandria_type="context",
+                            title=f"Target B {idx}",
+                            status="current",
+                            tags=["target"],
+                            project="project-b",
+                            content_hash=f"{idx + 2000:064x}",
+                            frontmatter_json={"scope": "PROJECT"},
+                            body=f"Selective target note {idx} in project-b.",
+                            index_status="indexed",
+                            size_bytes=64,
+                            modified_at=now,
+                            indexed_at=now,
+                        )
+                    )
+                    chunks_to_add.append(
+                        ObsidianChunkORM(
+                            id=f"chunk-{note_id}",
+                            note_id=note_id,
+                            chunk_index=0,
+                            heading_path="# Target",
+                            text=f"Selective target chunk {idx} in project-b.",
+                            token_count=6,
+                            content_hash=f"{idx + 3000:064x}",
+                            embedding=unit_vector(
+                                0.35 + 0.015 * idx,
+                                target_axis=2,
+                            ),
+                            embedding_model=model_name,
+                            embedding_dimensions=EMBEDDING_VECTOR_DIMENSIONS,
+                            embedding_provider="TEST",
+                            embedding_fingerprint_key=fingerprint_key,
+                            embedding_indexed_at=now,
+                            created_at=now,
+                        )
+                    )
+                await write_session.flush()
+                write_session.add_all(chunks_to_add)
+                await write_session.commit()
+                await write_session.execute(text("ANALYZE obsidian_files"))
+                await write_session.execute(text("ANALYZE obsidian_chunks"))
+                await write_session.commit()
+
+            recall_project_a = ContextVectorRecall(
+                query_embedding=query_vector,
+                model_name=model_name,
+                dimensions=EMBEDDING_VECTOR_DIMENSIONS,
+                fingerprint_key=fingerprint_key,
+                recall_filter=ContextRecallFilter(
+                    limit=6,
+                    kind=None,
+                    scope_identity=validated_scope_identity(
+                        (ContextScope.PROJECT,),
+                        "project-a",
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    lifecycle_statuses=None,
+                ),
+            )
+            recall_project_b = ContextVectorRecall(
+                query_embedding=query_vector,
+                model_name=model_name,
+                dimensions=EMBEDDING_VECTOR_DIMENSIONS,
+                fingerprint_key=fingerprint_key,
+                recall_filter=ContextRecallFilter(
+                    limit=6,
+                    kind=None,
+                    scope_identity=validated_scope_identity(
+                        (ContextScope.PROJECT,),
+                        "project-b",
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    lifecycle_statuses=None,
+                ),
+            )
+            recall_project_b_top3 = ContextVectorRecall(
+                query_embedding=query_vector,
+                model_name=model_name,
+                dimensions=EMBEDDING_VECTOR_DIMENSIONS,
+                fingerprint_key=fingerprint_key,
+                recall_filter=ContextRecallFilter(
+                    limit=3,
+                    kind=None,
+                    scope_identity=validated_scope_identity(
+                        (ContextScope.PROJECT,),
+                        "project-b",
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    lifecycle_statuses=None,
+                ),
+            )
+
+            captured_vector_query: list[tuple[str, tuple[object, ...]]] = []
+
+            def capture_vector_sql(
+                _connection: object,
+                _cursor: object,
+                statement: str,
+                parameters: object,
+                _context: object,
+                _executemany: bool,
+            ) -> None:
+                if "<=>" in statement and isinstance(parameters, tuple):
+                    captured_vector_query.append((statement, parameters))
+
+            async with database.session() as query_session:
+                iterative_scan = str(
+                    await query_session.scalar(text("SHOW hnsw.iterative_scan"))
+                )
+                ef_search = str(await query_session.scalar(text("SHOW hnsw.ef_search")))
+                max_scan_tuples = str(
+                    await query_session.scalar(text("SHOW hnsw.max_scan_tuples"))
+                )
+                hnsw_settings = (iterative_scan, ef_search, max_scan_tuples)
+
+                # Force HNSW index scan (no seqscan/bitmap/sort fallback) so the
+                # small test corpus exercises ix_obsidian_chunks_embedding_hnsw
+                # just like the production corpus does.
+                await query_session.execute(text("SET LOCAL enable_seqscan = off"))
+                await query_session.execute(text("SET LOCAL enable_bitmapscan = off"))
+                await query_session.execute(text("SET LOCAL enable_sort = off"))
+                store = ObsidianContextQueryStore(session=query_session)
+                noise_matches = await store.search_vector(recall_project_a)
+
+                event.listen(
+                    database.engine.sync_engine,
+                    "before_cursor_execute",
+                    capture_vector_sql,
+                )
+                try:
+                    target_matches = await store.search_vector(recall_project_b)
+                    top3_target_matches = await store.search_vector(
+                        recall_project_b_top3
+                    )
+                finally:
+                    event.remove(
+                        database.engine.sync_engine,
+                        "before_cursor_execute",
+                        capture_vector_sql,
+                    )
+
+                assert captured_vector_query, "Expected pgvector <=> query execution"
+                vector_sql, vector_params = captured_vector_query[0]
+                raw_conn = await (await query_session.connection()).get_raw_connection()
+                explain_rows = await raw_conn.driver_connection.fetch(
+                    f"EXPLAIN {vector_sql}",
+                    *vector_params,
+                )
+                plan_text = "\n".join(str(row[0]) for row in explain_rows)
+                await query_session.rollback()
+
+            # Negative control: disabling iterative_scan starves filtered HNSW Top-K.
+            async with database.session() as control_session:
+                await control_session.execute(text("SET LOCAL enable_seqscan = off"))
+                await control_session.execute(text("SET LOCAL enable_bitmapscan = off"))
+                await control_session.execute(text("SET LOCAL enable_sort = off"))
+                await control_session.execute(
+                    text("SET LOCAL hnsw.iterative_scan = 'off'")
+                )
+                starved_matches = await ObsidianContextQueryStore(
+                    session=control_session
+                ).search_vector(recall_project_b)
+                await control_session.rollback()
+
+            return (
+                hnsw_settings,
+                [match.context.id for match in target_matches],
+                [match.context.id for match in top3_target_matches],
+                [float(match.vector_score or 0.0) for match in target_matches],
+                [float(match.vector_score or 0.0) for match in noise_matches],
+                plan_text,
+                len(starved_matches),
+            )
+        finally:
+            await database.shutdown()
+
+    (
+        hnsw_settings,
+        target_ids,
+        top3_target_ids,
+        target_scores,
+        noise_scores,
+        plan_text,
+        starved_count,
+    ) = anyio.run(scenario)
+
+    assert hnsw_settings == ("relaxed_order", "200", "60000")
+    assert "ix_obsidian_chunks_embedding_hnsw" in plan_text, plan_text
+    assert target_ids == [f"obsidian:target-b-{idx}" for idx in range(6)]
+    assert top3_target_ids == [f"obsidian:target-b-{idx}" for idx in range(3)]
+    assert target_scores == sorted(target_scores, reverse=True)
+    assert min(noise_scores) > max(target_scores)
+    assert starved_count < 6

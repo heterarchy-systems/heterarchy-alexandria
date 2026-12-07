@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from app.memory.application.retrieval.recall.recall_policy import (
     RecallMatchPolicy,
@@ -13,6 +14,7 @@ from app.memory.application.retrieval.recall.recall_result import (
     build_recall_result,
     with_provenance,
 )
+from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
@@ -39,13 +41,19 @@ from app.shared.exceptions.memory_context_exceptions import MemoryContextValidat
 class HistoricalRecallCascade:
     """Use the temporal recall service for each bounded historical lane."""
 
-    def __init__(self, temporal_recall_service: MemoryTemporalRecallService) -> None:
+    def __init__(
+        self,
+        temporal_recall_service: MemoryTemporalRecallService,
+        session_rollback: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Initialize the existing temporal recall authority.
 
         Args:
             temporal_recall_service: Temporal recall service dependency.
+            session_rollback: Optional async rollback callback after failed SQL stages.
         """
         self._temporal_recall_service = temporal_recall_service
+        self._session_rollback = session_rollback
 
     async def recall(
         self,
@@ -134,6 +142,7 @@ class HistoricalRecallCascade:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                await safe_session_rollback(self._session_rollback)
                 stage_traces.append(
                     RecallStageTrace(
                         route=RecallRoute.TEMPORAL_HISTORICAL,

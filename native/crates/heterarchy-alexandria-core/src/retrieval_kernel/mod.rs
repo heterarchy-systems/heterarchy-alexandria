@@ -6,6 +6,7 @@
 
 mod fusion;
 mod scoring;
+mod stitching;
 mod trace;
 
 use std::error::Error;
@@ -19,6 +20,7 @@ pub use fusion::{
     rank_best_index_values, rank_best_indices,
 };
 pub use scoring::cosine_similarity;
+pub use stitching::{StitchCandidateInput, StitchCandidatePlan, plan_stitched_chunks};
 pub use trace::RetrievalFusionTrace;
 
 /// Version of the retrieval candidate/ranking contract.
@@ -133,7 +135,7 @@ pub struct FusedRetrievalCandidate {
     pub context_id: String,
     /// Representative lane and lane-local input index.
     pub representative: CandidateRepresentative,
-    /// Best reciprocal-rank contribution across lanes, never the sum of both lanes.
+    /// Best-lane reciprocal-rank score across participating lanes.
     pub score: f64,
     /// Optional FTS score evidence from the first unique FTS candidate.
     pub fts_score: Option<f64>,
@@ -306,7 +308,11 @@ mod tests {
         assert_eq!(fused[0].representative.lane, RetrievalLane::Vector);
         assert_eq!(fused[1].context_id, "noise");
         assert_eq!(fused[1].representative.lane, RetrievalLane::Fts);
-        assert!(fused[1].score < fused[0].score);
+        assert!(fused[0].score > fused[1].score);
+        let expected_semantic: f64 = (1.0 / 61.0) * 1.01;
+        let expected_noise: f64 = 1.0 / 61.0;
+        assert_eq!(fused[0].score.to_bits(), expected_semantic.to_bits());
+        assert_eq!(fused[1].score.to_bits(), expected_noise.to_bits());
     }
 
     #[test]

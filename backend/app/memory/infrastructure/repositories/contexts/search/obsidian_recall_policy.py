@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import and_, case, func
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.memory.domain.contracts.context_recall_contracts import (
@@ -12,20 +11,17 @@ from app.memory.domain.contracts.context_recall_contracts import (
 )
 from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
-    ContextScope,
 )
 from app.memory.infrastructure.repositories.contexts.records.scope_recall_filter import (
     ScopeRecallColumns,
     scope_recall_clause,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
-    AlexandriaNoteType,
     ObsidianIndexStatus,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
-from app.shared.types.extra_types import JSONObject
 
 OBSIDIAN_MATCH_LIMIT_MULTIPLIER = 4
 
@@ -40,48 +36,17 @@ def _candidate_limit(limit: int) -> int:
 
 
 def _obsidian_scope_recall_clause(
-    frontmatter_column: ColumnElement[JSONObject],
-    project_column: ColumnElement[str | None],
-    note_type_column: ColumnElement[str],
     scope_filter: ScopeIdentity,
 ) -> ColumnElement[bool]:
-
-    def extract(key: str) -> ColumnElement[str | None]:
-        return func.json_extract_path_text(frontmatter_column, key)
-
-    scope_column = func.upper(func.nullif(func.trim(extract("scope")), ""))
-    normalized_project = func.nullif(func.trim(project_column), "")
-    effective_scope_column = case(
-        (
-            and_(
-                note_type_column != AlexandriaNoteType.CONTEXT.value,
-                scope_column.is_(None),
-                normalized_project.is_not(None),
-            ),
-            ContextScope.PROJECT.value,
-        ),
-        (
-            and_(
-                note_type_column != AlexandriaNoteType.CONTEXT.value,
-                scope_column.is_(None),
-                normalized_project.is_(None),
-            ),
-            ContextScope.GLOBAL.value,
-        ),
-        else_=scope_column,
-    )
-    workspace_id_column = extract("workspace_id")
-    agent_id_column = extract("agent_id")
-    user_id_column = extract("user_id")
-    session_id_column = extract("session_id")
+    """Build a scope recall predicate backed by stored Obsidian recall columns."""
     return scope_recall_clause(
         ScopeRecallColumns(
-            scope=effective_scope_column,
-            project=normalized_project,
-            agent_id=agent_id_column,
-            user_id=user_id_column,
-            session_id=session_id_column,
-            workspace_id=workspace_id_column,
+            scope=ObsidianFileORM.recall_scope,
+            project=ObsidianFileORM.recall_project,
+            agent_id=ObsidianFileORM.recall_agent_id,
+            user_id=ObsidianFileORM.recall_user_id,
+            session_id=ObsidianFileORM.recall_session_id,
+            workspace_id=ObsidianFileORM.recall_workspace_id,
         ),
         scope_filter,
     )
@@ -95,13 +60,9 @@ def _recall_visibility_conditions(
     Args:
         include_lifecycle_statuses: Whether to include lifecycle statuses.
     """
-    normalized_status = func.coalesce(
-        func.nullif(func.lower(func.trim(ObsidianFileORM.status)), ""),
-        "active",
-    )
     return (
         ObsidianFileORM.index_status == ObsidianIndexStatus.INDEXED.value,
-        normalized_status.in_(
+        ObsidianFileORM.recall_status.in_(
             ContextRecallLifecycleStatus.obsidian_values(include_lifecycle_statuses)
         ),
         ~ObsidianFileORM.relative_path.like("\\_Ops/%", escape="\\"),

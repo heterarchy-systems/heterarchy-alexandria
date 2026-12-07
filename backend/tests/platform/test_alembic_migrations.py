@@ -304,3 +304,505 @@ def test_alembic_schema_cleanup_migration_seeds_identity_and_preserves_active_oa
 
     assert next_seq == 43
     assert auth_rows == [("code:active-hash", "active-hash")]
+
+
+def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None:
+    """Head 202612071400_search_perf exposes stored FTS/recall cols, stats, and HNSW."""
+
+    async def scenario() -> tuple[
+        str | None,
+        dict[str, tuple[str, str]],
+        dict[str, str],
+        dict[str, str],
+        dict[str, str],
+        str | None,
+        set[str],
+    ]:
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        try:
+            async with database.session_factory()() as session:
+                version = await session.scalar(
+                    text("SELECT version_num FROM alembic_version")
+                )
+                search_doc_rows = (
+                    await session.execute(
+                        text(
+                            "SELECT table_name, data_type, is_generated "
+                            "FROM information_schema.columns "
+                            "WHERE table_schema = 'public' "
+                            "AND table_name IN ('obsidian_files', 'obsidian_chunks') "
+                            "AND column_name = 'search_document'"
+                        )
+                    )
+                ).all()
+                recall_col_rows = (
+                    await session.execute(
+                        text(
+                            "SELECT column_name, is_generated "
+                            "FROM information_schema.columns "
+                            "WHERE table_schema = 'public' "
+                            "AND table_name = 'obsidian_files' "
+                            "AND column_name LIKE 'recall_%'"
+                        )
+                    )
+                ).all()
+                file_index_rows = (
+                    await session.execute(
+                        text(
+                            "SELECT indexname, indexdef FROM pg_indexes "
+                            "WHERE schemaname = 'public' "
+                            "AND tablename = 'obsidian_files'"
+                        )
+                    )
+                ).all()
+                chunk_index_rows = (
+                    await session.execute(
+                        text(
+                            "SELECT indexname, indexdef FROM pg_indexes "
+                            "WHERE schemaname = 'public' "
+                            "AND tablename = 'obsidian_chunks'"
+                        )
+                    )
+                ).all()
+                alias_fn_volatility = await session.scalar(
+                    text(
+                        "SELECT provolatile::text FROM pg_proc "
+                        "WHERE proname = 'obsidian_normalized_aliases'"
+                    )
+                )
+                ext_stats = set(
+                    (
+                        await session.scalars(
+                            text(
+                                "SELECT stxname FROM pg_statistic_ext "
+                                "WHERE stxname IN ("
+                                "'st_obsidian_files_recall_meta', "
+                                "'st_obsidian_chunks_embedding_meta')"
+                            )
+                        )
+                    ).all()
+                )
+                return (
+                    None if version is None else str(version),
+                    {
+                        str(row[0]): (str(row[1]), str(row[2]))
+                        for row in search_doc_rows
+                    },
+                    {str(row[0]): str(row[1]) for row in recall_col_rows},
+                    {str(row[0]): str(row[1]) for row in file_index_rows},
+                    {str(row[0]): str(row[1]) for row in chunk_index_rows},
+                    None if alias_fn_volatility is None else str(alias_fn_volatility),
+                    {str(name) for name in ext_stats},
+                )
+        finally:
+            await database.shutdown()
+
+    (
+        version,
+        search_docs,
+        recall_cols,
+        file_indexes,
+        chunk_indexes,
+        alias_fn_volatility,
+        ext_stats,
+    ) = anyio.run(scenario)
+
+    assert _expected_head() == "202612071400_search_perf"
+    assert version == "202612071400_search_perf"
+    assert search_docs == {
+        "obsidian_files": ("tsvector", "ALWAYS"),
+        "obsidian_chunks": ("tsvector", "ALWAYS"),
+    }
+    assert recall_cols == {
+        "recall_status": "ALWAYS",
+        "recall_scope": "ALWAYS",
+        "recall_project": "ALWAYS",
+        "recall_workspace_id": "ALWAYS",
+        "recall_agent_id": "ALWAYS",
+        "recall_user_id": "ALWAYS",
+        "recall_session_id": "ALWAYS",
+    }
+    assert alias_fn_volatility == "i"
+    assert (
+        "using gin (search_document)"
+        in file_indexes["ix_obsidian_files_search_document"].lower()
+    )
+    assert (
+        "using gin (obsidian_normalized_aliases(frontmatter_json))"
+        in file_indexes["ix_obsidian_files_normalized_aliases"].lower()
+    )
+    assert (
+        "(index_status, recall_status, recall_scope, recall_project)"
+        in file_indexes["ix_obsidian_files_recall_scope"].lower()
+    )
+    assert (
+        "using gin (search_document)"
+        in chunk_indexes["ix_obsidian_chunks_search_document"].lower()
+    )
+    hnsw_def = chunk_indexes["ix_obsidian_chunks_embedding_hnsw"].lower()
+    assert "using hnsw (embedding vector_cosine_ops)" in hnsw_def
+    assert "m='24'" in hnsw_def
+    assert "ef_construction='128'" in hnsw_def
+    assert "(note_id, id)" in chunk_indexes["ix_obsidian_chunks_note_id"].lower()
+    assert ext_stats == {
+        "st_obsidian_files_recall_meta",
+        "st_obsidian_chunks_embedding_meta",
+    }
+
+
+def test_alembic_search_perf_migration_round_trips_upgrade_and_downgrade() -> None:
+    """202612071400_search_perf upgrades, downgrades, and re-upgrades cleanly."""
+    base_url = os.environ["DATABASE_URL"].rsplit("/", maxsplit=1)[0]
+    admin_url = f"{base_url}/postgres"
+    temp_db_name = f"alexandria_mig_{uuid4().hex[:12]}"
+    temp_db_url = f"{base_url}/{temp_db_name}"
+    long_scope_value = "custom_scope_" + ("x" * 35)
+    recall_column_names = {
+        "recall_status",
+        "recall_scope",
+        "recall_project",
+        "recall_workspace_id",
+        "recall_agent_id",
+        "recall_user_id",
+        "recall_session_id",
+    }
+    stat_names = {
+        "st_obsidian_files_recall_meta",
+        "st_obsidian_chunks_embedding_meta",
+    }
+
+    async def create_temp_db() -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text(f'CREATE DATABASE "{temp_db_name}"'))
+        finally:
+            await engine.dispose()
+
+    async def drop_temp_db() -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = :name AND pid <> pg_backend_pid()"
+                    ),
+                    {"name": temp_db_name},
+                )
+                await conn.execute(text(f'DROP DATABASE IF EXISTS "{temp_db_name}"'))
+        finally:
+            await engine.dispose()
+
+    async def seed_pre_upgrade_rows() -> None:
+        engine = create_async_engine(temp_db_url)
+        try:
+            embedding_literal = "[" + ",".join(["1.0"] + ["0.0"] * 383) + "]"
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "INSERT INTO obsidian_files "
+                        "(note_id, relative_path, alexandria_type, title, status, tags, "
+                        "project, source, content_hash, source_hash, frontmatter_json, "
+                        "body, index_status, error_message, size_bytes, modified_at, "
+                        "indexed_at) "
+                        "VALUES ("
+                        "'mig-note-1', 'Alexandria/MigNote.md', 'context', "
+                        "'Migration Perf Note', 'active', '[\"evidence\"]'::json, "
+                        "'heterarchy-alexandria', 'test', repeat('a', 64), NULL, "
+                        "json_build_object("
+                        "'scope', CAST(:long_scope AS text), "
+                        "'aliases', json_build_array('  Search   Perf Alias ', NULL), "
+                        "'report_aliases', 'Scalar Alias'), "
+                        "'Migration body with searchperfkeyword.', 'indexed', NULL, "
+                        "128, now(), now()), ("
+                        "'mig-note-2', 'Alexandria/MigSkill.md', 'skill', "
+                        "'Migration Skill Note', '', '[]'::json, "
+                        "'  heterarchy-alexandria  ', 'test', repeat('c', 64), NULL, "
+                        '\'{"workspace_id": "ws-1", "agent_id": "agent-1"}\'::json, '
+                        "'Skill body.', 'indexed', NULL, 64, now(), now())"
+                    ),
+                    {"long_scope": long_scope_value},
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO obsidian_chunks "
+                        "(id, note_id, chunk_index, heading_path, text, token_count, "
+                        "content_hash, embedding, embedding_model, embedding_dimensions, "
+                        "created_at) "
+                        "VALUES ("
+                        "'mig-chunk-1', 'mig-note-1', 0, '# Perf', "
+                        "'Chunk text with chunkperfkeyword.', 5, repeat('b', 64), "
+                        "CAST(:embedding AS vector(384)), 'test-model', 384, now())"
+                    ),
+                    {"embedding": embedding_literal},
+                )
+        finally:
+            await engine.dispose()
+
+    async def inspect_schema_state() -> tuple[
+        str | None,
+        set[str],
+        set[str],
+        dict[str, str],
+        dict[str, str],
+        bool,
+        set[str],
+        int,
+    ]:
+        engine = create_async_engine(temp_db_url)
+        try:
+            async with engine.connect() as conn:
+                version = await conn.scalar(
+                    text("SELECT version_num FROM alembic_version")
+                )
+                file_cols = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'obsidian_files'"
+                            )
+                        )
+                    ).all()
+                )
+                chunk_cols = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'obsidian_chunks'"
+                            )
+                        )
+                    ).all()
+                )
+                file_indexes = {
+                    str(row[0]): str(row[1])
+                    for row in (
+                        await conn.execute(
+                            text(
+                                "SELECT indexname, indexdef FROM pg_indexes "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename = 'obsidian_files'"
+                            )
+                        )
+                    ).all()
+                }
+                chunk_indexes = {
+                    str(row[0]): str(row[1])
+                    for row in (
+                        await conn.execute(
+                            text(
+                                "SELECT indexname, indexdef FROM pg_indexes "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename = 'obsidian_chunks'"
+                            )
+                        )
+                    ).all()
+                }
+                fn_exists = bool(
+                    await conn.scalar(
+                        text(
+                            "SELECT EXISTS (SELECT 1 FROM pg_proc "
+                            "WHERE proname = 'obsidian_normalized_aliases')"
+                        )
+                    )
+                )
+                ext_stats = {
+                    str(name)
+                    for name in (
+                        await conn.scalars(
+                            text(
+                                "SELECT stxname FROM pg_statistic_ext "
+                                "WHERE stxname IN ("
+                                "'st_obsidian_files_recall_meta', "
+                                "'st_obsidian_chunks_embedding_meta')"
+                            )
+                        )
+                    ).all()
+                }
+                chunk_count = int(
+                    (await conn.scalar(text("SELECT COUNT(*) FROM obsidian_chunks")))
+                    or 0
+                )
+                return (
+                    None if version is None else str(version),
+                    file_cols,
+                    chunk_cols,
+                    file_indexes,
+                    chunk_indexes,
+                    fn_exists,
+                    ext_stats,
+                    chunk_count,
+                )
+        finally:
+            await engine.dispose()
+
+    async def inspect_upgraded_backfill() -> tuple[
+        bool,
+        bool,
+        list[str],
+        dict[str, tuple[str, str | None, str | None, str | None, str | None]],
+    ]:
+        engine = create_async_engine(temp_db_url)
+        try:
+            async with engine.connect() as conn:
+                file_matched = bool(
+                    await conn.scalar(
+                        text(
+                            "SELECT search_document @@ "
+                            "to_tsquery('simple', 'searchperfkeyword:*') "
+                            "FROM obsidian_files WHERE note_id = 'mig-note-1'"
+                        )
+                    )
+                )
+                chunk_matched = bool(
+                    await conn.scalar(
+                        text(
+                            "SELECT search_document @@ "
+                            "to_tsquery('simple', 'chunkperfkeyword:*') "
+                            "FROM obsidian_chunks WHERE id = 'mig-chunk-1'"
+                        )
+                    )
+                )
+                aliases = await conn.scalar(
+                    text(
+                        "SELECT obsidian_normalized_aliases(frontmatter_json) "
+                        "FROM obsidian_files WHERE note_id = 'mig-note-1'"
+                    )
+                )
+                recall_rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT note_id, recall_status, recall_scope, "
+                            "recall_project, recall_workspace_id, recall_agent_id "
+                            "FROM obsidian_files ORDER BY note_id"
+                        )
+                    )
+                ).all()
+                return (
+                    file_matched,
+                    chunk_matched,
+                    sorted(aliases or ()),
+                    {
+                        str(row[0]): (
+                            str(row[1]),
+                            None if row[2] is None else str(row[2]),
+                            None if row[3] is None else str(row[3]),
+                            None if row[4] is None else str(row[4]),
+                            None if row[5] is None else str(row[5]),
+                        )
+                        for row in recall_rows
+                    },
+                )
+        finally:
+            await engine.dispose()
+
+    previous_url = os.environ["DATABASE_URL"]
+    anyio.run(create_temp_db)
+    try:
+        os.environ["DATABASE_URL"] = temp_db_url
+        config = Config()
+        config.set_main_option("script_location", "migrations")
+
+        command.upgrade(config, "202612061400_schema_cleanup")
+        anyio.run(seed_pre_upgrade_rows)
+
+        command.upgrade(config, "head")
+        upgraded_state = anyio.run(inspect_schema_state)
+        upgraded_backfill = anyio.run(inspect_upgraded_backfill)
+
+        command.downgrade(config, "202612061400_schema_cleanup")
+        downgraded_state = anyio.run(inspect_schema_state)
+
+        command.upgrade(config, "head")
+        reupgraded_state = anyio.run(inspect_schema_state)
+        reupgraded_backfill = anyio.run(inspect_upgraded_backfill)
+    finally:
+        os.environ["DATABASE_URL"] = previous_url
+        anyio.run(drop_temp_db)
+
+    expected_recall_rows = {
+        "mig-note-1": (
+            "active",
+            long_scope_value.upper(),
+            "heterarchy-alexandria",
+            None,
+            None,
+        ),
+        "mig-note-2": (
+            "active",
+            "PROJECT",
+            "heterarchy-alexandria",
+            "ws-1",
+            "agent-1",
+        ),
+    }
+
+    for state, backfill in (
+        (upgraded_state, upgraded_backfill),
+        (reupgraded_state, reupgraded_backfill),
+    ):
+        (
+            version,
+            file_cols,
+            chunk_cols,
+            file_indexes,
+            chunk_indexes,
+            fn_exists,
+            ext_stats,
+            chunk_count,
+        ) = state
+        assert version == "202612071400_search_perf"
+        assert "search_document" in file_cols
+        assert recall_column_names.issubset(file_cols)
+        assert "search_document" in chunk_cols
+        assert fn_exists is True
+        assert ext_stats == stat_names
+        assert chunk_count == 1
+        assert "ix_obsidian_files_normalized_aliases" in file_indexes
+        assert "ix_obsidian_files_recall_scope" in file_indexes
+        hnsw_def = chunk_indexes["ix_obsidian_chunks_embedding_hnsw"].lower()
+        assert "m='24'" in hnsw_def
+        assert "ef_construction='128'" in hnsw_def
+        assert "(note_id, id)" in chunk_indexes["ix_obsidian_chunks_note_id"].lower()
+        assert backfill == (
+            True,
+            True,
+            ["scalar alias", "search perf alias"],
+            expected_recall_rows,
+        )
+
+    (
+        down_version,
+        down_file_cols,
+        down_chunk_cols,
+        down_file_indexes,
+        down_chunk_indexes,
+        down_fn_exists,
+        down_ext_stats,
+        down_chunk_count,
+    ) = downgraded_state
+    assert down_version == "202612061400_schema_cleanup"
+    assert "search_document" not in down_file_cols
+    assert recall_column_names.isdisjoint(down_file_cols)
+    assert "search_document" not in down_chunk_cols
+    assert down_fn_exists is False
+    assert down_ext_stats == set()
+    assert down_chunk_count == 1
+    assert "ix_obsidian_files_normalized_aliases" not in down_file_indexes
+    assert "ix_obsidian_files_recall_scope" not in down_file_indexes
+    assert "ix_obsidian_chunks_embedding_hnsw" not in down_chunk_indexes
+    assert (
+        "to_tsvector" in down_file_indexes["ix_obsidian_files_search_document"].lower()
+    )
+    assert (
+        "to_tsvector"
+        in down_chunk_indexes["ix_obsidian_chunks_search_document"].lower()
+    )
+    assert "(note_id)" in down_chunk_indexes["ix_obsidian_chunks_note_id"].lower()
+    assert (
+        "(note_id, id)" not in down_chunk_indexes["ix_obsidian_chunks_note_id"].lower()
+    )

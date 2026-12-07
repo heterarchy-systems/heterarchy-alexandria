@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.memory.application.contexts.diagnostics.context_search_trace import (
@@ -28,6 +30,7 @@ from app.memory.application.retrieval.planning.context_scope_filter import (
 from app.memory.application.retrieval.planning.context_temporal_preference import (
     prefer_current_temporal_matches,
 )
+from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
     validated_scope_identity,
@@ -79,6 +82,7 @@ class ContextSearchExecutor:
         graph_signal_provider: IContextGraphSignalProvider | None = None,
         graph_candidate_expansion_provider: IContextGraphCandidateExpansionProvider
         | None = None,
+        session_rollback: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Create the Context search service.
 
@@ -88,6 +92,7 @@ class ContextSearchExecutor:
             retrieval_kernel_provider: Single authoritative retrieval-ranking provider.
             graph_signal_provider: Optional score-preserving graph evidence provider.
             graph_candidate_expansion_provider: Optional AUTO-only multi-hop graph expansion provider.
+            session_rollback: Optional async rollback callback for failed optional DB stages.
         """
         self._embedding_service = embedding_service
         self._lane_executor = ContextRetrievalLaneExecutor(
@@ -97,6 +102,7 @@ class ContextSearchExecutor:
         )
         self._graph_signal_provider = graph_signal_provider
         self._graph_candidate_expansion_provider = graph_candidate_expansion_provider
+        self._session_rollback = session_rollback
 
     async def execute(
         self,
@@ -256,7 +262,10 @@ class ContextSearchExecutor:
                     limit=limit,
                     graph_depth=selection.adaptive_plan.graph_depth,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
+                await safe_session_rollback(self._session_rollback)
                 warnings.append(
                     "Graph multi-hop expansion unavailable "
                     f"[GRAPH_EXPANSION_UNAVAILABLE; {_exception_class_name(exc)}]; "
@@ -298,7 +307,10 @@ class ContextSearchExecutor:
                 graph_result = await self._graph_signal_provider.enrich(matches)
             # The optional provider is a recovery boundary: adapter failures must
             # degrade to sanitized diagnostics without changing primary recall.
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
+                await safe_session_rollback(self._session_rollback)
                 warnings.append(
                     "Graph context lane unavailable "
                     f"[GRAPH_CONTEXT_UNAVAILABLE; {_exception_class_name(exc)}]; "

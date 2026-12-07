@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from functools import cmp_to_key
+from functools import cmp_to_key, partial
 
 from app.memory.domain.contracts.context_recall_contracts import ContextRecallFilter
 from app.memory.domain.entities.context_read_models import (
@@ -37,6 +37,7 @@ from app.obsidian.domain.repositories.obsidian_graph_candidate_selection_compute
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
     IObsidianGraphProjectionReader,
 )
+from app.shared.infrastructure.critical_task import run_critical_sync
 
 _GRAPH_SEED_LIMIT = 2
 _GRAPH_TRAVERSAL_MAX_RESULTS = 50
@@ -120,13 +121,16 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
             )
             for index, seed in enumerate(seeds)
         )
-        selection = self._selector.select_candidates(
-            projection,
-            requests,
-            primary_note_ids=note_ids,
-            query=query,
-            max_candidates=_GRAPH_SELECTED_LIMIT,
-            min_shared_trigrams=_GRAPH_MIN_SHARED_TRIGRAMS,
+        selection = await run_critical_sync(
+            partial(
+                self._selector.select_candidates,
+                projection,
+                requests,
+                primary_note_ids=note_ids,
+                query=query,
+                max_candidates=_GRAPH_SELECTED_LIMIT,
+                min_shared_trigrams=_GRAPH_MIN_SHARED_TRIGRAMS,
+            )
         )
         discovered_candidate_count = _discovered_candidate_count(selection, note_ids)
         selected_ids = tuple(
@@ -135,8 +139,32 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
             if candidate.note_id not in set(note_ids)
         )
         hydrated = await self._hydrator.hydrate(selected_ids, recall_filter)
+        hydrated_ids = frozenset(item.note_id for item in hydrated)
+        primary_id_set = frozenset(note_ids)
+        known_visible_ids = primary_id_set | hydrated_ids
+        bridge_ids = tuple(
+            dict.fromkeys(
+                endpoint
+                for candidate in selection.candidates
+                if candidate.note_id in hydrated_ids
+                for hop in candidate.path_hops
+                for endpoint in (hop.source_note_id, hop.target_note_id)
+                if endpoint not in known_visible_ids
+            )
+        )
+        visible_bridges = (
+            await self._hydrator.visible_note_ids(bridge_ids, recall_filter)
+            if bridge_ids
+            else frozenset()
+        )
+        allowed_path_note_ids = known_visible_ids | visible_bridges
         graph_matches = _graph_candidate_matches(
-            selection, hydrated, matches, projection
+            selection,
+            hydrated,
+            matches,
+            projection,
+            primary_note_ids=primary_id_set,
+            allowed_path_note_ids=allowed_path_note_ids,
         )
         reranked = _rerank_union(matches, graph_matches, selection, limit)
         graph_context_ids = {match.context.id for match in graph_matches}
@@ -194,6 +222,9 @@ def _graph_candidate_matches(
     hydrated: tuple[ContextGraphHydratedCandidate, ...],
     primary_matches: list[ContextSearchMatch],
     projection: ObsidianGraphProjection,
+    *,
+    primary_note_ids: frozenset[str],
+    allowed_path_note_ids: frozenset[str],
 ) -> list[ContextSearchMatch]:
     """Map hydrated graph candidates to Context matches with graph provenance.
 
@@ -202,6 +233,8 @@ def _graph_candidate_matches(
         hydrated: Canonical Context/chunk pairs for selected note ids.
         primary_matches: Existing primary matches used as traversal seeds.
         projection: Active graph projection supplied to Rust selection.
+        primary_note_ids: Visible primary seed note identities.
+        allowed_path_note_ids: Visible seed, bridge, and hydrated note identities.
 
     Returns:
         Graph-only Context matches carrying bounded multi-hop evidence.
@@ -217,6 +250,16 @@ def _graph_candidate_matches(
     for candidate in selection.candidates:
         item = by_note_id.get(candidate.note_id)
         if item is None:
+            continue
+        if not candidate.path_hops:
+            raise ValueError("GRAPH_CANDIDATE_PATH_MISSING")
+        if candidate.path_hops[-1].target_note_id != candidate.note_id:
+            raise ValueError("GRAPH_CANDIDATE_PATH_TARGET_MISMATCH")
+        if not _path_is_visible(
+            candidate=candidate,
+            primary_note_ids=primary_note_ids,
+            allowed_path_note_ids=allowed_path_note_ids,
+        ):
             continue
         graph_score = _ratio(
             candidate.shared_title_trigrams, candidate.title_trigram_union
@@ -242,6 +285,31 @@ def _graph_candidate_matches(
             )
         )
     return results
+
+
+def _path_is_visible(
+    *,
+    candidate: ObsidianGraphSelectedCandidate,
+    primary_note_ids: frozenset[str],
+    allowed_path_note_ids: frozenset[str],
+) -> bool:
+    """Return whether every hop in the candidate path stays within visible notes."""
+    hops = candidate.path_hops
+    if not hops:
+        return False
+    if hops[0].source_note_id not in primary_note_ids:
+        return False
+    if hops[-1].target_note_id != candidate.note_id:
+        return False
+    for index, hop in enumerate(hops):
+        if (
+            hop.source_note_id not in allowed_path_note_ids
+            or hop.target_note_id not in allowed_path_note_ids
+        ):
+            return False
+        if index > 0 and hops[index - 1].target_note_id != hop.source_note_id:
+            return False
+    return True
 
 
 def _candidate_path_evidence(

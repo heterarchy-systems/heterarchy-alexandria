@@ -19,7 +19,8 @@ re-fetch reference needed to retrieve it through the existing retrieval API.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections.abc import Mapping, Sequence
 
 from app.memory.application.retrieval.context_brief_markdown import (
     BudgetedMarkdown,
@@ -68,6 +69,7 @@ def build_context_brief(
     byte_budget: int = MAX_CONTEXT_BRIEF_BYTES,
     record_budget: int = MAX_CONTEXTS_PER_BRIEF,
     previously_delivered: Sequence[tuple[str, str]] = (),
+    suppression_hashes_by_context_id: Mapping[str, frozenset[str]] | None = None,
 ) -> ContextBriefPayload:
     """Build a budgeted model-delivery brief from retrieval matches.
 
@@ -86,6 +88,8 @@ def build_context_brief(
         record_budget: Maximum number of delivered context entries.
         previously_delivered: ``(context_id, content_hash)`` pairs delivered
             to the same consumer by earlier briefs.
+        suppression_hashes_by_context_id: Optional map from ``context_id`` to
+            full (non-partial) hashes eligible for unchanged suppression.
 
     Returns:
         Identity-free brief payload with exact byte accounting.
@@ -116,10 +120,19 @@ def build_context_brief(
         context_id = match.context.id
         content_hash = match.chunk.content_hash
         previous_hash = delivered_hashes.get(context_id)
-        if previous_hash == content_hash:
+        valid_hashes = (
+            suppression_hashes_by_context_id.get(context_id, frozenset({content_hash}))
+            if suppression_hashes_by_context_id is not None
+            else frozenset({content_hash})
+        )
+        if (
+            previous_hash is not None
+            and not previous_hash.startswith("partial:")
+            and previous_hash in valid_hashes
+        ):
             marker = ContextBriefAlreadyDeliveredPayload(
                 context_id=context_id,
-                content_hash=content_hash,
+                content_hash=previous_hash,
                 refetch=refetch,
             )
             already_delivered.append(marker)
@@ -139,12 +152,10 @@ def build_context_brief(
             if previous_hash is not None
             else ContextBriefDeliveryStatus.NEW
         )
-        if not entries:
-            append_frame(render, "")
-            append_frame(render, "## Entries")
         entry = _build_entry(
             render,
             entry_number=len(entries) + 1,
+            include_entries_heading=not entries,
             match=match,
             delivery_status=delivery_status,
             refetch=refetch,
@@ -210,37 +221,76 @@ def _enforce_budget_contract(payload: ContextBriefPayload) -> None:
         )
 
 
+_PARTIAL_HASH_PLACEHOLDER = f"partial:{'0' * 64}"
+
+
+def _entry_header_lines(
+    *,
+    heading: str,
+    context_id: str,
+    delivery_status: ContextBriefDeliveryStatus,
+    content_hash: str,
+    score: float,
+) -> list[str]:
+    """Build the rendered metadata header lines for one brief entry."""
+    return [
+        heading,
+        f"- context_id: {context_id}",
+        f"- delivery_status: {delivery_status}",
+        f"- content_hash: {content_hash}",
+        f"- score: {score:.4f}",
+    ]
+
+
+def _lines_byte_cost(render: BudgetedMarkdown, lines: Sequence[str]) -> int:
+    """Return the exact UTF-8 byte cost of appending a sequence of lines."""
+    if not lines:
+        return 0
+    return sum(len(line.encode("utf-8")) + 1 for line in lines) - (
+        0 if render.append_overhead() else 1
+    )
+
+
+def _partial_content_hash(sections: Sequence[ContextBriefSectionPayload]) -> str:
+    """Compute a deterministic partial delivery digest distinct from full hashes."""
+    digest_input = "\n".join(
+        f"{section['heading']}\x00{section['text']}" for section in sections
+    ).encode("utf-8")
+    return f"partial:{hashlib.sha256(digest_input).hexdigest()}"
+
+
 def _build_entry(
     render: BudgetedMarkdown,
     *,
     entry_number: int,
+    include_entries_heading: bool,
     match: ContextSearchMatch,
     delivery_status: ContextBriefDeliveryStatus,
     refetch: ContextRefetchReferencePayload,
     omitted: list[ContextBriefOmissionPayload],
 ) -> ContextBriefEntryPayload | None:
-    """Render one brief entry under the byte budget.
+    """Render one brief entry under the byte budget without ghost headers.
 
     Args:
         render: Budgeted renderer shared by the whole brief.
         entry_number: One-based delivery position of this entry.
+        include_entries_heading: Whether the ``## Entries`` heading must precede this entry.
         match: Retrieved match feeding this entry.
         delivery_status: Whether this entry is new or changed.
         refetch: Re-fetch reference for this entry.
         omitted: Omission sink shared by the whole brief.
 
     Returns:
-        Delivered entry payload, or None when even the header cannot fit.
+        Delivered entry payload, or None when no section can fit within budget.
     """
     heading = f"### {entry_number}. {truncate_to_bytes(match.context.title, 200)}"
-    header_lines = [
-        heading,
-        f"- context_id: {match.context.id}",
-        f"- delivery_status: {delivery_status}",
-        f"- content_hash: {match.chunk.content_hash}",
-        f"- score: {match.score:.4f}",
+    entries_heading_lines = ["", "## Entries"] if include_entries_heading else []
+    sections = [
+        section
+        for section in delivery_order(parse_sections(match.chunk.content))
+        if section.heading or section.text
     ]
-    if not render.fits_all([*header_lines, ""]):
+    if not sections:
         omitted.append(
             ContextBriefOmissionPayload(
                 context_id=match.context.id,
@@ -250,17 +300,73 @@ def _build_entry(
             )
         )
         return None
-    for line in header_lines:
-        render.append(line)
-    render.append("")
 
-    delivered_sections: list[ContextBriefSectionPayload] = []
-    for section in delivery_order(parse_sections(match.chunk.content)):
-        if not section.heading and not section.text:
-            continue
+    full_header_lines = _entry_header_lines(
+        heading=heading,
+        context_id=match.context.id,
+        delivery_status=delivery_status,
+        content_hash=match.chunk.content_hash,
+        score=match.score,
+    )
+    full_section_lines = [
+        f"#### {section.heading}\n{section.text}" if section.heading else section.text
+        for section in sections
+    ]
+    full_block = [*entries_heading_lines, *full_header_lines, "", *full_section_lines]
+    if render.fits_all(full_block):
+        for line in full_block:
+            render.append(line)
+        delivered_sections = [
+            ContextBriefSectionPayload(
+                heading=section.heading,
+                text=section.text,
+                truncated=False,
+                delivered_bytes=len(section.text.encode("utf-8")),
+            )
+            for section in sections
+        ]
+        return ContextBriefEntryPayload(
+            context_id=match.context.id,
+            title=match.context.title,
+            score=match.score,
+            content_hash=match.chunk.content_hash,
+            delivery_status=delivery_status,
+            sections=delivered_sections,
+        )
+
+    placeholder_prefix = [
+        *entries_heading_lines,
+        *_entry_header_lines(
+            heading=heading,
+            context_id=match.context.id,
+            delivery_status=delivery_status,
+            content_hash=_PARTIAL_HASH_PLACEHOLDER,
+            score=match.score,
+        ),
+        "",
+    ]
+    if not render.fits_all(placeholder_prefix):
+        omitted.append(
+            ContextBriefOmissionPayload(
+                context_id=match.context.id,
+                reason=ContextBriefOmissionReason.BYTE_BUDGET,
+                heading=None,
+                refetch=refetch,
+            )
+        )
+        return None
+
+    sim_remaining = render.remaining() - _lines_byte_cost(render, placeholder_prefix)
+    staged_section_lines: list[str] = []
+    delivered_sections = []
+    staged_omissions: list[ContextBriefOmissionPayload] = []
+    for section in sections:
         frame = f"#### {section.heading}\n" if section.heading else ""
-        if render.fits(frame + section.text):
-            render.append(frame + section.text)
+        full_text = frame + section.text
+        full_cost = len(full_text.encode("utf-8")) + 1
+        if full_cost <= sim_remaining:
+            staged_section_lines.append(full_text)
+            sim_remaining -= full_cost
             delivered_sections.append(
                 ContextBriefSectionPayload(
                     heading=section.heading,
@@ -270,12 +376,12 @@ def _build_entry(
                 )
             )
             continue
-        room = (
-            render.remaining() - render.append_overhead() - len(frame.encode("utf-8"))
-        )
+        room = sim_remaining - 1 - len(frame.encode("utf-8"))
         truncated_text = truncate_to_bytes(section.text, room)
         if truncated_text:
-            render.append(frame + truncated_text)
+            rendered_line = frame + truncated_text
+            staged_section_lines.append(rendered_line)
+            sim_remaining -= len(rendered_line.encode("utf-8")) + 1
             delivered_sections.append(
                 ContextBriefSectionPayload(
                     heading=section.heading,
@@ -284,7 +390,7 @@ def _build_entry(
                     delivered_bytes=len(truncated_text.encode("utf-8")),
                 )
             )
-            omitted.append(
+            staged_omissions.append(
                 ContextBriefOmissionPayload(
                     context_id=match.context.id,
                     reason=ContextBriefOmissionReason.SECTION_TRUNCATED,
@@ -293,7 +399,7 @@ def _build_entry(
                 )
             )
         else:
-            omitted.append(
+            staged_omissions.append(
                 ContextBriefOmissionPayload(
                     context_id=match.context.id,
                     reason=ContextBriefOmissionReason.BYTE_BUDGET,
@@ -301,11 +407,40 @@ def _build_entry(
                     refetch=refetch,
                 )
             )
+
+    if not delivered_sections:
+        omitted.append(
+            ContextBriefOmissionPayload(
+                context_id=match.context.id,
+                reason=ContextBriefOmissionReason.BYTE_BUDGET,
+                heading=None,
+                refetch=refetch,
+            )
+        )
+        return None
+
+    partial_hash = _partial_content_hash(delivered_sections)
+    final_prefix = [
+        *entries_heading_lines,
+        *_entry_header_lines(
+            heading=heading,
+            context_id=match.context.id,
+            delivery_status=delivery_status,
+            content_hash=partial_hash,
+            score=match.score,
+        ),
+        "",
+    ]
+    for line in final_prefix:
+        render.append(line)
+    for line in staged_section_lines:
+        render.append(line)
+    omitted.extend(staged_omissions)
     return ContextBriefEntryPayload(
         context_id=match.context.id,
         title=match.context.title,
         score=match.score,
-        content_hash=match.chunk.content_hash,
+        content_hash=partial_hash,
         delivery_status=delivery_status,
         sections=delivered_sections,
     )

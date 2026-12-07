@@ -171,7 +171,7 @@ def append_frame(render: BudgetedMarkdown, text: str) -> None:
     if render.fits(text):
         render.append(text)
         return
-    rendered = truncate_to_bytes(text, render.remaining())
+    rendered = truncate_to_bytes(text, render.remaining() - render.append_overhead())
     if rendered:
         render.append(rendered)
 

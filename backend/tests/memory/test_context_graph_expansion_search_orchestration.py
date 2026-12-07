@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import cast
 
@@ -33,6 +34,8 @@ from app.memory.domain.event_enum.context_enums import (
     RagStrategy,
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
+    ContextStitchCandidateInput,
+    ContextStitchCandidatePlan,
     IContextRetrievalKernelProvider,
 )
 from app.memory.domain.repositories.contexts.context_search_source import (
@@ -115,6 +118,27 @@ class _Kernel:
         limit: int,
     ) -> list[ContextSearchMatch]:
         return sorted(matches, key=lambda match: match.score, reverse=True)[:limit]
+
+    def plan_stitched_chunks(
+        self,
+        candidates: Sequence[ContextStitchCandidateInput],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int = 3,
+        max_context_byte_share_pct: int = 40,
+    ) -> tuple[ContextStitchCandidatePlan, ...]:
+        del (
+            byte_budget,
+            record_budget,
+            max_chunks_per_context,
+            max_context_byte_share_pct,
+        )
+        return tuple(
+            ContextStitchCandidatePlan(
+                include_prev=False, include_seed=True, include_next=False
+            )
+            for _ in candidates
+        )
 
 
 class _RecordingExpansion(IContextGraphCandidateExpansionProvider):

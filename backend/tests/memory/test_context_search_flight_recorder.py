@@ -56,6 +56,8 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextRetrievalMergeTraceResult,
+    ContextStitchCandidateInput,
+    ContextStitchCandidatePlan,
     IContextRetrievalKernelProvider,
 )
 from app.memory.domain.repositories.contexts.context_search_source import (
@@ -169,6 +171,22 @@ class _RecordingKernel(IContextRetrievalKernelProvider):
         limit: int,
     ) -> list[ContextSearchMatch]:
         return self.delegate.rank_best(matches, limit)
+
+    def plan_stitched_chunks(
+        self,
+        candidates: Sequence[ContextStitchCandidateInput],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int = 3,
+        max_context_byte_share_pct: int = 40,
+    ) -> tuple[ContextStitchCandidatePlan, ...]:
+        return self.delegate.plan_stitched_chunks(
+            candidates,
+            byte_budget=byte_budget,
+            record_budget=record_budget,
+            max_chunks_per_context=max_chunks_per_context,
+            max_context_byte_share_pct=max_context_byte_share_pct,
+        )
 
 
 def test_normal_search_does_not_collect_flight_recorder_metrics(

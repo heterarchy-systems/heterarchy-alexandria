@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import anyio
@@ -187,8 +188,14 @@ class _RecordingSelector(IObsidianGraphCandidateSelectionComputeProvider):
 
 
 class _RecordingHydrator(IContextGraphCandidateHydrator):
-    def __init__(self) -> None:
+    def __init__(self, *, visible_ids: frozenset[str] | None = None) -> None:
         self.calls: list[tuple[tuple[str, ...], ContextRecallFilter]] = []
+        self.visible_calls: list[tuple[tuple[str, ...], ContextRecallFilter]] = []
+        self._visible_ids = (
+            frozenset({"graph-bridge", "graph-target"})
+            if visible_ids is None
+            else visible_ids
+        )
 
     async def hydrate(
         self,
@@ -203,6 +210,15 @@ class _RecordingHydrator(IContextGraphCandidateHydrator):
                 chunk=_chunk("graph-target"),
             ),
         )
+
+    async def visible_note_ids(
+        self,
+        note_ids: Sequence[str],
+        recall_filter: ContextRecallFilter,
+    ) -> frozenset[str]:
+        requested = tuple(note_ids)
+        self.visible_calls.append((requested, recall_filter))
+        return frozenset(nid for nid in requested if nid in self._visible_ids)
 
 
 class _FailIfCalledSelector(_RecordingSelector):

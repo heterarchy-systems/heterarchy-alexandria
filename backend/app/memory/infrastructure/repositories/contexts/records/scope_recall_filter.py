@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from sqlalchemy import and_, bindparam, or_
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import ColumnElement, SQLCoreOperations
 
 from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.event_enum.context_enums import ContextScope
@@ -15,12 +15,12 @@ from app.memory.domain.event_enum.context_enums import ContextScope
 class ScopeRecallColumns:
     """SQL columns participating in one scope-aware recall boundary."""
 
-    scope: ColumnElement[str]
-    project: ColumnElement[str | None]
-    agent_id: ColumnElement[str | None]
-    user_id: ColumnElement[str | None]
-    session_id: ColumnElement[str | None]
-    workspace_id: ColumnElement[str | None]
+    scope: SQLCoreOperations[str | None]
+    project: SQLCoreOperations[str | None]
+    agent_id: SQLCoreOperations[str | None]
+    user_id: SQLCoreOperations[str | None]
+    session_id: SQLCoreOperations[str | None]
+    workspace_id: SQLCoreOperations[str | None]
 
 
 def scope_recall_clause(

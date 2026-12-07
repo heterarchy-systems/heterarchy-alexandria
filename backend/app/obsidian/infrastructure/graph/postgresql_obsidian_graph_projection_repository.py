@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
 
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
     ObsidianGraphProjectionSourceBuilder,
@@ -39,6 +42,95 @@ from app.shared.infrastructure.database import Database
 _PROJECTION_VERSION = 1
 
 
+@dataclass(frozen=True, slots=True)
+class _IndexedGraphProjection:
+    """Immutable adjacency index paired with one published graph projection."""
+
+    nodes_by_id: Mapping[str, ObsidianGraphProjectionNode]
+    incident_edges_by_id: Mapping[str, tuple[ObsidianGraphProjectionEdge, ...]]
+
+    @classmethod
+    def from_projection(
+        cls,
+        projection: ObsidianGraphProjection,
+    ) -> _IndexedGraphProjection:
+        """Build an immutable adjacency index over valid projected edges."""
+        nodes_by_id = {node.note_id: node for node in projection.nodes}
+        incident: dict[str, list[ObsidianGraphProjectionEdge]] = {}
+        for edge in projection.edges:
+            target_id = edge.target_note_id
+            if (
+                target_id is None
+                or edge.source_note_id not in nodes_by_id
+                or target_id not in nodes_by_id
+            ):
+                continue
+            incident.setdefault(edge.source_note_id, []).append(edge)
+            if target_id != edge.source_note_id:
+                incident.setdefault(target_id, []).append(edge)
+        return cls(
+            nodes_by_id=MappingProxyType(nodes_by_id),
+            incident_edges_by_id=MappingProxyType(
+                {note_id: tuple(edges) for note_id, edges in incident.items()}
+            ),
+        )
+
+    def induced_subgraph(
+        self,
+        note_ids: tuple[str, ...],
+    ) -> ObsidianGraphProjection:
+        """Return the exact induced subgraph over the requested note identities."""
+        allowed = frozenset(note_ids)
+        nodes = tuple(
+            sorted(
+                (
+                    node
+                    for nid in dict.fromkeys(note_ids)
+                    if (node := self.nodes_by_id.get(nid)) is not None
+                ),
+                key=lambda item: item.note_id,
+            )
+        )
+        seen_edges: dict[int, ObsidianGraphProjectionEdge] = {}
+        for node in nodes:
+            for edge in self.incident_edges_by_id.get(node.note_id, ()):
+                if edge.source_note_id in allowed and edge.target_note_id in allowed:
+                    seen_edges.setdefault(id(edge), edge)
+        edges = tuple(sorted(seen_edges.values(), key=lambda item: item.edge_id))
+        return ObsidianGraphProjection(nodes=nodes, edges=edges)
+
+    def ego_subgraph(self, note_id: str) -> ObsidianGraphProjection:
+        """Return the exact 1-hop ego subgraph around one note identity."""
+        if note_id not in self.nodes_by_id:
+            return ObsidianGraphProjection()
+        incident = self.incident_edges_by_id.get(note_id, ())
+        node_ids: set[str] = {note_id}
+        seen_edges: dict[int, ObsidianGraphProjectionEdge] = {}
+        for edge in incident:
+            target_id = edge.target_note_id
+            if target_id is None:
+                continue
+            seen_edges.setdefault(id(edge), edge)
+            node_ids.add(edge.source_note_id)
+            node_ids.add(target_id)
+        nodes = tuple(
+            sorted(
+                (self.nodes_by_id[nid] for nid in node_ids if nid in self.nodes_by_id),
+                key=lambda item: item.note_id,
+            )
+        )
+        edges = tuple(sorted(seen_edges.values(), key=lambda item: item.edge_id))
+        return ObsidianGraphProjection(nodes=nodes, edges=edges)
+
+
+@dataclass(frozen=True, slots=True)
+class _PublishedSnapshot:
+    """Published projection state atomically paired with its adjacency index."""
+
+    state: ObsidianGraphProjectionState
+    indexed: _IndexedGraphProjection
+
+
 class _PublishedGraphProjectionState:
     """Own singleflight cold loading and whole-state publication."""
 
@@ -60,22 +152,22 @@ class _PublishedGraphProjectionState:
         self._database = database
         self._compute_provider = compute_provider
         self._batch_size = batch_size
-        self._state: ObsidianGraphProjectionState | None = None
+        self._snapshot: _PublishedSnapshot | None = None
         self._cold_load_lock = asyncio.Lock()
 
-    async def ensure_state(self) -> ObsidianGraphProjectionState:
+    async def ensure_snapshot(self) -> _PublishedSnapshot:
         """Load once while preserving a concurrently published rebuild.
 
         Returns:
-            The active state after the scoped PostgreSQL session closes.
+            The active state and adjacency index after the PostgreSQL session closes.
         """
-        state = self._state
-        if state is not None:
-            return state
+        snapshot = self._snapshot
+        if snapshot is not None:
+            return snapshot
         async with self._cold_load_lock:
-            state = self._state
-            if state is not None:
-                return state
+            snapshot = self._snapshot
+            if snapshot is not None:
+                return snapshot
             session_factory = self._database.session_factory()
             async with session_factory() as session:
                 builder = ObsidianGraphProjectionSourceBuilder(
@@ -83,20 +175,28 @@ class _PublishedGraphProjectionState:
                     compute_provider=self._compute_provider,
                     batch_size=self._batch_size,
                 )
-                snapshot = await builder.build()
+                built = await builder.build()
             state = ObsidianGraphProjectionState(
                 initialized=True,
                 run_id="postgresql-current",
                 projection_version=_PROJECTION_VERSION,
-                projection=snapshot.projection,
-                issue_total=len(snapshot.issues),
-                issue_counts=_issue_counts(snapshot.issues),
+                projection=built.projection,
+                issue_total=len(built.issues),
+                issue_counts=_issue_counts(built.issues),
             )
-            active_state = self._state
-            if active_state is not None:
-                return active_state
-            self._state = state
-            return state
+            active_snapshot = self._snapshot
+            if active_snapshot is not None:
+                return active_snapshot
+            loaded = _PublishedSnapshot(
+                state=state,
+                indexed=_IndexedGraphProjection.from_projection(state.projection),
+            )
+            self._snapshot = loaded
+            return loaded
+
+    async def ensure_state(self) -> ObsidianGraphProjectionState:
+        """Return the active published projection state."""
+        return (await self.ensure_snapshot()).state
 
     def publish(self, state: ObsidianGraphProjectionState) -> None:
         """Replace the active state without yielding to another coroutine.
@@ -104,7 +204,10 @@ class _PublishedGraphProjectionState:
         Args:
             state: Fully staged state ready for readers.
         """
-        self._state = state
+        self._snapshot = _PublishedSnapshot(
+            state=state,
+            indexed=_IndexedGraphProjection.from_projection(state.projection),
+        )
 
 
 class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
@@ -151,16 +254,18 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
         Returns:
             Ranked relations from the captured published state.
         """
-        state = await self._published.ensure_state()
-        projection = state.projection
+        snapshot = await self._published.ensure_snapshot()
+        ego_projection = snapshot.indexed.ego_subgraph(note_id)
 
         def read_related_notes() -> tuple[ObsidianGraphRelatedNote, ...]:
-            """Read the captured projection through the Rust adapter.
+            """Read the captured ego subgraph through the Rust adapter.
 
             Returns:
                 Ranked native relation results.
             """
-            return related_notes(projection=projection, note_id=note_id, limit=limit)
+            return related_notes(
+                projection=ego_projection, note_id=note_id, limit=limit
+            )
 
         # Published states are replaced as a whole; the captured projection stays stable.
         return await run_critical_sync(read_related_notes)
@@ -177,8 +282,8 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
         Returns:
             Native evidence restricted to the requested identities.
         """
-        state = await self._published.ensure_state()
-        projection = state.projection
+        snapshot = await self._published.ensure_snapshot()
+        induced_projection = snapshot.indexed.induced_subgraph(note_ids)
 
         def read_context_evidence() -> tuple[ObsidianGraphContextEvidence, ...]:
             """Read captured evidence through the Rust adapter.
@@ -186,7 +291,7 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
             Returns:
                 Native evidence from the captured projection.
             """
-            return context_evidence(projection=projection, note_ids=note_ids)
+            return context_evidence(projection=induced_projection, note_ids=note_ids)
 
         return await run_critical_sync(read_context_evidence)
 

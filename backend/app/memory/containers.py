@@ -35,6 +35,9 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 from app.memory.infrastructure.repositories.contexts.change_log.obsidian_context_change_recorder import (
     record_obsidian_context_change,
 )
+from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_sibling_chunk_reader import (
+    ObsidianContextSiblingChunkReader,
+)
 from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
     ContextRecordQueryStore,
 )
@@ -96,6 +99,10 @@ class MemoryContainer(containers.DeclarativeContainer):
         SqlAlchemyObsidianContextSearchSource,
         session=db_session,
     )
+    obsidian_sibling_chunk_reader = providers.Factory(
+        ObsidianContextSiblingChunkReader,
+        session=db_session,
+    )
     retrieval_kernel_provider = providers.Singleton(
         create_native_context_retrieval_kernel_provider
     )
@@ -149,6 +156,8 @@ class MemoryContainer(containers.DeclarativeContainer):
         graph_candidate_expansion_provider=graph_candidate_expansion_provider,
         index_maintenance_coordinator=index_maintenance_coordinator,
         embedding_batch_transaction=context_embedding_batch_transaction,
+        sibling_chunk_reader=obsidian_sibling_chunk_reader,
+        session_rollback=db_session.provided.rollback,
     )
     context_search_service = context_retrieval_runtime.provided.search
     context_maintenance_service = context_retrieval_runtime.provided.maintenance

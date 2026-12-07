@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
@@ -28,6 +28,9 @@ from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider i
 )
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
+)
+from app.memory.domain.repositories.contexts.context_sibling_chunk_reader import (
+    IContextSiblingChunkReader,
 )
 from app.memory.domain.repositories.contexts.graph.context_graph_candidate_expansion_provider import (
     IContextGraphCandidateExpansionProvider,
@@ -60,6 +63,8 @@ def create_context_retrieval_runtime(
     | None = None,
     index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
     embedding_batch_transaction: ContextEmbeddingBatchTransaction | None = None,
+    sibling_chunk_reader: IContextSiblingChunkReader | None = None,
+    session_rollback: Callable[[], Awaitable[None]] | None = None,
 ) -> ContextRetrievalRuntime:
     """Build one request-owned retrieval graph from resolved dependencies.
 
@@ -72,6 +77,8 @@ def create_context_retrieval_runtime(
         graph_candidate_expansion_provider: Optional AUTO graph expansion provider.
         index_maintenance_coordinator: Shared maintenance operation coordinator.
         embedding_batch_transaction: Optional transaction boundary per index batch.
+        sibling_chunk_reader: Optional fenced ±1 sibling chunk reader for brief stitching.
+        session_rollback: Optional async rollback callback for failed optional DB stages.
 
     Returns:
         Search, embedding and maintenance owners sharing the same source graph.
@@ -91,6 +98,8 @@ def create_context_retrieval_runtime(
         retrieval_kernel_provider=retrieval_kernel_provider,
         graph_signal_provider=graph_signal_provider,
         graph_candidate_expansion_provider=graph_candidate_expansion_provider,
+        sibling_chunk_reader=sibling_chunk_reader,
+        session_rollback=session_rollback,
     )
     maintenance = ContextEmbeddingMaintenanceService(
         embedding_service=embedding,

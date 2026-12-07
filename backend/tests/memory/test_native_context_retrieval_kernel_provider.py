@@ -19,6 +19,10 @@ from app.memory.domain.event_enum.context_enums import (
     ContextSourceType,
     ContextStorageStatus,
 )
+from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
+    ContextStitchCandidateInput,
+    ContextStitchCandidatePlan,
+)
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.memory.infrastructure.providers.native_context_retrieval_kernel_provider import (
     NativeBestRow,
@@ -37,6 +41,7 @@ class _FakeNativeModule:
         best_rows: list[NativeBestRow] | None = None,
         candidate_limit: int = 30,
         fusion_trace_result: NativeFusionTraceResult | None = None,
+        stitch_rows: list[tuple[bool, bool, bool]] | None = None,
     ) -> None:
         self.fusion_rows = list(fusion_rows or [])
         self.best_rows = list(best_rows or [])
@@ -45,10 +50,20 @@ class _FakeNativeModule:
             [],
             (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         )
+        self.stitch_rows = list(stitch_rows or [])
         self.fusion_calls: list[tuple[list[str], list[str], int]] = []
         self.fusion_trace_calls: list[tuple[list[str], list[str], int]] = []
         self.best_calls: list[tuple[list[tuple[str, float]], int]] = []
         self.candidate_limit_calls: list[int] = []
+        self.stitch_calls: list[
+            tuple[
+                list[tuple[int, int | None, int | None, bool, bool]],
+                int,
+                int,
+                int,
+                int,
+            ]
+        ] = []
 
     def compute_contract_version(self) -> int:
         return 1
@@ -83,6 +98,25 @@ class _FakeNativeModule:
     ) -> list[NativeBestRow]:
         self.best_calls.append((candidates, limit))
         return list(self.best_rows)
+
+    def retrieval_plan_stitched_chunks(
+        self,
+        candidates: list[tuple[int, int | None, int | None, bool, bool]],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int,
+        max_context_byte_share_pct: int,
+    ) -> list[tuple[bool, bool, bool]]:
+        self.stitch_calls.append(
+            (
+                candidates,
+                byte_budget,
+                record_budget,
+                max_chunks_per_context,
+                max_context_byte_share_pct,
+            )
+        )
+        return list(self.stitch_rows)
 
 
 def _match(
@@ -162,11 +196,14 @@ def test_native_adapter_maps_compact_fusion_rows_without_heavy_dto_crossing() ->
         _match("semantic", 3, score=0.99, fts_score=None, vector_score=0.99),
         _match("dual", 4, score=0.95, fts_score=None, vector_score=0.95),
     ]
+    semantic_rrf = 1.01 / 61.0
+    dual_rrf = 1.0 / 61.0
+    lexical_rrf = 1.0 / 62.0
     native = _FakeNativeModule(
         fusion_rows=[
-            ("vector", 0, None, 0, 0.01655737704918033),
-            ("vector", 1, 0, 1, 0.01629032258064516),
-            ("fts", 1, 1, None, 0.016129032258064516),
+            ("vector", 0, None, 0, semantic_rrf),
+            ("fts", 0, 0, 1, dual_rrf),
+            ("fts", 1, 1, None, lexical_rrf),
         ]
     )
 
@@ -175,7 +212,9 @@ def test_native_adapter_maps_compact_fusion_rows_without_heavy_dto_crossing() ->
     assert native.fusion_calls == [(["dual", "lexical"], ["semantic", "dual"], 3)]
     assert [match.context.id for match in actual] == ["semantic", "dual", "lexical"]
     assert actual[0].chunk.id == vector[0].chunk.id
-    assert actual[1].chunk.id == vector[1].chunk.id
+    assert actual[0].score == pytest.approx(semantic_rrf)
+    assert actual[0].score > actual[1].score
+    assert actual[1].chunk.id == fts[0].chunk.id
     assert actual[1].fts_score == fts[0].fts_score
     assert actual[1].vector_score == vector[1].vector_score
     assert "best-lane reciprocal-rank fusion" in actual[1].why_retrieved
@@ -190,13 +229,15 @@ def test_native_adapter_maps_trace_rows_and_validates_native_counters() -> None:
         _match("semantic", 3, score=0.99, fts_score=None, vector_score=0.99),
         _match("dual", 4, score=0.95, fts_score=None, vector_score=0.95),
     ]
+    semantic_rrf = 1.01 / 61.0
+    dual_rrf = 1.0 / 61.0
     native = _FakeNativeModule(
         fusion_trace_result=(
             [
-                ("vector", 0, None, 0, 0.01655737704918033),
-                ("vector", 1, 0, 1, 0.01629032258064516),
+                ("vector", 0, None, 0, semantic_rrf),
+                ("fts", 0, 0, 1, dual_rrf),
             ],
-            (2, 2, 2, 2, 0, 0, 3, 1, 2, 0, 2),
+            (2, 2, 2, 2, 0, 0, 3, 1, 2, 1, 1),
         )
     )
 
@@ -205,6 +246,7 @@ def test_native_adapter_maps_trace_rows_and_validates_native_counters() -> None:
     )
 
     assert [match.context.id for match in result.matches] == ["semantic", "dual"]
+    assert result.matches[0].score == pytest.approx(semantic_rrf)
     assert result.trace.fused_candidate_count == 3
     assert result.trace.cross_lane_count == 1
     assert result.trace.returned_count == 2
@@ -308,3 +350,71 @@ def test_native_adapter_rejects_candidate_limit_below_requested_limit() -> None:
 
     with pytest.raises(ValueError, match="NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR"):
         provider.hybrid_candidate_limit(5)
+
+
+def test_native_adapter_delegates_plan_stitched_chunks() -> None:
+    candidates = [
+        ContextStitchCandidateInput(
+            seed_bytes=200,
+            prev_bytes=100,
+            next_bytes=120,
+            prev_same_heading=False,
+            next_same_heading=True,
+        ),
+        ContextStitchCandidateInput(
+            seed_bytes=180,
+            prev_bytes=None,
+            next_bytes=90,
+            prev_same_heading=False,
+            next_same_heading=False,
+        ),
+    ]
+    native = _FakeNativeModule(
+        stitch_rows=[(False, True, True), (False, True, False)],
+    )
+
+    plans = NativeContextRetrievalKernelProvider(native).plan_stitched_chunks(
+        candidates,
+        byte_budget=1_000,
+        record_budget=5,
+        max_chunks_per_context=3,
+        max_context_byte_share_pct=40,
+    )
+
+    assert native.stitch_calls == [
+        (
+            [
+                (200, 100, 120, False, True),
+                (180, None, 90, False, False),
+            ],
+            1_000,
+            5,
+            3,
+            40,
+        )
+    ]
+    assert plans == (
+        ContextStitchCandidatePlan(
+            include_prev=False, include_seed=True, include_next=True
+        ),
+        ContextStitchCandidatePlan(
+            include_prev=False, include_seed=True, include_next=False
+        ),
+    )
+
+
+def test_native_adapter_fails_closed_on_stitch_plan_length_mismatch() -> None:
+    candidates = [
+        ContextStitchCandidateInput(seed_bytes=100),
+        ContextStitchCandidateInput(seed_bytes=120),
+    ]
+    provider = NativeContextRetrievalKernelProvider(
+        _FakeNativeModule(stitch_rows=[(False, True, False)])
+    )
+
+    with pytest.raises(RuntimeError, match="NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR"):
+        provider.plan_stitched_chunks(
+            candidates,
+            byte_budget=1_000,
+            record_budget=5,
+        )

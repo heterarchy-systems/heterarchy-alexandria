@@ -75,6 +75,7 @@ class ObsidianContextQueryStore:
         """
         recall_filter = recall.recall_filter
         scope_filter = recall_filter.scope_identity
+        scope_predicate = _obsidian_scope_recall_clause(scope_filter)
         fts_query = build_obsidian_fts_query(
             recall.query,
             limit=_candidate_limit(recall_filter.limit),
@@ -85,22 +86,14 @@ class ObsidianContextQueryStore:
             ),
             excluded_path_prefixes=list(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES),
             project=None,
+            extra_file_predicate=scope_predicate,
+            original_query_text=recall.original_query,
         )
         if fts_query is None:
             return []
-        statement = fts_query.statement
         parameters = dict(fts_query.parameters)
-        obsidian_table = ObsidianFileORM.__table__
-        statement = statement.where(
-            _obsidian_scope_recall_clause(
-                obsidian_table.c.frontmatter_json,
-                obsidian_table.c.project,
-                obsidian_table.c.alexandria_type,
-                scope_filter,
-            )
-        )
         parameters.update(scope_filter.sql_parameters())
-        rows = await self._session.execute(statement, parameters)
+        rows = await self._session.execute(fts_query.statement, parameters)
         ranked = [(str(row[0]), str(row[1]), float(row[2])) for row in rows.all()]
         matches: list[ContextSearchMatch] = []
         contexts_by_note_id: dict[str, ContextRecord] = {}
@@ -131,7 +124,10 @@ class ObsidianContextQueryStore:
                         score=fts_score,
                         fts_score=fts_score,
                         vector_score=None,
-                        why_retrieved=_fts_reason(note.frontmatter_json, recall.query),
+                        why_retrieved=_fts_reason(
+                            note.frontmatter_json,
+                            recall.original_query or recall.query,
+                        ),
                     )
                 )
                 if len(matches) >= recall_filter.limit:
@@ -183,18 +179,12 @@ class ObsidianContextQueryStore:
             "fingerprint_key": recall.fingerprint_key,
             "limit": _candidate_limit(recall_filter.limit),
         }
-        obsidian_table = ObsidianFileORM.__table__
-        statement = statement.where(
-            _obsidian_scope_recall_clause(
-                obsidian_table.c.frontmatter_json,
-                obsidian_table.c.project,
-                obsidian_table.c.alexandria_type,
-                scope_filter,
-            )
-        )
+        statement = statement.where(_obsidian_scope_recall_clause(scope_filter))
         parameters.update(scope_filter.sql_parameters())
         rows = await self._session.execute(statement, parameters)
         ranked = [(str(row[0]), str(row[1]), float(row[2])) for row in rows.all()]
+        # Re-sort candidates so pgvector relaxed_order scans hydrate strictly closest first.
+        ranked.sort(key=lambda item: item[2])
         matches: list[ContextSearchMatch] = []
         contexts_by_note_id: dict[str, ContextRecord] = {}
         for ranked_batch in batched(ranked, recall_filter.limit, strict=False):

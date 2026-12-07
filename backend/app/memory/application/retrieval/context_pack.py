@@ -78,15 +78,16 @@ def build_context_pack(query: str, matches: list[ContextSearchMatch]) -> str:
 def select_pack_matches(
     matches: list[ContextSearchMatch],
 ) -> list[ContextSearchMatch]:
-    """Deduplicate active retrieval matches by canonical context and rank by score.
+    """Deduplicate active retrieval matches by canonical context in input order.
 
     Args:
-        matches: Candidate context search matches.
+        matches: Candidate context search matches in upstream rank order.
 
     Returns:
-        Up to MAX_CONTEXTS_PER_PACK highest-scoring eligible matches.
+        Up to MAX_CONTEXTS_PER_PACK eligible matches preserving input order.
     """
-    best_by_context: dict[str, ContextSearchMatch] = {}
+    selected: list[ContextSearchMatch] = []
+    seen_context_keys: set[str] = set()
     for match in matches:
         context = match.context
         lifecycle_status = context.context_metadata.get("lifecycle_status")
@@ -96,14 +97,13 @@ def select_pack_matches(
         ):
             continue
         context_key = canonical_context_id(context)
-        existing = best_by_context.get(context_key)
-        if existing is None or match.score > existing.score:
-            best_by_context[context_key] = match
-    return sorted(
-        best_by_context.values(),
-        key=lambda match: match.score,
-        reverse=True,
-    )[:MAX_CONTEXTS_PER_PACK]
+        if context_key in seen_context_keys:
+            continue
+        seen_context_keys.add(context_key)
+        selected.append(match)
+        if len(selected) >= MAX_CONTEXTS_PER_PACK:
+            break
+    return selected
 
 
 def evidence_references(matches: list[ContextSearchMatch]) -> list[str]:

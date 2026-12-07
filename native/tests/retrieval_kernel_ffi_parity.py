@@ -51,6 +51,15 @@ class NativeModule(Protocol):
         limit: int,
     ) -> list[tuple[int, float]]: ...
 
+    def retrieval_plan_stitched_chunks(
+        self,
+        candidates: list[tuple[int, int | None, int | None, bool, bool]],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int,
+        max_context_byte_share_pct: int,
+    ) -> list[tuple[bool, bool, bool]]: ...
+
 
 def main() -> int:
     corpus = _load_json_object(CORPUS_PATH)
@@ -67,7 +76,9 @@ def main() -> int:
         if native.compute_contract_version() != 1:
             raise AssertionError("native compute contract version must be 1")
         if hasattr(native, "compute_retrieval_kernel_json"):
-            raise AssertionError("superseded compute_retrieval_kernel_json is still exposed")
+            raise AssertionError(
+                "superseded compute_retrieval_kernel_json is still exposed"
+            )
 
         for raw_case in _require_list(corpus, "candidate_limit_cases"):
             case = _require_object(raw_case)
@@ -137,15 +148,106 @@ def main() -> int:
                     f"compact rank_best mismatch: {actual_best!r} != {expected_best!r}"
                 )
 
+        stitch_calls = _assert_stitching_parity(native)
+        call_count += stitch_calls
+
     print(
         "retrieval-kernel-ffi-parity: PASS "
         f"candidate_limit={len(_require_list(corpus, 'candidate_limit_cases'))} "
         f"compact_fusion={len(_require_list(corpus, 'fusion_cases'))} "
         f"compact_trace_fusion={len(_require_list(corpus, 'fusion_cases'))} "
         f"best={len(_require_list(corpus, 'best_match_cases'))} "
+        f"stitch={stitch_calls} "
         f"call_count={call_count}"
     )
     return 0
+
+
+def _assert_stitching_parity(native: NativeModule) -> int:
+    calls = 0
+
+    diversity = native.retrieval_plan_stitched_chunks(
+        [(200, 200, 200, True, True)] * 5,
+        1_200,
+        5,
+        3,
+        40,
+    )
+    calls += 1
+    expected_diversity = [
+        (False, True, True),
+        (False, True, False),
+        (False, True, False),
+        (False, True, False),
+        (False, True, False),
+    ]
+    if diversity != expected_diversity:
+        raise AssertionError(
+            f"stitching diversity floor mismatch: {diversity!r} != {expected_diversity!r}"
+        )
+
+    share_cap = native.retrieval_plan_stitched_chunks(
+        [
+            (200, 150, 150, True, True),
+            (100, 100, 100, True, True),
+        ],
+        1_000,
+        5,
+        3,
+        40,
+    )
+    calls += 1
+    expected_share_cap = [(False, True, True), (True, True, True)]
+    if share_cap != expected_share_cap:
+        raise AssertionError(
+            f"stitching share cap mismatch: {share_cap!r} != {expected_share_cap!r}"
+        )
+
+    same_heading = native.retrieval_plan_stitched_chunks(
+        [(200, 100, 100, True, False)],
+        300,
+        5,
+        3,
+        100,
+    )
+    calls += 1
+    if same_heading != [(True, True, False)]:
+        raise AssertionError(
+            f"stitching same-heading priority mismatch: {same_heading!r}"
+        )
+
+    tie_break = native.retrieval_plan_stitched_chunks(
+        [(200, 100, 100, False, False)],
+        300,
+        5,
+        3,
+        100,
+    )
+    calls += 1
+    if tie_break != [(False, True, True)]:
+        raise AssertionError(f"stitching forward tie-break mismatch: {tie_break!r}")
+
+    for max_chunks, share_pct in ((0, 40), (3, 0), (3, 101)):
+        calls += 1
+        try:
+            native.retrieval_plan_stitched_chunks(
+                [],
+                1_000,
+                5,
+                max_chunks,
+                share_pct,
+            )
+        except ValueError as error:
+            if "NATIVE_RETRIEVAL_KERNEL_RESULT_ERROR:" not in str(error):
+                raise AssertionError(
+                    f"unexpected stitching ValueError format: {error!r}"
+                ) from error
+        else:
+            raise AssertionError(
+                f"invalid stitching parameters ({max_chunks}, {share_pct}) did not raise ValueError"
+            )
+
+    return calls
 
 
 def _context_ids(matches: list[JsonValue]) -> list[str]:

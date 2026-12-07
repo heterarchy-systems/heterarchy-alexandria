@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextRetrievalFusionTrace,
     ContextRetrievalMergeTraceResult,
+    ContextStitchCandidateInput,
+    ContextStitchCandidatePlan,
     IContextRetrievalKernelProvider,
 )
 
@@ -176,6 +179,102 @@ class TestContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
             key=lambda match: match.score,
             reverse=True,
         )[:limit]
+
+    def plan_stitched_chunks(
+        self,
+        candidates: Sequence[ContextStitchCandidateInput],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int = 3,
+        max_context_byte_share_pct: int = 40,
+    ) -> tuple[ContextStitchCandidatePlan, ...]:
+        """Mirror the Rust 2-pass sibling stitching planner for integration tests.
+
+        Args:
+            candidates: Ordered candidate byte measurements and heading continuity flags.
+            byte_budget: Total UTF-8 byte budget for the rendered brief.
+            record_budget: Maximum number of delivered contexts.
+            max_chunks_per_context: Maximum chunks stitched per context.
+            max_context_byte_share_pct: Maximum share of byte_budget one context may claim.
+
+        Returns:
+            Deterministic include flags for each candidate in input order.
+
+        Raises:
+            ValueError: When stitching cap arguments are outside valid bounds.
+        """
+        if max_chunks_per_context < 1:
+            raise ValueError("max_chunks_per_context must be at least 1")
+        if not 1 <= max_context_byte_share_pct <= 100:
+            raise ValueError("max_context_byte_share_pct must be between 1 and 100")
+
+        count = len(candidates)
+        include_prev = [False] * count
+        include_seed = [False] * count
+        include_next = [False] * count
+        if count == 0 or byte_budget <= 0 or record_budget <= 0:
+            return tuple(
+                ContextStitchCandidatePlan(
+                    include_prev=False,
+                    include_seed=False,
+                    include_next=False,
+                )
+                for _ in range(count)
+            )
+
+        remaining_budget = byte_budget
+        selected_indices: list[int] = []
+        for idx, candidate in enumerate(candidates):
+            if len(selected_indices) >= record_budget:
+                break
+            if candidate.seed_bytes <= remaining_budget:
+                include_seed[idx] = True
+                remaining_budget -= candidate.seed_bytes
+                selected_indices.append(idx)
+            elif not selected_indices and remaining_budget > 0:
+                include_seed[idx] = True
+                remaining_budget = 0
+                selected_indices.append(idx)
+
+        if remaining_budget > 0 and max_chunks_per_context > 1:
+            share_cap = (byte_budget * max_context_byte_share_pct) // 100
+            for idx in selected_indices:
+                candidate = candidates[idx]
+                per_context_cap = max(candidate.seed_bytes, share_cap)
+                used_context_bytes = candidate.seed_bytes
+                chunk_count = 1
+                siblings: list[tuple[bool, bool, int]] = []
+                if candidate.prev_bytes is not None:
+                    siblings.append(
+                        (candidate.prev_same_heading, False, candidate.prev_bytes)
+                    )
+                if candidate.next_bytes is not None:
+                    siblings.append(
+                        (candidate.next_same_heading, True, candidate.next_bytes)
+                    )
+                siblings.sort(key=lambda option: (option[0], option[1]), reverse=True)
+                for _same_heading, is_next, sibling_bytes in siblings:
+                    if (
+                        chunk_count < max_chunks_per_context
+                        and used_context_bytes + sibling_bytes <= per_context_cap
+                        and sibling_bytes <= remaining_budget
+                    ):
+                        if is_next:
+                            include_next[idx] = True
+                        else:
+                            include_prev[idx] = True
+                        used_context_bytes += sibling_bytes
+                        remaining_budget -= sibling_bytes
+                        chunk_count += 1
+
+        return tuple(
+            ContextStitchCandidatePlan(
+                include_prev=include_prev[idx],
+                include_seed=include_seed[idx],
+                include_next=include_next[idx],
+            )
+            for idx in range(count)
+        )
 
 
 def _fused_match(evidence: _FusionEvidence) -> ContextSearchMatch:

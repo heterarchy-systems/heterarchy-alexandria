@@ -66,6 +66,7 @@ class ContextFtsRecall:
 
     query: str
     recall_filter: ContextRecallFilter
+    original_query: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

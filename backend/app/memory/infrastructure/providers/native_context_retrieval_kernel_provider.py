@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -9,6 +10,8 @@ from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextRetrievalFusionTrace,
     ContextRetrievalMergeTraceResult,
+    ContextStitchCandidateInput,
+    ContextStitchCandidatePlan,
     IContextRetrievalKernelProvider,
 )
 
@@ -91,6 +94,27 @@ class NativeRetrievalKernelModule(Protocol):
 
         Returns:
             Candidate index and score rows in native ranking order.
+        """
+
+    def retrieval_plan_stitched_chunks(
+        self,
+        candidates: list[tuple[int, int | None, int | None, bool, bool]],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int,
+        max_context_byte_share_pct: int,
+    ) -> list[tuple[bool, bool, bool]]:
+        """Return deterministic native stitching decisions for candidate contexts.
+
+        Args:
+            candidates: Per-candidate seed/neighbor sizes and heading continuity flags.
+            byte_budget: Total UTF-8 brief byte budget.
+            record_budget: Maximum delivered context count.
+            max_chunks_per_context: Maximum chunks stitched per context.
+            max_context_byte_share_pct: Maximum share of byte_budget per context.
+
+        Returns:
+            Per-candidate ``(include_prev, include_seed, include_next)`` decisions.
         """
 
 
@@ -240,6 +264,60 @@ class NativeContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
                 )
             ranked.append(match)
         return ranked
+
+    def plan_stitched_chunks(
+        self,
+        candidates: Sequence[ContextStitchCandidateInput],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int = 3,
+        max_context_byte_share_pct: int = 40,
+    ) -> tuple[ContextStitchCandidatePlan, ...]:
+        """Return deterministic native stitching decisions for candidate contexts.
+
+        Args:
+            candidates: Ordered candidate seed/neighbor byte measurements.
+            byte_budget: Total UTF-8 brief byte budget.
+            record_budget: Maximum number of delivered contexts.
+            max_chunks_per_context: Maximum chunks stitched per context.
+            max_context_byte_share_pct: Maximum share of byte_budget per context.
+
+        Returns:
+            One stitching plan per candidate in input order.
+
+        Raises:
+            RuntimeError: If native output length disagrees with input length.
+        """
+        payload = [
+            (
+                candidate.seed_bytes,
+                candidate.prev_bytes,
+                candidate.next_bytes,
+                candidate.prev_same_heading,
+                candidate.next_same_heading,
+            )
+            for candidate in candidates
+        ]
+        rows = self.native_module.retrieval_plan_stitched_chunks(
+            payload,
+            byte_budget,
+            record_budget,
+            max_chunks_per_context,
+            max_context_byte_share_pct,
+        )
+        if len(rows) != len(candidates):
+            raise RuntimeError(
+                "NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR: "
+                f"stitch plan length {len(rows)} != candidate count {len(candidates)}"
+            )
+        return tuple(
+            ContextStitchCandidatePlan(
+                include_prev=bool(include_prev),
+                include_seed=bool(include_seed),
+                include_next=bool(include_next),
+            )
+            for include_prev, include_seed, include_next in rows
+        )
 
 
 def _decode_fusion_trace(

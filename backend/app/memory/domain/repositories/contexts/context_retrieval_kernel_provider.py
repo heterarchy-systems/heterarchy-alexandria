@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
@@ -31,6 +32,26 @@ class ContextRetrievalMergeTraceResult:
 
     matches: tuple[ContextSearchMatch, ...]
     trace: ContextRetrievalFusionTrace
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContextStitchCandidateInput:
+    """Byte sizes and section-continuity flags for one seed chunk and its ±1 neighbors."""
+
+    seed_bytes: int
+    prev_bytes: int | None = None
+    next_bytes: int | None = None
+    prev_same_heading: bool = False
+    next_same_heading: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContextStitchCandidatePlan:
+    """Deterministic native stitching decision for one candidate context."""
+
+    include_prev: bool
+    include_seed: bool
+    include_next: bool
 
 
 class IContextRetrievalKernelProvider(ABC):
@@ -106,4 +127,26 @@ class IContextRetrievalKernelProvider(ABC):
 
         Returns:
             Highest-scoring match per Context in deterministic order.
+        """
+
+    @abstractmethod
+    def plan_stitched_chunks(
+        self,
+        candidates: Sequence[ContextStitchCandidateInput],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int = 3,
+        max_context_byte_share_pct: int = 40,
+    ) -> tuple[ContextStitchCandidatePlan, ...]:
+        """Plan deterministic ±1 chunk stitching under brief byte and record budgets.
+
+        Args:
+            candidates: Ordered candidate byte measurements and heading continuity flags.
+            byte_budget: Total UTF-8 byte budget for the rendered brief.
+            record_budget: Maximum number of delivered contexts.
+            max_chunks_per_context: Maximum chunks stitched per context.
+            max_context_byte_share_pct: Maximum share of byte_budget one context may claim.
+
+        Returns:
+            Deterministic include flags for each candidate in input order.
         """

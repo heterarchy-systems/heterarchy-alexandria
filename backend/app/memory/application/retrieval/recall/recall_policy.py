@@ -18,6 +18,7 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.memory.domain.event_enum.recall_enums import (
     RecallProjectAffinity,
+    RecallRoute,
     RecallScopeMode,
 )
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
@@ -25,6 +26,8 @@ from app.shared.types.extra_types import JSONValue
 
 MAX_RELATED_PROJECTS = 4
 CONFIDENCE_THRESHOLD = 0.5
+FTS_GATE_THRESHOLD = 0.14
+VECTOR_GATE_THRESHOLD = 0.9490
 
 
 _AFFINITY_ORDER = {
@@ -32,6 +35,40 @@ _AFFINITY_ORDER = {
     RecallProjectAffinity.RELATED: 1,
     RecallProjectAffinity.GLOBAL: 2,
 }
+
+_FALLBACK_ROUTES = frozenset(
+    {
+        RecallRoute.RELATED_PROJECT_FTS,
+        RecallRoute.RELATED_PROJECT_SEMANTIC,
+        RecallRoute.GLOBAL_FTS,
+        RecallRoute.GLOBAL_SEMANTIC,
+    }
+)
+
+
+def _is_gate_confident(item: RecallMatch) -> bool:
+    """Return whether one recall match clears the calibrated confidence gate."""
+    provenance = item.provenance
+    if (
+        provenance.route is RecallRoute.EXACT_SELECTOR
+        or provenance.exact_contribution is not None
+    ):
+        return True
+    if provenance.fts_score is not None and provenance.fts_score >= FTS_GATE_THRESHOLD:
+        return True
+    return (
+        provenance.vector_score is not None
+        and provenance.vector_score >= VECTOR_GATE_THRESHOLD
+    )
+
+
+def _is_fallback_match(item: RecallMatch) -> bool:
+    """Return whether one recall match came from a non-primary fallback stage."""
+    provenance = item.provenance
+    return provenance.route in _FALLBACK_ROUTES or (
+        provenance.route is RecallRoute.TEMPORAL_HISTORICAL
+        and provenance.project_affinity is not RecallProjectAffinity.PRIMARY
+    )
 
 
 class RecallScopePolicy:
@@ -259,7 +296,7 @@ class RecallMatchPolicy:
         matches: Sequence[RecallMatch],
         limit: int,
     ) -> list[RecallMatch]:
-        """Deduplicate canonical contexts while preserving affinity priority.
+        """Deduplicate canonical contexts while preserving upstream Rust rank order.
 
         Args:
             matches: Candidate recall matches across executed stages.
@@ -268,44 +305,35 @@ class RecallMatchPolicy:
         Returns:
             Ordered, deduplicated recall matches capped at `limit`.
         """
-
-        def order_key(item: RecallMatch) -> tuple[int, float, float, str]:
-            """Compute the deterministic sort key for one candidate recall match.
-
-            Args:
-                item: Candidate recall match.
-
-            Returns:
-                Tuple of affinity rank, negated confidence, negated score, and canonical ID.
-            """
-            return (
-                _AFFINITY_ORDER[item.provenance.project_affinity],
-                -item.provenance.confidence,
-                -item.match.score,
-                item.provenance.canonical_context_id,
+        selected: dict[str, tuple[tuple[int, int, int, str], RecallMatch]] = {}
+        for seq_idx, item in enumerate(matches):
+            canonical_id = item.provenance.canonical_context_id
+            promoted = (
+                0 if (_is_fallback_match(item) and _is_gate_confident(item)) else 1
             )
-
-        selected: dict[str, RecallMatch] = {}
-        for item in matches:
-            key = item.provenance.canonical_context_id
-            existing = selected.get(key)
-            if existing is None or order_key(item) < order_key(existing):
-                selected[key] = item
-        return sorted(selected.values(), key=order_key)[:limit]
+            rank_key = (
+                promoted,
+                _AFFINITY_ORDER[item.provenance.project_affinity],
+                seq_idx,
+                canonical_id,
+            )
+            existing = selected.get(canonical_id)
+            if existing is None or rank_key < existing[0]:
+                selected[canonical_id] = (rank_key, item)
+        ordered = sorted(selected.values(), key=lambda pair: pair[0])
+        return [item for _, item in ordered[:limit]]
 
     @staticmethod
     def has_confident(matches: Sequence[RecallMatch]) -> bool:
-        """Return whether one match has explicit evidence above the policy bound.
+        """Return whether one match clears the calibrated lane confidence gate.
 
         Args:
             matches: Candidate recall matches accumulated so far.
 
         Returns:
-            True if at least one match meets or exceeds `CONFIDENCE_THRESHOLD`.
+            True if at least one match clears the calibrated exact/FTS/vector gate.
         """
-        return any(
-            item.provenance.confidence >= CONFIDENCE_THRESHOLD for item in matches
-        )
+        return any(_is_gate_confident(item) for item in matches)
 
     @staticmethod
     def match_confidence(match: ContextSearchMatch, *, exact: bool) -> float:
@@ -330,11 +358,7 @@ class RecallMatchPolicy:
             )
             if value is not None
         )
-        score = max(evidence_scores, default=0.0)
-        evidence_count = len(evidence_scores) - 1
-        if evidence_count >= 2:
-            score = min(1.0, score + 0.1)
-        return score
+        return max(evidence_scores, default=0.0)
 
     @staticmethod
     def lifecycle_eligible(match: ContextSearchMatch) -> bool:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import Select, and_, case, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -60,6 +60,20 @@ def _stale_embedding_condition(
         ObsidianChunkORM.embedding_dimensions != dimensions,
         ObsidianChunkORM.embedding_fingerprint_key.is_(None),
         ObsidianChunkORM.embedding_fingerprint_key != fingerprint_key,
+    )
+
+
+def _stale_embedding_branch(
+    condition: ColumnElement[bool],
+) -> Select[tuple[str]]:
+    """Build one B-tree indexable stale-embedding existence branch."""
+    return (
+        select(ObsidianChunkORM.id)
+        .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
+        .where(*_default_recall_visibility_conditions())
+        .where(condition)
+        .where(func.length(func.trim(ObsidianChunkORM.text)) > 0)
+        .limit(1)
     )
 
 
@@ -145,15 +159,57 @@ class ObsidianContextEmbeddingStore:
         Returns:
             HEALTHY when chunks match, otherwise REINDEX_REQUIRED.
         """
-        statement = (
-            select(ObsidianChunkORM.id)
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(*_default_recall_visibility_conditions())
-            .where(func.length(func.trim(ObsidianChunkORM.text)) > 0)
-            .where(_stale_embedding_condition(model_name, dimensions, fingerprint_key))
-            .limit(1)
-        )
-        stale_chunk_id = await self._session.scalar(statement)
+        unioned = union_all(
+            _stale_embedding_branch(
+                ObsidianChunkORM.embedding_fingerprint_key.is_(None)
+            ),
+            _stale_embedding_branch(
+                ObsidianChunkORM.embedding_fingerprint_key < fingerprint_key
+            ),
+            _stale_embedding_branch(
+                ObsidianChunkORM.embedding_fingerprint_key > fingerprint_key
+            ),
+            _stale_embedding_branch(
+                and_(
+                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+                    ObsidianChunkORM.embedding_model.is_(None),
+                )
+            ),
+            _stale_embedding_branch(
+                and_(
+                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+                    ObsidianChunkORM.embedding_model < model_name,
+                )
+            ),
+            _stale_embedding_branch(
+                and_(
+                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+                    ObsidianChunkORM.embedding_model > model_name,
+                )
+            ),
+            _stale_embedding_branch(
+                and_(
+                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+                    ObsidianChunkORM.embedding_model == model_name,
+                    ObsidianChunkORM.embedding_dimensions.is_(None),
+                )
+            ),
+            _stale_embedding_branch(
+                and_(
+                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+                    ObsidianChunkORM.embedding_model == model_name,
+                    ObsidianChunkORM.embedding_dimensions < dimensions,
+                )
+            ),
+            _stale_embedding_branch(
+                and_(
+                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+                    ObsidianChunkORM.embedding_model == model_name,
+                    ObsidianChunkORM.embedding_dimensions > dimensions,
+                )
+            ),
+        ).subquery()
+        stale_chunk_id = await self._session.scalar(select(unioned.c.id).limit(1))
         if stale_chunk_id is None:
             return RagHealthState.HEALTHY
         return RagHealthState.REINDEX_REQUIRED

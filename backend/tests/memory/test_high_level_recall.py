@@ -107,7 +107,8 @@ class _SearchFake:
         matches = self._result(strategy, project)
         effective_strategy = (
             RagStrategy.FTS_ONLY
-            if self._degraded_vector and strategy is RagStrategy.VECTOR_ONLY
+            if self._degraded_vector
+            and strategy in {RagStrategy.VECTOR_ONLY, RagStrategy.HYBRID}
             else strategy
         )
         return cast(
@@ -120,7 +121,7 @@ class _SearchFake:
                     warnings=(
                         ("Vector retrieval degraded; using FTS_ONLY.",)
                         if effective_strategy is RagStrategy.FTS_ONLY
-                        and strategy is RagStrategy.VECTOR_ONLY
+                        and strategy in {RagStrategy.VECTOR_ONLY, RagStrategy.HYBRID}
                         else ()
                     ),
                     recall_scopes=tuple(include_scopes),
@@ -330,11 +331,9 @@ def test_auto_skips_unavailable_identity_lanes_and_strict_rejects_missing_identi
 
 
 def test_semantic_lane_is_attempted_after_empty_fts() -> None:
-    semantic = _match("semantic", score=0.9, fts_score=None, vector_score=0.9)
+    semantic = _match("semantic", score=0.96, fts_score=None, vector_score=0.96)
     search = _SearchFake(
-        lambda strategy, _project: (
-            [] if strategy is RagStrategy.FTS_ONLY else [semantic]
-        )
+        lambda strategy, _project: [semantic] if strategy is RagStrategy.HYBRID else []
     )
 
     async def scenario() -> RecallResult:
@@ -344,11 +343,8 @@ def test_semantic_lane_is_attempted_after_empty_fts() -> None:
 
     result = anyio.run(scenario)
     assert result.outcome is RecallOutcome.MATCHED
-    assert [call[0] for call in search.calls[:2]] == [
-        RagStrategy.FTS_ONLY,
-        RagStrategy.VECTOR_ONLY,
-    ]
-    assert result.trace.stages[2].route is RecallRoute.PRIMARY_SEMANTIC
+    assert [call[0] for call in search.calls] == [RagStrategy.HYBRID]
+    assert result.trace.stages[1].route is RecallRoute.PRIMARY_SEMANTIC
 
 
 def test_related_project_expansion_is_bounded_and_reports_affinity() -> None:

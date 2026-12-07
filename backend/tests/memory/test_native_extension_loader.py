@@ -36,6 +36,23 @@ class _CompatibleModule(ModuleType):
         del candidates, limit
         return []
 
+    def retrieval_plan_stitched_chunks(
+        self,
+        candidates: list[tuple[int, int | None, int | None, bool, bool]],
+        byte_budget: int,
+        record_budget: int,
+        max_chunks_per_context: int,
+        max_context_byte_share_pct: int,
+    ) -> list[tuple[bool, bool, bool]]:
+        del (
+            candidates,
+            byte_budget,
+            record_budget,
+            max_chunks_per_context,
+            max_context_byte_share_pct,
+        )
+        return []
+
 
 class _IncompatibleModule(_CompatibleModule):
     def compute_contract_version(self) -> int:

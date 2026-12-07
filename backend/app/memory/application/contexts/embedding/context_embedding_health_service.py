@@ -10,6 +10,9 @@ from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
 from app.memory.application.retrieval.rag_health import build_rag_dependency_health
+from app.memory.application.retrieval.recall.recall_request_cache import (
+    current_recall_request_cache,
+)
 from app.memory.domain.entities.context_read_models import (
     ContextEmbeddingSourceStatus,
     RagDependencyHealth,
@@ -58,12 +61,17 @@ class ContextEmbeddingHealthService:
             Health state based on the first persisted fingerprint mismatch without
             calculating source-level diagnostic row counts.
         """
+        cache = current_recall_request_cache()
+        if cache is not None and cache.recall_health is not None:
+            return cache.recall_health
         health = self.health()
         provider = self._provider
         if provider is None or not _requires_embedding_index_probe(
             health=health,
             vector_retrieval_enabled=self._vector_retrieval_enabled,
         ):
+            if cache is not None:
+                cache.recall_health = health
             return health
         try:
             index_status = await _embedding_index_status(
@@ -72,11 +80,14 @@ class ContextEmbeddingHealthService:
             )
         except SQLAlchemyError as exc:
             return _embedding_index_status_probe_failed_health(health, exc)
-        return _health_with_embedding_index_status(
+        result = _health_with_embedding_index_status(
             health=health,
             index_status=index_status,
             source_statuses=(),
         )
+        if cache is not None:
+            cache.recall_health = result
+        return result
 
     async def health_with_index_status(self) -> RagDependencyHealth:
         """Return dependency health including persisted fingerprint diagnostics.

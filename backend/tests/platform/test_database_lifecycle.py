@@ -65,7 +65,7 @@ def test_postgres_database_uses_bounded_pool_and_dialect_flags() -> None:
 
 
 def test_postgres_connect_args_bound_commands_locks_and_idle_transactions() -> None:
-    """PostgreSQL driver policy should bound stalled work at multiple layers."""
+    """PostgreSQL driver policy should bound stalled work and tune HNSW scans."""
     connect_args = postgres_database_policy.postgres_connect_args()
     server_settings = connect_args["server_settings"]
 
@@ -77,4 +77,39 @@ def test_postgres_connect_args_bound_commands_locks_and_idle_transactions() -> N
         "statement_timeout": "30000",
         "lock_timeout": "5000",
         "idle_in_transaction_session_timeout": "60000",
+        "plan_cache_mode": "force_custom_plan",
+        "hnsw.iterative_scan": "relaxed_order",
+        "hnsw.ef_search": "200",
+        "hnsw.max_scan_tuples": "60000",
     }
+
+
+def test_database_session_applies_hnsw_scan_settings() -> None:
+    """Live PostgreSQL sessions should inherit the configured planner and HNSW policy."""
+
+    async def scenario() -> tuple[str, str, str, str]:
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        await database.initialize()
+        try:
+            async with database.session_factory()() as session:
+                plan_cache_mode = await session.scalar(text("SHOW plan_cache_mode"))
+                iterative_scan = await session.scalar(text("SHOW hnsw.iterative_scan"))
+                ef_search = await session.scalar(text("SHOW hnsw.ef_search"))
+                max_scan_tuples = await session.scalar(
+                    text("SHOW hnsw.max_scan_tuples")
+                )
+            return (
+                str(plan_cache_mode),
+                str(iterative_scan),
+                str(ef_search),
+                str(max_scan_tuples),
+            )
+        finally:
+            await database.shutdown()
+
+    assert anyio.run(scenario) == (
+        "force_custom_plan",
+        "relaxed_order",
+        "200",
+        "60000",
+    )
