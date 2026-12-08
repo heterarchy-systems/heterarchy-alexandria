@@ -1,7 +1,16 @@
 #!/usr/bin/env sh
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+  LINK_DIR=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)
+  TARGET=$(readlink "$SOURCE")
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *) SOURCE="$LINK_DIR/$TARGET" ;;
+  esac
+done
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 BACKEND_DIR="$REPO_ROOT/backend"
 PYTHON_BIN="$BACKEND_DIR/.venv/bin/python"
@@ -11,5 +20,6 @@ if [ ! -x "$PYTHON_BIN" ]; then
   exit 127
 fi
 
-cd "$BACKEND_DIR"
+PYTHONPATH="$BACKEND_DIR${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
 exec "$PYTHON_BIN" -m app.cli "$@"
