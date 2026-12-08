@@ -20,7 +20,6 @@ from app.cli.type_validate.mcp_protocol_payload_contracts import (
     mcp_smoke_ok,
     mcp_tool_names,
 )
-from app.mcp_server import server_runtime
 from app.mcp_server.backend_api_client import AlexandriaApiError
 from app.mcp_server.type_validate.mcp_transport_enums import McpTransport
 from app.platform.config.mcp_config import McpApiConfig
@@ -143,6 +142,8 @@ def _serve(
     Returns:
         int result produced by serve.
     """
+    from app.mcp_server import server_runtime
+
     return server_runtime.main(["--transport", transport.value])
 
 

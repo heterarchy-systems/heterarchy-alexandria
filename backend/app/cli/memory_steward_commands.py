@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from app.cli.maintenance_command_context import build_maintenance_gateway
+from app.cli import maintenance_command_context
 from app.cli.mcp_server_commands import _mcp_smoke_tools
 from app.cli.output import run_json_command
 from app.cli.type_validate.command_options import (
@@ -53,7 +53,11 @@ def _readiness(
     )
 
     async def operation() -> JSONValue:
-        return await build_maintenance_gateway().readiness(options)
+        gateway = maintenance_command_context.build_compact_gateway()
+        return await gateway.readiness(
+            project=options.project,
+            max_compact_age_days=options.max_compact_age_days,
+        )
 
     exit_code = run_json_command(operation, error_prefix="Alexandria API error")
     return exit_code
@@ -80,7 +84,14 @@ def _refresh_current_compact(
     )
 
     async def operation() -> JSONValue:
-        return await build_maintenance_gateway().refresh_current_compact(options)
+        gateway = maintenance_command_context.build_compact_gateway()
+        return await gateway.refresh_current(
+            project=options.project,
+            max_compact_age_days=options.max_compact_age_days,
+            apply=options.apply,
+            force=options.force,
+            covered_to=options.covered_to,
+        )
 
     exit_code = run_json_command(operation, error_prefix="Alexandria API error")
     return exit_code
@@ -103,7 +114,14 @@ def _preflight(
     )
 
     async def operation() -> JSONValue:
-        return await build_maintenance_gateway().refresh_current_compact(options)
+        gateway = maintenance_command_context.build_compact_gateway()
+        return await gateway.refresh_current(
+            project=options.project,
+            max_compact_age_days=options.max_compact_age_days,
+            apply=options.apply,
+            force=options.force,
+            covered_to=options.covered_to,
+        )
 
     exit_code = run_json_command(
         operation,
@@ -136,8 +154,13 @@ def _check(
             mcp_url=None,
             required_tools=DEFAULT_REQUIRED_MCP_TOOLS,
         )
-        preflight_payload = await build_maintenance_gateway().refresh_current_compact(
-            options
+        gateway = maintenance_command_context.build_compact_gateway()
+        preflight_payload = await gateway.refresh_current(
+            project=options.project,
+            max_compact_age_days=options.max_compact_age_days,
+            apply=options.apply,
+            force=options.force,
+            covered_to=options.covered_to,
         )
         if summary:
             return check_summary(mcp_smoke, preflight_payload)
@@ -154,3 +177,11 @@ def _check(
         attention_required=lambda payload: not check_ok(payload),
     )
     return exit_code
+
+
+memory_steward_app = typer.Typer(
+    help="Operate Memory Steward readiness and compaction workflows.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+register_memory_steward_commands(memory_steward_app)

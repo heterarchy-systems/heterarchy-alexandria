@@ -9,11 +9,24 @@ from enum import StrEnum
 
 from app import cli
 from app.cli import (
-    maintenance_gateway as cli_maintenance_gateway,
     mcp_server_commands as cli_mcp,
     memory_steward_commands as cli_memory_steward,
 )
-from app.cli.type_validate.command_option_enums import RequiredMcpTool
+from app.cli.gateways import (
+    compact_http_gateway as cli_compact_gateway,
+    graph_http_gateway as cli_graph_gateway,
+    notes_http_gateway as cli_notes_gateway,
+    ops_http_gateway as cli_ops_gateway,
+)
+from app.cli.gateways.compact_http_gateway import CompactHttpGateway
+from app.cli.type_validate.command_option_enums import (
+    GraphCareAction,
+    MaintenanceQueueAction,
+    MutationOperationKindOption,
+    OrphanDecision,
+    RequiredMcpTool,
+    StewardReadinessMode,
+)
 from app.cli.type_validate.mcp_protocol_payload_contracts import (
     decode_mcp_json_response,
     mcp_tool_names,
@@ -34,22 +47,42 @@ class FakeMcpServer:
         self.runs.append((transport, dict(kwargs)))
 
 
-def test_cli_maintenance_gateway_defers_steward_tools_import() -> None:
-    """CLI import should not load the MCP server runtime just to render help."""
-    target_module = (
-        "app.mcp_server.tools.memory_compacts.memory_steward_readiness_tools"
+def test_cli_gateways_defer_mcp_tools_and_server_runtime_import() -> None:
+    """CLI and gateway imports should not load MCP tools or server_runtime just to render help."""
+    deferred_modules = (
+        "app.mcp_server.server_runtime",
+        "app.mcp_server.tools.memory_compacts.memory_steward_readiness_tools",
     )
-    sys.modules.pop(target_module, None)
+    for target_module in deferred_modules:
+        sys.modules.pop(target_module, None)
 
-    importlib.reload(cli_maintenance_gateway)
+    cli_main_module = importlib.import_module("app.cli.main")
+    for cli_module in (
+        cli_compact_gateway,
+        cli_notes_gateway,
+        cli_graph_gateway,
+        cli_ops_gateway,
+        cli_mcp,
+        cli_main_module,
+    ):
+        importlib.reload(cli_module)
 
-    assert target_module not in sys.modules
+    for target_module in deferred_modules:
+        assert target_module not in sys.modules
 
 
 def test_cli_type_contracts_use_str_enums() -> None:
-    """CLI transport and required MCP tool contracts should be StrEnum values."""
-    assert issubclass(McpTransport, StrEnum)
-    assert issubclass(RequiredMcpTool, StrEnum)
+    """CLI transport, workflow action, and required MCP tool contracts should be StrEnum values."""
+    for enum_cls in (
+        McpTransport,
+        RequiredMcpTool,
+        StewardReadinessMode,
+        GraphCareAction,
+        OrphanDecision,
+        MaintenanceQueueAction,
+        MutationOperationKindOption,
+    ):
+        assert issubclass(enum_cls, StrEnum)
     assert [transport.value for transport in McpTransport] == [
         "stdio",
         "sse",
@@ -198,18 +231,16 @@ def test_cli_memory_steward_prints_gateway_payload(monkeypatch, capsys) -> None:
     received: list[tuple[str | None, int]] = []
 
     async def fake_readiness(
-        client,
+        self,
+        *,
+        mode: StewardReadinessMode = StewardReadinessMode.COMPACT,
         project: str | None = None,
         max_compact_age_days: int = 30,
     ):
         received.append((project, max_compact_age_days))
         return {"ready": True, "warnings": []}
 
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_readiness",
-        fake_readiness,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "readiness", fake_readiness)
 
     exit_code = cli.main(
         [
@@ -235,21 +266,22 @@ def test_cli_memory_steward_refresh_current_compact_maps_apply_options(
     received: list[tuple[str | None, int, bool, bool, str | None]] = []
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         received.append((project, max_compact_age_days, apply, force, covered_to))
         return {"status": "refreshed", "created": {"id": "compact-new"}}
 
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(
         [
@@ -283,12 +315,17 @@ def test_cli_memory_steward_preflight_returns_zero_when_ready(
     received: list[tuple[str | None, int, bool, bool, str | None]] = []
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         received.append((project, max_compact_age_days, apply, force, covered_to))
         return {
@@ -296,11 +333,7 @@ def test_cli_memory_steward_preflight_returns_zero_when_ready(
             "post_refresh_readiness": {"ready": True, "warnings": []},
         }
 
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(
         [
@@ -325,12 +358,17 @@ def test_cli_memory_steward_preflight_returns_attention_exit_when_not_ready(
     """Preflight should fail non-zero when readiness still needs attention."""
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         return {
             "status": "refresh_required",
@@ -340,11 +378,7 @@ def test_cli_memory_steward_preflight_returns_attention_exit_when_not_ready(
             },
         }
 
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(
         ["memory-steward", "preflight", "--project", "heterarchy-alexandria"]
@@ -365,12 +399,17 @@ def test_cli_memory_steward_preflight_can_apply_compact_refresh(
     received: list[tuple[str | None, int, bool, bool, str | None]] = []
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         received.append((project, max_compact_age_days, apply, force, covered_to))
         return {
@@ -378,11 +417,7 @@ def test_cli_memory_steward_preflight_can_apply_compact_refresh(
             "post_refresh_readiness": {"ready": True, "warnings": []},
         }
 
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(
         [
@@ -417,12 +452,17 @@ def test_cli_memory_steward_check_combines_mcp_smoke_and_preflight(
         return {"ok": True, "missing_tools": []}
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         preflight_calls.append(
             (project, max_compact_age_days, apply, force, covered_to)
@@ -433,11 +473,7 @@ def test_cli_memory_steward_check_combines_mcp_smoke_and_preflight(
         }
 
     monkeypatch.setattr(cli_memory_steward, "_mcp_smoke_tools", fake_smoke)
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(
         [
@@ -486,12 +522,17 @@ def test_cli_memory_steward_check_fails_when_mcp_smoke_is_missing_tools(
         return {"ok": False, "missing_tools": ["alexandria_memory_steward_readiness"]}
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         return {
             "status": "up_to_date",
@@ -499,11 +540,7 @@ def test_cli_memory_steward_check_fails_when_mcp_smoke_is_missing_tools(
         }
 
     monkeypatch.setattr(cli_memory_steward, "_mcp_smoke_tools", fake_smoke)
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(
         ["memory-steward", "check", "--project", "heterarchy-alexandria"]
@@ -536,12 +573,17 @@ def test_cli_memory_steward_check_summary_prints_compact_status(
         }
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         return {
             "status": "up_to_date",
@@ -573,11 +615,7 @@ def test_cli_memory_steward_check_summary_prints_compact_status(
         }
 
     monkeypatch.setattr(cli_memory_steward, "_mcp_smoke_tools", fake_smoke)
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(["memory-steward", "check", "--summary"])
 
@@ -633,12 +671,17 @@ def test_cli_memory_steward_check_summary_fails_with_compact_status_fields(
         }
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         return {
             "status": "refresh_required",
@@ -677,11 +720,7 @@ def test_cli_memory_steward_check_summary_fails_with_compact_status_fields(
         }
 
     monkeypatch.setattr(cli_memory_steward, "_mcp_smoke_tools", fake_smoke)
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(["memory-steward", "check", "--summary"])
 
@@ -739,12 +778,17 @@ def test_cli_memory_steward_check_summary_reports_created_compact_without_body(
         }
 
     async def fake_refresh(
-        client,
+        self,
+        *,
         project: str | None = None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
         covered_to: str | None = None,
+        draft_only: bool = False,
+        source_refs=None,
+        semantic_template=None,
+        final_markdown: str | None = None,
     ):
         return {
             "status": "refreshed",
@@ -778,11 +822,7 @@ def test_cli_memory_steward_check_summary_reports_created_compact_without_body(
         }
 
     monkeypatch.setattr(cli_memory_steward, "_mcp_smoke_tools", fake_smoke)
-    monkeypatch.setattr(
-        cli_maintenance_gateway.backend_tool_gateway,
-        "alexandria_memory_steward_refresh_current_compact",
-        fake_refresh,
-    )
+    monkeypatch.setattr(CompactHttpGateway, "refresh_current", fake_refresh)
 
     exit_code = cli.main(["memory-steward", "check", "--summary", "--refresh"])
 

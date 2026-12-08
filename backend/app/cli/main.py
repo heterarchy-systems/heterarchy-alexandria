@@ -9,8 +9,9 @@ import click
 import typer
 from typer.main import get_command
 
-from app.cli.maintenance_workflow_commands import memory_steward_app
+from app.cli.commands import compact_app, graph_app, notes_app, ops_app
 from app.cli.mcp_server_commands import mcp_app
+from app.cli.memory_steward_commands import memory_steward_app
 
 app = typer.Typer(
     help="heterarchy-alexandria command line client.",
@@ -19,6 +20,10 @@ app = typer.Typer(
 )
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(memory_steward_app, name="memory-steward")
+app.add_typer(compact_app, name="compact")
+app.add_typer(notes_app, name="notes")
+app.add_typer(graph_app, name="graph")
+app.add_typer(ops_app, name="ops")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -43,6 +48,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except click.ClickException as exc:
         exc.show(file=sys.stderr)
         return exc.exit_code
+    except (ValueError, OSError) as exc:
+        print(f"Alexandria CLI error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

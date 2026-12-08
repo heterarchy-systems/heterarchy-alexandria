@@ -42,6 +42,9 @@ def run_json_command(
     except AlexandriaApiError as exc:
         print(f"{error_prefix}: {exc.message}", file=sys.stderr)
         return 1
+    except (ValueError, OSError) as exc:
+        print(f"{error_prefix}: {exc}", file=sys.stderr)
+        return 1
     emit_json(payload)
     if attention_required is not None and attention_required(payload):
         return 2
