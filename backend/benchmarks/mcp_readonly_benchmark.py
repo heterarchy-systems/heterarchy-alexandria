@@ -22,7 +22,8 @@ from mcp import ClientSession, types
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:8000/mcp"
 DEFAULT_TOKEN_ENV = "ALEXANDRIA_BENCHMARK_BEARER_TOKEN"
-DEFAULT_TOOL_NAME = "alexandria_rag_status"
+DEFAULT_TOOL_NAME = "alexandria_context_brief"
+DEFAULT_TOOL_ARGUMENTS = '{"query":"readiness","byte_budget":2048,"record_budget":2}'
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +106,7 @@ def _parse_args() -> McpBenchmarkConfig:
     parser.add_argument("--tool-name", default=DEFAULT_TOOL_NAME)
     parser.add_argument(
         "--tool-arguments",
-        default="{}",
+        default=DEFAULT_TOOL_ARGUMENTS,
         help="JSON object passed to the selected read-only tool.",
     )
     parser.add_argument("--warmups", type=int, default=1)

@@ -38,11 +38,11 @@ def test_mcp_tool_names_uses_validated_tool_objects_only() -> None:
     payload = {
         "result": {
             "tools": [
-                {"name": "alexandria_memory_steward_readiness"},
+                {"name": "alexandria_context_brief"},
                 {"title": "missing name"},
                 "not-an-object",
             ]
         }
     }
 
-    assert mcp_tool_names(payload) == {"alexandria_memory_steward_readiness"}
+    assert mcp_tool_names(payload) == {"alexandria_context_brief"}

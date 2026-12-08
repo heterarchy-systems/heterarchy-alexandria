@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 from tests.shared.provider_overrides import override_library_provider
 
+from app import cli
 from app.main import app
-from app.mcp_server.runtime_tool_catalog import registered_runtime_tool_names
 from app.memory.application.memory_compacts.lifecycle.current_compact_gates import (
     rag_recovery_tools,
 )
@@ -531,7 +531,7 @@ def test_create_current_route_blocks_when_rag_unhealthy(tmp_path: Path) -> None:
         "gate_status": "blocked",
         "components": ["rag_embedding_reindex_required"],
         "warnings": [],
-        "recommended_recovery_tools": ["alexandria_reindex_context_embeddings"],
+        "recommended_recovery_tools": ["heterarchy-alexandria ops reindex"],
         "retryable": True,
     }
     assert total == 0
@@ -562,7 +562,7 @@ def test_create_current_route_blocks_when_rag_status_lookup_fails(
         "gate_status": "blocked",
         "components": ["rag_status_unavailable"],
         "warnings": [],
-        "recommended_recovery_tools": ["alexandria_rag_status"],
+        "recommended_recovery_tools": ["heterarchy-alexandria ops rag-status"],
         "retryable": True,
     }
     assert total == 0
@@ -596,7 +596,7 @@ def test_create_current_route_blocks_when_rag_health_has_warnings(
         "gate_status": "blocked",
         "components": ["rag_status_warnings_present"],
         "warnings": ["Vector retrieval degraded."],
-        "recommended_recovery_tools": ["alexandria_rag_status"],
+        "recommended_recovery_tools": ["heterarchy-alexandria ops rag-status"],
         "retryable": True,
     }
     assert total == 0
@@ -651,7 +651,7 @@ def test_mark_current_route_blocks_when_rag_unhealthy(tmp_path: Path) -> None:
         "gate_status": "blocked",
         "components": ["rag_embedding_reindex_required"],
         "warnings": [],
-        "recommended_recovery_tools": ["alexandria_reindex_context_embeddings"],
+        "recommended_recovery_tools": ["heterarchy-alexandria ops reindex"],
         "retryable": True,
     }
     assert loaded_status == MemoryCompactStatus.DRAFT
@@ -683,7 +683,7 @@ def test_mark_current_route_blocks_when_rag_status_lookup_fails(
         "gate_status": "blocked",
         "components": ["rag_status_unavailable"],
         "warnings": [],
-        "recommended_recovery_tools": ["alexandria_rag_status"],
+        "recommended_recovery_tools": ["heterarchy-alexandria ops rag-status"],
         "retryable": True,
     }
     assert loaded_status == MemoryCompactStatus.DRAFT
@@ -715,16 +715,38 @@ def test_mark_current_route_allows_when_rag_healthy(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "blockers",
+    ("blockers", "expected"),
     [
-        [MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value],
-        [MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value],
-        [],
+        (
+            [MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value],
+            ("heterarchy-alexandria ops reindex",),
+        ),
+        (
+            [MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value],
+            ("heterarchy-alexandria ops rag-status",),
+        ),
+        (
+            [
+                MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value,
+                MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value,
+            ],
+            (
+                "heterarchy-alexandria ops reindex",
+                "heterarchy-alexandria ops rag-status",
+            ),
+        ),
+        ([], ("heterarchy-alexandria ops rag-status",)),
     ],
 )
-def test_rag_gate_recommends_only_registered_mcp_tools(blockers: list[str]) -> None:
-    """Recovery advice in the HTTP gate detail must name live MCP tools."""
-    tools = rag_recovery_tools(tuple(blockers))
+def test_rag_gate_recommends_only_registered_mcp_tools(
+    blockers: list[str],
+    expected: tuple[str, ...],
+) -> None:
+    """Recovery advice in the HTTP gate detail must name valid live CLI commands."""
+    commands = rag_recovery_tools(tuple(blockers))
 
-    assert tools
-    assert set(tools) <= set(registered_runtime_tool_names())
+    assert commands == expected
+    for command in commands:
+        parts = command.split()
+        assert parts[0] == "heterarchy-alexandria"
+        assert cli.main([*parts[1:], "--help"]) == 0

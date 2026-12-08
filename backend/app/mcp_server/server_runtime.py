@@ -12,41 +12,20 @@ from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.local_oauth.approval import register_local_oauth_approval_route
 from app.mcp_server.local_oauth.runtime import LocalMcpOAuthRuntime
 from app.mcp_server.schema_optimizer import optimize_mcp_server_schemas
-from app.mcp_server.tools.contexts.context_lifecycle_registration import (
-    register_context_lifecycle_tools,
-)
 from app.mcp_server.tools.contexts.context_recall_registration import (
     register_context_brief_tool,
 )
 from app.mcp_server.tools.contexts.recall_registration import (
     register_high_level_recall_tool,
 )
-from app.mcp_server.tools.memory_compacts.memory_compact_registration import (
-    register_memory_compact_tools,
-)
-from app.mcp_server.tools.memory_compacts.memory_steward_registration import (
-    register_memory_steward_tools,
-)
 from app.mcp_server.tools.obsidian.obsidian_note_registration import (
     register_obsidian_note_tools,
-)
-from app.mcp_server.tools.obsidian.obsidian_orphan_census_registration import (
-    register_obsidian_orphan_census_tools,
 )
 from app.mcp_server.tools.obsidian.obsidian_relation_registration import (
     register_obsidian_relation_tools,
 )
-from app.mcp_server.tools.obsidian.vault_maintenance_registration import (
-    register_vault_maintenance_tools,
-)
 from app.mcp_server.tools.obsidian.verified_upsert.verified_upsert_registration import (
     register_verified_upsert_tools,
-)
-from app.mcp_server.tools.operations.maintenance_registration import (
-    register_maintenance_tools,
-)
-from app.mcp_server.tools.operations.operations_registration import (
-    register_operations_tools,
 )
 from app.mcp_server.toolset_revision import ToolsetRevisionMCPServer
 from app.mcp_server.type_validate.mcp_transport_enums import McpTransport
@@ -76,18 +55,16 @@ def build_mcp_server(
         AlexandriaApiClient(McpApiConfig.from_env()) if client is None else client
     )
     instructions = (
-        "Use alexandria_recall for ordinary memory retrieval and "
-        "alexandria_verified_upsert for duplicate-safe logical memory writes. "
-        "Use alexandria_relate for relationships, alexandria_verify for read-only "
-        "diagnosis. "
-        "Inspect source durability separately from projection state. Preserve the "
-        "same request/key on retry and resolve unknown mutation outcomes by durable "
-        "readback. Low-level tools support advanced diagnostics. Submit embedding reindex work "
-        "through the maintenance queue and poll its job id. CURRENT Memory "
-        "Compact promotion is blocked while RAG is unhealthy; follow the "
-        "recommended recovery tools. For incidents, "
-        "inspect operational readiness and create a recovery plan before "
-        "starting or retrying a recovery run."
+        "Core MCP tools: use alexandria_context_brief for budgeted context delivery, "
+        "alexandria_recall for multi-scope memory retrieval, alexandria_read_note for "
+        "exact parsed or raw note reads, alexandria_verified_upsert for duplicate-safe "
+        "logical memory writes, and alexandria_relate for typed note relationships. "
+        "Inspect source durability separately from projection state, preserve the same "
+        "request and idempotency key on retry, and resolve unknown mutation outcomes "
+        "by durable readback before retrying. For Memory Compact stewardship, raw note "
+        "CRUD/anchor-patch/repair/move-plan/outcome checks, graph care, and operational "
+        "readiness/RAG/recovery/DLQ workflows, use the heterarchy-alexandria CLI "
+        "(compact, notes, graph, ops)."
     )
     if local_oauth_runtime is None:
         server = ToolsetRevisionMCPServer(
@@ -106,15 +83,8 @@ def build_mcp_server(
             approval_service=local_oauth_runtime.approval_service,
         )
     register_context_brief_tool(server, api_client)
-    register_memory_compact_tools(server, api_client)
-    register_memory_steward_tools(server, api_client)
-    register_context_lifecycle_tools(server, api_client)
-    register_operations_tools(server, api_client)
-    register_maintenance_tools(server, api_client)
-    register_vault_maintenance_tools(server, api_client)
-    register_obsidian_orphan_census_tools(server, api_client)
-    register_obsidian_note_tools(server, api_client)
     register_high_level_recall_tool(server, api_client)
+    register_obsidian_note_tools(server, api_client)
     register_verified_upsert_tools(server, api_client)
     register_obsidian_relation_tools(server, api_client)
     optimize_mcp_server_schemas(server)

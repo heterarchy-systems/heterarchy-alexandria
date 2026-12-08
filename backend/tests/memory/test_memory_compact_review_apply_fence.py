@@ -16,10 +16,8 @@ from tests.memory.test_memory_compact_service import (
     _source_ref,
 )
 
+from app.cli.gateways.compact_http_gateway import CompactDraftHttpGateway
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.mcp_server.tools.memory_compacts.memory_compact_tools import (
-    alexandria_mark_memory_compact_current,
-)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
@@ -195,7 +193,7 @@ def test_mark_current_rejects_drifted_receipt_and_keeps_previous_current(
 
 
 def test_mark_current_adapter_posts_review_hash_fence() -> None:
-    """The MCP adapter posts the receipt hash to the mark-current route."""
+    """The CLI compact draft gateway posts the receipt hash to mark-current."""
     recorded: list[httpx.Request] = []
 
     async def transport(request: httpx.Request) -> httpx.Response:
@@ -208,9 +206,8 @@ def test_mark_current_adapter_posts_review_hash_fence() -> None:
     )
 
     async def scenario():
-        return await alexandria_mark_memory_compact_current(
-            client,
-            "compact-1",
+        return await CompactDraftHttpGateway(client).apply_reviewed(
+            compact_id="compact-1",
             expected_review_hash="a" * 64,
         )
 

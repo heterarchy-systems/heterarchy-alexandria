@@ -100,7 +100,7 @@ def _diagnose_from_readiness(
                 blocking=False,
                 count=vault.stale_notes or 0,
                 detail_operation="alexandria_read_note",
-                recommended_operation="alexandria_recover",
+                recommended_operation="heterarchy-alexandria ops recover",
             )
         )
     if (vault.error_notes or 0) > 0:
@@ -110,7 +110,7 @@ def _diagnose_from_readiness(
                 blocking=True,
                 count=vault.error_notes or 0,
                 detail_operation="alexandria_read_note",
-                recommended_operation="alexandria_recover",
+                recommended_operation="heterarchy-alexandria ops recover",
             )
         )
     rag = snapshot.rag
@@ -120,8 +120,8 @@ def _diagnose_from_readiness(
                 code="RAG_FTS_UNHEALTHY",
                 blocking=False,
                 count=1,
-                detail_operation="alexandria_operational_readiness",
-                recommended_operation="alexandria_recover",
+                detail_operation="heterarchy-alexandria ops readiness",
+                recommended_operation="heterarchy-alexandria ops recover",
             )
         )
     if rag.vector == "REINDEX_REQUIRED":
@@ -130,8 +130,8 @@ def _diagnose_from_readiness(
                 code="RAG_VECTOR_REINDEX_REQUIRED",
                 blocking=False,
                 count=1,
-                detail_operation="alexandria_operational_readiness",
-                recommended_operation="alexandria_memory_steward_readiness",
+                detail_operation="heterarchy-alexandria ops readiness",
+                recommended_operation="heterarchy-alexandria compact readiness",
             )
         )
     graph = snapshot.graph
@@ -141,8 +141,8 @@ def _diagnose_from_readiness(
                 code="GRAPH_ISSUES",
                 blocking=False,
                 count=graph.last_run_issue_total,
-                detail_operation="alexandria_graph_care",
-                recommended_operation="alexandria_graph_care",
+                detail_operation="heterarchy-alexandria graph care",
+                recommended_operation="heterarchy-alexandria graph care",
             )
         )
     for warning in snapshot.warnings:
@@ -184,8 +184,8 @@ async def _gather_queue_evidence(
                 code="QUEUE_UNAVAILABLE",
                 blocking=False,
                 count=1,
-                detail_operation="alexandria_maintenance_queue",
-                recommended_operation="alexandria_maintenance_queue",
+                detail_operation="heterarchy-alexandria ops queue",
+                recommended_operation="heterarchy-alexandria ops queue",
             )
         )
         return None
@@ -195,8 +195,8 @@ async def _gather_queue_evidence(
                 code="DLQ_RESIDUALS",
                 blocking=False,
                 count=snapshot.dead_letter_length,
-                detail_operation="alexandria_maintenance_queue",
-                recommended_operation="alexandria_maintenance_queue",
+                detail_operation="heterarchy-alexandria ops queue",
+                recommended_operation="heterarchy-alexandria ops queue",
             )
         )
     return snapshot

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 from benchmarks.mcp_readonly_benchmark import (
+    DEFAULT_TOOL_ARGUMENTS,
+    DEFAULT_TOOL_NAME,
     OperationObservation,
     _failure_message,
     _parse_tool_arguments,
@@ -12,6 +14,16 @@ from benchmarks.mcp_readonly_benchmark import (
 )
 
 from mcp import types
+
+
+def test_default_benchmark_targets_core_context_brief_tool() -> None:
+    """The default benchmark tool and arguments target the Core-5 context brief."""
+    assert DEFAULT_TOOL_NAME == "alexandria_context_brief"
+    assert _parse_tool_arguments(DEFAULT_TOOL_ARGUMENTS) == {
+        "query": "readiness",
+        "byte_budget": 2048,
+        "record_budget": 2,
+    }
 
 
 def test_parse_tool_arguments_requires_a_json_object() -> None:

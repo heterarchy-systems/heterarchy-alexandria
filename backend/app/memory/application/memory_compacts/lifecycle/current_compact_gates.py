@@ -76,13 +76,20 @@ def rag_health_blockers(health: RagDependencyHealth) -> tuple[str, ...]:
 
 
 def rag_recovery_tools(blockers: tuple[str, ...]) -> tuple[str, ...]:
-    """Recommend registered MCP tools that resolve the given blockers."""
+    """Recommend CLI recovery commands that resolve the given blockers.
+
+    Args:
+        blockers: Ordered RAG warning codes blocking CURRENT promotion.
+
+    Returns:
+        CLI command strings for resolving the reported blockers.
+    """
     reindex = _WarnCode.RAG_EMBEDDING_REINDEX_REQUIRED.value
     tools: list[str] = []
     if reindex in blockers:
-        tools.append("alexandria_reindex_context_embeddings")
+        tools.append("heterarchy-alexandria ops reindex")
     if not tools or any(blocker != reindex for blocker in blockers):
-        tools.append("alexandria_rag_status")
+        tools.append("heterarchy-alexandria ops rag-status")
     return tuple(tools)
 
 

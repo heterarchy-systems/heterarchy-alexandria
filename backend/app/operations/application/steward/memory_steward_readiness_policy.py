@@ -150,7 +150,7 @@ def readiness_next_actions(warnings: list[str]) -> list[NextActionPayload]:
             NextActionPayload(
                 priority=10,
                 code="repair_rag_index",
-                tool="alexandria_recover",
+                tool="heterarchy-alexandria ops recover",
                 summary="Repair or rebuild retrieval indexes before trusting answers.",
                 dry_run_first=True,
             )
@@ -160,7 +160,7 @@ def readiness_next_actions(warnings: list[str]) -> list[NextActionPayload]:
             NextActionPayload(
                 priority=20,
                 code="refresh_current_memory_compact",
-                tool="alexandria_memory_steward_refresh_current_compact",
+                tool="heterarchy-alexandria compact refresh",
                 summary="Refresh the CURRENT Memory Compact from readiness evidence.",
                 dry_run_first=True,
             )

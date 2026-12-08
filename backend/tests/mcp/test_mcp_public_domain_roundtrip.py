@@ -14,6 +14,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
+from app.cli.gateways.compact_http_gateway import (
+    CompactDraftHttpGateway,
+    CompactHttpGateway,
+)
+from app.cli.gateways.notes_http_gateway import NotesHttpGateway
+from app.cli.gateways.ops_http_gateway import OpsMaintenanceHttpGateway
+from app.cli.type_validate.command_option_enums import MutationOperationKindOption
 from app.main import app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
@@ -143,18 +150,11 @@ def test_registered_verified_upsert_roundtrips_create_replay_update_cas_and_outc
                 ),
             )
 
-        outcome = _payload(
-            await _run_tool(
-                server,
-                "alexandria_get_mutation_outcome",
-                {
-                    "request": {
-                        "operation": "verified_upsert",
-                        "idempotency_key": "wp15:update",
-                    }
-                },
-            )
+        outcome = await NotesHttpGateway(_client()).mutation_outcome(
+            operation=MutationOperationKindOption.VERIFIED_UPSERT,
+            idempotency_key="wp15:update",
         )
+        assert isinstance(outcome, dict)
         assert outcome["status"] == "COMMITTED"
         assert outcome["canonical_path"] == updated["canonical_path"]
 
@@ -344,83 +344,52 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
             )
         assert created.status_code == 201, created.text
         draft = created.json()
-        old_review = _payload(
-            await _run_tool(
-                server,
-                "alexandria_review_memory_compact_draft",
-                {"compact_id": draft["id"]},
-            )
+        compact_gateway = CompactHttpGateway(_client())
+        draft_gateway = CompactDraftHttpGateway(_client())
+        old_review = await draft_gateway.review_draft(compact_id=draft["id"])
+        assert isinstance(old_review, dict)
+        edited = await draft_gateway.edit_draft(
+            compact_id=draft["id"],
+            expected_draft_hash=draft["draft_hash"],
+            markdown_body=body + "\nProject-specific final decision.\n",
         )
-        edited = _payload(
-            await _run_tool(
-                server,
-                "alexandria_edit_memory_compact_draft",
-                {
-                    "compact_id": draft["id"],
-                    "expected_draft_hash": draft["draft_hash"],
-                    "markdown_body": body + "\nProject-specific final decision.\n",
-                },
-            )
-        )
+        assert isinstance(edited, dict)
         assert edited["review_receipt_hash"] is None
         monkeypatch.setattr(
             ContextEmbeddingMaintenanceService,
             "rag_health_with_index_status",
             denied_rag_health,
         )
-        with pytest.raises(Exception, match="HTTP 400"):
-            await _run_tool(
-                server,
-                "alexandria_apply_reviewed_memory_compact",
-                {
-                    "compact_id": draft["id"],
-                    "expected_review_hash": old_review["review_hash"],
-                },
+        with pytest.raises(Exception, match="400"):
+            await draft_gateway.apply_reviewed(
+                compact_id=draft["id"],
+                expected_review_hash=str(old_review["review_hash"]),
             )
         monkeypatch.setattr(
             ContextEmbeddingMaintenanceService,
             "rag_health_with_index_status",
             admitted_rag_health,
         )
-        with pytest.raises(Exception, match="HTTP 409"):
-            await _run_tool(
-                server,
-                "alexandria_apply_reviewed_memory_compact",
-                {
-                    "compact_id": draft["id"],
-                    "expected_review_hash": old_review["review_hash"],
-                },
+        with pytest.raises(Exception, match="409"):
+            await draft_gateway.apply_reviewed(
+                compact_id=draft["id"],
+                expected_review_hash=str(old_review["review_hash"]),
             )
-        review = _payload(
-            await _run_tool(
-                server,
-                "alexandria_review_memory_compact_draft",
-                {"compact_id": draft["id"]},
-            )
-        )
+        review = await draft_gateway.review_draft(compact_id=draft["id"])
+        assert isinstance(review, dict)
         assert review["total_score"] == review["max_score"] == 20
-        applied = _payload(
-            await _run_tool(
-                server,
-                "alexandria_apply_reviewed_memory_compact",
-                {
-                    "compact_id": draft["id"],
-                    "expected_review_hash": review["review_hash"],
-                },
-            )
+        applied = await draft_gateway.apply_reviewed(
+            compact_id=draft["id"],
+            expected_review_hash=str(review["review_hash"]),
         )
+        assert isinstance(applied, dict)
         assert applied["reviewed_body_hash"] == applied["current_body_hash"]
         assert applied["review_receipt_hash"] == review["review_hash"]
         assert applied["review_attestation_status"] == "VERIFIED"
-        current = _payload(
-            await _run_tool(
-                server,
-                "alexandria_get_memory_compact",
-                {"project": "wp15-public-roundtrip"},
-            )
-        )
+        current = await compact_gateway.get_compact(project="wp15-public-roundtrip")
+        assert isinstance(current, dict)
         assert current["id"] == draft["id"]
-        assert "Project-specific final decision." in current["markdown_body"]
+        assert "Project-specific final decision." in str(current["markdown_body"])
 
     anyio.run(_with_lifespan, scenario)
 
@@ -469,12 +438,19 @@ def test_registered_recovery_preview_has_real_bounded_capabilities() -> None:
             )
             assert proof["matched"] is True, proof
             assert proof["expected_id"] == source["note_id"]
-        arguments = {"dry_run": True, "idempotency_key": "wp15:recovery-preview"}
-        first = _payload(await _run_tool(server, "alexandria_recover", arguments))
-        repeated = _payload(await _run_tool(server, "alexandria_recover", arguments))
+        ops_gateway = OpsMaintenanceHttpGateway(_client())
+        first = await ops_gateway.recover(
+            dry_run=True, idempotency_key="wp15:recovery-preview"
+        )
+        repeated = await ops_gateway.recover(
+            dry_run=True, idempotency_key="wp15:recovery-preview"
+        )
+        assert isinstance(first, dict) and isinstance(repeated, dict)
         assert first["plan_hash"] == repeated["plan_hash"]
-        assert len(first["plan_hash"]) == 64
-        assert not any("unavailable" in reason for reason in first["blocked_reasons"])
+        assert len(str(first["plan_hash"])) == 64
+        blocked_reasons = first["blocked_reasons"]
+        assert isinstance(blocked_reasons, list)
+        assert not any("unavailable" in str(reason) for reason in blocked_reasons)
         assert first["dry_run"] is True
 
     anyio.run(_with_lifespan, scenario)

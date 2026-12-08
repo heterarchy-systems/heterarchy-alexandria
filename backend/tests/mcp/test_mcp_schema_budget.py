@@ -1,16 +1,11 @@
-"""Regression tests for MCP schema compression, budgets, and note anchor patching."""
+"""Regression tests for Core-5 MCP schema compression and byte budgets."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import anyio
-import httpx
-import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.schema_optimizer import (
     COMPOSITE_TYPED_TOOLS,
     MCP_MAX_TOOL_COUNT,
@@ -18,8 +13,6 @@ from app.mcp_server.schema_optimizer import (
     MCP_TOTAL_WIRE_SCHEMA_BUDGET,
 )
 from app.mcp_server.server_runtime import build_mcp_server
-from app.platform.config.mcp_config import McpApiConfig
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
 
 
 def _collect_metadata_issues(
@@ -66,11 +59,11 @@ def _collect_metadata_issues(
 
 
 def test_mcp_tool_count_and_schema_budgets_stay_within_ratchet() -> None:
-    """Registered MCP tools must stay within the consolidated count and byte budgets."""
+    """Registered Core-5 MCP tools must stay within the count and byte budgets."""
     server = build_mcp_server()
     tools = anyio.run(server.list_tools)
 
-    assert len(tools) == MCP_MAX_TOOL_COUNT
+    assert len(tools) == MCP_MAX_TOOL_COUNT == 5
     resident_chars = sum(
         len(tool.name)
         + len(tool.description or "")
@@ -98,7 +91,7 @@ def test_mcp_tool_count_and_schema_budgets_stay_within_ratchet() -> None:
 def test_mcp_schema_optimizer_strips_titles_null_defaults_and_compresses_nullables() -> (
     None
 ):
-    """Optimized tool schemas must omit Pydantic noise while keeping property names."""
+    """Optimized Core-5 tool schemas omit Pydantic noise while keeping property names."""
     server = build_mcp_server()
     tools = anyio.run(server.list_tools)
     by_name = {tool.name: tool for tool in tools}
@@ -116,9 +109,9 @@ def test_mcp_schema_optimizer_strips_titles_null_defaults_and_compresses_nullabl
         assert "Returns:" not in (tool.description or "")
     assert not issues, "\n".join(issues)
 
-    # Literal argument named `title` must remain intact under `properties`.
-    assert "title" in by_name["alexandria_create_note"].input_schema["properties"]
-    assert "title" in by_name["alexandria_update_note"].input_schema["properties"]
+    # Literal property named `title` must remain intact under `properties`.
+    upsert_defs = by_name["alexandria_verified_upsert"].input_schema["$defs"]
+    assert "title" in upsert_defs["ObsidianVerifiedUpsertRequestSchema"]["properties"]
 
     # Scalar optional inputs should fold into JSON Schema `type: [T, "null"]`.
     read_props = by_name["alexandria_read_note"].input_schema["properties"]
@@ -126,141 +119,18 @@ def test_mcp_schema_optimizer_strips_titles_null_defaults_and_compresses_nullabl
     assert "anyOf" not in read_props["note_id"]
 
     # Composite tools retain rich typed output schemas; JSONValue tools use compact wrapper.
+    assert COMPOSITE_TYPED_TOOLS == frozenset(
+        {
+            "alexandria_recall",
+            "alexandria_verified_upsert",
+            "alexandria_relate",
+        }
+    )
     for name in COMPOSITE_TYPED_TOOLS:
         out_schema = by_name[name].output_schema
         assert out_schema is not None
         assert out_schema.get("properties") != {"result": {}}
-
-
-def test_mcp_update_note_anchor_patch_and_write_body_omission() -> None:
-    """Anchor body patching uses PATCH /obsidian/notes/body-patch and omits body echo."""
-    calls: list[httpx.Request] = []
-
-    async def transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(
-            200,
-            content=dumps_json(
-                {
-                    "id": "note-1",
-                    "path": "Alexandria/Contexts/Projects/One.md",
-                    "content_hash": "b" * 64,
-                    "body": "# Full body that should not echo over MCP",
-                }
-            ),
-        )
-
-    client = AlexandriaApiClient(
-        McpApiConfig(base_url="http://backend:8000", timeout=12.0),
-        transport=httpx.MockTransport(transport),
-    )
-    server = build_mcp_server(client=client)
-    update_tool = server._tool_manager.get_tool("alexandria_update_note")
-    create_tool = server._tool_manager.get_tool("alexandria_create_note")
-    assert update_tool is not None
-    assert create_tool is not None
-
-    patch_result: Any = anyio.run(
-        update_tool.run,
-        {
-            "path": "Alexandria/Contexts/Projects/One.md",
-            "expected_content_hash": "a" * 64,
-            "old_text": "before span",
-            "new_text": "after span",
-        },
-        None,
-        True,
-    )
-    create_result: Any = anyio.run(
-        create_tool.run,
-        {
-            "title": "One",
-            "body": "# Created",
-            "alexandria_type": "context",
-            "match_by": "path",
-            "path": "Alexandria/Contexts/Projects/One.md",
-        },
-        None,
-        True,
-    )
-
-    assert calls[0].method == "PATCH"
-    assert calls[0].url.path == "/obsidian/notes/body-patch"
-    assert loads_json(calls[0].content) == {
-        "path": "Alexandria/Contexts/Projects/One.md",
-        "expected_content_hash": "a" * 64,
-        "replacements": [{"old_text": "before span", "new_text": "after span"}],
-    }
-    patch_payload = patch_result.structured_content["result"]
-    assert "body" not in patch_payload
-    assert patch_payload["body_omitted"] is True
-
-    assert calls[1].method == "POST"
-    assert calls[1].url.path == "/obsidian/notes/create"
-    create_payload = create_result.structured_content["result"]
-    assert "body" not in create_payload
-    assert create_payload["body_omitted"] is True
-
-
-def test_mcp_maintenance_queue_rejects_over_fifty_job_ids() -> None:
-    """Polling more than 50 job_ids must fail closed without calling the backend."""
-    calls: list[httpx.Request] = []
-
-    async def transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        raise AssertionError("fail-closed validation must not call backend")
-
-    client = AlexandriaApiClient(
-        McpApiConfig(base_url="http://backend:8000", timeout=12.0),
-        transport=httpx.MockTransport(transport),
-    )
-    server = build_mcp_server(client=client)
-    tool = server._tool_manager.get_tool("alexandria_maintenance_queue")
-    assert tool is not None
-
-    with pytest.raises((ToolError, ValueError), match=r"1\.\.50"):
-        anyio.run(
-            tool.run,
-            {
-                "action": "jobs",
-                "job_ids": [f"job-{index}" for index in range(51)],
-            },
-            None,
-            True,
-        )
-    assert calls == []
-
-
-def test_mcp_update_note_rejects_mixing_anchor_patch_and_full_note_fields() -> None:
-    """Mixing old_text anchor patching with full-note fields must fail closed."""
-    calls: list[httpx.Request] = []
-
-    async def transport(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        raise AssertionError("fail-closed validation must not call backend")
-
-    client = AlexandriaApiClient(
-        McpApiConfig(base_url="http://backend:8000", timeout=12.0),
-        transport=httpx.MockTransport(transport),
-    )
-    server = build_mcp_server(client=client)
-    tool = server._tool_manager.get_tool("alexandria_update_note")
-    assert tool is not None
-
-    with pytest.raises(
-        (ToolError, ValueError),
-        match="Anchor body patch cannot be combined with full-note fields: title",
-    ):
-        anyio.run(
-            tool.run,
-            {
-                "path": "Alexandria/Contexts/Projects/One.md",
-                "expected_content_hash": "a" * 64,
-                "old_text": "before span",
-                "new_text": "after span",
-                "title": "Conflicting Title",
-            },
-            None,
-            True,
-        )
-    assert calls == []
+    for name in ("alexandria_context_brief", "alexandria_read_note"):
+        out_schema = by_name[name].output_schema
+        assert out_schema is not None
+        assert out_schema.get("properties") == {"result": {}}

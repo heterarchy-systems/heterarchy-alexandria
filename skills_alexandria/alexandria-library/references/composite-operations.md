@@ -11,17 +11,30 @@ fences rather than running the samples as production mutations.
 ```
 
 Identity consists of project/report/ISO date/entity and optional edition. For a
-replacement, read the existing source and add its returned
-`expected_content_hash`; a changed request is a new mutation after the previous
-outcome is resolved. Generic skills/prompts do not need invented dated reports.
+replacement, read the existing source (`alexandria_read_note`) and add its
+returned `expected_content_hash`; a changed request is a new mutation after the
+previous outcome is resolved. Generic skills/prompts do not need invented dated
+reports.
 
 ## Relate and verify
 
-Read both existing note IDs before `alexandria_relate`. The relation request uses
-`source_note_id`, `target_note_id`, `relation`, `idempotency_key`, and optional
-`expected_source_hash`. Follow source/edge/backlink/projection evidence separately.
-Suggestions alone do not authorize relation mutations.
+Read both existing note IDs (`alexandria_read_note`) before `alexandria_relate`.
+The relation request uses `source_note_id`, `target_note_id`, `relation`,
+`idempotency_key`, and optional `expected_source_hash`. Follow
+source/edge/backlink/projection evidence separately. Suggestions alone do not
+authorize relation mutations.
 
-`alexandria_verify` takes exactly one of `note_id`, `path`, or logical `identity`
-inside request. Null `vector_current`/`graph_current` means unverified. Do not
-substitute the recall field `logical_identity` for verify's `identity`.
+For read-only source, index, duplicate, and graph verification, use the CLI with
+exactly one selector (`--note-id`, `--path`, logical identity flags
+`--project`/`--report`/`--date`/`--entity` `[--edition]`, or `--json`/`--json-file`):
+
+```bash
+heterarchy-alexandria ops verify \
+  --project heterarchy-alexandria \
+  --report integration-evidence \
+  --date 2026-09-30 \
+  --entity retrieval
+```
+
+Null `vector_current`/`graph_current` means unverified. When passing `--json`,
+use verify's `identity` key rather than recall's `logical_identity` field.

@@ -6,12 +6,13 @@ from enum import StrEnum
 
 
 class RequiredMcpTool(StrEnum):
-    """MCP tools required for Memory Steward maintenance checks."""
+    """Core 5 MCP tools verified by live MCP smoke checks."""
 
-    MEMORY_STEWARD_READINESS = "alexandria_memory_steward_readiness"
-    MEMORY_STEWARD_REFRESH_CURRENT_COMPACT = (
-        "alexandria_memory_steward_refresh_current_compact"
-    )
+    CONTEXT_BRIEF = "alexandria_context_brief"
+    RECALL = "alexandria_recall"
+    READ_NOTE = "alexandria_read_note"
+    VERIFIED_UPSERT = "alexandria_verified_upsert"
+    RELATE = "alexandria_relate"
 
 
 class StewardReadinessMode(StrEnum):

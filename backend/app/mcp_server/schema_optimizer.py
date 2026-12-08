@@ -13,15 +13,14 @@ from typing import Any, Final
 
 from mcp.server import MCPServer
 
-MCP_MAX_TOOL_COUNT: Final[int] = 25
-MCP_RESIDENT_SCHEMA_BUDGET: Final[int] = 28_000
-MCP_TOTAL_WIRE_SCHEMA_BUDGET: Final[int] = 52_000
+MCP_MAX_TOOL_COUNT: Final[int] = 5
+MCP_RESIDENT_SCHEMA_BUDGET: Final[int] = 10_850
+MCP_TOTAL_WIRE_SCHEMA_BUDGET: Final[int] = 26_700
 
 COMPOSITE_TYPED_TOOLS: Final[frozenset[str]] = frozenset(
     {
         "alexandria_recall",
         "alexandria_verified_upsert",
-        "alexandria_verify",
         "alexandria_relate",
     }
 )

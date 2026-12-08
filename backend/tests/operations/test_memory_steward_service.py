@@ -234,8 +234,8 @@ def test_steward_router_handlers_expose_http_contract(tmp_path: Path) -> None:
         "code": "RAG_VECTOR_REINDEX_REQUIRED",
         "blocking": False,
         "count": 1,
-        "detail_operation": "alexandria_operational_readiness",
-        "recommended_operation": "alexandria_memory_steward_readiness",
+        "detail_operation": "heterarchy-alexandria ops readiness",
+        "recommended_operation": "heterarchy-alexandria compact readiness",
     } in diagnostics
     readiness_payload = seal_payload["readiness"]
     assert isinstance(readiness_payload, dict)

@@ -51,7 +51,7 @@ def test_cli_gateways_defer_mcp_tools_and_server_runtime_import() -> None:
     """CLI and gateway imports should not load MCP tools or server_runtime just to render help."""
     deferred_modules = (
         "app.mcp_server.server_runtime",
-        "app.mcp_server.tools.memory_compacts.memory_steward_readiness_tools",
+        "app.mcp_server.tools.contexts.context_backend_gateway",
     )
     for target_module in deferred_modules:
         sys.modules.pop(target_module, None)
@@ -89,8 +89,11 @@ def test_cli_type_contracts_use_str_enums() -> None:
         "streamable-http",
     ]
     assert [tool.value for tool in RequiredMcpTool] == [
-        "alexandria_memory_steward_readiness",
-        "alexandria_memory_steward_refresh_current_compact",
+        "alexandria_context_brief",
+        "alexandria_recall",
+        "alexandria_read_note",
+        "alexandria_verified_upsert",
+        "alexandria_relate",
     ]
 
 
@@ -145,7 +148,7 @@ def test_cli_mcp_smoke_tools_returns_zero_when_required_tools_exist(
 
     async def fake_smoke(*, settings, mcp_url, required_tools: Sequence[str]):
         received.append((mcp_url, tuple(required_tools)))
-        return {"ok": True, "missing_tools": [], "tool_count": 2}
+        return {"ok": True, "missing_tools": [], "tool_count": 5}
 
     monkeypatch.setattr(cli_mcp, "_mcp_smoke_tools", fake_smoke)
 
@@ -156,15 +159,18 @@ def test_cli_mcp_smoke_tools_returns_zero_when_required_tools_exist(
         (
             None,
             (
-                "alexandria_memory_steward_readiness",
-                "alexandria_memory_steward_refresh_current_compact",
+                "alexandria_context_brief",
+                "alexandria_recall",
+                "alexandria_read_note",
+                "alexandria_verified_upsert",
+                "alexandria_relate",
             ),
         )
     ]
     assert loads_json(capsys.readouterr().out) == {
         "ok": True,
         "missing_tools": [],
-        "tool_count": 2,
+        "tool_count": 5,
     }
 
 
@@ -179,8 +185,8 @@ def test_cli_mcp_smoke_tools_returns_attention_exit_when_tools_are_missing(
         received.append((mcp_url, tuple(required_tools)))
         return {
             "ok": False,
-            "missing_tools": ["alexandria_memory_steward_readiness"],
-            "tool_count": 1,
+            "missing_tools": ["alexandria_recall"],
+            "tool_count": 4,
         }
 
     monkeypatch.setattr(cli_mcp, "_mcp_smoke_tools", fake_smoke)
@@ -192,18 +198,16 @@ def test_cli_mcp_smoke_tools_returns_attention_exit_when_tools_are_missing(
             "--mcp-url",
             "http://backend:8000/mcp/",
             "--required-tool",
-            "alexandria_memory_steward_readiness",
+            "alexandria_recall",
         ]
     )
 
     assert exit_code == 2
-    assert received == [
-        ("http://backend:8000/mcp/", ("alexandria_memory_steward_readiness",))
-    ]
+    assert received == [("http://backend:8000/mcp/", ("alexandria_recall",))]
     assert loads_json(capsys.readouterr().out) == {
         "ok": False,
-        "missing_tools": ["alexandria_memory_steward_readiness"],
-        "tool_count": 1,
+        "missing_tools": ["alexandria_recall"],
+        "tool_count": 4,
     }
 
 
@@ -211,19 +215,19 @@ def test_cli_mcp_tools_response_parser_accepts_json_and_sse_payloads() -> None:
     """MCP smoke parser should handle JSON and SSE tools/list responses."""
     json_payload = (
         '{"jsonrpc":"2.0","id":2,"result":{"tools":'
-        '[{"name":"alexandria_memory_steward_readiness"}]}}'
+        '[{"name":"alexandria_context_brief"}]}}'
     )
     sse_payload = (
         "event: message\n"
         'data: {"jsonrpc":"2.0","id":2,"result":{"tools":'
-        '[{"name":"alexandria_memory_steward_refresh_current_compact"}]}}\n\n'
+        '[{"name":"alexandria_recall"}]}}\n\n'
     )
 
     json_tools = mcp_tool_names(decode_mcp_json_response(json_payload))
     sse_tools = mcp_tool_names(decode_mcp_json_response(sse_payload))
 
-    assert json_tools == {"alexandria_memory_steward_readiness"}
-    assert sse_tools == {"alexandria_memory_steward_refresh_current_compact"}
+    assert json_tools == {"alexandria_context_brief"}
+    assert sse_tools == {"alexandria_recall"}
 
 
 def test_cli_memory_steward_prints_gateway_payload(monkeypatch, capsys) -> None:
@@ -494,8 +498,11 @@ def test_cli_memory_steward_check_combines_mcp_smoke_and_preflight(
         (
             None,
             (
-                "alexandria_memory_steward_readiness",
-                "alexandria_memory_steward_refresh_current_compact",
+                "alexandria_context_brief",
+                "alexandria_recall",
+                "alexandria_read_note",
+                "alexandria_verified_upsert",
+                "alexandria_relate",
             ),
         )
     ]
@@ -519,7 +526,7 @@ def test_cli_memory_steward_check_fails_when_mcp_smoke_is_missing_tools(
     """Memory Steward check should fail when MCP does not expose required tools."""
 
     async def fake_smoke(*, settings, mcp_url, required_tools: Sequence[str]):
-        return {"ok": False, "missing_tools": ["alexandria_memory_steward_readiness"]}
+        return {"ok": False, "missing_tools": ["alexandria_recall"]}
 
     async def fake_refresh(
         self,
@@ -549,9 +556,7 @@ def test_cli_memory_steward_check_fails_when_mcp_smoke_is_missing_tools(
     assert exit_code == 2
     payload = loads_json(capsys.readouterr().out)
     assert payload["ok"] is False
-    assert payload["mcp_smoke"]["missing_tools"] == [
-        "alexandria_memory_steward_readiness"
-    ]
+    assert payload["mcp_smoke"]["missing_tools"] == ["alexandria_recall"]
 
 
 def test_cli_memory_steward_check_summary_prints_compact_status(
@@ -565,11 +570,14 @@ def test_cli_memory_steward_check_summary_prints_compact_status(
             "ok": True,
             "mcp_url": "http://backend:8000/mcp/",
             "required_tools": [
-                "alexandria_memory_steward_readiness",
-                "alexandria_memory_steward_refresh_current_compact",
+                "alexandria_context_brief",
+                "alexandria_recall",
+                "alexandria_read_note",
+                "alexandria_verified_upsert",
+                "alexandria_relate",
             ],
             "missing_tools": [],
-            "tool_count": 39,
+            "tool_count": 5,
         }
 
     async def fake_refresh(
@@ -623,11 +631,14 @@ def test_cli_memory_steward_check_summary_prints_compact_status(
     assert loads_json(capsys.readouterr().out) == {
         "ok": True,
         "mcp_url": "http://backend:8000/mcp/",
-        "mcp_tool_count": 39,
-        "mcp_required_tools_count": 2,
+        "mcp_tool_count": 5,
+        "mcp_required_tools_count": 5,
         "mcp_required_tools": [
-            "alexandria_memory_steward_readiness",
-            "alexandria_memory_steward_refresh_current_compact",
+            "alexandria_context_brief",
+            "alexandria_recall",
+            "alexandria_read_note",
+            "alexandria_verified_upsert",
+            "alexandria_relate",
         ],
         "mcp_missing_tools": [],
         "preflight_status": "up_to_date",
@@ -663,11 +674,14 @@ def test_cli_memory_steward_check_summary_fails_with_compact_status_fields(
             "ok": False,
             "mcp_url": "http://backend:8000/mcp/",
             "required_tools": [
-                "alexandria_memory_steward_readiness",
-                "alexandria_memory_steward_refresh_current_compact",
+                "alexandria_context_brief",
+                "alexandria_recall",
+                "alexandria_read_note",
+                "alexandria_verified_upsert",
+                "alexandria_relate",
             ],
-            "missing_tools": ["alexandria_memory_steward_refresh_current_compact"],
-            "tool_count": 38,
+            "missing_tools": ["alexandria_relate"],
+            "tool_count": 4,
         }
 
     async def fake_refresh(
@@ -711,7 +725,7 @@ def test_cli_memory_steward_check_summary_fails_with_compact_status_fields(
                     {
                         "priority": 20,
                         "code": "refresh_current_memory_compact",
-                        "tool": "alexandria_memory_steward_refresh_current_compact",
+                        "tool": "heterarchy-alexandria compact refresh",
                         "summary": "Refresh the CURRENT Memory Compact.",
                         "dry_run_first": True,
                     }
@@ -728,13 +742,16 @@ def test_cli_memory_steward_check_summary_fails_with_compact_status_fields(
     assert loads_json(capsys.readouterr().out) == {
         "ok": False,
         "mcp_url": "http://backend:8000/mcp/",
-        "mcp_tool_count": 38,
-        "mcp_required_tools_count": 2,
+        "mcp_tool_count": 4,
+        "mcp_required_tools_count": 5,
         "mcp_required_tools": [
-            "alexandria_memory_steward_readiness",
-            "alexandria_memory_steward_refresh_current_compact",
+            "alexandria_context_brief",
+            "alexandria_recall",
+            "alexandria_read_note",
+            "alexandria_verified_upsert",
+            "alexandria_relate",
         ],
-        "mcp_missing_tools": ["alexandria_memory_steward_refresh_current_compact"],
+        "mcp_missing_tools": ["alexandria_relate"],
         "preflight_status": "refresh_required",
         "refresh_required": True,
         "created": False,
@@ -755,7 +772,7 @@ def test_cli_memory_steward_check_summary_fails_with_compact_status_fields(
         ],
         "next_actions_count": 1,
         "next_action": "refresh_current_memory_compact",
-        "next_action_tool": "alexandria_memory_steward_refresh_current_compact",
+        "next_action_tool": "heterarchy-alexandria compact refresh",
     }
 
 
@@ -770,11 +787,14 @@ def test_cli_memory_steward_check_summary_reports_created_compact_without_body(
             "ok": True,
             "mcp_url": "http://backend:8000/mcp/",
             "required_tools": [
-                "alexandria_memory_steward_readiness",
-                "alexandria_memory_steward_refresh_current_compact",
+                "alexandria_context_brief",
+                "alexandria_recall",
+                "alexandria_read_note",
+                "alexandria_verified_upsert",
+                "alexandria_relate",
             ],
             "missing_tools": [],
-            "tool_count": 39,
+            "tool_count": 5,
         }
 
     async def fake_refresh(
@@ -833,11 +853,14 @@ def test_cli_memory_steward_check_summary_reports_created_compact_without_body(
     assert loads_json(output) == {
         "ok": True,
         "mcp_url": "http://backend:8000/mcp/",
-        "mcp_tool_count": 39,
-        "mcp_required_tools_count": 2,
+        "mcp_tool_count": 5,
+        "mcp_required_tools_count": 5,
         "mcp_required_tools": [
-            "alexandria_memory_steward_readiness",
-            "alexandria_memory_steward_refresh_current_compact",
+            "alexandria_context_brief",
+            "alexandria_recall",
+            "alexandria_read_note",
+            "alexandria_verified_upsert",
+            "alexandria_relate",
         ],
         "mcp_missing_tools": [],
         "preflight_status": "refreshed",

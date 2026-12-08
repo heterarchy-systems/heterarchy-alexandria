@@ -5,26 +5,29 @@ description: Use when creating, updating, importing, repairing, or reviewing Ale
 
 # Alexandria Safe Markdown Storage
 
-Use Alexandria's MCP/API boundary for agent writes. Obsidian Markdown is the
-canonical source; PostgreSQL, FTS, embeddings, and graph state are projections.
-Do not write the Vault directly or mutate SQL/Redis to make a projection look
-healthy.
+Use Alexandria's Core MCP (`alexandria_read_note`, `alexandria_verified_upsert`,
+`alexandria_relate`) and `heterarchy-alexandria notes` CLI boundaries for agent
+writes. Obsidian Markdown is the canonical source; PostgreSQL, FTS, embeddings,
+and graph state are projections. Do not write the Vault directly or mutate
+SQL/Redis to make a projection look healthy.
 
 ## Select the write boundary
 
-- Use `alexandria_verified_upsert(request={...})` for a logical project/report/date/entity note. The public request contains `identity`, `title`, `body`, `alexandria_type`, `idempotency_key`, optional `expected_content_hash`, typed `provenance`, `tags`, and `source`.
-- For targeted body edits on an existing note, prefer `alexandria_update_note(path=..., expected_content_hash=..., old_text=..., new_text=...)` (or `replacements=[...]`). Anchor body patches verify raw SHA-256 CAS, preserve untouched bytes and frontmatter, update Context `content_hash` automatically, and omit body echo.
-- Use `alexandria_create_note` or `alexandria_update_note(..., upsert=false|true)` for full-body exact note-id/path writes; write receipts omit redundant body echoes.
-- Use `alexandria_vault_move_plan(moves=[...], apply=false|true)` to preview and apply safe vault relocations with link rewrites.
+- Use `alexandria_verified_upsert(request={...})` via MCP for a logical project/report/date/entity note. The public request contains `identity`, `title`, `body`, `alexandria_type`, `idempotency_key`, optional `expected_content_hash`, typed `provenance`, `tags`, and `source`.
+- For targeted body edits on an existing note, prefer `heterarchy-alexandria notes update --path <path> --expected-content-hash <sha256> --old-text <span1> --new-text <span2>` (or `--replacements-file <json-file>` / `--replacements-json`). Anchor body patches verify raw SHA-256 CAS, preserve untouched bytes and frontmatter, update Context `content_hash` automatically, and omit body echo.
+- Use `heterarchy-alexandria notes create --title <title> --alexandria-type <type> --path <path> --body-file <file>` or `heterarchy-alexandria notes update --path <path> --expected-content-hash <sha256> --title <title> --alexandria-type <type> --body-file <file>` (add `--upsert` to create or update) for full-body exact note-id/path writes; write receipts omit redundant body echoes.
+- Use `heterarchy-alexandria notes move-plan --moves-file <json-file>` (dry-run by default; add `--apply` to execute) to preview and apply safe note relocations with link rewrites.
 - Supported `alexandria_type` values are `context`, `memory_compact`, `skill`, `prompt`, `job_plan`, and `implementation_history`. Do not infer a type from loose metadata fields.
 
-For every existing-note change, read the exact note first (`alexandria_read_note`)
-and retain its returned `content_hash` (or raw hash from `alexandria_read_note(raw=true)`
-for anchor patches and repairs). Send that value as `expected_content_hash`. Keep
-the same idempotency key and immutable request for a retry. A `409` requires
-reread and merge. An unknown outcome requires `alexandria_get_mutation_outcome`
-or exact durable readback before retrying; never create a fresh key to recreate
-an uncertain write.
+For every existing-note change, read the exact note first (`alexandria_read_note`
+via MCP or `heterarchy-alexandria notes read`) and retain its returned
+`content_hash` (or raw hash from `alexandria_read_note(raw=true)` /
+`heterarchy-alexandria notes read --raw` for anchor patches and repairs). Send
+that value as `expected_content_hash` / `--expected-content-hash`. Keep the same
+idempotency key and immutable request for a retry. A `409` requires reread and
+merge. An unknown outcome requires `heterarchy-alexandria notes outcome` or
+exact durable readback before retrying; never create a fresh key to recreate an
+uncertain write.
 
 Source commit and projection completion are separate facts. Report canonical
 readback, source hash, and mutation evidence separately from pending FTS, vector,
@@ -32,20 +35,33 @@ or graph work.
 
 ## Repair frontmatter or malformed raw notes
 
-Use `alexandria_repair_note` when frontmatter needs repair while preserving exact
-body bytes:
+Use `heterarchy-alexandria notes repair` when frontmatter needs repair while
+preserving exact body bytes:
 
-```json
-{"tool":"alexandria_repair_note","arguments":{"path":"returned-canonical-note-path.md","expected_content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","replacement_frontmatter":{"alexandria_type":"context","title":"Verified project decision","status":"active","project":"heterarchy-alexandria","scope":"PROJECT","context_kind":"DECISION"}}}
+```bash
+heterarchy-alexandria notes repair \
+  --path returned-canonical-note-path.md \
+  --expected-content-hash <returned-raw-sha256> \
+  --frontmatter-json '{"alexandria_type":"context","title":"Verified project decision","status":"active","project":"heterarchy-alexandria","scope":"PROJECT","context_kind":"DECISION"}'
 ```
 
-The source CAS is the full current document hash from `alexandria_read_note(path=..., raw=true)`.
-The service preserves exact Unicode and CRLF/body bytes, rejects server-owned
-fields and redaction placeholders, and returns before/after hash evidence.
+The source CAS is the full current document hash from
+`alexandria_read_note(path=..., raw=true)` or
+`heterarchy-alexandria notes read --path <path> --raw`. Pass
+`--frontmatter-file` for larger JSON payloads. The service preserves exact
+Unicode and CRLF/body bytes, rejects server-owned fields and redaction
+placeholders, and returns before/after hash evidence.
 
 For source whose body/frontmatter boundary cannot be established, read with
-`alexandria_read_note(path=..., raw=true)` followed by
-`alexandria_repair_note(path=..., expected_content_hash=..., raw_content=...)`.
+`alexandria_read_note(path=..., raw=true)` (or
+`heterarchy-alexandria notes read --path <path> --raw`) followed by:
+
+```bash
+heterarchy-alexandria notes repair \
+  --path returned-canonical-note-path.md \
+  --expected-content-hash <raw-sha256> \
+  --raw-file /path/to/repaired-note.md
+```
 
 ## Identity, scope, and paths
 
@@ -57,8 +73,8 @@ For source whose body/frontmatter boundary cannot be established, read with
 ## Skills and Memory Compacts
 
 Create or edit Skills in the default `Skills/Drafts/` area. Before Active
-publication, run `alexandria_skill_contract_status` and require real tool,
-schema, and build/runtime revision checks.
+publication, run `heterarchy-alexandria ops skill-contract` and require real
+tool, schema, and build/runtime revision checks.
 
 Do not directly rewrite a CURRENT Memory Compact through this skill. Use
 [CURRENT Refresh](../alexandria-current-refresh/SKILL.md) for its

@@ -71,7 +71,7 @@ class OperationalReadinessNextAction(StrEnum):
     INSPECT_OBSIDIAN_SOURCE_STORAGE = "inspect_obsidian_source_storage"
     INSPECT_OBSIDIAN_INDEX_STORAGE = "inspect_obsidian_index_storage"
     PLAN_INDEX_ERROR_REPAIRS = "plan_index_error_repairs"
-    ALEXANDRIA_GRAPH_LIST_ISSUES = "alexandria_graph_care"
+    ALEXANDRIA_GRAPH_LIST_ISSUES = "heterarchy-alexandria graph care"
     RESTORE_POSTGRESQL_FROM_BACKUP = "restore_postgresql_from_backup"
     RESOLVE_RECOVERY_BLOCKERS = "resolve_recovery_blockers"
     START_RECOVERY_RUN = "start_recovery_run"

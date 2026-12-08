@@ -31,7 +31,7 @@ RequiredToolOption = Annotated[
     list[str] | None,
     typer.Option(
         "--required-tool",
-        help="Required tool name. Defaults to Memory Steward tools.",
+        help="Required tool name. Defaults to the Core 5 MCP tools.",
     ),
 ]
 ProjectOption = Annotated[

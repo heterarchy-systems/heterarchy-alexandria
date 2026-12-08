@@ -10,10 +10,8 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from app.cli.gateways.compact_http_gateway import CompactHttpGateway
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.mcp_server.tools.obsidian.vault_maintenance_backend_gateway import (
-    alexandria_temporal_coverage,
-)
 from app.obsidian.application.service.vault.obsidian_temporal_coverage_service import (
     ObsidianTemporalCoverageError,
     ObsidianTemporalCoverageService,
@@ -83,15 +81,17 @@ async def _assert_response_contract(payload: TemporalCoveragePayloadDict) -> Non
         McpApiConfig(base_url="http://backend:8000", timeout=12.0),
         transport=httpx.MockTransport(transport),
     )
-    response = await alexandria_temporal_coverage(
-        client,
-        payload={
-            "project": payload["project"],
-            "start_date": payload["start_date"],
-            "end_date": payload["end_date"],
-        },
+    response = await CompactHttpGateway(client).temporal_coverage(
+        project=payload["project"],
+        start_date=payload["start_date"],
+        end_date=payload["end_date"],
     )
-    assert response.model_dump(mode="json") == payload
+    assert (
+        ObsidianTemporalCoverageResponse.model_validate(response).model_dump(
+            mode="json"
+        )
+        == payload
+    )
 
 
 def test_backfill_missing_open_and_not_expected_states(tmp_path: Path) -> None:
