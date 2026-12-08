@@ -644,42 +644,6 @@ def test_mcp_explicit_note_writes_map_modes_and_identity_selectors() -> None:
     assert upsert_body["frontmatter_mode"] == "replace_user_fields"
 
 
-def test_mcp_report_bundle_maps_idempotency_and_verification_contract() -> None:
-    """Report bundle MCP calls should forward one bounded orchestration request."""
-    client, calls = _client()
-
-    anyio.run(
-        ObsidianNoteWriteGateway.upsert_report_bundle,
-        client,
-        "ethereum:2026-08-03",
-        {
-            "title": "Ethereum Source",
-            "path": "Contexts/Projects/Ethereum Source.md",
-            "body": "# Ethereum Source",
-            "frontmatter": {"project": "crypto"},
-        },
-        [
-            {
-                "path": "Indexes/Ethereum Month Index.md",
-                "relation": "contains",
-            }
-        ],
-    )
-
-    assert calls[0].url.path == "/obsidian/report-bundles/upsert"
-    body = loads_json(calls[0].content or b"{}")
-    assert body["idempotency_key"] == "ethereum:2026-08-03"
-    assert body["source"]["frontmatter"] == {"project": "crypto"}
-    assert body["graph_owners"] == [
-        {"path": "Indexes/Ethereum Month Index.md", "relation": "contains"}
-    ]
-    assert body["verify"] == {
-        "index_status": True,
-        "incoming_edges": True,
-        "duplicates": True,
-    }
-
-
 def test_mcp_exact_path_and_canonical_identity_map_without_fuzzy_search() -> None:
     """Identity MCP tools should use focused exact-path and resolver endpoints."""
     client, calls = _client()
@@ -896,7 +860,7 @@ def test_mcp_v2_transport_security_allows_tunnel_host() -> None:
 
 
 def test_fastmcp_server_registers_required_alexandria_tools() -> None:
-    """MCP exposes the exact 26 consolidated agent composites and operational tools."""
+    """MCP exposes the exact 25 consolidated agent composites and operational tools."""
     client, _ = _client()
     server = build_mcp_server(client=client)
 
@@ -908,7 +872,6 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
         "alexandria_verified_upsert",
         "alexandria_verify",
         "alexandria_relate",
-        "alexandria_execute_managed_spec",
     }
     for tool in tools:
         if tool.name in composite_names:
@@ -921,7 +884,6 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
         "alexandria_verify",
         "alexandria_get_mutation_outcome",
         "alexandria_relate",
-        "alexandria_execute_managed_spec",
         "alexandria_read_note",
         "alexandria_create_note",
         "alexandria_update_note",
@@ -942,6 +904,7 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
         "alexandria_maintenance_queue",
     }
     assert {
+        "alexandria_execute_managed_spec",
         "alexandria_complete_skill_acquisition",
         "alexandria_ask_librarian",
         "alexandria_create_memory_resume_package",

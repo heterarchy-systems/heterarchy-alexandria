@@ -159,7 +159,7 @@ class ObsidianNoteReadGateway:
 
 
 class ObsidianNoteWriteGateway:
-    """MCP HTTP gateway for single-note mutations, raw repair, and report bundles."""
+    """MCP HTTP gateway for single-note mutations and raw repair."""
 
     @staticmethod
     async def create_note(
@@ -394,45 +394,6 @@ class ObsidianNoteWriteGateway:
             },
         )
         return _ObsidianGatewayPayloadHelper.strip_write_body_echo(response)
-
-    @staticmethod
-    async def upsert_report_bundle(
-        client: AlexandriaApiClient,
-        idempotency_key: str,
-        source: JSONObject,
-        graph_owners: list[JSONObject],
-        reindex: bool = True,
-        verify_index_status: bool = True,
-        verify_incoming_edges: bool = True,
-        verify_duplicates: bool = True,
-    ) -> JSONValue:
-        """Run one retry-safe Source/owner/reindex/graph verification operation.
-
-        Args:
-            client: Backend HTTP client.
-            idempotency_key: Retry-stable identity for the report bundle run.
-            source: Canonical source note payload.
-            graph_owners: Graph owner update payloads.
-            reindex: Whether to reindex after writing.
-            verify_index_status: Whether to verify index status after writing.
-            verify_incoming_edges: Whether to verify incoming graph edges.
-            verify_duplicates: Whether to check for duplicate identities.
-
-        Returns:
-            Backend report bundle upsert response.
-        """
-        payload: JSONObject = {
-            "idempotency_key": idempotency_key,
-            "source": dict(source),
-            "graph_owners": [dict(owner) for owner in graph_owners],
-            "reindex": reindex,
-            "verify": {
-                "index_status": verify_index_status,
-                "incoming_edges": verify_incoming_edges,
-                "duplicates": verify_duplicates,
-            },
-        }
-        return await client.post("/obsidian/report-bundles/upsert", payload)
 
 
 class ObsidianNoteBatchGateway:

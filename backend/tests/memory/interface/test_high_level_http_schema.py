@@ -22,7 +22,6 @@ _HIGH_LEVEL_POST_PATHS: Final[tuple[str, ...]] = (
     "/obsidian/verified-upsert",
     "/obsidian/verified-upsert/verify",
     "/obsidian/notes/relate",
-    "/obsidian/managed-specs/execute",
 )
 
 
@@ -67,7 +66,7 @@ def _resolved_request_schema(path: str) -> dict[str, object]:
 
 
 def test_all_agent_facing_composites_publish_json_request_bodies() -> None:
-    """OpenAPI exposes every high-level HTTP input, including root unions."""
+    """OpenAPI exposes every high-level HTTP input."""
     openapi = app.openapi()
 
     for path in _HIGH_LEVEL_POST_PATHS:
@@ -75,14 +74,6 @@ def test_all_agent_facing_composites_publish_json_request_bodies() -> None:
         assert "requestBody" in operation
         assert "application/json" in operation["requestBody"]["content"]
         assert _resolved_request_schema(path)
-
-    schema = _resolved_request_schema("/obsidian/managed-specs/execute")
-    discriminator = schema.get("discriminator")
-    assert isinstance(discriminator, dict)
-    mapping = discriminator.get("mapping")
-    assert isinstance(mapping, dict)
-    assert discriminator.get("propertyName") == "operation"
-    assert set(mapping) == {"prepare", "complete"}
 
 
 def test_recall_json_timestamps_reach_typed_application_requests() -> None:

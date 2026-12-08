@@ -73,18 +73,6 @@ class ObsidianWriteOperation(StrEnum):
     UNCHANGED = "unchanged"
 
 
-class ObsidianReportBundleCompletionStatus(StrEnum):
-    """Durable completion states for an orchestrated report bundle run."""
-
-    COMPLETED = "COMPLETED"
-    COMPLETED_WITH_WARNINGS = "COMPLETED_WITH_WARNINGS"
-    PARTIAL_SOURCE_SAVED = "PARTIAL_SOURCE_SAVED"
-    PARTIAL_OWNER_UPDATE = "PARTIAL_OWNER_UPDATE"
-    PARTIAL_INDEXED = "PARTIAL_INDEXED"
-    PARTIAL_GRAPH_UNVERIFIED = "PARTIAL_GRAPH_UNVERIFIED"
-    FAILED_NO_MUTATION = "FAILED_NO_MUTATION"
-
-
 class ObsidianIndexErrorCode(StrEnum):
     """Stable operator-facing error codes for Context note indexing."""
 

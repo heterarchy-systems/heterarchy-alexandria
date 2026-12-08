@@ -16,7 +16,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexErrorCode,
     ObsidianIndexStatus,
     ObsidianRelationType,
-    ObsidianReportBundleCompletionStatus,
     ObsidianWriteMatchBy,
     ObsidianWriteMode,
     ObsidianWriteOperation,
@@ -154,41 +153,6 @@ class ObsidianCanonicalIdentityResult:
         """Normalize resolver collections to immutable sequences."""
         object.__setattr__(self, "aliases", tuple(self.aliases))
         object.__setattr__(self, "candidate_paths", tuple(self.candidate_paths))
-
-
-@dataclass(slots=True, kw_only=True)
-class ObsidianReportBundleGraphResult:
-    """Expected and observed graph state for one report bundle."""
-
-    expected_incoming_edges: int
-    verified_incoming_edges: int
-    unresolved_links: tuple[str, ...] = field(default_factory=tuple)
-
-    def __post_init__(self) -> None:
-        """Normalize unresolved links to an immutable sequence."""
-        self.unresolved_links = tuple(self.unresolved_links)
-
-
-@dataclass(slots=True, kw_only=True)
-class ObsidianReportBundleResult:
-    """Checkpointable outcome for an idempotent report bundle operation."""
-
-    completion_status: ObsidianReportBundleCompletionStatus
-    idempotency_key: str
-    replayed: bool
-    source: ObsidianNoteWriteResult | None
-    owner_writes: tuple[ObsidianNoteWriteResult, ...]
-    graph: ObsidianReportBundleGraphResult
-    duplicates: tuple[str, ...] = field(default_factory=tuple)
-    failed_stage: str | None = None
-    rollback_performed: bool = False
-    errors: tuple[JSONObject, ...] = field(default_factory=tuple)
-
-    def __post_init__(self) -> None:
-        """Normalize bundle collections to immutable values."""
-        self.owner_writes = tuple(self.owner_writes)
-        self.duplicates = tuple(self.duplicates)
-        self.errors = tuple(self.errors)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -39,15 +39,15 @@ def test_structurally_valid_foreign_operation_is_rejected(tmp_path: Path) -> Non
     store = ObsidianReportBundleRunStore(tmp_path)
     adapter = TypeAdapter(_Checkpoint)
     checkpoint = _Checkpoint(request_hash="hash", source_id="source")
-    store.save_typed("managed-spec:run", checkpoint, adapter)
-    assert store.load_typed("managed-spec:run", adapter) == checkpoint
-    record = store.load("managed-spec:run")
+    store.save_typed("verified-upsert:run", checkpoint, adapter)
+    assert store.load_typed("verified-upsert:run", adapter) == checkpoint
+    record = store.load("verified-upsert:run")
     assert record is not None
     record["kind"] = "foreign-operation"
-    store.save("managed-spec:run", record)
+    store.save("verified-upsert:run", record)
     with pytest.raises(ObsidianCheckpointRecoveryRequiredError):
-        store.load_typed("managed-spec:run", adapter)
-    assert store.load("managed-spec:run") == record
+        store.load_typed("verified-upsert:run", adapter)
+    assert store.load("verified-upsert:run") == record
 
 
 @pytest.mark.parametrize("body", ["[]", "null", "{broken"])

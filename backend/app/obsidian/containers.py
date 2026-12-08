@@ -44,18 +44,8 @@ from app.obsidian.application.notes.mutations.outcome_service import (
 from app.obsidian.application.notes.relations.obsidian_relate_service import (
     ObsidianRelateService,
 )
-from app.obsidian.application.notes.report_bundles.obsidian_report_bundle_service import (
-    ObsidianReportBundleService,
-)
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_service import (
     ObsidianVerifiedUpsertService,
-)
-from app.obsidian.application.service.managed_spec.managed_spec_adapters import (
-    ObsidianManagedSpecCheckpointStore,
-    ObsidianManagedSpecOutputWriter,
-)
-from app.obsidian.application.service.managed_spec.managed_spec_execution_service import (
-    ManagedSpecExecutionService,
 )
 from app.obsidian.application.service.notes.obsidian_batch_note_service import (
     ObsidianBatchNoteService,
@@ -79,9 +69,6 @@ from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_
 from app.obsidian.infrastructure.graph.sqlalchemy_obsidian_graph_projection_source import (
     SqlAlchemyObsidianGraphProjectionSource,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
-)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -93,7 +80,6 @@ from app.operations.application.skill_contract.skill_publication_policy import (
     configured_skill_runtime_provider,
 )
 from app.platform.composition.obsidian import (
-    ObsidianRuntime,
     create_obsidian_canonical_identity_service,
     create_obsidian_recovery_sources,
     create_obsidian_runtime,
@@ -151,29 +137,6 @@ def _context_embedding_fingerprint_key(
     if context_maintenance_service is None:
         return None
     return context_maintenance_service.embedding_fingerprint_key
-
-
-def _create_report_bundle_service(
-    obsidian_runtime: ObsidianRuntime,
-    graph_projection_rebuild_service: ObsidianGraphProjectionRebuildService,
-    graph_service: ObsidianGraphService,
-    vault_config_store: ObsidianVaultConfigStore,
-    index_maintenance_coordinator: IndexMaintenanceCoordinator,
-) -> ObsidianReportBundleService:
-    """Compose report verification and reindex owners from one source runtime."""
-    vault_reindex_service = ObsidianVaultReindexService(
-        vault_service=obsidian_runtime.vault,
-        graph_projection_rebuild_service=graph_projection_rebuild_service,
-    )
-    return ObsidianReportBundleService(
-        note_service=obsidian_runtime.notes,
-        reader=obsidian_runtime.notes.reader,
-        inventory=obsidian_runtime.inventory,
-        vault_reindex_service=vault_reindex_service,
-        graph_service=graph_service,
-        vault_config_store=vault_config_store,
-        index_maintenance_coordinator=index_maintenance_coordinator,
-    )
 
 
 class ObsidianContainer(containers.DeclarativeContainer):
@@ -306,14 +269,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
         repository=index_repo.provided.notes,
         graph_reader=graph_projection_reader,
     )
-    report_bundle_service = providers.Factory(
-        _create_report_bundle_service,
-        obsidian_runtime=obsidian_runtime,
-        graph_projection_rebuild_service=graph_projection_rebuild_service,
-        graph_service=graph_service,
-        vault_config_store=vault_config_store,
-        index_maintenance_coordinator=index_maintenance_coordinator,
-    )
     canonical_identity_service = providers.Factory(
         create_obsidian_canonical_identity_service,
         obsidian_runtime=obsidian_runtime,
@@ -358,22 +313,4 @@ class ObsidianContainer(containers.DeclarativeContainer):
         index_maintenance_coordinator=index_maintenance_coordinator,
         commit_projection=db_session.provided.commit,
         rollback_projection=db_session.provided.rollback,
-    )
-    managed_spec_checkpoint_store = providers.Factory(
-        ObsidianManagedSpecCheckpointStore,
-        run_store=providers.Factory(
-            ObsidianReportBundleRunStore,
-            vault_path=vault_config_store.provided.current.call().vault_path,
-        ),
-    )
-    managed_spec_output_writer = providers.Factory(
-        ObsidianManagedSpecOutputWriter,
-        service=verified_upsert_service,
-    )
-    managed_spec_service = providers.Factory(
-        ManagedSpecExecutionService,
-        source=note_reader,
-        checkpoint_store=managed_spec_checkpoint_store,
-        output_writer=managed_spec_output_writer,
-        index_maintenance_coordinator=index_maintenance_coordinator,
     )

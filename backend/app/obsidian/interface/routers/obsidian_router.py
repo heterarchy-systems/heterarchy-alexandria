@@ -24,9 +24,6 @@ from app.obsidian.interface.routers.notes.write_router import router as write_ro
 from app.obsidian.interface.routers.obsidian_relation_router import (
     router as relation_router,
 )
-from app.obsidian.interface.routers.obsidian_report_bundle_router import (
-    router as report_bundle_router,
-)
 from app.obsidian.interface.routers.obsidian_temporal_coverage_router import (
     router as temporal_coverage_router,
 )
@@ -42,7 +39,6 @@ from app.obsidian.interface.routers.obsidian_verified_upsert_router import (
 
 router = APIRouter(prefix="/obsidian", tags=["obsidian"])
 router.include_router(vault_index_router)
-router.include_router(report_bundle_router)
 router.include_router(relation_router)
 router.include_router(verified_upsert_router)
 router.include_router(mutation_router)

@@ -133,40 +133,6 @@ class ObsidianWriteNote:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianReportBundleOwner:
-    """Existing note that should own one incoming relation to a report source."""
-
-    path: str
-    relation: ObsidianRelationType = ObsidianRelationType.CONTAINS
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianReportBundleVerify:
-    """Verification stages requested after a report bundle write."""
-
-    index_status: bool = True
-    incoming_edges: bool = True
-    duplicates: bool = True
-
-
-@dataclass(slots=True, kw_only=True)
-class ObsidianReportBundleRequest:
-    """Idempotent Source/owner/reindex/graph verification operation."""
-
-    idempotency_key: str
-    source: ObsidianSaveNote
-    graph_owners: tuple[ObsidianReportBundleOwner, ...]
-    reindex: bool = True
-    verify: ObsidianReportBundleVerify = field(
-        default_factory=ObsidianReportBundleVerify
-    )
-
-    def __post_init__(self) -> None:
-        """Normalize graph owner inputs to immutable values."""
-        self.graph_owners = tuple(self.graph_owners)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianContextDuplicateQuery:
     """Canonical identity and content signature used for duplicate detection."""
 

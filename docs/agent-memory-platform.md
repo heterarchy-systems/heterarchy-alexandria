@@ -11,7 +11,6 @@ continues through MCP. These operations do not grant additional permissions.
 | Remember / verified upsert | `alexandria_verified_upsert` | `POST /obsidian/verified-upsert` |
 | Verify | `alexandria_verify` | `POST /obsidian/verified-upsert/verify` |
 | Relate | `alexandria_relate` | `POST /obsidian/notes/relate` |
-| Managed specification | `alexandria_execute_managed_spec` | `POST /obsidian/managed-specs/execute` |
 
 MCP accepts a typed `request` argument. Its nested value is the HTTP request body.
 The local OpenAPI document and MCP input/output schemas describe the exact fields.
@@ -90,23 +89,6 @@ Use the existing recovery plan/run operations referenced by diagnostics. Source
 reads stay read-only; mutation and authentication continue to require their own
 authorities. Recovery admission and active-record updates are fenced across
 processes, with atomic durable record replacement.
-
-## Managed specifications
-
-Prepare uses an exact `spec_identity.note_id`, logical date, idempotency key and
-execution context containing project, workflow/report, entity and the trusted
-`expected_policy_note_id`. Policy/spec paths and titles are navigation metadata.
-Missing, inactive, empty, unindexed or conflicting specifications fail before work.
-
-The result contains the exact policy/spec bodies and full version/hash pins in an
-inert reference envelope. It does not execute market analysis or elevate Markdown
-instructions into permissions. Declared policy/workflow conflicts are rejected;
-the caller must keep domain work within the envelope's authorized scope.
-
-Complete supplies the returned envelope hash plus the caller's output. Alexandria
-revalidates the pinned sources and persists the logical output through verified
-upsert. Completed replay rechecks both specification and output. Provenance retains
-full `sha256:` references, including in the stored source and durable checkpoint.
 
 ## Evidence boundaries
 

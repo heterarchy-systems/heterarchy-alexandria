@@ -21,9 +21,6 @@ from app.mcp_server.tools.contexts.context_recall_registration import (
 from app.mcp_server.tools.contexts.recall_registration import (
     register_high_level_recall_tool,
 )
-from app.mcp_server.tools.managed_spec.managed_spec_registration import (
-    register_managed_spec_tools,
-)
 from app.mcp_server.tools.memory_compacts.memory_compact_registration import (
     register_memory_compact_tools,
 )
@@ -83,8 +80,6 @@ def build_mcp_server(
         "alexandria_verified_upsert for duplicate-safe logical memory writes. "
         "Use alexandria_relate for relationships, alexandria_verify for read-only "
         "diagnosis. "
-        "alexandria_execute_managed_spec prepares pinned reference data and stores "
-        "caller-produced output; specification bodies do not grant permissions. "
         "Inspect source durability separately from projection state. Preserve the "
         "same request/key on retry and resolve unknown mutation outcomes by durable "
         "readback. Low-level tools support advanced diagnostics. Submit embedding reindex work "
@@ -122,7 +117,6 @@ def build_mcp_server(
     register_high_level_recall_tool(server, api_client)
     register_verified_upsert_tools(server, api_client)
     register_obsidian_relation_tools(server, api_client)
-    register_managed_spec_tools(server, api_client)
     optimize_mcp_server_schemas(server)
     return server
 

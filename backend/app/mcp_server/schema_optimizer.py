@@ -13,7 +13,7 @@ from typing import Any, Final
 
 from mcp.server import MCPServer
 
-MCP_MAX_TOOL_COUNT: Final[int] = 26
+MCP_MAX_TOOL_COUNT: Final[int] = 25
 MCP_RESIDENT_SCHEMA_BUDGET: Final[int] = 28_000
 MCP_TOTAL_WIRE_SCHEMA_BUDGET: Final[int] = 52_000
 
@@ -23,7 +23,6 @@ COMPOSITE_TYPED_TOOLS: Final[frozenset[str]] = frozenset(
         "alexandria_verified_upsert",
         "alexandria_verify",
         "alexandria_relate",
-        "alexandria_execute_managed_spec",
     }
 )
 

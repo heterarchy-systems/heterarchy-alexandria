@@ -44,9 +44,6 @@ from app.memory.interface.routers.context_router import router as context_router
 from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
 )
-from app.obsidian.interface.routers.managed_spec_router import (
-    router as managed_spec_router,
-)
 from app.obsidian.interface.routers.obsidian_router import router as obsidian_router
 from app.obsidian.interface.routers.obsidian_settings_router import (
     router as obsidian_settings_router,
@@ -373,7 +370,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     app.include_router(context_recall_router)
     app.include_router(memory_compact_router)
     app.include_router(obsidian_router)
-    app.include_router(managed_spec_router)
     app.include_router(obsidian_settings_router)
     app.include_router(operational_readiness_router)
     app.include_router(retrieval_diagnostics_router)
