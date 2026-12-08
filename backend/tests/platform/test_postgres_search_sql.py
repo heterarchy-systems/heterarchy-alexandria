@@ -11,7 +11,7 @@ from app.memory.domain.contracts.context_recall_contracts import (
 )
 from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
-    _obsidian_scope_recall_clause,
+    obsidian_scope_recall_clause,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
@@ -111,7 +111,7 @@ def test_postgres_recall_filters_use_stored_recall_columns_without_json_parsing(
         None,
         None,
     )
-    scope_predicate = _obsidian_scope_recall_clause(scope_filter)
+    scope_predicate = obsidian_scope_recall_clause(scope_filter)
     query = build_obsidian_fts_query(
         "운영 안정성",
         limit=5,

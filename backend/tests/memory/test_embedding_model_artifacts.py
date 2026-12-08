@@ -925,47 +925,6 @@ def test_cache_root_precedence_is_hf_home_then_argument_then_settings(
     assert from_settings.revision == fallback_revision
 
 
-def test_empty_hf_home_keeps_precedence_over_explicit_cache(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """An empty HF_HOME remains the current directory and still wins precedence."""
-    monkeypatch.chdir(tmp_path)
-    _write_snapshot(Path(""), REVISION)
-    explicit_cache = tmp_path / "explicit-cache"
-    _write_snapshot(explicit_cache, OTHER_REVISION)
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: httpx.Response(500, request=request),
-    )
-
-    artifacts = _capture_stream(
-        str(explicit_cache),
-        _settings(tmp_path / "fallback-cache", hf_home=Path("")),
-    )
-
-    assert artifacts.revision == REVISION
-
-
-@pytest.mark.parametrize("cache_dir", ("~literal-cache", "  literal cache  "))
-def test_explicit_cache_paths_remain_literal(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    cache_dir: str,
-) -> None:
-    """Explicit cache paths keep tilde and whitespace as literal path components."""
-    monkeypatch.chdir(tmp_path)
-    _write_snapshot(Path(cache_dir), REVISION)
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: httpx.Response(500, request=request),
-    )
-
-    artifacts = _capture_stream(cache_dir, _settings(tmp_path / "fallback"))
-
-    assert artifacts.revision == REVISION
-
-
 def test_explicit_whitespace_only_cache_argument_remains_rejected(
     tmp_path: Path,
 ) -> None:

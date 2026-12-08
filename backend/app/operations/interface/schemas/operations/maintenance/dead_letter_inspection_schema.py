@@ -99,17 +99,6 @@ class MaintenanceDeadLetterListResponse(StrictSchemaModel):
     ] = ()
 
 
-class MaintenanceDeadLetterPurgeResponse(StrictSchemaModel):
-    """Result of dropping every dead-letter entry."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    purged: Annotated[
-        int,
-        Field(description="Purged entry count for this dead-letter purge response."),
-    ]
-
-
 class MaintenanceDeadLetterSourceRequestResponse(StrictSchemaModel):
     """Original typed request retained in the Redis source stream."""
 
@@ -125,7 +114,14 @@ class MaintenanceDeadLetterSourceRequestResponse(StrictSchemaModel):
     def from_entity(
         cls, request: MaintenanceJobRequest
     ) -> MaintenanceDeadLetterSourceRequestResponse:
-        """Map the internal source request to the public response."""
+        """Map the internal source request to the public response.
+
+        Args:
+            request: Retained source request domain entity.
+
+        Returns:
+            Validated source-request response model.
+        """
         return cls(
             kind=request.kind,
             requested_by=request.requested_by,
@@ -149,7 +145,14 @@ class MaintenanceJobAttemptResponse(StrictSchemaModel):
     def from_entity(
         cls, attempt: MaintenanceJobAttempt
     ) -> MaintenanceJobAttemptResponse:
-        """Map a retained attempt event."""
+        """Map a retained attempt event.
+
+        Args:
+            attempt: Retained attempt domain entity.
+
+        Returns:
+            Validated attempt response model.
+        """
         return cls(
             attempt=attempt.attempt,
             status=attempt.status,
@@ -219,7 +222,14 @@ class MaintenanceDeadLetterInspectionResponse(StrictSchemaModel):
     def from_entity(
         cls, inspection: MaintenanceDeadLetterInspection
     ) -> MaintenanceDeadLetterInspectionResponse:
-        """Map exact internal DLQ evidence to the public schema."""
+        """Map exact internal DLQ evidence to the public schema.
+
+        Args:
+            inspection: Live or archived dead-letter inspection entity.
+
+        Returns:
+            Validated dead-letter inspection response model.
+        """
         return cls(
             entry=MaintenanceDeadLetterResponse.from_entity(inspection.entry),
             original_job=(

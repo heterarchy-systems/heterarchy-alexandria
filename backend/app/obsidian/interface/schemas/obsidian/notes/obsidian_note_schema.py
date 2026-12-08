@@ -131,52 +131,56 @@ class ObsidianNoteResponse(StrictSchemaModel):
         )
 
 
-class ObsidianSaveNoteRequest(StrictSchemaModel):
-    """Request to create one Alexandria-managed Obsidian note."""
+class ObsidianWriteNoteRequest(StrictSchemaModel):
+    """Explicit note write request with exact identity and merge semantics."""
 
     title: Annotated[
         str,
         StringConstraints(strict=True, min_length=1),
-        Field(description="Title for this Obsidian save note request."),
+        Field(description="Title for this Obsidian write note request."),
     ]
     body: Annotated[
         str,
         StringConstraints(strict=True, min_length=1),
-        Field(description="Body for this Obsidian save note request."),
+        Field(description="Body for this Obsidian write note request."),
     ]
     alexandria_type: Annotated[
         AlexandriaNoteType,
-        Field(description="Alexandria type for this Obsidian save note request."),
+        Field(description="Alexandria type for this Obsidian write note request."),
     ]
+    match_by: ObsidianWriteMatchBy
+    frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE
     id: Annotated[
         str | None,
-        Field(description="Stable identifier for this Obsidian save note request."),
+        Field(description="Stable identifier for this Obsidian write note request."),
     ] = None
     path: Annotated[
-        str | None, Field(description="Path for this Obsidian save note request.")
+        str | None, Field(description="Path for this Obsidian write note request.")
     ] = None
     tags: Annotated[
-        list[str], Field(description="Tags for this Obsidian save note request.")
+        list[str], Field(description="Tags for this Obsidian write note request.")
     ] = schema_list_default()
     status: Annotated[
-        str, Field(description="Status for this Obsidian save note request.")
+        str, Field(description="Status for this Obsidian write note request.")
     ] = "active"
     project: Annotated[
-        str | None, Field(description="Project for this Obsidian save note request.")
+        str | None, Field(description="Project for this Obsidian write note request.")
     ] = None
     source: Annotated[
-        str, Field(description="Source for this Obsidian save note request.")
+        str, Field(description="Source for this Obsidian write note request.")
     ] = "mcp"
     frontmatter: Annotated[
         JSONObject,
-        Field(description="Frontmatter for this Obsidian save note request."),
+        Field(description="Frontmatter for this Obsidian write note request."),
     ] = schema_dict_default()
     expected_content_hash: Annotated[
         str | None,
         StringConstraints(
             strict=True, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
         ),
-        Field(description="Expected content hash for this Obsidian save note request."),
+        Field(
+            description="Expected content hash for this Obsidian write note request."
+        ),
     ] = None
     idempotency_key: Annotated[
         str | None,
@@ -235,15 +239,15 @@ class ObsidianSaveNoteRequest(StrictSchemaModel):
             idempotency_key=self.idempotency_key,
         )
 
-
-class ObsidianWriteNoteRequest(ObsidianSaveNoteRequest):
-    """Explicit note write request with exact identity and merge semantics."""
-
-    match_by: ObsidianWriteMatchBy
-    frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE
-
     def to_write_command(self, write_mode: ObsidianWriteMode) -> ObsidianWriteNote:
-        """Convert the external request to an explicit application command."""
+        """Convert the external request to an explicit application command.
+
+        Args:
+            write_mode: Explicit write mode selected by the route.
+
+        Returns:
+            Validated application note write command.
+        """
         return ObsidianWriteNote(
             note=self.to_command(),
             write_mode=write_mode,
@@ -346,11 +350,3 @@ def _note_type(value: AlexandriaNoteType | str) -> AlexandriaNoteType:
     if isinstance(value, AlexandriaNoteType):
         return value
     return AlexandriaNoteType(value)
-
-
-def _optional_note_type(
-    value: AlexandriaNoteType | str | None,
-) -> AlexandriaNoteType | None:
-    if value is None:
-        return None
-    return _note_type(value)

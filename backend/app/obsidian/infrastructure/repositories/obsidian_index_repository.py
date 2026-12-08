@@ -11,7 +11,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_error_store import 
     ObsidianIndexErrorStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_write_store import (
-    ObsidianIndexChangeRecorder,
     ObsidianIndexWriteStore,
 )
 from app.obsidian.infrastructure.repositories.reading.obsidian_index_compilation_store import (
@@ -30,13 +29,11 @@ from app.obsidian.infrastructure.repositories.reading.obsidian_index_state_store
 
 def create_obsidian_index_repositories(
     session: AsyncSession,
-    context_change_recorder: ObsidianIndexChangeRecorder | None = None,
 ) -> ObsidianIndexRepositories:
     """Bind actual index capabilities to the caller's active transaction session.
 
     Args:
         session: Caller-owned session shared by all index persistence operations.
-        context_change_recorder: Optional observer within the note-write savepoint.
 
     Returns:
         Lookup, search, state, compilation, mutation and error persistence owners.
@@ -46,9 +43,6 @@ def create_obsidian_index_repositories(
         search=ObsidianIndexSearchStore(session=session),
         state=ObsidianIndexStateStore(session=session),
         compilation=ObsidianIndexCompilationStore(session=session),
-        writes=ObsidianIndexWriteStore(
-            session=session,
-            context_change_recorder=context_change_recorder,
-        ),
+        writes=ObsidianIndexWriteStore(session=session),
         errors=ObsidianIndexErrorStore(session=session),
     )

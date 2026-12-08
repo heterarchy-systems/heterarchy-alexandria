@@ -16,8 +16,6 @@ from app.shared.exceptions.memory_compact_exceptions import (
     MemoryCompactValidationError,
 )
 from app.shared.exceptions.memory_context_exceptions import (
-    ContextChangeCursorInvalidError,
-    ContextChangeCursorResyncRequiredError,
     MemoryContextBriefBudgetError,
     MemoryContextNotFoundError,
     MemoryContextValidationError,
@@ -42,8 +40,6 @@ MEMORY_COMPACT_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
 
 CONTEXT_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
     BoundaryValidationError: status.HTTP_400_BAD_REQUEST,
-    ContextChangeCursorInvalidError: status.HTTP_400_BAD_REQUEST,
-    ContextChangeCursorResyncRequiredError: status.HTTP_409_CONFLICT,
     MemoryContextBriefBudgetError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     MemoryContextNotFoundError: status.HTTP_404_NOT_FOUND,
     MemoryContextValidationError: status.HTTP_400_BAD_REQUEST,

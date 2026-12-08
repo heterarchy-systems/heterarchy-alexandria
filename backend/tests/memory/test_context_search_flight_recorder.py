@@ -601,7 +601,7 @@ def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
             limit=1,
         )
         await runtime.maintenance.reindex_embeddings(limit=1)
-        await runtime.maintenance.soft_rebuild_embeddings(limit=1)
+        await runtime.embedding.source_statuses()
 
     anyio.run(scenario)
 
@@ -610,7 +610,6 @@ def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
     assert source.source_status_calls > 0
     assert coordinator.operation_names == [
         "embedding_reindex",
-        "embedding_soft_rebuild",
     ]
     assert coordinator.active_operation is None
 

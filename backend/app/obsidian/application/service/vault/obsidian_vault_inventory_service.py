@@ -1,4 +1,4 @@
-"""Vault inventory and path-search application service."""
+"""Bounded source-snapshot application service for Obsidian vaults."""
 
 from __future__ import annotations
 
@@ -20,10 +20,8 @@ from app.obsidian.application.service.vault.obsidian_raw_source_snapshot_reader 
 )
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianNoteIndex,
-    ObsidianVaultInventoryRequest,
 )
 from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianVaultInventoryItem,
     ObsidianVaultSourceSnapshot,
 )
 from app.obsidian.domain.entities.obsidian_raw_source_snapshot import (
@@ -38,7 +36,6 @@ from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     ObsidianSourceScanPolicy,
 )
 from app.obsidian.infrastructure.markdown.paths import (
-    discover_managed_markdown_paths,
     resolve_note_path,
     scan_managed_markdown_paths,
     validate_discovered_note_path,
@@ -50,7 +47,7 @@ from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 
 
 class ObsidianVaultInventoryService(ObsidianDataIntegrityPort):
-    """Inventory and search managed Markdown paths without using the PostgreSQL index."""
+    """Read bounded managed Markdown source snapshots without using the PostgreSQL index."""
 
     def __init__(self, vault_config_store: ObsidianVaultConfigStore) -> None:
         """Create the inventory service.
@@ -59,57 +56,6 @@ class ObsidianVaultInventoryService(ObsidianDataIntegrityPort):
             vault_config_store: Runtime vault location provider.
         """
         self._vault_config_store = vault_config_store
-
-    async def inventory(
-        self,
-        request: ObsidianVaultInventoryRequest,
-    ) -> list[ObsidianVaultInventoryItem]:
-        """Inventory managed Markdown notes under a vault-relative scope.
-
-        Args:
-            request: Inventory request with optional scope path.
-
-        Returns:
-            Managed note inventory items sorted by path.
-        """
-        config = self._vault_config_store.current()
-        scope = _scope_path(
-            vault_path=config.vault_path,
-            alexandria_root=config.alexandria_root,
-            scope_path=request.scope_path,
-        )
-        if not scope.exists():
-            return []
-        items: list[ObsidianVaultInventoryItem] = []
-        managed_root = resolve_note_path(
-            vault_path=config.vault_path, relative_path=config.alexandria_root
-        )
-        for discovered in _markdown_paths(scope=scope, managed_root=managed_root):
-            path = validate_discovered_note_path(
-                vault_path=config.vault_path,
-                managed_root=config.alexandria_root,
-                candidate=discovered,
-            )
-            relative_path = str(path.relative_to(config.vault_path))
-            payload = note_snapshot_payload_from_path(
-                path=path, relative_path=relative_path
-            )
-            if payload is None:
-                continue
-            items.append(
-                ObsidianVaultInventoryItem(
-                    note_id=payload.note_id,
-                    relative_path=payload.relative_path,
-                    alexandria_type=payload.alexandria_type,
-                    title=payload.title,
-                    status=payload.status,
-                    tags=tuple(payload.tags),
-                    project=payload.project,
-                    size_bytes=payload.size_bytes,
-                    modified_at=payload.modified_at,
-                )
-            )
-        return items
 
     async def raw_source_snapshot(
         self,
@@ -185,30 +131,6 @@ class ObsidianVaultInventoryService(ObsidianDataIntegrityPort):
             limiter=anyio.to_thread.current_default_thread_limiter(),
         )
 
-    async def search_paths(
-        self,
-        query: str,
-        scope_path: str | None = None,
-    ) -> list[ObsidianVaultInventoryItem]:
-        """Search inventoried paths and note metadata without relying on FTS.
-
-        Args:
-            query: Keyword/path fragment to find.
-            scope_path: Optional vault-relative scope.
-
-        Returns:
-            Matching inventory items.
-        """
-        needle = query.casefold().strip()
-        if not needle:
-            raise ObsidianValidationError("query is required")
-        items = await self.inventory(
-            ObsidianVaultInventoryRequest(scope_path=scope_path)
-        )
-        return [
-            item for item in items if _inventory_item_matches(item=item, needle=needle)
-        ]
-
 
 def _scope_path(
     vault_path: Path,
@@ -217,10 +139,6 @@ def _scope_path(
 ) -> Path:
     scope = alexandria_root if scope_path is None else scope_path
     return resolve_note_path(vault_path=vault_path, relative_path=scope)
-
-
-def _markdown_paths(scope: Path, managed_root: Path) -> list[Path]:
-    return discover_managed_markdown_paths(scan_root=scope, managed_root=managed_root)
 
 
 def _source_snapshot_sync(
@@ -308,29 +226,3 @@ def _append_source_error(errors: list[str], error: str, max_errors: int) -> None
     """Retain bounded source diagnostics without unbounded error growth."""
     if len(errors) < max_errors:
         errors.append(error)
-
-
-def _inventory_item_matches(
-    item: ObsidianVaultInventoryItem,
-    needle: str,
-) -> bool:
-    """Execute inventory item matches.
-
-    Args:
-        item: Item being processed.
-
-    Returns:
-        Whether inventory item matches.
-    """
-    haystack = "\n".join(
-        [
-            item.note_id,
-            item.relative_path,
-            item.title,
-            item.alexandria_type.value,
-            item.status,
-            item.project or "",
-            " ".join(item.tags),
-        ]
-    ).casefold()
-    return needle in haystack

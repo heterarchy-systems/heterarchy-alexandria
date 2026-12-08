@@ -22,7 +22,7 @@ from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import
     authoritative_note_from_path_async,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import (
-    _read_source_text,
+    read_source_text,
 )
 from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.entities.obsidian_note import (
@@ -195,7 +195,7 @@ class ObsidianNoteReader(ObsidianReadPort):
             raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
         try:
             text = await anyio.to_thread.run_sync(
-                func=partial(_read_source_text, path=absolute, max_source_bytes=None),
+                func=partial(read_source_text, path=absolute, max_source_bytes=None),
                 limiter=anyio.to_thread.current_default_thread_limiter(),
             )
         except (OSError, UnicodeError) as exc:

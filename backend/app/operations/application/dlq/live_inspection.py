@@ -1,11 +1,7 @@
-"""Read live DLQ evidence and derive same-note identities without mutation."""
+"""Read live DLQ evidence and classify retry eligibility without mutation."""
 
-from collections.abc import Sequence
+from __future__ import annotations
 
-from app.obsidian.domain.contracts.obsidian_batch_contracts import (
-    BatchValidationError,
-    BatchWriteOperation,
-)
 from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterContext,
     MaintenanceDeadLetterInspection,
@@ -15,27 +11,14 @@ from app.operations.domain.entities.maintenance_job import (
 from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceDeadLetterOutcomeClass,
     MaintenanceDeadLetterRecommendedAction,
-    MaintenanceJobKind,
     MaintenanceJobStatus,
 )
-from app.shared.types.extra_types import JSONValue
-
-from .batch_identity import batch_operation_identity
-from .contracts import PayloadReader
 
 
 class LiveInspection:
-    """Own staged payload reads for live queue evidence."""
+    """Classify retained live queue evidence without mutating Redis state."""
 
-    def __init__(self, payload_reader: PayloadReader) -> None:
-        """Bind the existing staged batch payload reader.
-
-        Args:
-            payload_reader: Staged batch payload reader.
-        """
-        self._payload_reader = payload_reader
-
-    async def inspect(
+    def inspect(
         self, context: MaintenanceDeadLetterContext
     ) -> MaintenanceDeadLetterInspection:
         """Classify retained live evidence before choosing a DLQ action.
@@ -50,25 +33,13 @@ class LiveInspection:
         job = context.original_job
         source_request = context.source_request
         source_identity = _source_identity(request=source_request, job=job)
-        payload: dict[str, JSONValue] | None = None
-        if (
-            source_request is not None
-            and source_request.kind is MaintenanceJobKind.BATCH_NOTE_WRITE
-        ):
-            payload = await self._payload_reader(source_request.source_id)
-        idempotency_keys, effect_identities = _batch_effect_identities(payload)
-        if (
-            source_request is not None
-            and source_request.kind is not MaintenanceJobKind.BATCH_NOTE_WRITE
-        ):
-            idempotency_keys = (source_identity,)
-            effect_identities = (source_identity,)
+        identities: tuple[str, ...] = (
+            (source_identity,) if source_request is not None else ()
+        )
         if job is None:
             return _inspection(
                 context=context,
-                payload=payload,
-                idempotency_keys=idempotency_keys,
-                effect_identities=effect_identities,
+                identities=identities,
                 source_identity=source_identity,
                 outcome_class=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
                 retryable=False,
@@ -77,9 +48,7 @@ class LiveInspection:
         if entry.lifecycle.startswith("RETRIED:"):
             return _inspection(
                 context=context,
-                payload=payload,
-                idempotency_keys=idempotency_keys,
-                effect_identities=effect_identities,
+                identities=identities,
                 source_identity=source_identity,
                 outcome_class=(
                     MaintenanceDeadLetterOutcomeClass.OBSOLETE
@@ -92,9 +61,7 @@ class LiveInspection:
         if job.status is MaintenanceJobStatus.SUCCEEDED:
             return _inspection(
                 context=context,
-                payload=payload,
-                idempotency_keys=idempotency_keys,
-                effect_identities=effect_identities,
+                identities=identities,
                 source_identity=source_identity,
                 outcome_class=MaintenanceDeadLetterOutcomeClass.OBSOLETE,
                 retryable=False,
@@ -103,9 +70,7 @@ class LiveInspection:
         if job.status is not MaintenanceJobStatus.FAILED:
             return _inspection(
                 context=context,
-                payload=payload,
-                idempotency_keys=idempotency_keys,
-                effect_identities=effect_identities,
+                identities=identities,
                 source_identity=source_identity,
                 outcome_class=MaintenanceDeadLetterOutcomeClass.NON_RETRYABLE,
                 retryable=False,
@@ -114,52 +79,15 @@ class LiveInspection:
         if source_request is None:
             return _inspection(
                 context=context,
-                payload=payload,
-                idempotency_keys=idempotency_keys,
-                effect_identities=effect_identities,
+                identities=identities,
                 source_identity=source_identity,
                 outcome_class=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
                 retryable=False,
                 recommended_action=MaintenanceDeadLetterRecommendedAction.RETAIN_AND_RECONCILE_SOURCE,
             )
-        if source_request.kind is MaintenanceJobKind.BATCH_NOTE_WRITE:
-            if payload is None:
-                return _inspection(
-                    context=context,
-                    payload=payload,
-                    idempotency_keys=idempotency_keys,
-                    effect_identities=effect_identities,
-                    source_identity=source_identity,
-                    outcome_class=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
-                    retryable=False,
-                    recommended_action=MaintenanceDeadLetterRecommendedAction.RETAIN_MISSING_PAYLOAD,
-                )
-            if not _valid_batch_payload(payload):
-                return _inspection(
-                    context=context,
-                    payload=payload,
-                    idempotency_keys=idempotency_keys,
-                    effect_identities=effect_identities,
-                    source_identity=source_identity,
-                    outcome_class=MaintenanceDeadLetterOutcomeClass.NON_RETRYABLE,
-                    retryable=False,
-                    recommended_action=MaintenanceDeadLetterRecommendedAction.RETIRE_INVALID_SOURCE,
-                )
-            return _inspection(
-                context=context,
-                payload=payload,
-                idempotency_keys=idempotency_keys,
-                effect_identities=effect_identities,
-                source_identity=source_identity,
-                outcome_class=MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
-                retryable=False,
-                recommended_action=MaintenanceDeadLetterRecommendedAction.RECONCILE_BEFORE_RETRY,
-            )
         return _inspection(
             context=context,
-            payload=payload,
-            idempotency_keys=idempotency_keys,
-            effect_identities=effect_identities,
+            identities=identities,
             source_identity=source_identity,
             outcome_class=MaintenanceDeadLetterOutcomeClass.DEFINITIVE_FAILURE,
             retryable=True,
@@ -169,10 +97,8 @@ class LiveInspection:
 
 def _inspection(
     context: MaintenanceDeadLetterContext,
-    payload: dict[str, JSONValue] | None,
     *,
-    idempotency_keys: tuple[str, ...] = (),
-    effect_identities: tuple[str, ...] = (),
+    identities: tuple[str, ...],
     source_identity: str,
     outcome_class: MaintenanceDeadLetterOutcomeClass,
     retryable: bool,
@@ -182,9 +108,7 @@ def _inspection(
 
     Args:
         context: Retained DLQ entry and original job/source evidence.
-        payload: Optional staged batch payload.
-        idempotency_keys: Stable note mutation keys derived from the payload.
-        effect_identities: Stable effect identities derived from the payload.
+        identities: Stable job source identities when retained.
         source_identity: Existing source-evidence classification.
         outcome_class: Evidence classification for the observed state.
         retryable: Whether evidence permits same-ID retry.
@@ -203,9 +127,9 @@ def _inspection(
         entry=entry,
         original_job=context.original_job,
         source_request=context.source_request,
-        source_payload=payload,
-        idempotency_keys=idempotency_keys,
-        effect_identities=effect_identities,
+        source_payload=None,
+        idempotency_keys=identities,
+        effect_identities=identities,
         source_identity=source_identity,
         retryable=retryable,
         outcome_class=outcome_class,
@@ -239,36 +163,3 @@ def _source_identity(
             "1" if source.force else "0",
         )
     )
-
-
-def _valid_batch_payload(payload: dict[str, JSONValue]) -> bool:
-    operations = payload.get("operations")
-    if not isinstance(operations, Sequence) or isinstance(operations, str | bytes):
-        return False
-    try:
-        for operation in operations:
-            BatchWriteOperation.from_payload(operation)
-    except BatchValidationError, TypeError, ValueError:
-        return False
-    return True
-
-
-def _batch_effect_identities(
-    payload: dict[str, JSONValue] | None,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    if payload is None:
-        return (), ()
-    operations = payload.get("operations")
-    if not isinstance(operations, Sequence) or isinstance(operations, str | bytes):
-        return (), ()
-    keys: list[str] = []
-    identities: list[str] = []
-    for raw_operation in operations:
-        try:
-            operation = BatchWriteOperation.from_payload(raw_operation)
-            key, effect = batch_operation_identity(operation)
-        except BatchValidationError, TypeError, ValueError:
-            return (), ()
-        keys.append(key)
-        identities.append(effect)
-    return tuple(keys), tuple(identities)

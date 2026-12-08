@@ -16,9 +16,6 @@ from app.memory.application.contexts.embedding.context_embedding_recovery_servic
 from app.memory.application.integration.context_projection_integrity_service import (
     ContextProjectionIntegrityService,
 )
-from app.memory.infrastructure.repositories.contexts.change_log.obsidian_context_change_recorder import (
-    record_obsidian_context_change,
-)
 from app.memory.infrastructure.repositories.projection_integrity.projection_integrity_store import (
     ContextProjectionIntegrityStore,
 )
@@ -46,9 +43,6 @@ from app.obsidian.application.notes.relations.obsidian_relate_service import (
 )
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_service import (
     ObsidianVerifiedUpsertService,
-)
-from app.obsidian.application.service.notes.obsidian_batch_note_service import (
-    ObsidianBatchNoteService,
 )
 from app.obsidian.application.service.vault.obsidian_temporal_coverage_service import (
     ObsidianTemporalCoverageService,
@@ -167,7 +161,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
     index_repo = providers.Factory(
         create_obsidian_index_repositories,
         session=db_session,
-        context_change_recorder=record_obsidian_context_change,
     )
     context_projection_integrity_store = providers.Factory(
         ContextProjectionIntegrityStore,
@@ -247,9 +240,7 @@ class ObsidianContainer(containers.DeclarativeContainer):
     note_repair_service = note_service.provided.repairer
     note_body_patcher = note_service.provided.body_patcher
     vault_lifecycle_service = obsidian_runtime.provided.vault
-    vault_inventory_service = obsidian_runtime.provided.inventory
     vault_move_service = obsidian_runtime.provided.moves
-    index_error_repair_service = obsidian_runtime.provided.index_errors
     recovery_sources = providers.Factory(
         create_obsidian_recovery_sources,
         obsidian_runtime=obsidian_runtime,
@@ -258,11 +249,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
         ObsidianVaultReindexService,
         vault_service=obsidian_runtime.provided.vault,
         graph_projection_rebuild_service=graph_projection_rebuild_service,
-    )
-    batch_note_service = providers.Factory(
-        ObsidianBatchNoteService,
-        note_service=note_service,
-        diagnostics_service=graph_note_diagnostics_service,
     )
     graph_service = providers.Factory(
         ObsidianGraphService,

@@ -9,10 +9,8 @@ import typer
 from app.cli import maintenance_command_context
 from app.cli.gateways.graph_http_gateway import GraphHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.output import run_json_command
 from app.cli.type_validate.command_option_enums import GraphCareAction, OrphanDecision
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
-from app.shared.types.extra_types import JSONValue
 
 
 def _resolve_relate_arguments(
@@ -193,9 +191,8 @@ class GraphCliCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = GraphHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.care(
+        return maintenance_command_context.run_api_command(
+            lambda client: GraphHttpGateway(client).care(
                 action=action,
                 project=project,
                 note_id=note_id,
@@ -207,8 +204,7 @@ class GraphCliCommands:
                 limit=limit,
                 cursor=cursor,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def relate(
@@ -287,17 +283,15 @@ class GraphCliCommands:
             json_file=json_file,
         )
 
-        async def operation() -> JSONValue:
-            gateway = GraphHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.relate(
+        return maintenance_command_context.run_api_command(
+            lambda client: GraphHttpGateway(client).relate(
                 source_note_id=resolved_source,
                 target_note_id=resolved_target,
                 relation=resolved_relation,
                 idempotency_key=resolved_key,
                 expected_source_hash=resolved_hash,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
 
 graph_app = typer.Typer(

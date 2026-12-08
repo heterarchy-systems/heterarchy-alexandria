@@ -17,7 +17,7 @@ health not ok
 ### 확인
 
 ```bash
-heterarchy-alexandria --base-url http://localhost:8000 --json health
+ALEXANDRIA_API_URL=http://localhost:8000 heterarchy-alexandria ops readiness
 curl http://localhost:8000/health/ready
 ```
 
@@ -51,6 +51,7 @@ curl -fsS -X POST http://127.0.0.1:8000/memory/contexts/retrieval/search \
 ### 확인
 
 ```bash
+heterarchy-alexandria ops rag-status
 curl -fsS http://127.0.0.1:8000/memory/contexts/rag/status | jq
 ```
 

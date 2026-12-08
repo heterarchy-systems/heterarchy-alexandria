@@ -1,4 +1,4 @@
-"""Durable local idempotency checkpoints for report bundle orchestration."""
+"""Durable local idempotency checkpoints and operation receipts for Obsidian mutations."""
 
 from __future__ import annotations
 
@@ -32,15 +32,27 @@ class _TypedCheckpointEnvelope(StrictSchemaModel):
     ]
 
 
-class ObsidianReportBundleRunStore:
-    """Persist non-canonical operation state outside the managed Markdown root."""
+class ObsidianCheckpointRunStore:
+    """Persist non-canonical checkpoint and receipt state outside the managed Markdown root."""
 
     def __init__(self, vault_path: Path) -> None:
-        """Initialize ObsidianReportBundleRunStore state and dependencies."""
+        """Initialize ObsidianCheckpointRunStore state and dependencies.
+
+        Args:
+            vault_path: Active Obsidian vault root path.
+        """
+        # Preserve on-disk directory name backing 10,335 live vault checkpoint/receipt files.
         self._root = vault_path / ".alexandria" / "report-bundle-runs"
 
     def load(self, idempotency_key: str) -> JSONObject | None:
-        """Load one checkpoint by an opaque idempotency key hash."""
+        """Load one checkpoint by an opaque idempotency key hash.
+
+        Args:
+            idempotency_key: Opaque operation key used to derive the checkpoint path.
+
+        Returns:
+            Decoded JSON object record, or None when the checkpoint file does not exist.
+        """
         content = self._read_checkpoint(idempotency_key)
         if content is None:
             return None
@@ -57,7 +69,12 @@ class ObsidianReportBundleRunStore:
         return value
 
     def save(self, idempotency_key: str, record: JSONObject) -> None:
-        """Atomically replace one credential-free operation checkpoint."""
+        """Atomically replace one credential-free operation checkpoint.
+
+        Args:
+            idempotency_key: Opaque operation key used to derive the checkpoint path.
+            record: JSON-serializable checkpoint payload.
+        """
         self._root.mkdir(parents=True, exist_ok=True)
         destination = self._path(idempotency_key)
         descriptor, temporary_name = tempfile.mkstemp(
@@ -137,7 +154,7 @@ class ObsidianReportBundleRunStore:
         """
         encoded = adapter.dump_python(record, mode="json")
         if not isinstance(encoded, dict):
-            raise TypeError("typed report-bundle checkpoint must encode as an object")
+            raise TypeError("typed checkpoint must encode as an object")
         self.save(
             idempotency_key=idempotency_key,
             record=schema_payload(

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from urllib.parse import quote
 
+from app.cli.gateways.gateway_url_helpers import encode_path_segment, require_nonblank
 from app.cli.type_validate.command_option_enums import MaintenanceQueueAction
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.operations.domain.event_enum.maintenance_job_enums import (
@@ -13,25 +13,6 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
 from app.shared.types.extra_types import JSONObject, JSONValue
 
 _HEX_DIGITS = frozenset("0123456789abcdef")
-
-
-def _normalize_nonblank(value: str, field_name: str) -> str:
-    """Validate and strip a required non-blank CLI string input.
-
-    Args:
-        value: Candidate text input.
-        field_name: Field name used in validation errors.
-
-    Returns:
-        Stripped non-empty string.
-
-    Raises:
-        ValueError: When the value is empty or whitespace-only.
-    """
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError(f"{field_name} must not be blank")
-    return normalized
 
 
 class OpsStatusHttpGateway:
@@ -140,7 +121,7 @@ class OpsMaintenanceHttpGateway:
             ValueError: When apply arguments lack a valid idempotency key or plan hash.
         """
         if run_id is not None:
-            encoded_run_id = quote(run_id, safe="")
+            encoded_run_id = encode_path_segment(run_id)
             return await self._client.get(f"/operations/recovery/runs/{encoded_run_id}")
         if reindex_vault:
             return await self._client.post("/obsidian/index/rebuild", {})
@@ -196,8 +177,8 @@ class OpsMaintenanceHttpGateway:
         if limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
         payload: JSONObject = {
-            "requested_by": _normalize_nonblank(requested_by, "requested_by"),
-            "source_id": _normalize_nonblank(source_id, "source_id"),
+            "requested_by": require_nonblank(requested_by, "requested_by"),
+            "source_id": require_nonblank(source_id, "source_id"),
             "limit": limit,
             "force": force,
         }
@@ -242,7 +223,7 @@ class OpsMaintenanceHttpGateway:
             if not job_ids or len(job_ids) > 50:
                 raise ValueError("job_ids must contain 1..50 IDs")
             normalized_ids: list[JSONValue] = [
-                _normalize_nonblank(job_id, "job_id") for job_id in job_ids
+                require_nonblank(job_id, "job_id") for job_id in job_ids
             ]
             return await self._client.post(
                 "/operations/maintenance/jobs/batch-status",
@@ -255,7 +236,7 @@ class OpsMaintenanceHttpGateway:
             )
         if entry_id is None:
             raise ValueError(f"entry_id is required when action={action.value!r}")
-        encoded_entry_id = quote(_normalize_nonblank(entry_id, "entry_id"), safe="")
+        encoded_entry_id = encode_path_segment(require_nonblank(entry_id, "entry_id"))
         if action is MaintenanceQueueAction.DLQ_INSPECT:
             return await self._client.get(
                 f"/operations/maintenance/dead-letters/{encoded_entry_id}"
@@ -270,7 +251,7 @@ class OpsMaintenanceHttpGateway:
                 f"/operations/maintenance/dead-letters/{encoded_entry_id}/retry",
                 {
                     "dry_run": dry_run,
-                    "reason": _normalize_nonblank(reason, "reason"),
+                    "reason": require_nonblank(reason, "reason"),
                 },
             )
         if classification is None:
@@ -278,8 +259,8 @@ class OpsMaintenanceHttpGateway:
         return await self._client.post(
             f"/operations/maintenance/dead-letters/{encoded_entry_id}/retire",
             {
-                "reason": _normalize_nonblank(reason, "reason"),
+                "reason": require_nonblank(reason, "reason"),
                 "classification": classification.value,
-                "retired_by": _normalize_nonblank(retired_by, "retired_by"),
+                "retired_by": require_nonblank(retired_by, "retired_by"),
             },
         )

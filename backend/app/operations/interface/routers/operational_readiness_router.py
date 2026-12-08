@@ -9,9 +9,6 @@ from app.container import ApplicationContainer
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
 )
-from app.operations.application.readiness.policy.operational_capability_policy import (
-    capability_snapshot,
-)
 from app.operations.application.steward.memory_steward_compact_service import (
     MemoryStewardCompactService,
 )
@@ -21,9 +18,6 @@ from app.operations.application.steward.memory_steward_service import (
 )
 from app.operations.interface.schemas.operations.memory_steward_schema import (
     MemoryStewardDiagnoseResponse,
-)
-from app.operations.interface.schemas.operations.operational_capability_schema import (
-    OperationalCapabilitySnapshotResponse,
 )
 from app.operations.interface.schemas.operations.operational_readiness_detail_schema import (
     OperationalReadinessSnapshotResponse,
@@ -69,36 +63,6 @@ async def operational_readiness(
     """
     snapshot = await service.snapshot()
     return OperationalReadinessSnapshotResponse.from_entity(snapshot)
-
-
-@router.get(
-    "/capabilities",
-    response_model=OperationalCapabilitySnapshotResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Get independently assessed platform capabilities",
-    description=(
-        "Assess durable core memory independently from optional semantic retrieval."
-    ),
-)
-@inject
-async def operational_capabilities(
-    service: Annotated[
-        OperationalReadinessService,
-        Depends(Provide[ApplicationContainer.operational_readiness_service]),
-    ],
-) -> OperationalCapabilitySnapshotResponse:
-    """Return independently classified core and semantic states.
-
-    Args:
-        service: Request-scoped operational readiness application service.
-
-    Returns:
-        Independent capability readiness response.
-    """
-    readiness = await service.snapshot()
-    return OperationalCapabilitySnapshotResponse.from_entity(
-        capability_snapshot(readiness)
-    )
 
 
 @router.get(

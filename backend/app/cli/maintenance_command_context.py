@@ -1,10 +1,13 @@
-"""Shared API client and gateway construction for Alexandria CLI commands."""
+"""Shared API client construction and command runner for Alexandria CLI commands."""
 
 from __future__ import annotations
 
-from app.cli.gateways.compact_http_gateway import CompactHttpGateway
+from collections.abc import Awaitable, Callable
+
+from app.cli.output import run_json_command
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.platform.config.mcp_config import McpApiConfig
+from app.shared.types.extra_types import JSONValue
 
 
 def build_api_client() -> AlexandriaApiClient:
@@ -16,10 +19,18 @@ def build_api_client() -> AlexandriaApiClient:
     return AlexandriaApiClient(McpApiConfig.from_env())
 
 
-def build_compact_gateway() -> CompactHttpGateway:
-    """Build a compact/steward HTTP gateway from environment-backed API settings.
+def run_api_command(
+    operation: Callable[[AlexandriaApiClient], Awaitable[JSONValue]],
+) -> int:
+    """Execute an async backend API operation and render its JSON result.
+
+    Args:
+        operation: Async callable receiving the configured backend API client.
 
     Returns:
-        Compact HTTP gateway bound to the configured Alexandria backend.
+        Process-style exit code.
     """
-    return CompactHttpGateway(build_api_client())
+    return run_json_command(
+        lambda: operation(build_api_client()),
+        error_prefix="Alexandria API error",
+    )

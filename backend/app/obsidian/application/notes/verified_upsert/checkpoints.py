@@ -16,8 +16,8 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertRequest,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -43,15 +43,15 @@ class VerifiedUpsertCheckpoints:
         self._vault_config_store = vault_config_store
         self._mapper = mapper
 
-    def open_store(self) -> ObsidianReportBundleRunStore:
+    def open_store(self) -> ObsidianCheckpointRunStore:
         """Open the existing report-bundle run store for the active Vault."""
-        return ObsidianReportBundleRunStore(
+        return ObsidianCheckpointRunStore(
             vault_path=self._vault_config_store.current().vault_path
         )
 
     async def load(
         self,
-        store: ObsidianReportBundleRunStore,
+        store: ObsidianCheckpointRunStore,
         checkpoint_key: str,
     ) -> ObsidianVerifiedUpsertCheckpoint | None:
         """Load the typed checkpoint through the bounded blocking-I/O lane."""
@@ -66,7 +66,7 @@ class VerifiedUpsertCheckpoints:
 
     async def save(
         self,
-        store: ObsidianReportBundleRunStore,
+        store: ObsidianCheckpointRunStore,
         checkpoint_key: str,
         checkpoint: ObsidianVerifiedUpsertCheckpoint,
     ) -> None:
@@ -82,7 +82,7 @@ class VerifiedUpsertCheckpoints:
 
     async def save_completed(
         self,
-        store: ObsidianReportBundleRunStore,
+        store: ObsidianCheckpointRunStore,
         checkpoint_key: str,
         request: ObsidianVerifiedUpsertRequest,
         request_hash: str,

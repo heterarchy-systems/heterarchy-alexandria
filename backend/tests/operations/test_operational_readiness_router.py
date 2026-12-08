@@ -38,7 +38,6 @@ from app.operations.application.recovery.execution.recovery_run_contracts import
     ObsidianRecoverySources,
 )
 from app.operations.interface.routers.operational_readiness_router import (
-    operational_capabilities,
     operational_readiness,
 )
 from app.shared.infrastructure.database import Database
@@ -145,22 +144,6 @@ def _recovery_sources(vault: _FakeObsidianService) -> ObsidianRecoverySources:
     )
 
 
-class _BackupOnlyObsidianService:
-    def __init__(self, tmp_path: Path) -> None:
-        self._tmp_path = tmp_path
-
-    def vault_location(self) -> SimpleNamespace:
-        vault = self._tmp_path / "vault"
-        (vault / "Alexandria").mkdir(parents=True, exist_ok=True)
-        return SimpleNamespace(
-            vault_path=str(vault),
-            alexandria_root="Alexandria",
-        )
-
-    async def status(self) -> ObsidianVaultStatus:
-        raise AssertionError("backup must not open an index-status transaction")
-
-
 def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) -> None:
     """GET handler should expose the read-only snapshot response contract."""
 
@@ -214,42 +197,6 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
     assert payload["next_actions"] == ["reindex_embeddings"]
 
 
-def test_operational_capabilities_keep_core_ready_without_embeddings(
-    tmp_path: Path,
-) -> None:
-    """Semantic degradation must not falsely block durable FTS-backed memory."""
-
-    async def scenario() -> dict[str, object]:
-        database = Database(
-            database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
-        )
-        await database.initialize()
-        try:
-            service = OperationalReadinessService(
-                database=database,
-                context_service=_FakeContextMaintenanceService(),
-                obsidian_vault=_FakeObsidianService(tmp_path),
-                readiness_cache=NoopOperationalReadinessCache(),
-                graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
-            )
-            response = await operational_capabilities(service=service)
-            return response.model_dump(mode="json")
-        finally:
-            await database.shutdown()
-
-    payload = anyio.run(scenario)
-
-    assert payload["core_memory"]["state"] == "READY"
-    assert payload["core_memory"]["ready"] is True
-    assert payload["core_memory"]["blockers"] == []
-    assert payload["core_memory"]["warnings"] == []
-    assert payload["semantic_retrieval"]["state"] == "DEGRADED"
-    assert payload["semantic_retrieval"]["ready"] is False
-    assert "rag_embedding_not_healthy" in payload["semantic_retrieval"]["blockers"]
-
-
 def test_fastapi_resolves_readiness_and_recovery_dependencies(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -296,7 +243,6 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
             TestClient(app, raise_server_exceptions=False) as client,
         ):
             readiness_response = client.get("/operations/readiness")
-            capabilities_response = client.get("/operations/capabilities")
             recovery_response = client.post(
                 "/operations/recovery/plan",
                 json={"idempotency_key": "fastapi-di-contract"},
@@ -306,17 +252,5 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
 
     assert readiness_response.status_code == 200
     assert "reconciliation" not in readiness_response.json()
-    assert capabilities_response.status_code == 200
-    capabilities_payload = capabilities_response.json()
-    assert capabilities_payload["core_memory"]["ready"] is True
-    assert {
-        "source",
-        "metadata_index",
-        "fts",
-        "vector",
-        "embedding",
-        "graph",
-    } <= capabilities_payload.keys()
-    assert "reconciliation" not in capabilities_payload
     assert recovery_response.status_code == 200
     assert recovery_response.json()["idempotency_key"] == "fastapi-di-contract"

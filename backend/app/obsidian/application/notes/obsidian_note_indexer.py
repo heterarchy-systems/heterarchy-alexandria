@@ -102,7 +102,7 @@ def _note_payload_from_path(
     Returns:
         Normalized index payload, or None when Alexandria frontmatter is missing.
     """
-    text = _read_source_text(path, max_source_bytes=max_source_bytes)
+    text = read_source_text(path, max_source_bytes=max_source_bytes)
     if frontmatter_contains_secret_field(text):
         raise ValueError(
             "FRONTMATTER_SECRET_DETECTED: frontmatter contains a secret-like field"
@@ -169,8 +169,16 @@ def _note_payload_from_path(
     )
 
 
-def _read_source_text(path: Path, max_source_bytes: int | None) -> str:
-    """Read complete UTF-8 source text with an optional byte ceiling."""
+def read_source_text(path: Path, max_source_bytes: int | None) -> str:
+    """Read complete UTF-8 source text with an optional byte ceiling.
+
+    Args:
+        path: Absolute Markdown source path.
+        max_source_bytes: Optional maximum byte ceiling before failing closed.
+
+    Returns:
+        Decoded UTF-8 Markdown source text.
+    """
     if max_source_bytes is None:
         return path.read_bytes().decode("utf-8")
     if max_source_bytes <= 0:

@@ -6,9 +6,6 @@ from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.container import ApplicationContainer
-from app.operations.application.maintenance_batch_note_write_service import (
-    MaintenanceBatchNoteWriteService,
-)
 from app.operations.application.maintenance_job_queue import (
     MaintenanceJobSubmitter,
     MaintenanceSubmissionRateLimitError,
@@ -19,11 +16,9 @@ from app.operations.interface.routers.maintenance.dependencies import (
     _required_submitter,
 )
 from app.operations.interface.routers.maintenance.route_exceptions import (
-    MAINTENANCE_BATCH_WRITE_ROUTE_EXCEPTION_MAPPING,
     MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING,
 )
 from app.operations.interface.schemas.operations.maintenance.job_schema import (
-    BatchNoteWriteJobRequest,
     EmbeddingReindexJobRequest,
     MaintenanceJobResponse,
     MaintenanceJobsRequest,
@@ -188,49 +183,3 @@ async def get_maintenance_queue_status(
     queue = _required_submitter(submitter)
     snapshot = await queue.queue_status()
     return MaintenanceQueueStatusResponse.from_entity(snapshot)
-
-
-@router.post(
-    "/batch-note-write/jobs",
-    response_model=MaintenanceJobResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-    summary="Queue an asynchronous batch note write",
-    description=(
-        "Stage bounded note write operations durably and enqueue one job. "
-        "The worker executes per-item CAS writes; poll the returned job id "
-        "for per-item outcomes."
-    ),
-)
-@router_exception_status(MAINTENANCE_BATCH_WRITE_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def submit_batch_note_write_job(
-    request: Annotated[
-        BatchNoteWriteJobRequest,
-        Depends(model_validate_json_body(BatchNoteWriteJobRequest)),
-    ],
-    service: Annotated[
-        MaintenanceBatchNoteWriteService,
-        Depends(Provide[ApplicationContainer.maintenance_batch_note_write_service]),
-    ],
-) -> MaintenanceJobResponse:
-    """Queue one bounded asynchronous batch note write.
-
-    Args:
-        request: Validated HTTP batch write job request.
-        service: Async batch note write submission service.
-
-    Returns:
-        Operator-visible queued maintenance job response.
-    """
-    try:
-        snapshot = await service.submit(
-            operations=request.operations,
-            requested_by=request.requested_by,
-        )
-    except MaintenanceSubmissionRateLimitError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Maintenance submission rate limit exceeded",
-            headers={"Retry-After": str(exc.retry_after_seconds)},
-        ) from exc
-    return MaintenanceJobResponse.from_entity(snapshot)

@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.container import ApplicationContainer
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
@@ -273,71 +273,6 @@ async def review_memory_compact(
     """
     result = await service.review(compact_id)
     return MemoryCompactReviewResponse.from_result(result)
-
-
-@router.delete(
-    "/{compact_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete Memory Compact",
-    description=(
-        "Hard delete a Memory Compact and its durable source references. "
-        "Requires the explicit confirm=true query parameter."
-    ),
-)
-@router_exception_status(MEMORY_COMPACT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def delete_memory_compact(
-    compact_id: str,
-    service: Annotated[
-        MemoryCompactService,
-        Depends(Provide[ApplicationContainer.memory.memory_compact_service]),
-    ],
-    confirm: bool = Query(
-        default=False,
-        description="Explicit hard-delete confirmation; deletion is refused without it.",
-    ),
-) -> Response:
-    """Hard delete one Memory Compact.
-
-    Args:
-        compact_id: Memory Compact identifier.
-        service: Memory Compact application service.
-        confirm: Explicit hard-delete confirmation flag.
-
-    Returns:
-        Empty HTTP 204 response.
-    """
-    await service.delete(compact_id, confirm=confirm)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post(
-    "/{compact_id}/archive",
-    response_model=MemoryCompactResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Archive Memory Compact",
-    description="Archive a Memory Compact without deleting its durable source references.",
-)
-@router_exception_status(MEMORY_COMPACT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def archive_memory_compact(
-    compact_id: str,
-    service: Annotated[
-        MemoryCompactService,
-        Depends(Provide[ApplicationContainer.memory.memory_compact_service]),
-    ],
-) -> MemoryCompactResponse:
-    """Archive one Memory Compact.
-
-    Args:
-        compact_id: Memory Compact identifier.
-        service: Memory Compact application service.
-
-    Returns:
-        Archived Memory Compact response.
-    """
-    compact = await service.archive(compact_id)
-    return MemoryCompactResponse.from_entity(compact)
 
 
 @router.post("/{compact_id}/draft", response_model=MemoryCompactResponse)

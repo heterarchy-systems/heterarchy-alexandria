@@ -9,7 +9,7 @@ Use the existing Redis maintenance lane and PostgreSQL-backed receipt evidence
 through `heterarchy-alexandria ops queue` and `heterarchy-alexandria notes outcome`.
 A DLQ entry is an operational record, not permission to replay blindly.
 
-## Read the batch and entry first
+## Read job progress and the entry first
 
 For a circulation with one or several jobs, run
 `heterarchy-alexandria ops queue --action jobs --job-id <id1> --job-id <id2>`
@@ -30,8 +30,7 @@ heterarchy-alexandria ops queue \
   --entry-id <entry_id>
 ```
 
-For a batch note-write entry, reconcile its per-item receipts without queue
-mutation:
+Reconcile a dead-letter entry's retained source evidence without queue mutation:
 
 ```bash
 heterarchy-alexandria ops queue \
@@ -78,8 +77,8 @@ heterarchy-alexandria ops queue \
 ```
 
 After a definitive retryable preview, an authorized retry uses the same entry
-with `--apply`. Keep already-COMMITTED batch items intact; do not resubmit them
-as new writes. Poll the returned job with
+with `--apply`. Do not submit a duplicate new job while same-ID retry is active.
+Poll the returned job with
 `heterarchy-alexandria ops queue --action jobs --job-id <job_id>` and verify its
 final result.
 

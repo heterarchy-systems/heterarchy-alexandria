@@ -1,19 +1,23 @@
 # Agent memory operations
 
-Use the composite operations for ordinary agent work. Existing low-level search,
-note, graph, reconciliation and recovery APIs remain useful for diagnostics.
+Use the Core 5 MCP operations for ordinary agent work, and use the `heterarchy-alexandria`
+CLI (`compact`, `notes`, `graph`, `ops`) or local HTTP APIs for stewardship and diagnostics.
 HTTP routes are local operator/backend surfaces; authenticated public access
 continues through MCP. These operations do not grant additional permissions.
 
-| Operation | MCP tool | HTTP |
+| Operation | Surface | HTTP |
 | --- | --- | --- |
-| Recall | `alexandria_recall` | `POST /memory/recall` |
-| Remember / verified upsert | `alexandria_verified_upsert` | `POST /obsidian/verified-upsert` |
-| Verify | `alexandria_verify` | `POST /obsidian/verified-upsert/verify` |
-| Relate | `alexandria_relate` | `POST /obsidian/notes/relate` |
+| Bounded context brief | `alexandria_context_brief` (MCP) | `POST /memory/contexts/retrieval/brief` |
+| Multi-scope recall | `alexandria_recall` (MCP) | `POST /memory/recall` |
+| Exact or raw note read | `alexandria_read_note` (MCP) / `notes read` (CLI) | `GET /obsidian/notes/{by-path,raw,{note_id}}` |
+| Remember / verified upsert | `alexandria_verified_upsert` (MCP) | `POST /obsidian/verified-upsert` |
+| Typed note relation | `alexandria_relate` (MCP) / `graph relate` (CLI) | `POST /obsidian/notes/relate` |
+| Diagnostic note verify | `heterarchy-alexandria ops verify` (CLI) | `POST /obsidian/verified-upsert/verify` |
 
-MCP accepts a typed `request` argument. Its nested value is the HTTP request body.
-The local OpenAPI document and MCP input/output schemas describe the exact fields.
+`alexandria_recall`, `alexandria_verified_upsert`, and `alexandria_relate` accept a typed
+`request` argument matching the HTTP request body; `alexandria_context_brief` and
+`alexandria_read_note` take direct typed parameters. The local OpenAPI document and MCP
+input/output schemas describe the exact fields.
 
 ## Recall
 
@@ -80,8 +84,9 @@ discovery and refuses incomplete or ambiguous scans. A source scan covers up to
 20,000 notes by default and never more than 40,000 entries or 256 MiB in total;
 exceeding a limit fails the scan instead of returning a partial result.
 
-`GET /operations/capabilities` separately reports source, metadata, FTS, vector,
-embedding, graph and reconciliation. Unknown counts/revisions remain null, and an
+`GET /operations/readiness` (`heterarchy-alexandria ops readiness`) separately reports
+database, vault, metadata/FTS, vector/embedding, and graph state. Unknown counts/revisions
+remain null, and an
 outage is not treated as proof of revision age. Database-dependent probes stop
 after a failed database check while source availability remains observable.
 

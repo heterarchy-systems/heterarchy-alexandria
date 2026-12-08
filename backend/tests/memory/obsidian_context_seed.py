@@ -141,27 +141,3 @@ def create_canonical_context_over_http(
     )
     assert response.status_code == 201, response.text
     return f"{OBSIDIAN_CONTEXT_ID_PREFIX}{resolved_note_id}"
-
-
-def read_change_log(
-    client: TestClient, cursor: str | None = None
-) -> tuple[list[dict[str, object]], str]:
-    """Drain the Context change log from a cursor to its current head.
-
-    Args:
-        client: Test client bound to the application under test.
-        cursor: Opaque cursor to resume from, or None for the log start.
-
-    Returns:
-        Every entry after the cursor and the cursor at the drained head.
-    """
-    entries: list[dict[str, object]] = []
-    while True:
-        params = {"max_rows": "64"}
-        if cursor is not None:
-            params["cursor_token"] = cursor
-        page = client.get("/memory/contexts/retrieval/changes", params=params).json()
-        entries.extend(page["entries"])
-        cursor = str(page["next_cursor"])
-        if not page["has_more"]:
-            return entries, cursor

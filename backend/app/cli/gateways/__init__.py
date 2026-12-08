@@ -5,7 +5,10 @@ from app.cli.gateways.compact_http_gateway import (
     CompactHttpGateway,
 )
 from app.cli.gateways.graph_http_gateway import GraphHttpGateway
-from app.cli.gateways.notes_http_gateway import NotesHttpGateway
+from app.cli.gateways.notes_http_gateway import (
+    NotesCrudHttpGateway,
+    NotesMaintenanceHttpGateway,
+)
 from app.cli.gateways.ops_http_gateway import (
     OpsMaintenanceHttpGateway,
     OpsStatusHttpGateway,
@@ -15,7 +18,8 @@ __all__ = [
     "CompactDraftHttpGateway",
     "CompactHttpGateway",
     "GraphHttpGateway",
-    "NotesHttpGateway",
+    "NotesCrudHttpGateway",
+    "NotesMaintenanceHttpGateway",
     "OpsMaintenanceHttpGateway",
     "OpsStatusHttpGateway",
 ]

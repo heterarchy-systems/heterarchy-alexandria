@@ -37,6 +37,7 @@ from app.operations.interface.routers.operational_readiness_router import (
 )
 from app.operations.interface.schemas.operations.steward.memory_steward_compact_schema import (
     CompactSourceRefPayload,
+    CurrentCompactPayload,
     MemoryStewardCompactRefreshRequest,
     RagStatusPayload,
     ReadinessSummaryPayload,
@@ -296,3 +297,76 @@ def test_steward_compact_service_rejects_invalid_covered_to_as_400_validation_er
         return exc_info.value.status_code
 
     assert anyio.run(scenario) == 400
+
+
+def test_refresh_compact_payload_supports_semantic_template_and_exact_final_markdown() -> (
+    None
+):
+    """Refresh drafts link source refs, isolate project templates, and preserve final markdown."""
+    readiness = ReadinessSummaryPayload(
+        ready=False,
+        status="NEEDS_ATTENTION",
+        rag=RagStatusPayload(fts="HEALTHY", vector="HEALTHY", embedding="HEALTHY"),
+        current_memory_compact=CurrentCompactPayload(
+            id="compact-old",
+            project="heterarchy-alexandria",
+            status="CURRENT",
+            updated_at="2000-01-01T00:00:00Z",
+            age_days=9_000,
+            max_age_days=30,
+        ),
+        warnings=("current_memory_compact_stale",),
+    )
+    default_draft = refresh_compact_payload(
+        project="heterarchy-alexandria",
+        readiness=readiness,
+        covered_to="2026-07-15T00:00:00Z",
+    )
+    assert default_draft.source_refs
+    for source_ref in default_draft.source_refs:
+        assert (
+            source_ref.source_id in default_draft.markdown_body
+            or source_ref.detail_path in default_draft.markdown_body
+            or source_ref.title in default_draft.markdown_body
+        )
+
+    templated = refresh_compact_payload(
+        project="evidence-intelligence",
+        readiness=readiness,
+        covered_to="2026-07-15T00:00:00Z",
+        source_refs=(
+            CompactSourceRefPayload(
+                source_type="context",
+                source_id="evidence-source-1",
+                title="Evidence source one",
+                detail_path="/contexts/evidence-source-1",
+            ),
+        ),
+        semantic_template={
+            "durable_decisions": "- Preserve evidence lineage from supplied sources.",
+            "current_state": "- Evidence review is awaiting the supplied source read.",
+            "risks_blockers": "- Source freshness remains to be verified.",
+            "next_actions": "- Read the supplied evidence source before promotion.",
+        },
+    )
+    assert "Evidence source one" in templated.markdown_body
+    assert "heterarchy-alexandria" not in templated.markdown_body
+    assert "Operating Guidance" not in templated.markdown_body
+    assert templated.source_refs[0].source_id == "evidence-source-1"
+
+    final_markdown = (
+        "## Durable Decisions\n- Preserve this reviewed decision.\n\n"
+        "## Current State\n- Current evidence is available for this project.\n\n"
+        "## Risks and Blockers\n- No unresolved blockers are recorded.\n\n"
+        "## Next Actions\n- Recheck source evidence before promotion.\n\n"
+        "## Coverage\n- covered_from: 2026-07-01T00:00:00Z\n"
+        "- covered_to: 2026-07-15T00:00:00Z\n- project: evidence-intelligence\n\n"
+        "## Evidence Summary\n- evidence-source-1 — Evidence source one.\n"
+    )
+    exact = refresh_compact_payload(
+        project="evidence-intelligence",
+        readiness=readiness,
+        covered_to="2026-07-15T00:00:00Z",
+        final_markdown=final_markdown,
+    )
+    assert exact.markdown_body == final_markdown

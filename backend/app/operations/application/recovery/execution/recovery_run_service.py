@@ -24,7 +24,6 @@ from app.operations.application.recovery.execution.recovery_run_contracts import
 )
 from app.operations.application.recovery.execution.recovery_run_errors import (
     RecoveryInProgressError,
-    RecoveryRunNotRetryableError,
     RecoveryRunObservationUnavailableError,
     RecoveryStepFailedError,
 )
@@ -39,7 +38,6 @@ from app.operations.application.recovery.execution.recovery_run_mutation_operati
 )
 from app.operations.application.recovery.execution.recovery_run_retry_policy import (
     blocked_run,
-    default_retry_idempotency_key,
     parent_run_for_retry,
     successful_parent_steps,
 )
@@ -301,38 +299,3 @@ class RecoveryRunService:
             )
         except (OSError, ValueError, ValidationError) as exc:
             raise RecoveryRunObservationUnavailableError(run_id) from exc
-
-    async def retry(
-        self,
-        parent_run_id: str,
-        request: RecoveryPlanRequest,
-    ) -> RecoveryRun | None:
-        """Start a parent-linked retry recovery run.
-
-        Args:
-            parent_run_id: Recovery run id to retry.
-            request: Retry request input.
-
-        Returns:
-            New or idempotent retry run, or None when the parent is unknown.
-
-        Raises:
-            RecoveryRunNotRetryableError: When the parent run is still RUNNING.
-        """
-        parent_run = await self.get(parent_run_id)
-        if parent_run is None:
-            return None
-        if parent_run.status is RecoveryRunStatus.RUNNING:
-            raise RecoveryRunNotRetryableError(
-                run_id=parent_run.id,
-                status=parent_run.status.value,
-            )
-        retry_request = RecoveryPlanRequest(
-            trigger=request.trigger,
-            actor=request.actor,
-            idempotency_key=request.idempotency_key
-            or default_retry_idempotency_key(parent_run_id),
-            parent_run_id=parent_run_id,
-            expected_plan_hash=request.expected_plan_hash,
-        )
-        return await self.start(retry_request)

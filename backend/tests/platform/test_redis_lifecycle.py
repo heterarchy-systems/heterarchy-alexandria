@@ -70,21 +70,6 @@ class _RedisClientBoundaryRecorder(_FakeRedisClient):
         self.calls.append(("xrevrange", name))
         return []
 
-    async def xlen(self, stream: str) -> int:
-        self.calls.append(("xlen", stream))
-        return 0
-
-    async def xtrim(
-        self,
-        name: str,
-        *,
-        maxlen: int,
-        approximate: bool,
-    ) -> int:
-        del maxlen, approximate
-        self.calls.append(("xtrim", name))
-        return 0
-
 
 class _RecordingRedisType:
     client: ClassVar[_FakeRedisClient] = _FakeRedisClient()
@@ -273,12 +258,9 @@ def test_root_maintenance_resource_reuses_lazy_redis_client(
             assert isinstance(writer, RedisDeadLetterWriter)
             assert await resolved.get("not-present") is None
             assert await reader.list_dead_letters(1) == ()
-            assert await writer.purge_dead_letters() == 0
             assert client.calls == [
                 ("hgetall", "test:maintenance:job:not-present"),
                 ("xrevrange", "test:maintenance:dead"),
-                ("xlen", "test:maintenance:dead"),
-                ("xtrim", "test:maintenance:dead"),
             ]
         else:
             assert resolved is None
@@ -308,8 +290,6 @@ def test_root_maintenance_resource_reuses_lazy_redis_client(
         [
             ("hgetall", "test:maintenance:job:not-present"),
             ("xrevrange", "test:maintenance:dead"),
-            ("xlen", "test:maintenance:dead"),
-            ("xtrim", "test:maintenance:dead"),
         ]
         if expected_submitter
         else []

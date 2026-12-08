@@ -9,8 +9,8 @@ import anyio
 import anyio.to_thread
 
 from app.obsidian.application.notes.obsidian_note_indexer import (
-    _read_source_text,
     note_snapshot_payload_from_path,
+    read_source_text,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
@@ -139,7 +139,7 @@ def source_matches_hash(
         )
         if not safe_path.exists():
             return False
-        text = _read_source_text(safe_path, max_source_bytes=max_source_bytes)
+        text = read_source_text(safe_path, max_source_bytes=max_source_bytes)
     except OSError, ValueError, ObsidianValidationError:
         return False
     return hash_text(text) == source_hash

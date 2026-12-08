@@ -165,33 +165,6 @@ class ContextReindexResult:
 
 
 @dataclass(slots=True)
-class ContextSoftRebuildResult:
-    """Operator-facing result for a soft embedding/vector rebuild."""
-
-    mode: str
-    source_preservation: str
-    hard_delete_performed: bool
-    before: RagDependencyHealth
-    source_status_before: tuple[ContextEmbeddingSourceStatus, ...]
-    reindex: ContextReindexResult
-    after: RagDependencyHealth
-    source_status_after: tuple[ContextEmbeddingSourceStatus, ...]
-    verification_query: str | None
-    verification_matches: int
-    verification_context_ids: tuple[str, ...]
-    verification_warnings: tuple[str, ...]
-    warnings: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        """Normalize soft-rebuild report collections to immutable values."""
-        self.source_status_before = tuple(self.source_status_before)
-        self.source_status_after = tuple(self.source_status_after)
-        self.verification_context_ids = tuple(self.verification_context_ids)
-        self.verification_warnings = tuple(self.verification_warnings)
-        self.warnings = tuple(self.warnings)
-
-
-@dataclass(slots=True)
 class ContextPack:
     """Agent-facing RAG context pack."""
 

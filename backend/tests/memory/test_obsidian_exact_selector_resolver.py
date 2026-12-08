@@ -18,15 +18,14 @@ from app.obsidian.application.service.notes.obsidian_canonical_identity_service 
     ObsidianCanonicalIdentityService,
 )
 from app.obsidian.application.service.obsidian_service_ports import (
-    ObsidianReadPort,
     ObsidianReadinessPort,
+    ObsidianReadPort,
 )
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
 )
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianCanonicalIdentityResult,
-    ObsidianExactPathStatus,
     ObsidianNote,
     ObsidianVaultLocation,
 )
@@ -66,18 +65,10 @@ class _VaultFake:
 
 
 class _IdentityFake:
-    """Canonical identity fake used to prove path and logical selector routing."""
+    """Canonical identity fake used to prove logical selector routing."""
 
     def __init__(self, note: ObsidianNote) -> None:
         self.note = note
-
-    async def check_path(self, path: str) -> ObsidianExactPathStatus:
-        return ObsidianExactPathStatus(
-            exists=True,
-            relative_path=path,
-            note_id=self.note.note_id,
-            index_status=self.note.index_status,
-        )
 
     async def resolve_logical_identity(
         self,

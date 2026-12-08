@@ -147,14 +147,14 @@ Graph evidence가 반환되더라도 정답 문서가 검색되지 않았다면 
 
 ## 5. MCP v2 read-only latency 실행
 
-기본 tool은 mutation이 없는 `alexandria_rag_status`다.
+기본 tool은 mutation이 없는 `alexandria_context_brief`다.
 
 ```bash
 cd backend
 export ALEXANDRIA_BENCHMARK_BEARER_TOKEN='<oauth-access-token>'
 uv run python -m benchmarks.mcp_readonly_benchmark \
   --endpoint http://127.0.0.1:8000/mcp \
-  --tool-name alexandria_rag_status \
+  --tool-name alexandria_context_brief \
   --warmups 1 \
   --repetitions 5 \
   --output build/benchmarks/mcp-readonly.json

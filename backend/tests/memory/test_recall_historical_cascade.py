@@ -7,7 +7,7 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import anyio
-from test_high_level_recall import _match
+from tests.memory.test_high_level_recall import _match
 
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,

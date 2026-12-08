@@ -196,3 +196,52 @@ def test_unindexed_archived_source_does_not_invent_archive_timestamp() -> None:
 
     assert mapped.archived_at is None
     assert mapped.updated_at == modified_at
+
+
+def test_context_read_projection_preserves_canonical_temporal_metadata() -> None:
+    """Canonical temporal frontmatter must survive into retrieval-readable metadata."""
+    recorded_at = datetime(2026, 8, 25, 2, 0, tzinfo=UTC)
+    observed_at = datetime(2026, 8, 24, 18, 0, tzinfo=UTC)
+    valid_from = datetime(2026, 8, 24, 20, 0, tzinfo=UTC)
+    valid_to = datetime(2026, 9, 1, 0, 0, tzinfo=UTC)
+    body = "# Current state\n\nThe current durable state is active."
+    content_hash = context_content_hash(body)
+    note = ObsidianNote(
+        note_id="temporal-projection-context",
+        relative_path="Contexts/Temporal Projection Context.md",
+        alexandria_type=AlexandriaNoteType.CONTEXT,
+        title="Temporal Projection Context",
+        status="active",
+        tags=("temporal",),
+        project="heterarchy-alexandria",
+        source="test",
+        content_hash=content_hash,
+        frontmatter={
+            "scope": "PROJECT",
+            "project": "heterarchy-alexandria",
+            "visibility": "PROJECT",
+            "status": "active",
+            "content_hash": content_hash,
+            "version": 1,
+            "context_kind": "MEMORY",
+            "created_at": observed_at.isoformat(),
+            "updated_at": recorded_at.isoformat(),
+            "recorded_at": recorded_at.isoformat(),
+            "observed_at": observed_at.isoformat(),
+            "valid_from": valid_from.isoformat(),
+            "valid_to": valid_to.isoformat(),
+        },
+        body=body,
+        index_status=ObsidianIndexStatus.INDEXED,
+        error_message=None,
+        size_bytes=len(body.encode("utf-8")),
+        modified_at=recorded_at,
+        indexed_at=recorded_at,
+    )
+
+    context = context_record_from_obsidian_note(note)
+
+    assert context.context_metadata["recorded_at"] == recorded_at.isoformat()
+    assert context.context_metadata["observed_at"] == observed_at.isoformat()
+    assert context.context_metadata["valid_from"] == valid_from.isoformat()
+    assert context.context_metadata["valid_to"] == valid_to.isoformat()

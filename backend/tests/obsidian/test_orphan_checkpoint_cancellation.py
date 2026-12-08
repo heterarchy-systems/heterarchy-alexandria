@@ -24,8 +24,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.graph.native_obsidian_graph_diagnostics_compute_provider import (
     create_native_obsidian_graph_diagnostics_compute_provider,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -147,7 +147,7 @@ def test_cancelled_orphan_save_finishes_before_lease_release(
             assert contender_entered.is_set()
             assert coordinator.active_operation is None
             prefix = "orphan-ack:" if kind == "ack" else "orphan-census:"
-            saved = ObsidianReportBundleRunStore(tmp_path).load(prefix + "orphan-a")
+            saved = ObsidianCheckpointRunStore(tmp_path).load(prefix + "orphan-a")
             assert saved is not None
             assert saved["record"]["note_id"] == "orphan-a"
         finally:

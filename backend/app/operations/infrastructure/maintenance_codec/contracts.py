@@ -6,8 +6,6 @@ from dataclasses import dataclass
 
 from typing_extensions import TypedDict
 
-from app.shared.types.extra_types import JSONValue
-
 
 class MaintenanceStatusFields(TypedDict, total=False, closed=True):
     """Normalized Redis hash fields for one maintenance job."""
@@ -60,24 +58,6 @@ class RedisStreamDelivery:
 
     stream_id: str
     job_id: str
-
-
-class BatchNoteWriteJobItemPayload(TypedDict, closed=True):
-    """Persisted item fields in their original JSON order."""
-
-    path: str
-    status: str
-    content_hash: str | None
-    current_content_hash: str | None
-
-
-class BatchNoteWriteJobResultPayload(TypedDict, closed=True):
-    """Persisted batch totals and item records."""
-
-    succeeded: int
-    conflicted: int
-    failed: int
-    items: list[dict[str, JSONValue]]
 
 
 class EmbeddingReindexJobResultPayload(TypedDict, closed=True):

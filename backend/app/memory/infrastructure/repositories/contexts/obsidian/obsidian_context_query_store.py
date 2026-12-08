@@ -34,8 +34,8 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     _candidate_limit,
-    _obsidian_scope_recall_clause,
     _recall_visibility_conditions,
+    obsidian_scope_recall_clause,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
@@ -75,7 +75,7 @@ class ObsidianContextQueryStore:
         """
         recall_filter = recall.recall_filter
         scope_filter = recall_filter.scope_identity
-        scope_predicate = _obsidian_scope_recall_clause(scope_filter)
+        scope_predicate = obsidian_scope_recall_clause(scope_filter)
         fts_query = build_obsidian_fts_query(
             recall.query,
             limit=_candidate_limit(recall_filter.limit),
@@ -179,7 +179,7 @@ class ObsidianContextQueryStore:
             "fingerprint_key": recall.fingerprint_key,
             "limit": _candidate_limit(recall_filter.limit),
         }
-        statement = statement.where(_obsidian_scope_recall_clause(scope_filter))
+        statement = statement.where(obsidian_scope_recall_clause(scope_filter))
         parameters.update(scope_filter.sql_parameters())
         rows = await self._session.execute(statement, parameters)
         ranked = [(str(row[0]), str(row[1]), float(row[2])) for row in rows.all()]

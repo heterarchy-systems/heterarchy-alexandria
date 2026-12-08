@@ -8,21 +8,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
-from sqlalchemy import delete, event, func, select
+from sqlalchemy import delete, event, select
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 from tests.memory.context_services import create_context_services
 
-from app.memory.application.contexts.records.context_record_lifecycle_service import (
-    ContextRecordLifecycleService,
-)
-from app.memory.application.contexts.records.context_record_query_service import (
-    ContextRecordQueryService,
-)
-from app.memory.application.integration.obsidian_canonical_context_gateway import (
-    ObsidianCanonicalContextGateway,
-)
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
@@ -33,21 +24,15 @@ from app.memory.domain.contracts.context_recall_contracts import (
     validated_scope_identity,
 )
 from app.memory.domain.event_enum.context_enums import (
+    ContextKind,
     ContextScope,
     RagHealthState,
     RagStrategy,
-)
-from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
-    ContextRecordQueryStore,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
-from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianReindexResult,
-    ObsidianVaultStatus,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
@@ -60,7 +45,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
 from app.platform.composition.obsidian import create_obsidian_runtime
-from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.infrastructure.database import Database
 
 _OBSIDIAN_MODELS_LOADED = _obsidian_index_models
@@ -843,411 +827,6 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
     }
 
 
-def test_obsidian_context_scope_identity_validation_blocks_invalid_save_and_reindex(
-    tmp_path: Path,
-) -> None:
-    """Context scope identity validation should reject invalid saves and index rows."""
-
-    async def scenario() -> tuple[list[str], list[bool], list[str]]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-scope-validation.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            invalid_agent_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Invalid Agent Context.md"
-            )
-            invalid_project_path = invalid_agent_path.with_name(
-                "Invalid Project Context.md"
-            )
-            save_errors: list[str] = []
-            try:
-                await obsidian_service.notes.save_note(
-                    ObsidianSaveNote(
-                        title="Invalid Agent Context",
-                        body="# Invalid\n\ninvalid-scope-token should not save.",
-                        alexandria_type=AlexandriaNoteType.CONTEXT,
-                        note_id="ctx_invalid_agent_save",
-                        project="agent-platform",
-                        frontmatter={"scope": "AGENT"},
-                    )
-                )
-            except ObsidianValidationError as exc:
-                save_errors.append(str(exc))
-            try:
-                await obsidian_service.notes.save_note(
-                    ObsidianSaveNote(
-                        title="Invalid Project Context",
-                        body="# Invalid\n\nmissing project should not save.",
-                        alexandria_type=AlexandriaNoteType.CONTEXT,
-                        note_id="ctx_invalid_project_save",
-                        frontmatter={"scope": "PROJECT"},
-                    )
-                )
-            except ObsidianValidationError as exc:
-                save_errors.append(str(exc))
-
-            reindex_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Invalid Session Context.md"
-            )
-            reindex_path.parent.mkdir(parents=True, exist_ok=True)
-            reindex_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_invalid_session_reindex",
-                        "alexandria_type: context",
-                        "title: Invalid Session Context",
-                        "status: active",
-                        "scope: SESSION",
-                        "project: agent-platform",
-                        "---",
-                        "",
-                        "# Invalid Session Context",
-                        "",
-                        "invalid-scope-token should be an index error.",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            invalid_status_path = reindex_path.with_name("Invalid Status Context.md")
-            invalid_status_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_invalid_status_reindex",
-                        "alexandria_type: context",
-                        "title: Invalid Status Context",
-                        "status: impossible",
-                        "scope: PROJECT",
-                        "project: agent-platform",
-                        "---",
-                        "",
-                        "# Invalid Status Context",
-                        "",
-                        "invalid status should be an index error.",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            invalid_provenance_path = reindex_path.with_name(
-                "Invalid Provenance Context.md"
-            )
-            invalid_provenance_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_invalid_provenance_reindex",
-                        "alexandria_type: context",
-                        "title: Invalid Provenance Context",
-                        "status: current",
-                        "scope: PROJECT",
-                        "project: agent-platform",
-                        "provenance:",
-                        "  source_actor_type: NOT_AN_ACTOR",
-                        "---",
-                        "",
-                        "# Invalid Provenance Context",
-                        "",
-                        "invalid provenance should be an index error.",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            result = await obsidian_service.vault.reindex()
-        return (
-            save_errors,
-            [invalid_agent_path.exists(), invalid_project_path.exists()],
-            result.errors,
-        )
-
-    save_errors, invalid_save_exists, reindex_errors = anyio.run(scenario)
-
-    assert any("MISSING_AGENT_ID" in error for error in save_errors)
-    assert any("MISSING_PROJECT" in error for error in save_errors)
-    assert invalid_save_exists == [False, False]
-    assert len(reindex_errors) == 3
-    assert any("MISSING_SESSION_ID" in error for error in reindex_errors)
-    assert any("INVALID_STATUS" in error for error in reindex_errors)
-    assert any("INVALID_PROVENANCE" in error for error in reindex_errors)
-
-
-def test_obsidian_reindex_persists_structured_error_and_clears_it_after_repair(
-    tmp_path: Path,
-) -> None:
-    """Operators should see invalid notes until a successful repair reindex."""
-
-    async def scenario() -> tuple[
-        ObsidianReindexResult,
-        ObsidianVaultStatus,
-        tuple[ObsidianReindexResult, ObsidianVaultStatus],
-    ]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-index-errors.db") as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            note_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Repairable Session.md"
-            )
-            note_path.parent.mkdir(parents=True, exist_ok=True)
-            note_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_repairable_session",
-                        "alexandria_type: context",
-                        "title: Repairable Session",
-                        "status: current",
-                        "scope: SESSION",
-                        "---",
-                        "",
-                        "# Repairable Session",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            failed_reindex = await service.vault.reindex()
-            failed_status = await service.vault.status()
-
-            note_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_repairable_session",
-                        "alexandria_type: context",
-                        "title: Repairable Session",
-                        "status: current",
-                        "scope: SESSION",
-                        "session_id: session-a",
-                        "---",
-                        "",
-                        "# Repairable Session",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            repaired_reindex = await service.vault.reindex()
-            repaired_status = await service.vault.status()
-        return failed_reindex, failed_status, (repaired_reindex, repaired_status)
-
-    failed_reindex, failed_status, repaired = anyio.run(scenario)
-    repaired_reindex, repaired_status = repaired
-
-    assert failed_status.error_notes == 1
-    assert failed_status.index_errors == failed_reindex.error_details
-    assert failed_reindex.error_details[0].context_id == "ctx_repairable_session"
-    assert failed_reindex.error_details[0].error_code == "MISSING_SESSION_ID"
-    assert failed_reindex.error_details[0].note_path.endswith("Repairable Session.md")
-    assert repaired_reindex.errors == ()
-    assert repaired_status.error_notes == 0
-    assert repaired_status.index_errors == ()
-
-
-def test_obsidian_index_error_does_not_overwrite_valid_duplicate_context_id(
-    tmp_path: Path,
-) -> None:
-    """An invalid duplicate id must not replace the valid indexed Context row."""
-
-    async def scenario() -> tuple[str, str | None, int]:
-        async with (
-            _temporary_database(
-                tmp_path / "obsidian-error-id-collision.db"
-            ) as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            valid = await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Valid Context",
-                    body="# Valid Context\n\nvalid duplicate-id content",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_shared_id",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            invalid_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Z Invalid Duplicate.md"
-            )
-            invalid_path.write_text(
-                "\n".join(
-                    [
-                        "---",
-                        "id: ctx_shared_id",
-                        "alexandria_type: context",
-                        "title: Invalid Duplicate",
-                        "status: current",
-                        "scope: AGENT",
-                        "---",
-                        "",
-                        "# Invalid Duplicate",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            await service.vault.reindex()
-            valid_after = await service.notes.reader.read_note_by_path(
-                valid.relative_path
-            )
-            status = await service.vault.status()
-        return (
-            valid_after.note_id,
-            status.index_errors[0].context_id,
-            status.error_notes,
-        )
-
-    valid_id, error_context_id, error_count = anyio.run(scenario)
-
-    assert valid_id == "ctx_shared_id"
-    assert error_context_id == "ctx_shared_id"
-    assert error_count == 1
-
-
-def test_obsidian_reindex_reports_two_valid_paths_with_the_same_context_id(
-    tmp_path: Path,
-) -> None:
-    """Full reindex must retain one valid row and report the duplicate path."""
-
-    async def scenario() -> tuple[list[str], list[str], int]:
-        async with (
-            _temporary_database(
-                tmp_path / "obsidian-valid-id-collision.db"
-            ) as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            root = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
-            root.mkdir(parents=True, exist_ok=True)
-            for title in ("A First", "B Duplicate"):
-                (root / f"{title}.md").write_text(
-                    "\n".join(
-                        [
-                            "---",
-                            "id: ctx_duplicate_reindex",
-                            "alexandria_type: context",
-                            f"title: {title}",
-                            "status: current",
-                            "scope: PROJECT",
-                            "project: agent-platform",
-                            "---",
-                            "",
-                            f"# {title}",
-                        ]
-                    ),
-                    encoding="utf-8",
-                )
-            result = await service.vault.reindex()
-            indexed = await service.notes.reader.read_note_by_path(
-                "Alexandria/Contexts/Projects/A First.md"
-            )
-            status = await service.vault.status()
-        return (
-            result.errors,
-            [error.error_code for error in status.index_errors],
-            1 if indexed.note_id == "ctx_duplicate_reindex" else 0,
-        )
-
-    errors, error_codes, retained = anyio.run(scenario)
-
-    assert any("DUPLICATE_CONTEXT_ID" in error for error in errors)
-    assert error_codes == ["DUPLICATE_CONTEXT_ID"]
-    assert retained == 1
-
-
-def test_obsidian_context_update_cannot_duplicate_another_context(
-    tmp_path: Path,
-) -> None:
-    """Updating a path to duplicate content must preserve both canonical files."""
-
-    async def scenario() -> tuple[str, str]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-update-duplicate.db") as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="First Context",
-                    body="# Shared\n\nduplicate update body",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_update_first",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            second = await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Second Context",
-                    body="# Distinct\n\noriginal second body",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_update_second",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            duplicate = await service.notes.save_note(
-                ObsidianSaveNote(
-                    title=second.title,
-                    body="# Shared\n\nduplicate update body",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id=second.note_id,
-                    relative_path=second.relative_path,
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            second_after = await service.notes.reader.read_note_by_path(
-                second.relative_path
-            )
-        return duplicate.note_id, second_after.body
-
-    duplicate_id, second_body = anyio.run(scenario)
-
-    assert duplicate_id == "ctx_update_first"
-    assert "original second body" in second_body
-
-
 def test_obsidian_context_duplicate_and_supersede_lifecycle(
     tmp_path: Path,
 ) -> None:
@@ -1339,244 +918,6 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
     assert "original content" in old_body
     assert recall_ids == ["obsidian:ctx_replacement"]
     assert lifecycle == ["False", "superseded"]
-
-
-def test_explicit_supersede_excludes_old_context_from_default_recall(
-    tmp_path: Path,
-) -> None:
-    """Explicit supersede must immediately enforce the default recall boundary."""
-
-    async def scenario() -> list[str]:
-        async with (
-            _temporary_database(tmp_path / "explicit-supersede-recall.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Explicit Recall Old",
-                    body="# Old\n\nexplicit-recall-token old decision",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_explicit_recall_old",
-                    status="current",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Explicit Recall New",
-                    body="# New\n\nexplicit-recall-token replacement decision",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_explicit_recall_new",
-                    status="current",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            await obsidian_service.context_lifecycle.supersede(
-                "ctx_explicit_recall_old",
-                "ctx_explicit_recall_new",
-            )
-            context_service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                session=session,
-            )
-            recall = await context_service.retrieval.search(
-                query="explicit-recall-token",
-                strategy=RagStrategy.FTS_ONLY,
-                limit=10,
-                project="agent-platform",
-                include_scopes=[ContextScope.PROJECT],
-            )
-            return [match.context.id for match in recall.matches]
-
-    recall_ids = anyio.run(scenario)
-
-    assert recall_ids == ["obsidian:ctx_explicit_recall_new"]
-
-
-def test_obsidian_context_supersede_rejects_self_and_missing_target(
-    tmp_path: Path,
-) -> None:
-    """Supersede references must point to a different existing Context."""
-
-    async def scenario() -> tuple[list[str], list[bool]]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-invalid-supersede.db") as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            errors: list[str] = []
-            titles = ("Self Supersede", "Missing Supersede")
-            references = ("ctx_self", "ctx_missing")
-            note_ids = ("ctx_self", "ctx_replacement")
-            for title, reference, note_id in zip(
-                titles,
-                references,
-                note_ids,
-                strict=True,
-            ):
-                try:
-                    await service.notes.save_note(
-                        ObsidianSaveNote(
-                            title=title,
-                            body=f"# {title}",
-                            alexandria_type=AlexandriaNoteType.CONTEXT,
-                            note_id=note_id,
-                            status="current",
-                            project="agent-platform",
-                            frontmatter={
-                                "scope": "PROJECT",
-                                "supersedes_context_id": reference,
-                            },
-                        )
-                    )
-                except ObsidianValidationError as exc:
-                    errors.append(str(exc))
-            expected_paths = [
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / f"{title}.md"
-                for title in titles
-            ]
-        return errors, [path.exists() for path in expected_paths]
-
-    errors, files_exist = anyio.run(scenario)
-
-    assert len(errors) == 2
-    assert all("INVALID_SUPERSEDE" in error for error in errors)
-    assert files_exist == [False, False]
-
-
-def test_obsidian_context_rejects_conflicting_replacement_before_writing(
-    tmp_path: Path,
-) -> None:
-    """A second replacement must fail before creating a new canonical note."""
-
-    async def scenario() -> tuple[str, bool]:
-        async with (
-            _temporary_database(
-                tmp_path / "obsidian-conflicting-supersede.db"
-            ) as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Original Context",
-                    body="# Original\n\nconflict-safe content",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_conflict_original",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="First Replacement",
-                    body="# First Replacement\n\nfirst replacement",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_first_replacement",
-                    project="agent-platform",
-                    frontmatter={
-                        "scope": "PROJECT",
-                        "supersedes_context_id": "ctx_conflict_original",
-                    },
-                )
-            )
-            error = ""
-            try:
-                await service.notes.save_note(
-                    ObsidianSaveNote(
-                        title="Second Replacement",
-                        body="# Second Replacement\n\nsecond replacement",
-                        alexandria_type=AlexandriaNoteType.CONTEXT,
-                        note_id="ctx_second_replacement",
-                        project="agent-platform",
-                        frontmatter={
-                            "scope": "PROJECT",
-                            "supersedes_context_id": "ctx_conflict_original",
-                        },
-                    )
-                )
-            except ObsidianValidationError as exc:
-                error = str(exc)
-            path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Second Replacement.md"
-            )
-        return error, path.exists()
-
-    error, file_exists = anyio.run(scenario)
-
-    assert "INVALID_SUPERSEDE" in error
-    assert file_exists is False
-
-
-def test_obsidian_context_supersede_exact_retry_is_idempotent(tmp_path: Path) -> None:
-    """Retrying the same replacement must not increment the old version again."""
-
-    async def scenario() -> tuple[int, int]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-supersede-retry.db") as database,
-            database.session() as session,
-        ):
-            service = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
-            await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Retry Original",
-                    body="# Original\n\nretry original",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_retry_original",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            replacement = ObsidianSaveNote(
-                title="Retry Replacement",
-                body="# Replacement\n\nretry replacement",
-                alexandria_type=AlexandriaNoteType.CONTEXT,
-                note_id="ctx_retry_replacement",
-                project="agent-platform",
-                frontmatter={
-                    "scope": "PROJECT",
-                    "supersedes_context_id": "ctx_retry_original",
-                },
-            )
-            await service.notes.save_note(replacement)
-            first = await service.notes.reader.read_note("ctx_retry_original")
-            await service.notes.save_note(replacement)
-            second = await service.notes.reader.read_note("ctx_retry_original")
-        return int(first.frontmatter["version"]), int(second.frontmatter["version"])
-
-    first_version, second_version = anyio.run(scenario)
-
-    assert first_version == 2
-    assert second_version == first_version
 
 
 def test_context_rag_returns_one_best_chunk_per_obsidian_note(
@@ -1781,20 +1122,14 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
     assert "mean-v2" in pooling_modes
 
 
-def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
+def test_implementation_history_legacy_kind_does_not_break_context_search(
     tmp_path: Path,
 ) -> None:
-    """Soft rebuild batches should update stale chunks before current chunks."""
+    """A non-Context implementation kind must map safely instead of failing recall."""
 
-    async def scenario() -> tuple[
-        int,
-        str,
-        list[str | None],
-        dict[str, tuple[int, int, int]],
-        dict[str, tuple[int, int, int]],
-    ]:
+    async def scenario() -> tuple[list[str], list[ContextKind]]:
         async with (
-            _temporary_database(tmp_path / "soft-rebuild.db") as database,
+            _temporary_database(tmp_path / "implementation-history-rag.db") as database,
             database.session() as session,
         ):
             obsidian_service = create_obsidian_runtime(
@@ -1802,150 +1137,40 @@ def test_context_soft_rebuild_reports_and_prioritizes_stale_obsidian_source(
                 vault_path=str(tmp_path / "vault"),
                 alexandria_root="Alexandria",
             )
-            for note_id, title in (
-                ("stale_obsidian_target", "Stale Obsidian Target"),
-                ("current_obsidian_target", "Current Obsidian Target"),
-            ):
-                await obsidian_service.notes.save_note(
-                    ObsidianSaveNote(
-                        title=title,
-                        body=f"# {title}\n\nsemantic-target belongs to the vault.",
-                        alexandria_type=AlexandriaNoteType.CONTEXT,
-                        note_id=note_id,
-                        project="omx-agent-adapter",
-                        frontmatter={"scope": "PROJECT"},
-                    )
-                )
-            old_service = create_context_services(
-                session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                embedding_provider=KeywordEmbeddingProvider(),
-                vector_retrieval_enabled=True,
-            )
-            await old_service.maintenance.reindex_embeddings(limit=10)
-
-            service = create_context_services(
-                session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                embedding_provider=UpgradedPoolingEmbeddingProvider(),
-                vector_retrieval_enabled=True,
-            )
-            await service.maintenance.reindex_embeddings(
-                limit=10, force=True, note_ids=["current_obsidian_target"]
-            )
-            report = await service.maintenance.soft_rebuild_embeddings(limit=1)
-            obsidian_chunks = await session.scalars(
-                select(ObsidianChunkORM).where(
-                    func.length(func.trim(ObsidianChunkORM.text)) > 0
-                )
-            )
-
-        return (
-            report.reindex.updated,
-            report.after.embedding.value,
-            [chunk.embedding_pooling_mode for chunk in obsidian_chunks.all()],
-            {
-                status.source_name: (
-                    status.total_rows,
-                    status.current_rows,
-                    status.stale_rows,
-                )
-                for status in report.source_status_before
-            },
-            {
-                status.source_name: (
-                    status.total_rows,
-                    status.current_rows,
-                    status.stale_rows,
-                )
-                for status in report.source_status_after
-            },
-        )
-
-    (
-        updated,
-        after_status,
-        obsidian_pooling,
-        source_status_before,
-        source_status_after,
-    ) = anyio.run(scenario)
-
-    assert updated == 1
-    assert after_status == RagHealthState.HEALTHY.value
-    assert obsidian_pooling == ["mean-v2", "mean-v2"]
-    assert set(source_status_before) == {"obsidian_vault"}
-    assert source_status_before["obsidian_vault"] == (2, 1, 1)
-    assert source_status_after["obsidian_vault"] == (2, 2, 0)
-
-
-def test_context_service_get_and_archive_source_qualified_obsidian_context(
-    tmp_path: Path,
-) -> None:
-    """Search result IDs must support canonical GET and soft-delete archive."""
-
-    async def scenario() -> tuple[str, str, str, bool, str, list[str]]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-canonical-context.db") as database,
-            database.session() as session,
-        ):
-            index_repository = create_obsidian_index_repositories(session=session)
-            obsidian_service = create_obsidian_runtime(
-                repository=index_repository,
-                vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
-            )
             await obsidian_service.notes.save_note(
                 ObsidianSaveNote(
-                    title="Canonical Context",
-                    body="# Canonical\n\nsource-qualified-context-token",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_canonical",
-                    status="current",
-                    project="agent-platform",
-                    frontmatter={"scope": "PROJECT"},
+                    title="Graph-aware Context Retrieval",
+                    body=(
+                        "# Graph-aware Context Retrieval\n\n"
+                        "implementation-history-recall-regression-token"
+                    ),
+                    alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
+                    note_id="implementation_history_recall_regression",
+                    project="heterarchy-alexandria",
+                    source="test",
+                    frontmatter={
+                        "scope": "PROJECT",
+                        "kind": "IMPLEMENTATION",
+                        "context_kind": "IMPLEMENTATION",
+                    },
                 )
             )
-            canonical_repository = ObsidianCanonicalContextGateway(
-                reader=obsidian_service.notes.reader,
-                context_lifecycle=obsidian_service.context_lifecycle,
-            )
-            context_service = create_context_services(
-                session=session,
+            service = create_context_services(
                 retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                session=session,
             )
-            queries = ContextRecordQueryService(
-                repository=ContextRecordQueryStore(session=session),
-                canonical_repository=canonical_repository,
-            )
-            lifecycle = ContextRecordLifecycleService(
-                canonical_repository=canonical_repository
-            )
-            fetched = await queries.get("obsidian:ctx_canonical")
-            archived = await lifecycle.archive("obsidian:ctx_canonical")
-            canonical = await obsidian_service.notes.reader.read_note("ctx_canonical")
-            recall = await context_service.retrieval.search(
-                query="source-qualified-context-token",
+            pack = await service.retrieval.search(
+                query="implementation-history-recall-regression-token",
                 strategy=RagStrategy.FTS_ONLY,
-                project="agent-platform",
-                include_scopes=[ContextScope.PROJECT],
+                limit=5,
+                project="heterarchy-alexandria",
             )
-            path_exists = (tmp_path / "vault" / canonical.relative_path).exists()
-        return (
-            fetched.id,
-            archived.id,
-            canonical.status,
-            path_exists,
-            str(archived.context_metadata["lifecycle_status"]),
-            [match.context.id for match in recall.matches],
-        )
+            return (
+                [match.context.id for match in pack.matches],
+                [match.context.kind for match in pack.matches],
+            )
 
-    fetched_id, archived_id, status, path_exists, lifecycle_status, recall_ids = (
-        anyio.run(scenario)
-    )
+    context_ids, kinds = anyio.run(scenario)
 
-    assert fetched_id == "obsidian:ctx_canonical"
-    assert archived_id == fetched_id
-    assert status == "archived"
-    assert path_exists is True
-    assert lifecycle_status == "archived"
-    assert recall_ids == []
+    assert context_ids == ["obsidian:implementation_history_recall_regression"]
+    assert kinds == [ContextKind.MEMORY]

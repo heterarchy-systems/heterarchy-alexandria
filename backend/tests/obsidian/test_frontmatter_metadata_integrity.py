@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
+    context_content_hash,
+    context_identity_from_frontmatter,
+    normalized_context_frontmatter,
+)
 from app.obsidian.application.notes.obsidian_note_templates import (
     frontmatter_for_save,
 )
@@ -194,3 +199,22 @@ def test_known_metadata_enum_fields_normalize_all_values_and_ignore_unknown_keys
     assert frontmatter["future_field"] == "unchanged"
     assert "future_field" not in StringCollectionField
     assert "future_field" not in BooleanField
+
+
+def test_context_frontmatter_preserves_passive_reconciliation_metadata() -> None:
+    """Passive reconciliation_candidate_id and conflict_set_ids round-trip cleanly."""
+    content_hash = context_content_hash("heterarchy-alexandria uses PostgreSQL.")
+    identity = context_identity_from_frontmatter(
+        {
+            "scope": "PROJECT",
+            "project": "heterarchy-alexandria",
+            "reconciliation_candidate_id": "candidate-1",
+            "conflict_set_ids": ["conflict-1", "conflict-2"],
+        },
+        project="heterarchy-alexandria",
+        status="active",
+        generated_content_hash=content_hash,
+    )
+    normalized = normalized_context_frontmatter(identity)
+    assert normalized["reconciliation_candidate_id"] == "candidate-1"
+    assert normalized["conflict_set_ids"] == ["conflict-1", "conflict-2"]

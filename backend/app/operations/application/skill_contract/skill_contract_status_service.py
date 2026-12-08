@@ -295,10 +295,10 @@ class SkillContractStatusService:
         override = self._config.skill_bundle_root
         if override:
             return Path(override)
-        return _resolve_default_skill_root(Path(__file__).resolve())
+        return resolve_default_skill_root(Path(__file__).resolve())
 
 
-def _resolve_default_skill_root(module_path: Path) -> Path | None:
+def resolve_default_skill_root(module_path: Path) -> Path | None:
     """Resolve container-local or repository-local skill bundle root.
 
     Args:

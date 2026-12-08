@@ -53,8 +53,8 @@ from app.obsidian.domain.event_enum.obsidian_relation_enums import (
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
     IObsidianGraphProjectionReader,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -113,7 +113,7 @@ class RelationApplyCoordinator:
         request: ObsidianRelateRequest,
         request_hash: str,
         checkpoint_key: str,
-        store: ObsidianReportBundleRunStore,
+        store: ObsidianCheckpointRunStore,
     ) -> ObsidianRelateResult:
         """Apply a normalized, validated request within its one shared lease.
 

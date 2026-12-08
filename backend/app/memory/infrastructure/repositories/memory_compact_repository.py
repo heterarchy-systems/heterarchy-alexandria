@@ -318,37 +318,6 @@ class MemoryCompactLifecycleRepositoryDelegate:
                 raise
             return updated
 
-    async def archive(self, compact_id: str) -> MemoryCompact:
-        """Archive one compact.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Archived compact.
-        """
-        async with self._creation_lock.hold():
-            compact = _require_compact(self._store, compact_id)
-            now = datetime.now(UTC)
-            updated = replace(
-                compact,
-                status=MemoryCompactStatus.ARCHIVED,
-                updated_at=now,
-                archived_at=now,
-            )
-            self._store.write(updated)
-            return updated
-
-    async def delete(self, compact_id: str) -> None:
-        """Hard delete one compact note.
-
-        Args:
-            compact_id: Memory Compact identifier.
-        """
-        async with self._creation_lock.hold():
-            _require_compact(self._store, compact_id)
-            self._store.delete(compact_id)
-
 
 class ObsidianMemoryCompactRepository(
     MemoryCompactCreateRepositoryDelegate,

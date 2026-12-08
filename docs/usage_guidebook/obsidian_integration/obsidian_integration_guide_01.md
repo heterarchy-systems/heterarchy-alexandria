@@ -19,7 +19,7 @@ PostgreSQL owns the indexed source and graph state; Rust owns deterministic grap
 Obsidian Markdown = canonical notes
 PostgreSQL = search/index/graph source
 heterarchy-alexandria = backend/CLI/MCP protocol
-Memory Steward = compact and reconciliation lifecycle
+Memory Steward = compact readiness, coverage, and review lifecycle
 ```
 
 ## 1. Install and open Obsidian
@@ -183,30 +183,32 @@ curl -fsS \
   'http://127.0.0.1:8000/obsidian/notes/by-path?path=START_HERE.md' | jq
 ```
 
-Create or update notes through the MCP note tools, then refresh the index:
+Create or update notes through `alexandria_verified_upsert` or `heterarchy-alexandria notes {create,update}`, and rebuild the index after manual vault edits:
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:8000/obsidian/index/rebuild | jq
+heterarchy-alexandria ops recover --reindex-vault
 ```
 
-## 6. MCP tools
+## 6. Core 5 MCP tools and CLI workflows
 
-Agents can use MCP tools that mirror the CLI:
+Agents use the Core 5 MCP memory tools:
 
-- `alexandria_reindex_vault`
-- `alexandria_search_vault`
+- `alexandria_context_brief`
+- `alexandria_recall`
 - `alexandria_read_note`
-- `alexandria_get_related_notes`
-- `alexandria_get_graph_projection_status`
-- `alexandria_rebuild_graph_projection`
-- `alexandria_vault_inventory`
-- `alexandria_vault_move_plan`
-- `alexandria_vault_apply_moves`
+- `alexandria_verified_upsert`
+- `alexandria_relate`
+
+Raw note maintenance, safe moves, graph audits, and reindex workflows run through the CLI:
+
+- `heterarchy-alexandria notes {read,create,update,repair,move-plan,outcome}`
+- `heterarchy-alexandria graph {care,relate}`
+- `heterarchy-alexandria ops {readiness,rag-status,verify,recover,reindex,queue}`
 
 The intended agent flow is:
 
 ```text
-search vault → read selected notes → answer/write new Markdown → reindex if needed
+context_brief / recall → read_note → verified_upsert / relate (or CLI notes / graph) → ops recover --reindex-vault if edited manually
 ```
 
 ## 7. Graph relation contract
@@ -248,11 +250,11 @@ Observed result:
 - `START_HERE.md` and `Jobs/Alexandria Obsidian Smoke Test.md` were created.
 - A generated smoke fixture may index only a handful of notes, while the current `/Users/imhaneul/Desktop/Alexandria` vault is larger. Recent local verification saw 95 files, indexed 79 Alexandria notes, and skipped 16 non-Alexandria files.
 - Search found indexed Alexandria notes.
-- The PostgreSQL/Rust projection reports graph status and related notes through the registered MCP tools and `/obsidian/graph/*` routes.
+- The PostgreSQL/Rust projection reports graph status and related notes through `heterarchy-alexandria graph care` and `/obsidian/graph/*` routes.
 
 ## 9. Safety rules
 
 - Do not save raw secrets/API keys/tokens into Obsidian notes.
 - Treat Obsidian Markdown as canonical; PostgreSQL indexes and projections are rebuildable.
-- Resolve conflicts in Obsidian first, then run `POST /obsidian/index/rebuild` or `alexandria_reindex_vault`.
+- Resolve conflicts in Obsidian first, then run `POST /obsidian/index/rebuild` or `heterarchy-alexandria ops recover --reindex-vault`.
 - Keep frontend/Next.js removed unless product direction explicitly changes.

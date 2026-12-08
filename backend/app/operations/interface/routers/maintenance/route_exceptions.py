@@ -2,9 +2,6 @@
 
 from fastapi import status
 
-from app.operations.application.maintenance_batch_note_write_service import (
-    MaintenanceBatchWritePayloadTooLargeError,
-)
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterLifecycleConflictError,
     MaintenanceDeadLetterNotFoundError,
@@ -24,11 +21,6 @@ _DEAD_LETTER_NOT_FOUND = (
 )
 
 MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
-    MaintenanceQueueUnavailableError: _QUEUE_UNAVAILABLE,
-}
-
-MAINTENANCE_BATCH_WRITE_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
-    MaintenanceBatchWritePayloadTooLargeError: status.HTTP_400_BAD_REQUEST,
     MaintenanceQueueUnavailableError: _QUEUE_UNAVAILABLE,
 }
 
@@ -52,13 +44,4 @@ MAINTENANCE_DEAD_LETTER_RETIRE_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapp
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "Maintenance DLQ archive or Redis cleanup is unavailable",
     ),
-}
-
-MAINTENANCE_DEAD_LETTER_REPLAY_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
-    MaintenanceDeadLetterNotFoundError: _DEAD_LETTER_NOT_FOUND,
-    MaintenanceDeadLetterSourceGoneError: (
-        status.HTTP_409_CONFLICT,
-        "Dead-letter source entry is no longer available for replay",
-    ),
-    MaintenanceQueueUnavailableError: _QUEUE_UNAVAILABLE,
 }

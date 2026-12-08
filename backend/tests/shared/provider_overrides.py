@@ -25,6 +25,7 @@ def override_library_provider(provider_name: str, value: object) -> Iterator[Non
     if container_name is None:
         raise ValueError(f"unsupported provider override: {provider_name}")
     root_container = app.state.container
+    root_container.wire(packages=list(root_container.wiring_config.packages))
     if container_name == "memory":
         provider = root_container.memory.providers[provider_name]
     elif container_name == "obsidian":

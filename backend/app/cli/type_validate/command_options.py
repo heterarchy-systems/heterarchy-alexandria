@@ -1,8 +1,7 @@
-"""Typed CLI option and enum contracts for heterarchy-alexandria commands."""
+"""Typed CLI option contracts for heterarchy-alexandria commands."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Annotated
 
 import typer
@@ -47,25 +46,6 @@ MaxCompactAgeDaysOption = Annotated[
         help="Maximum acceptable age for the CURRENT Memory Compact.",
     ),
 ]
-SummaryOption = Annotated[
-    bool,
-    typer.Option("--summary", help="Print only compact machine-readable fields."),
-]
-RefreshCompactOption = Annotated[
-    bool,
-    typer.Option(
-        "--refresh-compact",
-        "--refresh",
-        help="Apply CURRENT compact refresh when stale or missing.",
-    ),
-]
-ForceRefreshOption = Annotated[
-    bool,
-    typer.Option(
-        "--force-refresh",
-        help="Refresh the compact even when readiness is already fresh.",
-    ),
-]
 CoveredToOption = Annotated[
     str | None,
     typer.Option(
@@ -86,35 +66,3 @@ ForceOption = Annotated[
         help="Create a compact even when readiness is already fresh.",
     ),
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryStewardReadinessOptions:
-    """Options shared by Memory Steward readiness and compact freshness checks.
-
-    Args:
-        project: Optional project filter.
-        max_compact_age_days: Maximum acceptable age for CURRENT Memory Compact.
-    """
-
-    project: str | None
-    max_compact_age_days: int
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryCompactRefreshOptions:
-    """Options for commands that plan or apply CURRENT compact refreshes.
-
-    Args:
-        project: Optional project filter.
-        max_compact_age_days: Maximum acceptable age for CURRENT Memory Compact.
-        apply: Whether to create a compact when refresh is required.
-        force: Whether to refresh even when current compact is fresh.
-        covered_to: Optional deterministic coverage end timestamp.
-    """
-
-    project: str | None
-    max_compact_age_days: int
-    apply: bool
-    force: bool
-    covered_to: str | None

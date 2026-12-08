@@ -9,9 +9,10 @@ import anyio
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from app.shared.infrastructure.database import Database
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.shared.infrastructure.database import Database
 
 
 def _expected_head() -> str:
@@ -181,6 +182,7 @@ def test_alembic_head_applies_index_changelog_and_oauth_schema_cleanup() -> None
 
     tables, chunk_columns, edge_columns, edge_indexes = anyio.run(scenario)
 
+    assert "context_change_log" not in tables
     assert "context_change_log_meta" not in tables
     assert "mcp_oauth_authorization_requests" not in tables
     assert "mcp_oauth_authorization_codes" not in tables
@@ -288,6 +290,22 @@ def test_alembic_schema_cleanup_migration_seeds_identity_and_preserves_active_oa
         finally:
             await engine.dispose()
 
+    async def table_exists(table_name: str) -> bool:
+        engine = create_async_engine(temp_db_url)
+        try:
+            async with engine.connect() as conn:
+                return bool(
+                    await conn.scalar(
+                        text(
+                            "SELECT EXISTS (SELECT 1 FROM pg_tables "
+                            "WHERE schemaname = 'public' AND tablename = :name)"
+                        ),
+                        {"name": table_name},
+                    )
+                )
+        finally:
+            await engine.dispose()
+
     previous_url = os.environ["DATABASE_URL"]
     anyio.run(create_temp_db)
     try:
@@ -296,14 +314,23 @@ def test_alembic_schema_cleanup_migration_seeds_identity_and_preserves_active_oa
         config.set_main_option("script_location", "migrations")
         command.upgrade(config, "202612041730_drop_reconcile")
         anyio.run(seed_pre_upgrade)
-        command.upgrade(config, "head")
+        command.upgrade(config, "202612061400_schema_cleanup")
         next_seq, auth_rows = anyio.run(verify_post_upgrade)
+        command.upgrade(config, "head")
+        absent_at_head = not anyio.run(table_exists, "context_change_log")
+        command.downgrade(config, "202612071400_search_perf")
+        restored_on_downgrade = anyio.run(table_exists, "context_change_log")
+        command.upgrade(config, "head")
+        absent_on_reupgrade = not anyio.run(table_exists, "context_change_log")
     finally:
         os.environ["DATABASE_URL"] = previous_url
         anyio.run(drop_temp_db)
 
     assert next_seq == 43
     assert auth_rows == [("code:active-hash", "active-hash")]
+    assert absent_at_head is True
+    assert restored_on_downgrade is True
+    assert absent_on_reupgrade is True
 
 
 def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None:
@@ -407,8 +434,8 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert _expected_head() == "202612071400_search_perf"
-    assert version == "202612071400_search_perf"
+    assert _expected_head() == "202612081200_drop_changelog"
+    assert version == "202612081200_drop_changelog"
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
@@ -710,14 +737,14 @@ def test_alembic_search_perf_migration_round_trips_upgrade_and_downgrade() -> No
         command.upgrade(config, "202612061400_schema_cleanup")
         anyio.run(seed_pre_upgrade_rows)
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "202612071400_search_perf")
         upgraded_state = anyio.run(inspect_schema_state)
         upgraded_backfill = anyio.run(inspect_upgraded_backfill)
 
         command.downgrade(config, "202612061400_schema_cleanup")
         downgraded_state = anyio.run(inspect_schema_state)
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "202612071400_search_perf")
         reupgraded_state = anyio.run(inspect_schema_state)
         reupgraded_backfill = anyio.run(inspect_upgraded_backfill)
     finally:

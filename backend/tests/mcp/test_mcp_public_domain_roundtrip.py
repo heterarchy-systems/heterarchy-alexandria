@@ -18,7 +18,7 @@ from app.cli.gateways.compact_http_gateway import (
     CompactDraftHttpGateway,
     CompactHttpGateway,
 )
-from app.cli.gateways.notes_http_gateway import NotesHttpGateway
+from app.cli.gateways.notes_http_gateway import NotesMaintenanceHttpGateway
 from app.cli.gateways.ops_http_gateway import OpsMaintenanceHttpGateway
 from app.cli.type_validate.command_option_enums import MutationOperationKindOption
 from app.main import app
@@ -150,7 +150,7 @@ def test_registered_verified_upsert_roundtrips_create_replay_update_cas_and_outc
                 ),
             )
 
-        outcome = await NotesHttpGateway(_client()).mutation_outcome(
+        outcome = await NotesMaintenanceHttpGateway(_client()).mutation_outcome(
             operation=MutationOperationKindOption.VERIFIED_UPSERT,
             idempotency_key="wp15:update",
         )

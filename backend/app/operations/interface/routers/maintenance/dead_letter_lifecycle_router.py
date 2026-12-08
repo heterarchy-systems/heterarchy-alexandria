@@ -54,7 +54,15 @@ async def inspect_maintenance_dead_letter(
         Depends(Provide[ApplicationContainer.maintenance_dlq_service]),
     ],
 ) -> MaintenanceDeadLetterInspectionResponse:
-    """Inspect exact live or archived dead-letter evidence."""
+    """Inspect exact live or archived dead-letter evidence.
+
+    Args:
+        entry_id: Dead-letter stream entry identifier.
+        service: Injected DLQ lifecycle application service.
+
+    Returns:
+        Operator-visible dead-letter inspection response.
+    """
     lifecycle = _required_dlq_service(service)
     result = await lifecycle.inspect(entry_id)
     return MaintenanceDeadLetterInspectionResponse.from_entity(result)
@@ -79,7 +87,16 @@ async def retry_maintenance_dead_letter(
         Depends(Provide[ApplicationContainer.maintenance_dlq_service]),
     ],
 ) -> MaintenanceDeadLetterRetryResponse:
-    """Preview or same-ID retry one evidence-approved terminal job."""
+    """Preview or same-ID retry one evidence-approved terminal job.
+
+    Args:
+        entry_id: Dead-letter stream entry identifier.
+        request: Validated retry preview/apply request.
+        service: Injected DLQ lifecycle application service.
+
+    Returns:
+        Bounded same-ID retry response.
+    """
     lifecycle = _required_dlq_service(service)
     result = await lifecycle.retry(
         entry_id,
@@ -104,7 +121,15 @@ async def reconcile_maintenance_dead_letter(
         Depends(Provide[ApplicationContainer.maintenance_dlq_service]),
     ],
 ) -> MaintenanceDeadLetterReconcileResponse:
-    """Read batch note receipts without requeueing unknown effects."""
+    """Reconcile retained dead-letter evidence without mutating the queue.
+
+    Args:
+        entry_id: Dead-letter stream entry identifier.
+        service: Injected DLQ lifecycle application service.
+
+    Returns:
+        Operator-visible dead-letter reconciliation response.
+    """
     lifecycle = _required_dlq_service(service)
     result = await lifecycle.reconcile(entry_id)
     return MaintenanceDeadLetterReconcileResponse.from_entity(result)
@@ -129,7 +154,16 @@ async def retire_maintenance_dead_letter(
         Depends(Provide[ApplicationContainer.maintenance_dlq_service]),
     ],
 ) -> MaintenanceDeadLetterRetireResponse:
-    """Archive provenance before exact Redis cleanup of one entry."""
+    """Archive provenance before exact Redis cleanup of one entry.
+
+    Args:
+        entry_id: Dead-letter stream entry identifier.
+        request: Validated retirement classification and operator metadata.
+        service: Injected DLQ lifecycle application service.
+
+    Returns:
+        Durable retirement provenance and cleanup state.
+    """
     lifecycle = _required_dlq_service(service)
     result = await lifecycle.retire(
         entry_id,

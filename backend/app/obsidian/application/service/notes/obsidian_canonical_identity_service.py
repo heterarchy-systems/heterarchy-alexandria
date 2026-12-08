@@ -17,7 +17,6 @@ from app.obsidian.domain.contracts.obsidian_logical_identity import (
 )
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianCanonicalIdentityResult,
-    ObsidianExactPathStatus,
     ObsidianNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolution
@@ -29,7 +28,6 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.shared.exceptions.obsidian_exceptions import (
-    ObsidianNotFoundError,
     ObsidianValidationError,
 )
 
@@ -50,58 +48,17 @@ class ObsidianCanonicalIdentityService:
         Args:
             reader: Canonical note reader.
             inventory: Bounded Markdown source inventory.
+            vault_config_store: Live managed-root configuration authority.
         """
         self._reader = reader
         self._inventory = inventory
         self._vault_config_store = vault_config_store
-
-    async def check_path(self, path: str) -> ObsidianExactPathStatus:
-        """Return exact managed-path existence without fuzzy search fallback."""
-        canonical_path = canonical_managed_note_path(
-            path=path,
-            alexandria_root=self._vault_config_store.current().alexandria_root,
-        )
-        try:
-            note = await self._reader.read_note_by_path(canonical_path)
-        except ObsidianNotFoundError:
-            return ObsidianExactPathStatus(
-                exists=False,
-                relative_path=canonical_path,
-            )
-        return ObsidianExactPathStatus(
-            exists=True,
-            relative_path=canonical_path,
-            note_id=note.note_id,
-            index_status=note.index_status,
-        )
-
-    async def resolve(
-        self,
-        project: str,
-        report: str,
-        date: str,
-        entity: str,
-        edition: str | None = None,
-    ) -> ObsidianCanonicalIdentityResult:
-        """Resolve one logical report identity using canonical metadata and aliases."""
-        return await self._resolve_from_snapshot(
-            project=project,
-            report=report,
-            date=date,
-            entity=entity,
-            edition=edition,
-            active_only=False,
-        )
 
     async def resolve_logical_identity(
         self,
         identity: ObsidianLogicalIdentity,
     ) -> ObsidianCanonicalIdentityResult:
         """Resolve one shared logical identity against current active notes.
-
-        This is the high-level write boundary. The scalar ``resolve`` method
-        serves diagnostics, while this entry point makes lifecycle eligibility
-        explicit for agent writes.
 
         Args:
             identity: Shared logical identity to resolve.

@@ -15,8 +15,8 @@ from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import
     source_matches_hash,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import (
-    _read_source_text,
     note_index_from_path,
+    read_source_text,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.entities.obsidian_note import (
@@ -74,9 +74,7 @@ def persist_and_index(
         ObsidianWriteConflictError: The source no longer matches the CAS value.
     """
     if expected_source_hash is not None:
-        current_hash = hash_text(
-            _read_source_text(path=absolute, max_source_bytes=None)
-        )
+        current_hash = hash_text(read_source_text(path=absolute, max_source_bytes=None))
         if current_hash != expected_source_hash:
             raise ObsidianWriteConflictError(
                 "OBSIDIAN_WRITE_CONFLICT: source changed before repair persistence",
@@ -188,7 +186,7 @@ def restore_source_if_owned(
         ObsidianWriteConflictError: Source changed or cannot be verified for rollback.
     """
     try:
-        current = _read_source_text(absolute, max_source_bytes=None)
+        current = read_source_text(absolute, max_source_bytes=None)
     except (OSError, UnicodeError) as exc:
         raise ObsidianWriteConflictError(
             "OBSIDIAN_WRITE_CONFLICT: source cannot be verified before repair rollback"

@@ -57,14 +57,14 @@ SERVICE_OBSIDIAN_VAULT_PATH/Alexandria/Memory Compacts/
 
 Override the folder with `SERVICE_MEMORY_COMPACT_NOTE_DIR` when the vault needs a different layout. Each note includes YAML frontmatter with `alexandria_type: memory_compact`, stable `id`, lifecycle `status`, coverage timestamps, and source refs.
 
-After manual vault edits, rebuild the PostgreSQL index with the registered MCP
-maintenance tool or HTTP route:
+After manual vault edits, rebuild the PostgreSQL index with the package CLI or
+HTTP route:
 
 ```bash
+heterarchy-alexandria ops recover --reindex-vault
+# or:
 curl -fsS -X POST http://127.0.0.1:8000/obsidian/index/rebuild | jq
 ```
 
-Use `alexandria_get_current_memory_compact`,
-`alexandria_memory_steward_readiness`, and
-`alexandria_memory_steward_refresh_current_compact` for the Memory Steward
-lifecycle.
+Use `heterarchy-alexandria compact {get, readiness, coverage, refresh, edit, review, apply}`
+for the Memory Steward compact lifecycle.

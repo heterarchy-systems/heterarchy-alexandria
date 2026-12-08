@@ -96,15 +96,3 @@ def blocked_run(plan: RecoveryPlan, manifest_path: Path) -> RecoveryRun:
         next_actions=plan.next_actions,
         manifest_path=str(manifest_path),
     )
-
-
-def default_retry_idempotency_key(parent_run_id: str) -> str:
-    """Derive the default idempotency key for retrying a parent recovery run.
-
-    Args:
-        parent_run_id: Identifier of the parent recovery run being retried.
-
-    Returns:
-        Deterministic retry idempotency key string.
-    """
-    return f"retry:{parent_run_id}"

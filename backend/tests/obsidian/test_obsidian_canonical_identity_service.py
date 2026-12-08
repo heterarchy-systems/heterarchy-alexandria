@@ -10,8 +10,11 @@ import anyio
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
+from app.platform.composition.obsidian import create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
+from app.obsidian.domain.contracts.obsidian_logical_identity import (
+    ObsidianLogicalIdentity,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
@@ -77,28 +80,26 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
                 )
             )
 
-            exact = await service.check_path(
-                note.relative_path.removeprefix("Alexandria/")
+            resolved = await service.resolve_logical_identity(
+                ObsidianLogicalIdentity(
+                    project="Crypto Intelligence Trader",
+                    report="XRP Morning Read",
+                    date="2026-08-03",
+                    entity="XRP",
+                )
             )
-            resolved = await service.resolve(
-                project="Crypto Intelligence Trader",
-                report="XRP Morning Read",
-                date="2026-08-03",
-                entity="XRP",
-            )
-            generated = await service.resolve(
-                project="Crypto Intelligence Trader",
-                report="Ethereum Morning Read",
-                date="2026-08-04",
-                entity="Ethereum",
+            generated = await service.resolve_logical_identity(
+                ObsidianLogicalIdentity(
+                    project="Crypto Intelligence Trader",
+                    report="Ethereum Morning Read",
+                    date="2026-08-04",
+                    entity="Ethereum",
+                )
             )
         finally:
             await session.close()
             await database.shutdown()
 
-        assert exact.exists is True
-        assert exact.note_id == note.note_id
-        assert exact.relative_path == note.relative_path
         assert resolved.resolution == "EXISTING_CANONICAL_FAMILY"
         assert resolved.canonical_report_family == "Ripple Morning Read"
         assert resolved.canonical_path == note.relative_path
@@ -156,12 +157,14 @@ def test_canonical_identity_matches_frontmatter_not_inventory_search_fields(
                 reader=obsidian.notes.reader,
                 inventory=obsidian.inventory,
                 vault_config_store=store,
-            ).resolve(
-                project="Crypto Intelligence Trader",
-                report="Morning Read",
-                date="2026-08-03",
-                entity="Ethereum",
-                edition="asia",
+            ).resolve_logical_identity(
+                ObsidianLogicalIdentity(
+                    project="Crypto Intelligence Trader",
+                    report="Morning Read",
+                    date="2026-08-03",
+                    entity="Ethereum",
+                    edition="asia",
+                )
             )
         finally:
             await session.close()

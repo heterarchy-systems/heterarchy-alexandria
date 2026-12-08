@@ -23,8 +23,8 @@ from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import
     source_matches_hash,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import (
-    _read_source_text,
     note_index_from_path,
+    read_source_text,
 )
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_service import (
     ObsidianVerifiedUpsertService,
@@ -235,19 +235,19 @@ def acquisition_counters(monkeypatch: pytest.MonkeyPatch) -> _AcquisitionCounter
 
     def count_indexer_read(path: Path, max_source_bytes: int | None) -> str:
         counters.indexer_reads += 1
-        return _read_source_text(path, max_source_bytes=max_source_bytes)
+        return read_source_text(path, max_source_bytes=max_source_bytes)
 
     monkeypatch.setattr(
-        "app.obsidian.application.notes.obsidian_note_indexer._read_source_text",
+        "app.obsidian.application.notes.obsidian_note_indexer.read_source_text",
         count_indexer_read,
     )
 
     def count_verification_read(path: Path, max_source_bytes: int | None) -> str:
         counters.verification_reads += 1
-        return _read_source_text(path, max_source_bytes=max_source_bytes)
+        return read_source_text(path, max_source_bytes=max_source_bytes)
 
     monkeypatch.setattr(
-        "app.obsidian.application.notes.lifecycle.obsidian_authoritative_read._read_source_text",
+        "app.obsidian.application.notes.lifecycle.obsidian_authoritative_read.read_source_text",
         count_verification_read,
     )
 

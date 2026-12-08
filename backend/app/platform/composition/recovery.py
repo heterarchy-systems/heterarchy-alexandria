@@ -20,14 +20,8 @@ from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_servic
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
 )
-from app.obsidian.application.notes.mutations.outcome_service import (
-    ObsidianMutationOutcomeService,
-)
 from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
     ObsidianGraphIssueListQuery,
-)
-from app.obsidian.domain.entities.obsidian_mutation_outcome import (
-    ObsidianMutationOutcome,
 )
 from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
     ObsidianMutationOutcomeStatus,
@@ -68,9 +62,6 @@ def create_maintenance_dlq_service(
     reader: MaintenanceDeadLetterReader | None,
     writer: MaintenanceDeadLetterWriter | None,
     archive_namespace: str,
-    outcome_factory: Callable[
-        [], ObsidianMutationOutcomeService | Awaitable[ObsidianMutationOutcomeService]
-    ],
 ) -> MaintenanceDeadLetterLifecycleService | None:
     """Compose DLQ coordination with its existing durable/effect owners.
 
@@ -79,7 +70,6 @@ def create_maintenance_dlq_service(
         reader: Existing Redis DLQ reader, absent when disabled.
         writer: Existing Redis DLQ writer, absent when disabled.
         archive_namespace: Configured DLQ stream identity.
-        outcome_factory: Request-scoped canonical note receipt reader.
 
     Returns:
         Enabled lifecycle service or explicit disabled capability.
@@ -87,7 +77,7 @@ def create_maintenance_dlq_service(
     if reader is None or writer is None:
         return None
 
-    async def read_payload(identity: str) -> dict[str, JSONValue] | None:
+    async def read_archive(identity: str) -> dict[str, JSONValue] | None:
         async with database.request_session() as session:
             return await MaintenanceJobPayloadStore(session).load(identity)
 
@@ -97,19 +87,12 @@ def create_maintenance_dlq_service(
                 payload_id=identity, kind="maintenance_dlq_retirement", body=body
             )
 
-    async def read_outcome(identity: str) -> ObsidianMutationOutcome:
-        async with database.request_session():
-            service = await resolve_recovery_service(outcome_factory)
-            return await service.note_write_outcome(identity)
-
     return MaintenanceDeadLetterLifecycleService(
         reader=reader,
         writer=writer,
         archive_namespace=archive_namespace,
-        payload_reader=read_payload,
-        archive_reader=read_payload,
+        archive_reader=read_archive,
         archive_writer=write_archive,
-        note_outcome_reader=read_outcome,
     )
 
 

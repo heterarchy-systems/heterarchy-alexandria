@@ -13,7 +13,6 @@ from app.operations.application.maintenance_job_queue import (
     MaintenanceQueueUnavailableError,
 )
 from app.operations.domain.entities.maintenance_job import (
-    BatchNoteWriteJobResult,
     EmbeddingReindexJobResult,
     MaintenanceJobSnapshot,
 )
@@ -76,7 +75,7 @@ class MaintenanceExecutionReadback:
         self,
         delivery: MaintenanceJobDelivery,
         attempt: int,
-        result: EmbeddingReindexJobResult | BatchNoteWriteJobResult,
+        result: EmbeddingReindexJobResult,
         error: RedisError | MaintenanceQueueUnavailableError,
         *,
         admission_owner: MaintenanceJobConsumer,

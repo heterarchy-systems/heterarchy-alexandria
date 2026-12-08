@@ -12,8 +12,8 @@ from app.obsidian.infrastructure.markdown.paths import (
     safe_relative_path,
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
-from app.shared.serialization.orjson_codec import dumps_pretty_json, loads_json
-from app.shared.types.extra_types import JSONObject, JSONValue
+from app.shared.serialization.orjson_codec import loads_json
+from app.shared.types.extra_types import JSONValue
 
 
 class ObsidianVaultConfigPayload(TypedDict, closed=True):
@@ -54,7 +54,6 @@ class ObsidianVaultConfigStore:
         self._config_path = (
             None if config_path is None else _resolve_config_path(config_path)
         )
-        self._runtime_override: ObsidianVaultConfig | None = None
 
     def current(self) -> ObsidianVaultConfig:
         """Return the persisted override or the AppConfig fallback.
@@ -62,8 +61,6 @@ class ObsidianVaultConfigStore:
         Returns:
             Active Obsidian vault configuration.
         """
-        if self._runtime_override is not None:
-            return self._runtime_override
         if self._config_path is None or not self._config_path.exists():
             return self._default_config
         try:
@@ -95,41 +92,6 @@ class ObsidianVaultConfigStore:
             vault_path=resolve_vault_path(vault_path),
             alexandria_root=root,
         )
-
-    def save(self, config: ObsidianVaultConfig) -> None:
-        """Persist a runtime vault override.
-
-        Args:
-            config: Normalized vault configuration to persist.
-
-        Returns:
-            None.
-        """
-        payload: JSONObject = {
-            "vault_path": str(config.vault_path),
-            "alexandria_root": config.alexandria_root,
-        }
-        self._runtime_override = config
-        if self._config_path is None:
-            return
-        self._config_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self._config_path.with_suffix(f"{self._config_path.suffix}.tmp")
-        temp_path.write_bytes(dumps_pretty_json(payload))
-        temp_path.replace(self._config_path)
-
-    def update(self, vault_path: str, alexandria_root: str) -> ObsidianVaultConfig:
-        """Normalize and persist a runtime vault override.
-
-        Args:
-            vault_path: User-supplied Obsidian vault root.
-            alexandria_root: Managed folder inside the vault.
-
-        Returns:
-            Persisted vault configuration.
-        """
-        config = self.normalized(vault_path=vault_path, alexandria_root=alexandria_root)
-        self.save(config)
-        return config
 
 
 def _resolve_config_path(config_path: str) -> Path:

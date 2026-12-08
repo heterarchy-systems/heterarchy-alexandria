@@ -18,7 +18,6 @@ from app.operations.application.maintenance_job_queue import (
     MaintenanceQueueUnavailableError,
 )
 from app.operations.domain.entities.maintenance_job import (
-    BatchNoteWriteJobResult,
     EmbeddingReindexJobResult,
 )
 from app.operations.domain.event_enum.maintenance_job_enums import MaintenanceJobStatus
@@ -248,7 +247,7 @@ class RedisMaintenanceJobConsumer(MaintenanceJobConsumer):
         self,
         delivery: MaintenanceJobDelivery,
         attempt: int,
-        result: EmbeddingReindexJobResult | BatchNoteWriteJobResult,
+        result: EmbeddingReindexJobResult,
     ) -> bool:
         """Publish success only for the admitted generation and attempt.
 

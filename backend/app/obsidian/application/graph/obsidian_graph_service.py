@@ -9,7 +9,6 @@ from app.obsidian.domain.repositories.index import (
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
     IObsidianGraphProjectionReader,
 )
-from app.obsidian.infrastructure.markdown.paths import safe_relative_path
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianGraphUnavailableError,
     ObsidianNotFoundError,
@@ -27,34 +26,11 @@ class ObsidianGraphService:
         """Initialize ObsidianGraphService state and dependencies.
 
         Args:
+            repository: Indexed note persistence reader.
             graph_reader: Optional active graph projection reader.
         """
         self._repository = repository
         self._graph_reader = graph_reader
-
-    async def related_notes_by_path(
-        self,
-        relative_path: str,
-        limit: int = 10,
-    ) -> list[ObsidianRelatedNote]:
-        """Return graph-related notes for one vault-relative path.
-
-        Args:
-            relative_path: Vault-relative Markdown path.
-            limit: Maximum related-note count.
-        Returns:
-            Ranked graph-related notes.
-        """
-        graph_reader = self._require_graph_reader()
-        safe_path = str(safe_relative_path(relative_path))
-        note = await self._repository.get_by_path(safe_path)
-        if note is None:
-            raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
-        return await self._hydrate_related(
-            graph_reader=graph_reader,
-            note_id=note.note_id,
-            limit=limit,
-        )
 
     async def related_notes(
         self,

@@ -9,8 +9,8 @@ import anyio.to_thread
 from pydantic import TypeAdapter
 
 from app.obsidian.domain.entities.obsidian_relation import ObsidianRelateCheckpoint
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -24,7 +24,7 @@ _CHECKPOINT_ADAPTER: TypeAdapter[ObsidianRelateCheckpoint] = TypeAdapter(
 
 def open_store(
     vault_config_store: ObsidianVaultConfigStore,
-) -> ObsidianReportBundleRunStore:
+) -> ObsidianCheckpointRunStore:
     """Construct the existing run store from the current managed vault.
 
     Args:
@@ -33,11 +33,11 @@ def open_store(
     Returns:
         Store shared with all checkpoint operations for this invocation.
     """
-    return ObsidianReportBundleRunStore(vault_config_store.current().vault_path)
+    return ObsidianCheckpointRunStore(vault_config_store.current().vault_path)
 
 
 async def load_checkpoint(
-    store: ObsidianReportBundleRunStore,
+    store: ObsidianCheckpointRunStore,
     key: str,
 ) -> ObsidianRelateCheckpoint | None:
     """Load a relation checkpoint through AnyIO's bounded worker lane.
@@ -56,7 +56,7 @@ async def load_checkpoint(
 
 
 async def save_checkpoint(
-    store: ObsidianReportBundleRunStore,
+    store: ObsidianCheckpointRunStore,
     key: str,
     record: ObsidianRelateCheckpoint,
 ) -> None:

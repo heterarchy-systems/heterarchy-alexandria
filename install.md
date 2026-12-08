@@ -177,35 +177,39 @@ The FastAPI app exposes Streamable HTTP MCP at:
 http://127.0.0.1:8000/mcp/
 ```
 
-Configure the MCP client with that endpoint. The installed CLI currently exposes
-the `mcp` and `memory-steward` command groups. Inspect the supported commands
-and options with:
+Configure the MCP client with that endpoint. The installed CLI exposes the
+`mcp`, `compact`, `notes`, `graph`, and `ops` command groups. Inspect the
+supported commands and options with:
 
 ```bash
 cd backend
 uv run --no-sync --no-editable heterarchy-alexandria --help
 uv run --no-sync --no-editable heterarchy-alexandria mcp --help
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward --help
+uv run --no-sync --no-editable heterarchy-alexandria compact --help
+uv run --no-sync --no-editable heterarchy-alexandria notes --help
+uv run --no-sync --no-editable heterarchy-alexandria graph --help
+uv run --no-sync --no-editable heterarchy-alexandria ops --help
 ```
 
-After the backend is running, run a Memory Steward check with:
+After the backend is running, verify Core 5 MCP tool exposure and operational/compact
+readiness with:
 
 ```bash
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward check \
-  --project heterarchy-alexandria \
-  --summary
+uv run --no-sync --no-editable heterarchy-alexandria mcp smoke-tools
+uv run --no-sync --no-editable heterarchy-alexandria ops readiness
+uv run --no-sync --no-editable heterarchy-alexandria compact readiness \
+  --project heterarchy-alexandria
 ```
 
-Vault maintenance is available through the current API and MCP tools:
+Safe vault moves and note diagnostics are available through the CLI and backend HTTP API:
 
-| Operation | HTTP API | MCP tool |
+| Operation | HTTP API | CLI command |
 | --- | --- | --- |
-| Inventory managed notes | `POST /obsidian/vault/inventory` | `alexandria_vault_inventory` |
-| Search managed paths | `POST /obsidian/vault/path-search` | `alexandria_vault_path_search` |
-| Plan safe moves | `POST /obsidian/vault/move-plan` | `alexandria_vault_move_plan` |
-| Apply explicit safe moves | `POST /obsidian/vault/apply-moves` | `alexandria_vault_apply_moves` |
+| Plan safe moves | `POST /obsidian/vault/move-plan` | `heterarchy-alexandria notes move-plan` |
+| Apply explicit safe moves | `POST /obsidian/vault/apply-moves` | `heterarchy-alexandria notes move-plan --apply` |
+| Verify source/index/graph state | `POST /obsidian/verified-upsert/verify` | `heterarchy-alexandria ops verify` |
 
-Review the move-plan response before sending explicit moves to the apply route.
+Review the dry-run `move-plan` response before passing `--apply`.
 
 For request schemas, consult the local FastAPI OpenAPI document when enabled.
 

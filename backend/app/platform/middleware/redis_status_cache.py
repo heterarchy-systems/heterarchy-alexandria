@@ -28,7 +28,6 @@ _EMBEDDING_CACHE_KEY = "alexandria:cache:embedding-health:v1"
 _INVALIDATION_PATHS = {
     "/obsidian/graph/projection/rebuild": (_GRAPH_CACHE_KEY,),
     "/obsidian/index/rebuild": (_GRAPH_CACHE_KEY, _EMBEDDING_CACHE_KEY),
-    "/memory/contexts/retrieval/soft-rebuild": (_EMBEDDING_CACHE_KEY,),
     "/operations/maintenance/embedding-reindex/jobs": (_EMBEDDING_CACHE_KEY,),
 }
 

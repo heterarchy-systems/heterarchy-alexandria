@@ -12,8 +12,8 @@ Memory Steward를 호출한다.
 ## 상태 확인
 
 ```bash
-heterarchy-alexandria memory-steward readiness --project heterarchy-alexandria
-curl -fsS http://127.0.0.1:8000/operations/readiness | jq
+heterarchy-alexandria compact readiness --project heterarchy-alexandria
+heterarchy-alexandria ops readiness
 ```
 
 예상 출력 일부:
@@ -28,11 +28,10 @@ Hermes가 Alexandria를 사용할 때 해야 할 일:
 
 1. 현재 대화, local memory, loaded/local/built-in skill을 먼저 확인한다.
 2. 그 정보가 충분하면 Alexandria를 쓰지 않는다.
-3. 로컬 정보가 부족하거나 이전 작업/결정/핸드오프/버그 원인/장기기억이 필요하면 current Memory Compact를 먼저 읽는다.
-4. 그래도 부족하면 Context Vault recall/RAG로 좁게 찾고, reusable capability가 필요할 때 library skill/prompt search를 사용한다.
-5. 중요한 decision, handoff, bug root cause, reusable workflow는 Alexandria에 저장한다.
-6. Memory Steward compact/reconciliation은 current MCP tools 또는 등록된
-   `memory-steward` CLI를 사용한다.
+3. 로컬 정보가 부족하거나 이전 작업/결정/핸드오프/버그 원인/장기기억이 필요하면 `heterarchy-alexandria compact get`으로 current Memory Compact를 먼저 읽는다.
+4. 그래도 부족하면 Core 5 MCP 도구(`alexandria_context_brief`, `alexandria_recall`, `alexandria_read_note`)로 좁게 찾는다.
+5. 중요한 decision, handoff, bug root cause, reusable workflow는 `alexandria_verified_upsert` 또는 `heterarchy-alexandria notes`로 저장하고 `alexandria_relate`로 연결한다.
+6. Memory Steward compact 관리는 `heterarchy-alexandria compact` CLI를 사용한다.
 
 ## Session scope
 

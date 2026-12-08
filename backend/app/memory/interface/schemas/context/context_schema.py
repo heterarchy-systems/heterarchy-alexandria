@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import Field, StringConstraints, field_validator
+from pydantic import Field
 
 from app.memory.domain.event_enum.context_enums import (
     ContextContentFormat,
@@ -193,47 +193,6 @@ class ContextResponse(StrictSchemaModel):
     ]
     is_archived: Annotated[
         bool, Field(description="Is archived for this context response.")
-    ]
-
-
-class ContextSupersedeRequest(StrictSchemaModel):
-    """Request to link one canonical Context to its replacement."""
-
-    replacement_context_id: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1),
-        Field(
-            description="Replacement context identifier for this context supersede request."
-        ),
-    ]
-
-    @field_validator("replacement_context_id")
-    @classmethod
-    def normalize_replacement_context_id(cls, value: str) -> str:
-        """Normalize and reject a blank replacement identifier.
-
-        Args:
-            value: Raw replacement Context identifier.
-
-        Returns:
-            Trimmed replacement Context identifier.
-        """
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("replacement_context_id must not be blank")
-        return normalized
-
-
-class ContextSupersedeResponse(StrictSchemaModel):
-    """Bidirectional canonical Context supersede result."""
-
-    superseded: Annotated[
-        ContextResponse,
-        Field(description="Superseded for this context supersede response."),
-    ]
-    replacement: Annotated[
-        ContextResponse,
-        Field(description="Replacement for this context supersede response."),
     ]
 
 

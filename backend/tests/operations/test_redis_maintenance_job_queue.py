@@ -12,14 +12,10 @@ from tests.config_test_data import (
 )
 
 from app.operations.application.maintenance_job_queue import (
-    MaintenanceDeadLetterNotFoundError,
-    MaintenanceDeadLetterSourceGoneError,
     MaintenanceQueueUnavailableError,
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.domain.entities.maintenance_job import (
-    BatchNoteWriteJobItem,
-    BatchNoteWriteJobResult,
     MaintenanceJobRequest,
     MaintenanceJobSnapshot,
 )
@@ -39,18 +35,12 @@ from app.operations.infrastructure.maintenance_codec.snapshots import (
 from app.operations.infrastructure.maintenance_codec.streams import (
     RedisDeadLetterDecoder,
 )
-from app.operations.infrastructure.maintenance_queue.mutations import (
-    RedisDeadLetterWriter,
-)
 from app.operations.infrastructure.maintenance_queue.sources import (
     RedisDeadLetterReader,
 )
 from app.operations.infrastructure.redis_maintenance_job_queue import (
     RedisMaintenanceJobSubmitter,
     create_maintenance_worker_client,
-)
-from app.operations.infrastructure.redis_maintenance_job_scripts import (
-    ENQUEUE_MAINTENANCE_JOB_SCRIPT,
 )
 from app.platform.config.redis_config import MaintenanceQueueConfig
 
@@ -107,18 +97,6 @@ class _FakeRedis:
         if stream.endswith("dead:v1"):
             return len(self.dead_letter_entries)
         return len(self.source_entries)
-
-    async def xtrim(
-        self,
-        name: str,
-        *,
-        maxlen: int,
-        approximate: bool,
-    ) -> int:
-        self.xtrim_calls.append((name, maxlen, approximate))
-        removed = len(self.dead_letter_entries)
-        self.dead_letter_entries.clear()
-        return removed
 
 
 def test_enqueue_returns_queued_snapshot() -> None:
@@ -179,48 +157,6 @@ def test_worker_client_read_timeout_has_headroom_above_stream_block() -> None:
     assert client.connection_pool.connection_kwargs["socket_timeout"] == 10.0
 
 
-def test_batch_note_write_result_roundtrips_through_status_hash() -> None:
-    """A batch write job result decodes by kind from the status hash."""
-    encoded = MaintenanceResultCodec.encode_batch_note_write_result(
-        BatchNoteWriteJobResult(
-            succeeded=1,
-            conflicted=1,
-            failed=0,
-            items=(
-                BatchNoteWriteJobItem(
-                    path="Alexandria/A.md",
-                    status="updated",
-                    content_hash="hash-1",
-                ),
-                BatchNoteWriteJobItem(
-                    path="Alexandria/B.md",
-                    status="conflict",
-                    current_content_hash="hash-2",
-                ),
-            ),
-        )
-    )
-    fields = {
-        **_status_fields(),
-        "kind": MaintenanceJobKind.BATCH_NOTE_WRITE.value,
-        "result_json": encoded.decode("utf-8"),
-    }
-
-    async def scenario() -> MaintenanceJobSnapshot:
-        fake = _FakeRedis()
-        fake.status_fields = fields
-        return await _submitter(fake).get("job-1")
-
-    snapshot = anyio.run(scenario)
-
-    assert snapshot.kind is MaintenanceJobKind.BATCH_NOTE_WRITE
-    result = snapshot.result
-    assert isinstance(result, BatchNoteWriteJobResult)
-    assert (result.succeeded, result.conflicted, result.failed) == (1, 1, 0)
-    assert result.items[0].content_hash == "hash-1"
-    assert result.items[1].current_content_hash == "hash-2"
-
-
 def test_list_dead_letters_returns_newest_entries_bounded() -> None:
     """Dead-letter listing should decode bounded newest-first entries."""
 
@@ -238,75 +174,6 @@ def test_list_dead_letters_returns_newest_entries_bounded() -> None:
     entry_id, job_id, attempts = anyio.run(scenario)
 
     assert (entry_id, job_id, attempts) == ("3-0", "job-9", 3)
-
-
-def test_purge_dead_letters_reports_prior_length_and_trims() -> None:
-    """Purging should report how many entries existed before the trim."""
-
-    async def scenario() -> tuple[int, _FakeRedis]:
-        fake = _FakeRedis()
-        fake.dead_letter_entries = [
-            _dead_letter_entry("1-0"),
-            _dead_letter_entry("2-0"),
-        ]
-        writer = _writer(fake)
-        purged = await writer.purge_dead_letters()
-        return purged, fake
-
-    purged, fake = anyio.run(scenario)
-
-    assert purged == 2
-    assert fake.dead_letter_entries == []
-    assert fake.xtrim_calls == [("alexandria:maintenance:dead:v1", 0, False)]
-
-
-def test_replay_dead_letter_enqueues_fresh_job_from_source_request() -> None:
-    """Replay should re-enqueue the original request as a new job."""
-
-    async def scenario() -> MaintenanceJobSnapshot:
-        fake = _FakeRedis()
-        fake.dead_letter_entries = [_dead_letter_entry("5-0")]
-        fake.source_entries = [_source_entry("1-0")]
-        writer = _writer(fake)
-        snapshot = await writer.replay_dead_letter("5-0")
-        config = _config()
-        assert fake.calls == [
-            ("xrange", config.dead_letter_stream_name),
-            ("xrange", config.stream_name),
-            ("eval", ENQUEUE_MAINTENANCE_JOB_SCRIPT),
-            ("hgetall", f"{config.status_key_prefix}:job-1"),
-        ]
-        return snapshot
-
-    snapshot = anyio.run(scenario)
-
-    assert snapshot.job_id == "job-1"
-    assert snapshot.status is MaintenanceJobStatus.QUEUED
-
-
-def test_replay_dead_letter_unknown_entry_raises_not_found() -> None:
-    """Replaying an unknown dead-letter identifier should fail explicitly."""
-
-    async def scenario() -> None:
-        fake = _FakeRedis()
-        writer = _writer(fake)
-        with pytest.raises(MaintenanceDeadLetterNotFoundError):
-            await writer.replay_dead_letter("404-0")
-
-    anyio.run(scenario)
-
-
-def test_replay_dead_letter_trimmed_source_raises_source_gone() -> None:
-    """Replay without a retained source entry must not enqueue anything."""
-
-    async def scenario() -> None:
-        fake = _FakeRedis()
-        fake.dead_letter_entries = [_dead_letter_entry("5-0")]
-        writer = _writer(fake)
-        with pytest.raises(MaintenanceDeadLetterSourceGoneError):
-            await writer.replay_dead_letter("5-0")
-
-    anyio.run(scenario)
 
 
 def test_maintenance_codec_rejects_corrupt_enums_and_json_with_queue_unavailable_error() -> (
@@ -334,9 +201,6 @@ def test_maintenance_codec_rejects_corrupt_enums_and_json_with_queue_unavailable
         MaintenanceResultCodec.decode_embedding_result("{invalid-json")
 
     with pytest.raises(MaintenanceQueueUnavailableError):
-        MaintenanceResultCodec.decode_batch_note_write_result("{invalid-json")
-
-    with pytest.raises(MaintenanceQueueUnavailableError):
         MaintenanceAttemptHistoryCodec.decode_text("{invalid-json")
 
     with pytest.raises(MaintenanceQueueUnavailableError):
@@ -360,20 +224,6 @@ def _reader(fake: _FakeRedis) -> RedisDeadLetterReader:
     submitter = _submitter(fake)
     return RedisDeadLetterReader(
         client=cast(Redis, fake), config=config, submitter=submitter
-    )
-
-
-def _writer(fake: _FakeRedis) -> RedisDeadLetterWriter:
-    config = _config()
-    submitter = _submitter(fake)
-    reader = RedisDeadLetterReader(
-        client=cast(Redis, fake), config=config, submitter=submitter
-    )
-    return RedisDeadLetterWriter(
-        client=cast(Redis, fake),
-        config=config,
-        submitter=submitter,
-        reader=reader,
     )
 
 

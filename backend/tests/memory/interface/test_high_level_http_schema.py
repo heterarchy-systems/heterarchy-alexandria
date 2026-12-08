@@ -39,12 +39,12 @@ class _RecallHttpFake:
             recall_scopes=(ContextScope.GLOBAL,),
             effective_strategy=RagStrategy.AUTO,
             outcome=RecallOutcome.SEARCH_EXHAUSTED,
-            warnings=(),
+            warnings=("PROJECT:identity_unavailable",),
             matches=(),
             context_pack="# Alexandria Context Pack\n",
             trace=RecallTrace(
                 stages=(),
-                skipped_scopes=(),
+                skipped_scopes=("PROJECT:identity_unavailable",),
                 fallback_expansion=(),
                 degraded_subsystems=(),
                 outcome=RecallOutcome.SEARCH_EXHAUSTED,
@@ -86,12 +86,16 @@ def test_recall_json_timestamps_reach_typed_application_requests() -> None:
         recall_response = client.post(
             "/memory/recall",
             json={
-                "query": "historical decision",
+                "query": " historical decision ",
                 "as_of": "2026-09-08T00:00:00Z",
             },
         )
 
     assert recall_response.status_code == 200, recall_response.text
+    payload = recall_response.json()
+    assert payload["outcome"] == "SEARCH_EXHAUSTED"
+    assert payload["trace"]["skipped_scopes"] == ["PROJECT:identity_unavailable"]
+    assert recall_fake.requests[0].query == "historical decision"
     assert recall_fake.requests[0].as_of == datetime(2026, 9, 8, tzinfo=UTC)
 
 

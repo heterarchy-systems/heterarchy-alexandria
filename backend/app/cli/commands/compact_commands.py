@@ -12,7 +12,6 @@ from app.cli.gateways.compact_http_gateway import (
     CompactHttpGateway,
 )
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.output import run_json_command
 from app.cli.type_validate.command_option_enums import StewardReadinessMode
 from app.cli.type_validate.command_options import (
     ApplyOption,
@@ -22,7 +21,6 @@ from app.cli.type_validate.command_options import (
     ProjectOption,
 )
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
-from app.shared.types.extra_types import JSONValue
 
 
 class CompactStewardCommands:
@@ -52,15 +50,13 @@ class CompactStewardCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = CompactHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.readiness(
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactHttpGateway(client).readiness(
                 mode=mode,
                 project=project,
                 max_compact_age_days=max_compact_age_days,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def coverage(
@@ -125,9 +121,8 @@ class CompactStewardCommands:
             field_name="not-expected",
         )
 
-        async def operation() -> JSONValue:
-            gateway = CompactHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.temporal_coverage(
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactHttpGateway(client).temporal_coverage(
                 project=project,
                 start_date=start_date,
                 end_date=end_date,
@@ -135,8 +130,7 @@ class CompactStewardCommands:
                 not_expected=not_expected,
                 timezone=timezone,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def refresh(
@@ -230,9 +224,8 @@ class CompactStewardCommands:
             field_name="final-markdown",
         )
 
-        async def operation() -> JSONValue:
-            gateway = CompactHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.refresh_current(
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactHttpGateway(client).refresh_current(
                 project=project,
                 max_compact_age_days=max_compact_age_days,
                 apply=apply,
@@ -243,8 +236,7 @@ class CompactStewardCommands:
                 semantic_template=template_value,
                 final_markdown=markdown_value,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def get(
@@ -295,9 +287,8 @@ class CompactStewardCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = CompactHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.get_compact(
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactHttpGateway(client).get_compact(
                 project=project,
                 compact_id=compact_id,
                 list_artifacts=list_artifacts,
@@ -305,8 +296,7 @@ class CompactStewardCommands:
                 limit=limit,
                 offset=offset,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
 
 class CompactDraftCommands:
@@ -361,17 +351,13 @@ class CompactDraftCommands:
         if markdown_body is None:
             raise ValueError("One of --body or --body-file is required")
 
-        async def operation() -> JSONValue:
-            gateway = CompactDraftHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.edit_draft(
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactDraftHttpGateway(client).edit_draft(
                 compact_id=compact_id,
                 markdown_body=markdown_body,
                 expected_draft_hash=expected_draft_hash,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def review(
@@ -389,13 +375,11 @@ class CompactDraftCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = CompactDraftHttpGateway(
-                maintenance_command_context.build_api_client()
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactDraftHttpGateway(client).review_draft(
+                compact_id=compact_id
             )
-            return await gateway.review_draft(compact_id=compact_id)
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def apply(
@@ -421,16 +405,12 @@ class CompactDraftCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = CompactDraftHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.apply_reviewed(
+        return maintenance_command_context.run_api_command(
+            lambda client: CompactDraftHttpGateway(client).apply_reviewed(
                 compact_id=compact_id,
                 expected_review_hash=expected_review_hash,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
 
 compact_app = typer.Typer(

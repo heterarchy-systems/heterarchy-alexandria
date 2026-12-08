@@ -46,8 +46,8 @@ hermes mcp test alexandria
 성공 기준:
 
 - `alexandria` server가 enabled/connected 상태
-- discovered tools 수가 0보다 큼
-- 새 세션에서 `mcp_alexandria_alexandria_search` 같은 tool이 보임
+- discovered tools 수가 5개 (Core 5 MCP tools)
+- 새 세션에서 `mcp_alexandria_alexandria_context_brief`, `mcp_alexandria_alexandria_recall` 같은 tool이 보임
 
 ## Gateway/Discord 주의
 

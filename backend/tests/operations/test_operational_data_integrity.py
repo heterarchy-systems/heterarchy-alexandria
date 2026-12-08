@@ -42,7 +42,6 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.operations.application.readiness import operational_data_integrity_service
 from app.operations.application.readiness.operational_data_integrity_service import (
     OperationalDataIntegrityService,
-    _WarningAccumulator,
 )
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
@@ -51,6 +50,7 @@ from app.operations.application.readiness.policy.operational_overall_readiness i
     overall_readiness_status,
 )
 from app.operations.domain.entities.operational_data_integrity import (
+    OperationalDataIntegritySnapshot,
     unchecked_data_integrity_snapshot,
 )
 from app.operations.domain.event_enum.operational_data_integrity_enums import (
@@ -393,30 +393,34 @@ def test_integrity_diagnostics_are_off_loop_and_cancellation_owned(
     worker_finished = Event()
     release_worker = Event()
     loop: asyncio.AbstractEventLoop | None = None
-    original_scan = operational_data_integrity_service._scan_markdown
+    original_build = operational_data_integrity_service.build_integrity_snapshot
 
-    def block_scan(
-        markdown: str,
-        note_path: str,
-        findings: dict[
-            OperationalDataIntegrityWarningCode,
-            _WarningAccumulator,
-        ],
-    ) -> None:
+    def block_build(
+        vault_status: ObsidianVaultStatus,
+        source_snapshot: ObsidianRawSourceSnapshot | None,
+        *,
+        checked: bool = True,
+        inventory_error: bool = False,
+    ) -> OperationalDataIntegritySnapshot:
         if loop is None:
             raise AssertionError("event loop must be captured before diagnostics")
         loop.call_soon_threadsafe(worker_started.set)
         if not release_worker.wait(timeout=5):
             raise TimeoutError("test did not release integrity diagnostics")
         try:
-            original_scan(markdown, note_path, findings)
+            return original_build(
+                vault_status=vault_status,
+                source_snapshot=source_snapshot,
+                checked=checked,
+                inventory_error=inventory_error,
+            )
         finally:
             worker_finished.set()
 
     monkeypatch.setattr(
         operational_data_integrity_service,
-        "_scan_markdown",
-        block_scan,
+        "build_integrity_snapshot",
+        block_build,
     )
 
     async def scenario() -> None:

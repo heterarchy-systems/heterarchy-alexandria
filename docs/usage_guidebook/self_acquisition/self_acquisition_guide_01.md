@@ -26,22 +26,24 @@ pytest fixture cleanup strategy
 
 절차:
 1. local skill이 없다고 가정하세요.
-2. Alexandria RAG 상태를 확인하세요.
-3. Alexandria에서 관련 skill/prompt/context를 검색하세요.
+2. `heterarchy-alexandria ops rag-status`로 Alexandria RAG 상태를 확인하세요.
+3. `alexandria_context_brief` / `alexandria_recall`로 관련 skill/prompt/context를 검색하세요.
 4. 적절한 항목이 없으면 직접 reusable skill candidate를 작성하세요.
 5. evidence_urls 최소 1개와 source_summary를 포함하세요.
 6. job id, result status, evidence, resume context id를 알려주세요.
 7. 외부 provider나 등록되지 않은 acquisition job은 호출하지 마세요.
 ```
 
-## MCP tool 예
+## Core 5 MCP tool 및 CLI 예
 
 도구 이름은 Hermes runtime에서 `mcp_alexandria_*` 형태로 보일 수 있다.
 
 ```text
-mcp_alexandria_alexandria_rag_status
-mcp_alexandria_alexandria_search
-alexandria_create_note / alexandria_upsert_note
+heterarchy-alexandria ops rag-status
+mcp_alexandria_alexandria_context_brief
+mcp_alexandria_alexandria_recall
+mcp_alexandria_alexandria_verified_upsert (또는 heterarchy-alexandria notes create)
+mcp_alexandria_alexandria_read_note
 ```
 
 ## 후보에 포함할 내용

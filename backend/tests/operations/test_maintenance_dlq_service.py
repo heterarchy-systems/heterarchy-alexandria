@@ -7,24 +7,14 @@ from datetime import UTC, datetime
 import anyio
 import pytest
 
-from app.obsidian.domain.entities.obsidian_mutation_outcome import (
-    ObsidianMutationOutcome,
-)
-from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
-    ObsidianMutationOutcomeStatus,
-)
 from app.operations.application.dlq.contracts import (
     ArchiveReader,
     ArchiveWriter,
-    NoteOutcomeReader,
-    PayloadReader,
 )
-from app.operations.application.dlq.reconcile_verdict import classify_receipts
 from app.operations.application.maintenance_dlq_service import (
     MaintenanceDeadLetterLifecycleService,
 )
 from app.operations.application.maintenance_job_queue import (
-    MaintenanceDeadLetterNotRetryableError,
     MaintenanceDeadLetterReader,
     MaintenanceQueueUnavailableError,
 )
@@ -32,14 +22,11 @@ from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterContext,
     MaintenanceDeadLetterEntry,
     MaintenanceDeadLetterInspection,
-    MaintenanceDeadLetterReconcileItem,
     MaintenanceDeadLetterRetireResult,
     MaintenanceJobRequest,
     MaintenanceJobSnapshot,
 )
 from app.operations.domain.event_enum.maintenance_job_enums import (
-    MaintenanceDeadLetterOutcomeClass,
-    MaintenanceDeadLetterRecommendedAction,
     MaintenanceDeadLetterRetirementClassification,
     MaintenanceJobKind,
     MaintenanceJobStatus,
@@ -148,20 +135,10 @@ class _MemoryArchive:
         return self.bodies.get(identity)
 
 
-async def _unused_payload_reader(_source_id: str) -> dict[str, JSONValue] | None:
-    raise AssertionError("staged payload must not be read for this scenario")
-
-
-async def _unused_outcome_reader(_key: str) -> ObsidianMutationOutcome:
-    raise AssertionError("note receipt must not be read for this scenario")
-
-
 def _service(
     queue: _FakeQueue,
     *,
     reader: MaintenanceDeadLetterReader | None = None,
-    payload_reader: PayloadReader = _unused_payload_reader,
-    note_outcome_reader: NoteOutcomeReader = _unused_outcome_reader,
     archive_writer: ArchiveWriter | None = None,
     archive_reader: ArchiveReader | None = None,
 ) -> MaintenanceDeadLetterLifecycleService:
@@ -170,10 +147,8 @@ def _service(
         reader=reader or queue,
         writer=queue,
         archive_namespace="dead",
-        payload_reader=payload_reader,
         archive_writer=archive_writer or archive.write,
         archive_reader=archive_reader or archive.read,
-        note_outcome_reader=note_outcome_reader,
     )
 
 
@@ -221,150 +196,23 @@ def _context(
 
 
 def test_definitive_embedding_failure_supports_dry_run_and_same_id_retry() -> None:
-    async def scenario() -> tuple[bool, MaintenanceJobSnapshot, list[tuple[str, str]]]:
+    async def scenario() -> tuple[
+        bool, bool, MaintenanceJobSnapshot, list[tuple[str, str]]
+    ]:
         queue = _FakeQueue(_context())
         service = _service(queue)
+        reconciled = await service.reconcile("7-0")
         preview = await service.retry("7-0", dry_run=True, reason="operator review")
         result = await service.retry("7-0", dry_run=False, reason="operator review")
         assert result.snapshot is not None
-        return preview.dry_run, result.snapshot, queue.retry_calls
+        return reconciled.retryable, preview.dry_run, result.snapshot, queue.retry_calls
 
-    dry_run, snapshot, calls = anyio.run(scenario)
+    reconcile_retryable, dry_run, snapshot, calls = anyio.run(scenario)
+    assert reconcile_retryable is True
     assert dry_run is True
     assert snapshot.job_id == "job-1"
     assert snapshot.status is MaintenanceJobStatus.QUEUED
     assert calls == [("7-0", "operator review")]
-
-
-def test_unknown_batch_outcome_blocks_blind_retry() -> None:
-    async def scenario() -> None:
-        queue = _FakeQueue(
-            _context(MaintenanceJobKind.BATCH_NOTE_WRITE, payload_source="batch-1")
-        )
-
-        async def payload_reader(_source_id: str) -> dict[str, JSONValue]:
-            return {
-                "operations": [
-                    {
-                        "op": "upsert",
-                        "title": "A",
-                        "body": "# A",
-                        "relative_path": "Alexandria/A.md",
-                    }
-                ]
-            }
-
-        async def unknown(_key: str) -> ObsidianMutationOutcome:
-            return ObsidianMutationOutcome(
-                operation="note_write",
-                idempotency_key="unknown",
-                status=ObsidianMutationOutcomeStatus.UNKNOWN,
-                evidence=("readback_failed",),
-            )
-
-        service = _service(
-            queue,
-            payload_reader=payload_reader,
-            note_outcome_reader=unknown,
-        )
-        with pytest.raises(MaintenanceDeadLetterNotRetryableError):
-            await service.retry("7-0", dry_run=False, reason="retry")
-        reconciled = await service.reconcile("7-0")
-        assert reconciled.outcome_class.value == "UNKNOWN_OUTCOME"
-        assert queue.retry_calls == []
-
-    anyio.run(scenario)
-
-
-def test_reconcile_preserves_already_committed_batch_item() -> None:
-    async def scenario() -> tuple[str, bool, str]:
-        queue = _FakeQueue(
-            _context(MaintenanceJobKind.BATCH_NOTE_WRITE, payload_source="batch-1")
-        )
-
-        async def payload_reader(_source_id: str) -> dict[str, JSONValue]:
-            return {
-                "operations": [
-                    {
-                        "op": "upsert",
-                        "title": "A",
-                        "body": "# A",
-                        "relative_path": "Alexandria/A.md",
-                    }
-                ]
-            }
-
-        async def committed(key: str) -> ObsidianMutationOutcome:
-            return ObsidianMutationOutcome(
-                operation="note_write",
-                idempotency_key=key,
-                status=ObsidianMutationOutcomeStatus.COMMITTED,
-                evidence=("durable_checkpoint_readback_verified",),
-            )
-
-        service = _service(
-            queue,
-            payload_reader=payload_reader,
-            note_outcome_reader=committed,
-        )
-        result = await service.reconcile("7-0")
-        return result.outcome_class.value, result.retryable, result.items[0].status
-
-    outcome, retryable, item_status = anyio.run(scenario)
-    assert outcome == "OBSOLETE"
-    assert retryable is False
-    assert item_status == "COMMITTED"
-
-
-@pytest.mark.parametrize(
-    ("statuses", "outcome_class", "retryable", "action"),
-    [
-        (
-            ("COMMITTED", "NOT_COMMITTED"),
-            MaintenanceDeadLetterOutcomeClass.DEFINITIVE_FAILURE,
-            True,
-            MaintenanceDeadLetterRecommendedAction.RETRY_SAME_IDENTITY,
-        ),
-        (
-            ("NOT_COMMITTED", "CONFLICTED"),
-            MaintenanceDeadLetterOutcomeClass.CONFLICT,
-            False,
-            MaintenanceDeadLetterRecommendedAction.RETIRE_CONFLICTED_ITEMS,
-        ),
-        (
-            ("CONFLICTED", "RECONCILIATION_REQUIRED"),
-            MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
-            False,
-            MaintenanceDeadLetterRecommendedAction.RECONCILE_UNKNOWN_ITEMS,
-        ),
-        (
-            ("COMMITTED", "NON_RETRYABLE"),
-            MaintenanceDeadLetterOutcomeClass.UNKNOWN_OUTCOME,
-            False,
-            MaintenanceDeadLetterRecommendedAction.RECONCILE_UNKNOWN_ITEMS,
-        ),
-    ],
-)
-def test_receipt_classification_ranks_unknown_then_conflict_then_pending(
-    statuses: tuple[str, ...],
-    outcome_class: MaintenanceDeadLetterOutcomeClass,
-    retryable: bool,
-    action: MaintenanceDeadLetterRecommendedAction,
-) -> None:
-    items = tuple(
-        MaintenanceDeadLetterReconcileItem(
-            index=index,
-            idempotency_key=f"key-{index}",
-            effect_identity=f"effect-{index}",
-            status=status,
-            evidence=(),
-        )
-        for index, status in enumerate(statuses)
-    )
-    verdict = classify_receipts(items)
-    assert verdict.outcome_class is outcome_class
-    assert verdict.retryable is retryable
-    assert verdict.recommended_action == action
 
 
 def test_retire_archives_provenance_before_exact_cleanup_and_inspect_reads_archive() -> (

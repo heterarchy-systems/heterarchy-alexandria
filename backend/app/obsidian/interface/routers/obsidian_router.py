@@ -13,7 +13,6 @@ from app.obsidian.interface.routers.graph.rebuild_router import (
 from app.obsidian.interface.routers.graph.status_router import (
     router as graph_status_router,
 )
-from app.obsidian.interface.routers.notes.batch_router import router as batch_router
 from app.obsidian.interface.routers.notes.lookup_router import router as lookup_router
 from app.obsidian.interface.routers.notes.obsidian_mutation_router import (
     router as mutation_router,
@@ -46,7 +45,6 @@ router.include_router(lookup_router)
 router.include_router(source_router)
 router.include_router(read_router)
 router.include_router(write_router)
-router.include_router(batch_router)
 router.include_router(graph_status_router)
 router.include_router(graph_rebuild_router)
 router.include_router(graph_orphan_router)

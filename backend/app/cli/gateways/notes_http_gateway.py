@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from urllib.parse import quote
 
+from app.cli.gateways.gateway_url_helpers import encode_path_segment, require_nonblank
 from app.cli.type_validate.command_option_enums import MutationOperationKindOption
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.obsidian.domain.event_enum.obsidian_enums import (
@@ -100,11 +100,11 @@ def _build_note_write_payload(
     return payload
 
 
-class NotesHttpGateway:
-    """Call backend Obsidian note read, write, patch, repair, move, and outcome endpoints."""
+class NotesCrudHttpGateway:
+    """Call backend Obsidian note read, create, update, and body-patch endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize NotesHttpGateway with a shared backend API client.
+        """Initialize NotesCrudHttpGateway with a shared backend API client.
 
         Args:
             client: Backend HTTP API client.
@@ -147,7 +147,7 @@ class NotesHttpGateway:
             )
         if note_id is None:
             raise ValueError("note_id or path is required")
-        return await self._client.get(f"/obsidian/notes/{quote(note_id, safe='')}")
+        return await self._client.get(f"/obsidian/notes/{encode_path_segment(note_id)}")
 
     async def create_note(
         self,
@@ -332,6 +332,18 @@ class NotesHttpGateway:
         response = await self._client.post(endpoint, payload)
         return _strip_write_body_echo(response)
 
+
+class NotesMaintenanceHttpGateway:
+    """Call backend Obsidian note repair, safe move-plan, and mutation-outcome endpoints."""
+
+    def __init__(self, client: AlexandriaApiClient) -> None:
+        """Initialize NotesMaintenanceHttpGateway with a shared backend API client.
+
+        Args:
+            client: Backend HTTP API client.
+        """
+        self._client = client
+
     async def repair_note(
         self,
         *,
@@ -467,10 +479,9 @@ class NotesHttpGateway:
             raise ValueError("mutation_id lookup only supports note_write")
         payload: JSONObject = {"operation": operation.value}
         if idempotency_key is not None:
-            normalized_key = idempotency_key.strip()
-            if not normalized_key:
-                raise ValueError("idempotency_key must not be blank")
-            payload["idempotency_key"] = normalized_key
+            payload["idempotency_key"] = require_nonblank(
+                idempotency_key, "idempotency_key"
+            )
         if mutation_id is not None:
             payload["mutation_id"] = mutation_id
         return await self._client.post("/obsidian/mutations/outcome", payload)

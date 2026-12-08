@@ -13,8 +13,8 @@ from app.obsidian.domain.entities.obsidian_orphan_census import (
     ObsidianOrphanAcknowledgement,
     ObsidianOrphanCensusMetadata,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -42,9 +42,9 @@ class OrphanCensusCheckpointStore:
         """
         self._vault_config_store = vault_config_store
 
-    def _run_store(self) -> ObsidianReportBundleRunStore:
+    def _run_store(self) -> ObsidianCheckpointRunStore:
         """Return the vault-local acknowledgement store."""
-        return ObsidianReportBundleRunStore(
+        return ObsidianCheckpointRunStore(
             vault_path=self._vault_config_store.current().vault_path
         )
 

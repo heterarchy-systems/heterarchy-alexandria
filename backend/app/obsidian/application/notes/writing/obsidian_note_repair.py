@@ -8,7 +8,7 @@ from functools import partial
 import anyio
 import anyio.to_thread
 
-from app.obsidian.application.notes.obsidian_note_indexer import _read_source_text
+from app.obsidian.application.notes.obsidian_note_indexer import read_source_text
 from app.obsidian.application.notes.writing import (
     obsidian_note_persistence as source_persistence,
 )
@@ -141,7 +141,7 @@ class ObsidianNoteRepair:
                 raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
             try:
                 current_text = await anyio.to_thread.run_sync(
-                    partial(_read_source_text, path=absolute, max_source_bytes=None),
+                    partial(read_source_text, path=absolute, max_source_bytes=None),
                     limiter=anyio.to_thread.current_default_thread_limiter(),
                 )
             except (OSError, UnicodeError) as exc:
@@ -268,7 +268,7 @@ class ObsidianNoteRepair:
                 raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
             try:
                 current_text = await anyio.to_thread.run_sync(
-                    partial(_read_source_text, path=absolute, max_source_bytes=None),
+                    partial(read_source_text, path=absolute, max_source_bytes=None),
                     limiter=anyio.to_thread.current_default_thread_limiter(),
                 )
             except (OSError, UnicodeError) as exc:
@@ -355,7 +355,7 @@ class ObsidianNoteRepair:
                 )
             try:
                 verified_text = await anyio.to_thread.run_sync(
-                    partial(_read_source_text, path=absolute, max_source_bytes=None),
+                    partial(read_source_text, path=absolute, max_source_bytes=None),
                     limiter=anyio.to_thread.current_default_thread_limiter(),
                 )
             except (OSError, UnicodeError) as exc:

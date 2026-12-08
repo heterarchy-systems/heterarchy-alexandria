@@ -14,8 +14,8 @@ from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_map
     context_identity_from_frontmatter,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import (
-    _read_source_text,
     note_index_from_path,
+    read_source_text,
 )
 from app.obsidian.application.notes.writing import (
     obsidian_note_persistence as source_persistence,
@@ -119,7 +119,7 @@ class ObsidianNoteRevalidation(ObsidianRevalidationPort):
                 raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
             if expected_source_hash is not None:
                 current_text = await anyio.to_thread.run_sync(
-                    partial(_read_source_text, path=absolute, max_source_bytes=None)
+                    partial(read_source_text, path=absolute, max_source_bytes=None)
                 )
                 if hash_text(current_text) != expected_source_hash:
                     raise ObsidianWriteConflictError(

@@ -18,7 +18,6 @@ from tests.operations.operational_readiness_fakes import HealthyGraphProjectionS
 from app.operations.application.recovery.execution import recovery_run_manifest
 from app.operations.application.recovery.execution.recovery_run_errors import (
     RecoveryInProgressError,
-    RecoveryRunNotRetryableError,
     RecoveryRunObservationUnavailableError,
 )
 from app.operations.application.recovery.execution.recovery_run_manifest import (
@@ -75,16 +74,30 @@ class _FakeDatabase:
 
 
 class _FakeObsidianService:
-    async def status(self) -> SimpleNamespace:
-        return SimpleNamespace(vault_path="/vault", alexandria_root="Alexandria")
+    """Configurable Obsidian recovery double covering status, repair, and reindex."""
 
-
-class _FakeRepairObsidianService(_FakeObsidianService):
-    """Fake source that revalidates one note and fails the rest."""
-
-    def __init__(self, failing_paths: set[str]) -> None:
-        self.failing_paths = failing_paths
+    def __init__(
+        self,
+        *,
+        failing_paths: set[str] | None = None,
+        effect_started: asyncio.Event | None = None,
+        resume_effect: asyncio.Event | None = None,
+    ) -> None:
+        self.vault_path = "/vault"
+        self.alexandria_root = "Alexandria"
+        self.status_reads = 0
+        self.reindex_calls = 0
+        self.failing_paths = set() if failing_paths is None else failing_paths
         self.revalidated: list[str] = []
+        self.effect_started = effect_started
+        self.resume_effect = resume_effect
+
+    async def status(self) -> SimpleNamespace:
+        self.status_reads += 1
+        return SimpleNamespace(
+            vault_path=self.vault_path,
+            alexandria_root=self.alexandria_root,
+        )
 
     async def revalidate_note_index(self, *, path: str) -> SimpleNamespace:
         if path in self.failing_paths:
@@ -92,9 +105,12 @@ class _FakeRepairObsidianService(_FakeObsidianService):
         self.revalidated.append(path)
         return SimpleNamespace(note_id=f"note-{path}", content_hash="a" * 64)
 
-
-class _FakeCompileObsidianService(_FakeObsidianService):
     async def reindex(self) -> SimpleNamespace:
+        if self.effect_started is not None:
+            self.effect_started.set()
+        if self.resume_effect is not None:
+            await self.resume_effect.wait()
+        self.reindex_calls += 1
         return SimpleNamespace(
             files_seen=1,
             files_indexed=1,
@@ -106,47 +122,6 @@ class _FakeCompileObsidianService(_FakeObsidianService):
             embedding_invalidated_documents=0,
             diagnostic_count=0,
         )
-
-
-class _PausedCompileObsidianService(_FakeCompileObsidianService):
-    def __init__(
-        self, effect_started: asyncio.Event, resume_effect: asyncio.Event
-    ) -> None:
-        self.effect_started = effect_started
-        self.resume_effect = resume_effect
-        self.status_reads = 0
-        self.vault_path = "/vault"
-        self.alexandria_root = "Alexandria"
-
-    async def status(self) -> SimpleNamespace:
-        self.status_reads += 1
-        return SimpleNamespace(
-            vault_path=self.vault_path,
-            alexandria_root=self.alexandria_root,
-        )
-
-    async def reindex(self) -> SimpleNamespace:
-        self.effect_started.set()
-        await self.resume_effect.wait()
-        return await super().reindex()
-
-
-class _CountingCompileObsidianService(_FakeCompileObsidianService):
-    def __init__(self) -> None:
-        self.reindex_calls = 0
-
-    async def reindex(self) -> SimpleNamespace:
-        self.reindex_calls += 1
-        return await super().reindex()
-
-
-class _StatusCountingObsidianService(_FakeObsidianService):
-    def __init__(self) -> None:
-        self.status_reads = 0
-
-    async def status(self) -> SimpleNamespace:
-        self.status_reads += 1
-        return await super().status()
 
 
 def _files_under(root: Path) -> dict[str, bytes]:
@@ -214,17 +189,23 @@ def _service(
     )
 
 
-def test_blocked_plan_persists_blocked_run_without_mutation(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    plan = _plan(key="blocked", automatic=False, steps=())
-
-    async def fake_plan(self, request):
+def _stub_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    plan: RecoveryPlan,
+) -> RecoveryPlan:
+    async def fake_plan(self: object, request: object) -> RecoveryPlan:
         del self, request
         return plan
 
     monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
+    return plan
+
+
+def test_blocked_plan_persists_blocked_run_without_mutation(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _stub_plan(monkeypatch, _plan(key="blocked", automatic=False, steps=()))
 
     async def scenario():
         return await _service().start(
@@ -237,68 +218,22 @@ def test_blocked_plan_persists_blocked_run_without_mutation(
     assert run.next_actions == ("restore_postgresql_from_backup",)
 
 
-def test_snapshot_only_run_completes_and_is_idempotent(
+def test_healthy_no_repair_run_completes_idempotently_and_enforces_replay_fence(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A healthy plan runs snapshot + readiness check once, replays idempotently, and blocks hash drift."""
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="snapshot",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep(
-                "snapshot_sources", "Snapshot source vault metadata", False
+    _stub_plan(
+        monkeypatch,
+        _plan(
+            key="healthy-no-op",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
+                RecoveryPlanStep("CURRENT_READINESS_CHECK", "Check readiness", False),
             ),
         ),
     )
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
-
-    async def scenario():
-        service = _service()
-        first = await service.start(
-            RecoveryPlanRequest(idempotency_key="snapshot", expected_plan_hash="0" * 64)
-        )
-        second = await service.start(
-            RecoveryPlanRequest(idempotency_key="snapshot", expected_plan_hash="0" * 64)
-        )
-        committed_manifest = Path(first.manifest_path).read_bytes()
-        rejected = await service.start(
-            RecoveryPlanRequest(idempotency_key="snapshot", expected_plan_hash="f" * 64)
-        )
-        assert rejected.error_code == "RECOVERY_PLAN_IDEMPOTENCY_CONFLICT"
-        assert Path(first.manifest_path).read_bytes() == committed_manifest
-        return first, second
-
-    first, second = anyio.run(scenario)
-    assert first.status is RecoveryRunStatus.COMPLETED
-    assert [step.code for step in first.step_results] == ["snapshot_sources"]
-    assert second == first
-
-
-def test_healthy_no_repair_run_executes_only_source_snapshot_and_readiness_check(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A healthy plan completes without repair effects but performs a real check."""
-    monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="healthy-no-op",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
-            RecoveryPlanStep("CURRENT_READINESS_CHECK", "Check readiness", False),
-        ),
-    )
-    plan.plan_hash = "0" * 64
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
     service = _service()
     calls: list[str] = []
 
@@ -308,19 +243,36 @@ def test_healthy_no_repair_run_executes_only_source_snapshot_and_readiness_check
         return {"ready": True}
 
     monkeypatch.setattr(service._verification, "verify_readiness", verify)
-    run = anyio.run(
-        service.start,
-        RecoveryPlanRequest(
-            idempotency_key="healthy-no-op", expected_plan_hash="0" * 64
-        ),
-    )
 
-    assert run.status is RecoveryRunStatus.COMPLETED
+    async def scenario():
+        first = await service.start(
+            RecoveryPlanRequest(
+                idempotency_key="healthy-no-op", expected_plan_hash="0" * 64
+            )
+        )
+        second = await service.start(
+            RecoveryPlanRequest(
+                idempotency_key="healthy-no-op", expected_plan_hash="0" * 64
+            )
+        )
+        committed_manifest = Path(first.manifest_path).read_bytes()
+        rejected = await service.start(
+            RecoveryPlanRequest(
+                idempotency_key="healthy-no-op", expected_plan_hash="f" * 64
+            )
+        )
+        assert rejected.error_code == "RECOVERY_PLAN_IDEMPOTENCY_CONFLICT"
+        assert Path(first.manifest_path).read_bytes() == committed_manifest
+        return first, second
+
+    first, second = anyio.run(scenario)
+    assert first.status is RecoveryRunStatus.COMPLETED
     assert calls == ["readiness"]
-    assert [step.code for step in run.step_results] == [
+    assert [step.code for step in first.step_results] == [
         "snapshot_sources",
         "CURRENT_READINESS_CHECK",
     ]
+    assert second == first
 
 
 def test_cause_specific_graph_link_and_dlq_steps_are_ordered_and_read_only(
@@ -328,23 +280,19 @@ def test_cause_specific_graph_link_and_dlq_steps_are_ordered_and_read_only(
 ) -> None:
     """Graph/link/DLQ callbacks run in order without retrying or creating effects."""
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="diagnostics",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("GRAPH_REVALIDATE", "Graph", True),
-            RecoveryPlanStep("LINK_REVALIDATE", "Links", False),
-            RecoveryPlanStep("DLQ_RECONCILE", "DLQ", False),
-            RecoveryPlanStep("CURRENT_READINESS_CHECK", "Readiness", False),
+    _stub_plan(
+        monkeypatch,
+        _plan(
+            key="diagnostics",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep("GRAPH_REVALIDATE", "Graph", True),
+                RecoveryPlanStep("LINK_REVALIDATE", "Links", False),
+                RecoveryPlanStep("DLQ_RECONCILE", "DLQ", False),
+                RecoveryPlanStep("CURRENT_READINESS_CHECK", "Readiness", False),
+            ),
         ),
     )
-    plan.plan_hash = "0" * 64
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
     events: list[str] = []
 
     async def graph() -> dict[str, object]:
@@ -385,21 +333,17 @@ def test_bounded_embedding_callback_result_is_recorded_without_silent_continuati
 ) -> None:
     """The configured recovery owner returns bounded batch evidence verbatim."""
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="embedding-batches",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("EMBEDDING_REINDEX", "Embeddings", True),
-            RecoveryPlanStep("CURRENT_READINESS_CHECK", "Readiness", False),
+    _stub_plan(
+        monkeypatch,
+        _plan(
+            key="embedding-batches",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep("EMBEDDING_REINDEX", "Embeddings", True),
+                RecoveryPlanStep("CURRENT_READINESS_CHECK", "Readiness", False),
+            ),
         ),
     )
-    plan.plan_hash = "0" * 64
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
     captured: dict[str, int] = {}
 
     async def embeddings(context, batch_size, max_batches):
@@ -443,19 +387,18 @@ def test_unsupported_recovery_step_fails_closed(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="unsupported",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("drop_database", "Unsupported destructive action", True),
+    _stub_plan(
+        monkeypatch,
+        _plan(
+            key="unsupported",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep(
+                    "drop_database", "Unsupported destructive action", True
+                ),
+            ),
         ),
     )
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
 
     async def scenario():
         return await _service().start(
@@ -474,14 +417,8 @@ def test_active_lock_rejects_second_recovery_start(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    plan = _plan(key="locked", automatic=True, steps=())
+    plan = _stub_plan(monkeypatch, _plan(key="locked", automatic=True, steps=()))
     RecoveryActiveLockStore.write(plan)
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
 
     async def scenario():
         with pytest.raises(RecoveryInProgressError) as raised:
@@ -519,7 +456,10 @@ def test_running_manifest_is_read_only_and_same_key_start_replays_it(
     async def scenario() -> tuple[RecoveryRun, RecoveryRun, RecoveryRun | None]:
         effect_started = asyncio.Event()
         resume_effect = asyncio.Event()
-        obsidian_service = _PausedCompileObsidianService(effect_started, resume_effect)
+        obsidian_service = _FakeObsidianService(
+            effect_started=effect_started,
+            resume_effect=resume_effect,
+        )
         service = _service(obsidian_service)
         completed_runs: dict[str, RecoveryRun] = {}
 
@@ -548,11 +488,6 @@ def test_running_manifest_is_read_only_and_same_key_start_replays_it(
                 assert await service.start(start_request) == observed
                 assert _files_under(recovery_root) == before_files
 
-            with pytest.raises(RecoveryRunNotRetryableError):
-                await service.retry(
-                    "run-in-flight",
-                    RecoveryPlanRequest(idempotency_key="retry-running"),
-                )
             with pytest.raises(RecoveryInProgressError):
                 await service.start(
                     RecoveryPlanRequest(
@@ -584,7 +519,7 @@ def test_same_key_waiter_replays_owner_result_after_guard_delay(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     steps = (RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),)
-    obsidian_service = _CountingCompileObsidianService()
+    obsidian_service = _FakeObsidianService()
     service = _service(obsidian_service)
     request = RecoveryPlanRequest(
         idempotency_key="same-key-race", expected_plan_hash="0" * 64
@@ -656,18 +591,15 @@ def test_start_cleans_active_lock_when_manifest_fsync_fails_after_replace(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="initial-write-failure",
-        automatic=True,
-        steps=(RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),),
+    plan = _stub_plan(
+        monkeypatch,
+        _plan(
+            key="initial-write-failure",
+            automatic=True,
+            steps=(RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),),
+        ),
     )
-    obsidian_service = _CountingCompileObsidianService()
-
-    async def fake_plan(self, request: RecoveryPlanRequest) -> RecoveryPlan:
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
+    obsidian_service = _FakeObsidianService()
     manifest_path = manifest_path_by_id(plan.id)
     sync_directory = recovery_run_manifest._sync_recovery_directory
 
@@ -707,18 +639,15 @@ def test_uncertain_final_manifest_publication_keeps_active_admission(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="final-write-failure",
-        automatic=True,
-        steps=(RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),),
+    plan = _stub_plan(
+        monkeypatch,
+        _plan(
+            key="final-write-failure",
+            automatic=True,
+            steps=(RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),),
+        ),
     )
-    obsidian_service = _CountingCompileObsidianService()
-
-    async def fake_plan(self, request: RecoveryPlanRequest) -> RecoveryPlan:
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
+    obsidian_service = _FakeObsidianService()
     manifest_path = manifest_path_by_id(plan.id)
     sync_directory = recovery_run_manifest._sync_recovery_directory
     manifest_directory_syncs = 0
@@ -765,7 +694,7 @@ def test_matching_orphaned_active_record_is_unavailable_and_read_only(
     monkeypatch.chdir(tmp_path)
     plan = _plan(key="orphan", automatic=True, steps=())
     RecoveryActiveLockStore.write(plan)
-    obsidian_service = _StatusCountingObsidianService()
+    obsidian_service = _FakeObsidianService()
     service = _service(obsidian_service)
     manifest_path = manifest_path_by_id(plan.id)
     recovery_root = manifest_path.parents[1]
@@ -774,11 +703,6 @@ def test_matching_orphaned_active_record_is_unavailable_and_read_only(
     async def scenario() -> None:
         with pytest.raises(RecoveryRunObservationUnavailableError):
             await service.get(plan.id)
-        with pytest.raises(RecoveryRunObservationUnavailableError):
-            await service.retry(
-                plan.id,
-                RecoveryPlanRequest(idempotency_key="retry-orphan"),
-            )
 
     anyio.run(scenario)
 
@@ -793,18 +717,14 @@ def test_plan_hash_drift_fails_apply_fence_closed(
 ) -> None:
     """Applying a stale plan hash is rejected instead of mutating."""
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="drift",
-        automatic=True,
-        steps=(RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),),
+    _stub_plan(
+        monkeypatch,
+        _plan(
+            key="drift",
+            automatic=True,
+            steps=(RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),),
+        ),
     )
-    plan.plan_hash = "0" * 64
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
 
     async def scenario():
         return await _service().start(
@@ -817,40 +737,13 @@ def test_plan_hash_drift_fails_apply_fence_closed(
     assert run.step_results == ()
 
 
-def test_plan_hash_match_proceeds_with_apply(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The matching plan hash admits the planned mutations."""
-    monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="fenced",
-        automatic=True,
-        steps=(RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),),
-    )
-    plan.plan_hash = "0" * 64
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
-
-    async def scenario():
-        return await _service().start(
-            RecoveryPlanRequest(idempotency_key="fenced", expected_plan_hash="0" * 64)
-        )
-
-    run = anyio.run(scenario)
-    assert run.status is RecoveryRunStatus.COMPLETED
-
-
 @pytest.mark.parametrize("expected_hash", ["0" * 64, "f" * 64])
-def test_retry_preserves_apply_fence_and_parent_link(
+def test_parent_linked_start_preserves_apply_fence_and_parent_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expected_hash: str
 ) -> None:
-    """A retry admits only the reviewed plan and retains its parent identity."""
+    """A parent-linked start admits only the reviewed plan and retains its parent identity."""
     monkeypatch.chdir(tmp_path)
-    obsidian_service = _CountingCompileObsidianService()
+    obsidian_service = _FakeObsidianService()
     service = _service(obsidian_service)
 
     async def fake_plan(self, request: RecoveryPlanRequest) -> RecoveryPlan:
@@ -865,19 +758,19 @@ def test_retry_preserves_apply_fence_and_parent_link(
 
     monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
 
-    async def scenario() -> tuple[RecoveryRun, RecoveryRun | None]:
+    async def scenario() -> tuple[RecoveryRun, RecoveryRun]:
         parent = await service.start(RecoveryPlanRequest(idempotency_key="parent"))
-        child = await service.retry(
-            parent.id,
+        child = await service.start(
             RecoveryPlanRequest(
-                idempotency_key="child", expected_plan_hash=expected_hash
+                idempotency_key="child",
+                parent_run_id=parent.id,
+                expected_plan_hash=expected_hash,
             ),
         )
         return parent, child
 
     parent, child = anyio.run(scenario)
     assert parent.status is RecoveryRunStatus.BLOCKED
-    assert child is not None
     assert child.parent_run_id == parent.id
     if expected_hash == "0" * 64:
         assert child.status is RecoveryRunStatus.COMPLETED
@@ -893,22 +786,18 @@ def test_vault_compile_evidence_is_required_by_current_readiness_check(
 ) -> None:
     """Successful vault compile results fence the post-compile readiness read."""
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="compile-fence",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),
-            RecoveryPlanStep("CURRENT_READINESS_CHECK", "Check readiness", False),
+    _stub_plan(
+        monkeypatch,
+        _plan(
+            key="compile-fence",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep("VAULT_REINDEX", "Rebuild vault", True),
+                RecoveryPlanStep("CURRENT_READINESS_CHECK", "Check readiness", False),
+            ),
         ),
     )
-    plan.plan_hash = "0" * 64
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
-    service = _service(_FakeCompileObsidianService())
+    service = _service()
     captured: dict[str, object] = {}
 
     async def verify(plan, **kwargs):
@@ -940,27 +829,26 @@ def test_failed_note_repair_fails_run_before_embedding_lane(
 ) -> None:
     """One unparseable error note fails the run before any embedding rebuild."""
     monkeypatch.chdir(tmp_path)
-    obsidian = _FakeRepairObsidianService(failing_paths={"Alexandria/Broken.md"})
-    plan = _plan(
-        key="note-repair",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
-            RecoveryPlanStep(
-                "REPAIR_MANAGED_FRONTMATTER",
-                "Re-parse and revalidate index-error notes in place",
-                True,
+    obsidian = _FakeObsidianService(failing_paths={"Alexandria/Broken.md"})
+    plan = _stub_plan(
+        monkeypatch,
+        _plan(
+            key="note-repair",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
+                RecoveryPlanStep(
+                    "REPAIR_MANAGED_FRONTMATTER",
+                    "Re-parse and revalidate index-error notes in place",
+                    True,
+                ),
+                RecoveryPlanStep(
+                    "EMBEDDING_REINDEX", "Rebuild retrieval embeddings", True
+                ),
             ),
-            RecoveryPlanStep("EMBEDDING_REINDEX", "Rebuild retrieval embeddings", True),
         ),
     )
     plan.error_note_repairs = ("Alexandria/Ok.md", "Alexandria/Broken.md")
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
 
     async def scenario():
         return await _service(obsidian).start(
@@ -1000,26 +888,23 @@ def test_successful_note_repair_records_each_note_truthfully(
 ) -> None:
     """All repaired notes stay recorded when the whole lane succeeds."""
     monkeypatch.chdir(tmp_path)
-    obsidian = _FakeRepairObsidianService(failing_paths=set())
-    plan = _plan(
-        key="note-repair-ok",
-        automatic=True,
-        steps=(
-            RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
-            RecoveryPlanStep(
-                "REPAIR_MANAGED_FRONTMATTER",
-                "Re-parse and revalidate index-error notes in place",
-                True,
+    obsidian = _FakeObsidianService()
+    plan = _stub_plan(
+        monkeypatch,
+        _plan(
+            key="note-repair-ok",
+            automatic=True,
+            steps=(
+                RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),
+                RecoveryPlanStep(
+                    "REPAIR_MANAGED_FRONTMATTER",
+                    "Re-parse and revalidate index-error notes in place",
+                    True,
+                ),
             ),
         ),
     )
     plan.error_note_repairs = ("Alexandria/A.md", "Alexandria/B.md")
-
-    async def fake_plan(self, request):
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
 
     async def scenario():
         return await _service(obsidian).start(
@@ -1042,17 +927,14 @@ def test_admit_rolls_back_manifest_on_lock_write_failure_and_rejects_corrupt_man
 ) -> None:
     """Failed active-lock writes unlink the manifest; corrupt manifests raise ObservationUnavailable."""
     monkeypatch.chdir(tmp_path)
-    plan = _plan(
-        key="lock-rollback",
-        automatic=True,
-        steps=(RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),),
+    plan = _stub_plan(
+        monkeypatch,
+        _plan(
+            key="lock-rollback",
+            automatic=True,
+            steps=(RecoveryPlanStep("snapshot_sources", "Snapshot sources", False),),
+        ),
     )
-
-    async def fake_plan(self, request: RecoveryPlanRequest) -> RecoveryPlan:
-        del self, request
-        return plan
-
-    monkeypatch.setattr(RecoveryPlanService, "plan", fake_plan)
     original_write_record = RecoveryActiveLockStore.write_record
 
     def fail_lock_write(

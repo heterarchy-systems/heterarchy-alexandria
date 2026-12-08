@@ -142,7 +142,10 @@ def test_unique_atomic_note_write_ignores_preplaced_predictable_temp_symlink(
                     frontmatter={"scope": "PROJECT"},
                 )
             )
-            await service.context_lifecycle.archive(saved.note_id)
+            await service.context_lifecycle.mark_superseded(
+                saved.note_id,
+                "ctx_atomic_replacement",
+            )
             return sentinel.read_text(encoding="utf-8"), predictable_temp.read_text(
                 encoding="utf-8"
             )

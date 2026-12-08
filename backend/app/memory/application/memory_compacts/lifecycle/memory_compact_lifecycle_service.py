@@ -39,7 +39,7 @@ from app.shared.exceptions.memory_compact_exceptions import (
 
 
 class MemoryCompactLifecycleService:
-    """Promote, archive, delete, and review durable Memory Compacts."""
+    """Promote and review durable Memory Compacts."""
 
     def __init__(
         self,
@@ -131,34 +131,6 @@ class MemoryCompactLifecycleService:
                 reviewed_body_hash=body_hash(compact.markdown_body),
                 review_receipt_hash=review_hash,
             )
-
-    async def archive(self, compact_id: str) -> MemoryCompact:
-        """Archive one Memory Compact.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Archived Memory Compact entity.
-        """
-        return await self._repository.archive(compact_id)
-
-    async def delete(self, compact_id: str, *, confirm: bool = False) -> None:
-        """Hard delete one Memory Compact after explicit confirmation.
-
-        Args:
-            compact_id: Memory Compact identifier.
-            confirm: Explicit hard-delete confirmation; deletion is refused
-                without it.
-
-        Raises:
-            MemoryCompactValidationError: If `confirm` is False.
-        """
-        if not confirm:
-            raise MemoryCompactValidationError(
-                "hard delete requires explicit confirmation"
-            )
-        await self._repository.delete(compact_id)
 
     async def review(
         self,

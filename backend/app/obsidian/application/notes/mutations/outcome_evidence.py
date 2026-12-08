@@ -15,8 +15,8 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.entities.obsidian_relation import ObsidianRelateCheckpoint
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -89,8 +89,8 @@ class OutcomeEvidenceReader:
         except (OSError, ObsidianDomainError) as exc:
             return OutcomeReadbackFailure(error_type=type(exc).__name__)
 
-    def _run_store(self) -> ObsidianReportBundleRunStore:
+    def _run_store(self) -> ObsidianCheckpointRunStore:
         """Return the existing report-bundle checkpoint authority."""
-        return ObsidianReportBundleRunStore(
+        return ObsidianCheckpointRunStore(
             vault_path=self._vault_config_store.current().vault_path
         )

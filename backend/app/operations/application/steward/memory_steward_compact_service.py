@@ -17,6 +17,10 @@ from app.memory.application.memory_compacts.lifecycle.current_compact_gates impo
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
+from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
+    MemoryCompactReviewResult,
+)
+from app.memory.domain.entities.memory_compact import MemoryCompact
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactRefreshStatus,
     MemoryCompactReviewVerdict,
@@ -26,9 +30,6 @@ from app.memory.domain.event_enum.memory_compact_enums import (
 from app.memory.domain.repositories.memory_compacts.memory_compact_repository_contracts import (
     MemoryCompactCreate,
     MemoryCompactSourceRefCreate,
-)
-from app.memory.interface.schemas.memory_compact.memory_compact_review_schema import (
-    MemoryCompactReviewResponse,
 )
 from app.memory.interface.schemas.memory_compact.memory_compact_schema import (
     MemoryCompactRagGateResponse,
@@ -49,6 +50,8 @@ from app.operations.interface.schemas.operations.steward.memory_steward_compact_
     CompactSourceRefPayload,
     CurrentCompactPayload,
     CurrentCompactReviewPayload,
+    CurrentCompactReviewScorePayload,
+    CurrentCompactSourceRefPayload,
     RagStatusPayload,
     ReadinessSummaryPayload,
     ReadinessToolOutputPayload,
@@ -119,20 +122,14 @@ class MemoryStewardCompactService:
         compact_review: CurrentCompactReviewPayload | None = None
         try:
             current_entity = await self._compact_service.current(project=project)
-            compact_response = MemoryCompactResponse.from_entity(
+            compact_payload = _current_compact_payload(
                 current_entity,
                 warnings=current_compact_freshness_warnings(
                     current_entity, bounded_max_age_days
                 ),
             )
-            compact_payload = CurrentCompactPayload.model_validate(
-                compact_response.model_dump(mode="json")
-            )
             review_entity = await self._compact_service.review(current_entity.id)
-            review_response = MemoryCompactReviewResponse.from_result(review_entity)
-            compact_review = CurrentCompactReviewPayload.model_validate(
-                review_response.model_dump(mode="json")
-            )
+            compact_review = _compact_review_payload(review_entity)
         except MemoryCompactNotFoundError:
             pass
 
@@ -194,8 +191,15 @@ class MemoryStewardCompactService:
             project=project,
             max_compact_age_days=max_compact_age_days,
         )
-        summary = ReadinessSummaryPayload.model_validate(
-            initial_readiness.model_dump(mode="json")
+        summary = ReadinessSummaryPayload(
+            ready=initial_readiness.ready,
+            status=initial_readiness.status,
+            project=initial_readiness.project,
+            rag=initial_readiness.rag,
+            current_memory_compact=initial_readiness.current_memory_compact,
+            current_memory_compact_review=initial_readiness.current_memory_compact_review,
+            warnings=initial_readiness.warnings,
+            next_actions=initial_readiness.next_actions,
         )
         refresh_required = force or needs_current_compact_refresh(
             initial_readiness.warnings
@@ -325,6 +329,55 @@ def _rag_status_unavailable_readiness(
         current_memory_compact_review=None,
         warnings=tuple(warnings),
         next_actions=tuple(next_actions),
+    )
+
+
+def _current_compact_payload(
+    compact: MemoryCompact,
+    *,
+    warnings: Sequence[str],
+) -> CurrentCompactPayload:
+    return CurrentCompactPayload(
+        id=compact.id,
+        project=compact.project,
+        status=compact.status.value,
+        updated_at=compact.updated_at.astimezone(UTC)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        warnings=tuple(warnings),
+        source_refs=tuple(
+            CurrentCompactSourceRefPayload(
+                source_id=ref.source_id,
+                detail_path=ref.detail_path,
+                source_hash=ref.source_hash,
+            )
+            for ref in compact.source_refs
+        ),
+    )
+
+
+def _compact_review_payload(
+    review: MemoryCompactReviewResult,
+) -> CurrentCompactReviewPayload:
+    return CurrentCompactReviewPayload(
+        compact_id=review.compact_id,
+        verdict=review.verdict.value,
+        total_score=review.total_score,
+        max_score=review.max_score,
+        scores=tuple(
+            CurrentCompactReviewScorePayload(
+                code=item.code,
+                label=item.label,
+                score=item.score,
+                required=item.required,
+                reasons=tuple(item.reasons),
+            )
+            for item in review.scores
+        ),
+        missing_refs=tuple(review.missing_refs),
+        contradictions=tuple(review.contradictions),
+        stale_reasons=tuple(review.stale_reasons),
+        recommended_actions=tuple(review.recommended_actions),
     )
 
 

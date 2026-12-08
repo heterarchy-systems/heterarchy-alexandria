@@ -54,16 +54,15 @@ docs/usage_guidebook/install_onboard/install_onboard_guide_01.md
 
 ```text
 local Hermes skill/prompt/context
-→ current Memory Compact
-→ Context Vault recall/RAG
-→ Alexandria MCP search
-→ Memory Steward compact/reconciliation
-→ immediate agent/MCP save
+→ current Memory Compact (compact get)
+→ Alexandria Core 5 MCP (context_brief / recall / read_note)
+→ Memory Steward compact lifecycle (compact readiness / refresh / review / apply)
+→ immediate agent/MCP save (verified_upsert / relate / notes)
 → human view/search/archive/delete curation
 ```
 
-기본 운영은 local-first다. 현재 상태는 Memory Steward readiness로 확인하고,
-필요할 때만 CURRENT compact refresh/reconciliation을 실행한다.
+기본 운영은 local-first다. 현재 상태는 `heterarchy-alexandria compact readiness`와
+`heterarchy-alexandria ops readiness`로 확인하고, 필요할 때만 CURRENT compact refresh를 실행한다.
 
 
 ## 추천 읽기 순서

@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianCheckpointRecoveryRequiredError,
@@ -24,7 +24,7 @@ class _Checkpoint:
 
 
 def test_missing_checkpoint_is_distinct_from_invalid_checkpoint(tmp_path: Path) -> None:
-    store = ObsidianReportBundleRunStore(tmp_path)
+    store = ObsidianCheckpointRunStore(tmp_path)
     adapter = TypeAdapter(_Checkpoint)
     assert store.load_typed("missing", adapter) is None
     store.save("existing", {"foreign_record": "must not become fresh admission"})
@@ -36,7 +36,7 @@ def test_missing_checkpoint_is_distinct_from_invalid_checkpoint(tmp_path: Path) 
 
 
 def test_structurally_valid_foreign_operation_is_rejected(tmp_path: Path) -> None:
-    store = ObsidianReportBundleRunStore(tmp_path)
+    store = ObsidianCheckpointRunStore(tmp_path)
     adapter = TypeAdapter(_Checkpoint)
     checkpoint = _Checkpoint(request_hash="hash", source_id="source")
     store.save_typed("verified-upsert:run", checkpoint, adapter)
@@ -52,7 +52,7 @@ def test_structurally_valid_foreign_operation_is_rejected(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("body", ["[]", "null", "{broken"])
 def test_unreadable_checkpoint_fails_closed(tmp_path: Path, body: str) -> None:
-    store = ObsidianReportBundleRunStore(tmp_path)
+    store = ObsidianCheckpointRunStore(tmp_path)
     store.save("existing", {"request_hash": "hash", "source_id": "source"})
     path = next((tmp_path / ".alexandria" / "report-bundle-runs").glob("*.json"))
     path.write_text(body)
@@ -67,7 +67,7 @@ def test_fsync_failures_preserve_the_atomic_replace_boundary(
     monkeypatch: pytest.MonkeyPatch,
     failure_point: str,
 ) -> None:
-    store = ObsidianReportBundleRunStore(tmp_path)
+    store = ObsidianCheckpointRunStore(tmp_path)
     old_record = {"state": "previous"}
     new_record = {"state": "replacement"}
     store.save("same", old_record)

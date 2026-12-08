@@ -5,14 +5,17 @@ from __future__ import annotations
 from dependency_injector import containers, providers
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
+    ContextEmbeddingMaintenanceService,
+)
 from app.memory.application.contexts.embedding.context_embedding_recovery_service import (
     ContextEmbeddingRecoveryService,
 )
-from app.memory.application.contexts.records.context_record_lifecycle_service import (
-    ContextRecordLifecycleService,
+from app.memory.application.contexts.embedding.context_embedding_service import (
+    ContextEmbeddingService,
 )
-from app.memory.application.contexts.records.context_record_query_service import (
-    ContextRecordQueryService,
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
 )
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
@@ -32,14 +35,8 @@ from app.memory.infrastructure.context_embedding_batch_transaction import (
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
 )
-from app.memory.infrastructure.repositories.contexts.change_log.obsidian_context_change_recorder import (
-    record_obsidian_context_change,
-)
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_sibling_chunk_reader import (
     ObsidianContextSiblingChunkReader,
-)
-from app.memory.infrastructure.repositories.contexts.records.context_record_query_store import (
-    ContextRecordQueryStore,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
@@ -54,8 +51,8 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
 from app.platform.composition.memory import (
+    ContextRetrievalRuntime,
     create_context_retrieval_runtime,
-    create_obsidian_canonical_context_gateway,
 )
 from app.platform.composition.obsidian import (
     create_obsidian_runtime,
@@ -68,6 +65,22 @@ from app.platform.config.vault_config import VaultConfig
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
+
+
+def _runtime_search_service(runtime: ContextRetrievalRuntime) -> ContextSearchService:
+    return runtime.search
+
+
+def _runtime_maintenance_service(
+    runtime: ContextRetrievalRuntime,
+) -> ContextEmbeddingMaintenanceService:
+    return runtime.maintenance
+
+
+def _runtime_embedding_service(
+    runtime: ContextRetrievalRuntime,
+) -> ContextEmbeddingService:
+    return runtime.embedding
 
 
 class MemoryContainer(containers.DeclarativeContainer):
@@ -91,9 +104,6 @@ class MemoryContainer(containers.DeclarativeContainer):
         cache_dir=embedding_config.provided.rag_embedding_cache_dir,
         threads=embedding_config.provided.rag_embedding_threads,
         artifact_config_factory=embedding_model_artifact_config.provider,
-    )
-    context_record_query_store = providers.Factory(
-        ContextRecordQueryStore, session=db_session
     )
     obsidian_context_search_source = providers.Factory(
         SqlAlchemyObsidianContextSearchSource,
@@ -119,7 +129,6 @@ class MemoryContainer(containers.DeclarativeContainer):
     obsidian_index_repo = providers.Factory(
         create_obsidian_index_repositories,
         session=db_session,
-        context_change_recorder=record_obsidian_context_change,
     )
     obsidian_runtime = providers.Factory(
         create_obsidian_runtime,
@@ -127,24 +136,11 @@ class MemoryContainer(containers.DeclarativeContainer):
         vault_config_store=obsidian_vault_config_store,
     )
     note_reader = obsidian_runtime.provided.notes.provided.reader
-    canonical_context_gateway = providers.Factory(
-        create_obsidian_canonical_context_gateway,
-        obsidian_runtime=obsidian_runtime,
-    )
     # Service guards and compact-source reads must re-enter one task-owned lock.
     memory_compact_repo = providers.Singleton(
         ObsidianMemoryCompactRepository,
         vault_path=vault_config.provided.obsidian_vault_path,
         relative_dir=vault_config.provided.memory_compact_note_dir,
-    )
-    context_query_service = providers.Factory(
-        ContextRecordQueryService,
-        repository=context_record_query_store,
-        canonical_repository=canonical_context_gateway,
-    )
-    context_lifecycle_service = providers.Factory(
-        ContextRecordLifecycleService,
-        canonical_repository=canonical_context_gateway,
     )
     context_retrieval_runtime = providers.Factory(
         create_context_retrieval_runtime,
@@ -159,9 +155,18 @@ class MemoryContainer(containers.DeclarativeContainer):
         sibling_chunk_reader=obsidian_sibling_chunk_reader,
         session_rollback=db_session.provided.rollback,
     )
-    context_search_service = context_retrieval_runtime.provided.search
-    context_maintenance_service = context_retrieval_runtime.provided.maintenance
-    context_embedding_service = context_retrieval_runtime.provided.embedding
+    context_search_service = providers.Factory(
+        _runtime_search_service,
+        runtime=context_retrieval_runtime,
+    )
+    context_maintenance_service = providers.Factory(
+        _runtime_maintenance_service,
+        runtime=context_retrieval_runtime,
+    )
+    context_embedding_service = providers.Factory(
+        _runtime_embedding_service,
+        runtime=context_retrieval_runtime,
+    )
     context_embedding_recovery_service = providers.Singleton(
         ContextEmbeddingRecoveryService,
         batch_size=embedding_config.provided.rag_embedding_recovery_batch_size,

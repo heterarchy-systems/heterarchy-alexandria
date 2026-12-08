@@ -11,7 +11,8 @@ import httpx
 import pytest
 
 from app import cli
-from app.cli import maintenance_command_context
+from app.cli import gateways as cli_gateways, maintenance_command_context
+from app.cli.gateways import NotesCrudHttpGateway, NotesMaintenanceHttpGateway
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.platform.config.mcp_config import McpApiConfig
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
@@ -901,3 +902,19 @@ def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choic
 
     assert cli.main(["graph", "care", "--action", "not_a_real_action"]) == 2
     assert capsys.readouterr().err != ""
+
+
+def test_notes_gateways_split_crud_and_maintenance_responsibilities() -> None:
+    """Notes HTTP gateway package should expose cohesive 3-method CRUD and maintenance classes."""
+    assert "NotesHttpGateway" not in cli_gateways.__all__
+    assert {"NotesCrudHttpGateway", "NotesMaintenanceHttpGateway"} <= set(
+        cli_gateways.__all__
+    )
+    crud_methods = {
+        name for name in vars(NotesCrudHttpGateway) if not name.startswith("_")
+    }
+    maintenance_methods = {
+        name for name in vars(NotesMaintenanceHttpGateway) if not name.startswith("_")
+    }
+    assert crud_methods == {"read_note", "create_note", "update_note"}
+    assert maintenance_methods == {"repair_note", "move_plan", "mutation_outcome"}

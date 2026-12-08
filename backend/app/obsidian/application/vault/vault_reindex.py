@@ -29,8 +29,8 @@ from app.obsidian.infrastructure.markdown.paths import (
     discover_managed_markdown_paths,
     validate_discovered_note_path,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfig,
@@ -354,7 +354,7 @@ async def save_compile_receipt(
         vault_path: Active Obsidian vault root.
         receipt: Typed native compile result summary.
     """
-    store = ObsidianReportBundleRunStore(vault_path=vault_path)
+    store = ObsidianCheckpointRunStore(vault_path=vault_path)
     await run_critical_sync(
         partial(store.save, idempotency_key="compile-receipt:latest", record=receipt)
     )

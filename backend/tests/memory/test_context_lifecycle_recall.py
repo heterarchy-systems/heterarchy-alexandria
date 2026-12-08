@@ -31,10 +31,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
-from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
-    create_obsidian_index_repositories,
-)
-from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.infrastructure.database import Database
 from app.shared.serialization.orjson_codec import dumps_json
 
@@ -69,6 +65,7 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
                 title="Archived alpha",
                 body="# Archived alpha\n\nadministrative archived recall alpha",
                 project="alpha",
+                status="archived",
             )
             await seed_obsidian_context(
                 session,
@@ -77,15 +74,8 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
                 title="Archived beta",
                 body="# Archived beta\n\nadministrative archived recall beta",
                 project="beta",
+                status="archived",
             )
-            runtime = create_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(vault_path),
-                alexandria_root="Alexandria",
-            )
-            await runtime.context_lifecycle.archive(note_id="archived_alpha")
-            await runtime.context_lifecycle.archive(note_id="archived_beta")
-            await session.commit()
 
             default_pack = await service.retrieval.search(
                 query="administrative archived recall",

@@ -29,8 +29,8 @@ export ALEXANDRIA_API_URL="${ALEXANDRIA_API_URL:-http://localhost:8000}"
 export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 
 curl -fsS "$ALEXANDRIA_API_URL/health/live"
-curl -fsS "$ALEXANDRIA_API_URL/operations/readiness" | jq
-heterarchy-alexandria memory-steward check --project heterarchy-alexandria
+heterarchy-alexandria ops readiness
+heterarchy-alexandria compact readiness --project heterarchy-alexandria
 ```
 
 ## 확인
@@ -42,8 +42,8 @@ heterarchy-alexandria mcp smoke-tools --mcp-url "$ALEXANDRIA_API_URL/mcp/"
 성공 기준:
 
 - `/health/live` returns `{"status":"ok"}`
-- `/operations/readiness` reports the current PostgreSQL/vault/RAG state
-- `memory-steward check` completes with an actionable result
+- `ops readiness` reports the current PostgreSQL/vault/graph/RAG state
+- `compact readiness` and `mcp smoke-tools` complete with Core 5 MCP tool exposure
 
 ## Runtime 사용 계약
 
@@ -51,10 +51,10 @@ heterarchy-alexandria mcp smoke-tools --mcp-url "$ALEXANDRIA_API_URL/mcp/"
 
 1. 현재 대화, Hermes local memory, loaded/local/built-in skill을 먼저 사용한다.
 2. 충분하면 Alexandria를 호출하지 않는다.
-3. 부족하거나 이전 작업을 이어가거나 durable/shared context가 필요하면 current Memory Compact를 먼저 읽는다.
-4. 그래도 빈틈이 있으면 Context Vault recall/RAG로 필요한 결정/핸드오프/버그 원인/compact detail만 좁게 찾는다.
+3. 부족하거나 이전 작업을 이어가거나 durable/shared context가 필요하면 `heterarchy-alexandria compact get`으로 current Memory Compact를 먼저 읽는다.
+4. 그래도 빈틈이 있으면 `alexandria_context_brief` / `alexandria_recall`로 필요한 결정/핸드오프/버그 원인/compact detail만 좁게 찾는다.
 5. START_HERE는 unfamiliar agent가 로컬 맥락이 부족할 때 보는 도서관 입구다.
-6. Memory Compact와 reconciliation은 Memory Steward boundary를 사용한다.
+6. Memory Compact 생명주기 관리는 `heterarchy-alexandria compact` CLI boundary를 사용한다.
 
 ## Hermes MCP runtime 등록
 

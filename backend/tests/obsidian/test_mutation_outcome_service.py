@@ -42,8 +42,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 from app.obsidian.domain.event_enum.obsidian_relation_enums import (
     ObsidianRelateCompletionStatus,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -90,7 +90,7 @@ def _fixtures(
     ObsidianVerifiedUpsertService,
     ObsidianMutationOutcomeService,
     ObsidianRuntime,
-    ObsidianReportBundleRunStore,
+    ObsidianCheckpointRunStore,
 ]:
     """Assemble the real write service and its read-only receipt reader."""
     repository = create_obsidian_index_repositories(session=session)
@@ -126,12 +126,12 @@ def _fixtures(
         reader=obsidian.notes.reader,
         vault_config_store=store,
     )
-    run_store = ObsidianReportBundleRunStore(vault_path=store.current().vault_path)
+    run_store = ObsidianCheckpointRunStore(vault_path=store.current().vault_path)
     return service, outcome, obsidian, run_store
 
 
 def _save_checkpoint(
-    run_store: ObsidianReportBundleRunStore,
+    run_store: ObsidianCheckpointRunStore,
     key: str,
     checkpoint: ObsidianVerifiedUpsertCheckpoint | ObsidianRelateCheckpoint,
 ) -> None:

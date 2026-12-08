@@ -7,7 +7,6 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 
 from app.operations.domain.entities.maintenance_job import (
-    BatchNoteWriteJobResult,
     EmbeddingReindexJobResult,
     MaintenanceDeadLetterContext,
     MaintenanceDeadLetterEntry,
@@ -32,7 +31,11 @@ class MaintenanceSubmissionRateLimitError(RuntimeError):
     """Raised when a caller exceeds the configured submission budget."""
 
     def __init__(self, retry_after_seconds: int) -> None:
-        """Initialize the explicit retry delay."""
+        """Initialize the explicit retry delay.
+
+        Args:
+            retry_after_seconds: Positive retry delay in seconds.
+        """
         super().__init__("maintenance submission rate limit exceeded")
         self.retry_after_seconds = retry_after_seconds
 
@@ -147,26 +150,7 @@ class MaintenanceDeadLetterReader(ABC):
 
 
 class MaintenanceDeadLetterWriter(ABC):
-    """Apply explicit replay, retry, purge and retirement mutations."""
-
-    @abstractmethod
-    async def purge_dead_letters(self) -> int:
-        """Drop every dead-letter entry and report how many were removed.
-
-        Returns:
-            Number of entries present before the purge.
-        """
-
-    @abstractmethod
-    async def replay_dead_letter(self, entry_id: str) -> MaintenanceJobSnapshot:
-        """Re-enqueue the request behind one dead-letter entry as a new job.
-
-        Args:
-            entry_id: Dead-letter stream entry identifier.
-
-        Returns:
-            Freshly queued replacement job snapshot.
-        """
+    """Apply explicit same-ID retry and retirement mutations."""
 
     @abstractmethod
     async def retry_dead_letter(
@@ -264,7 +248,7 @@ class MaintenanceJobConsumer(ABC):
         self,
         delivery: MaintenanceJobDelivery,
         attempt: int,
-        result: EmbeddingReindexJobResult | BatchNoteWriteJobResult,
+        result: EmbeddingReindexJobResult,
     ) -> bool:
         """Persist success under the admitted attempt fence and acknowledge.
 

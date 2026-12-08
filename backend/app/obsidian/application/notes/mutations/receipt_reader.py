@@ -10,8 +10,8 @@ from app.obsidian.application.notes.mutations.receipt_identity import (
     ReceiptIdentityPolicy,
 )
 from app.obsidian.domain.entities.obsidian_mutation_outcome import NoteMutationReceipt
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -84,7 +84,7 @@ class NoteMutationReceiptReader:
             expected_mutation_id=mutation_id,
         )
 
-    def _store(self) -> ObsidianReportBundleRunStore:
-        return ObsidianReportBundleRunStore(
+    def _store(self) -> ObsidianCheckpointRunStore:
+        return ObsidianCheckpointRunStore(
             vault_path=self._vault_config_store.current().vault_path
         )

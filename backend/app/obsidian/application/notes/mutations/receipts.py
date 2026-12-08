@@ -25,8 +25,8 @@ from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
     ObsidianMutationOutcomeStatus,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -278,7 +278,7 @@ class NoteMutationReceipts:
         ReceiptIdentityPolicy.validate_receipt(receipt)
         await run_critical_sync(
             partial(
-                ObsidianReportBundleRunStore(
+                ObsidianCheckpointRunStore(
                     vault_path=self._vault_config_store.current().vault_path
                 ).save_typed,
                 receipt.mutation_id,

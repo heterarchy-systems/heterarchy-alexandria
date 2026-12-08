@@ -15,6 +15,9 @@ from app.obsidian.application.service.vault.obsidian_vault_inventory_service imp
     ObsidianVaultInventoryService,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
+from app.obsidian.domain.contracts.obsidian_logical_identity import (
+    ObsidianLogicalIdentity,
+)
 from app.obsidian.domain.entities.obsidian_note import ObsidianVaultSourceSnapshot
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -111,12 +114,14 @@ def test_canonical_identity_inherits_latest_family_path_layout() -> None:
                 ),
             ]
         )
-        result = await service.resolve(
-            project="Evidence Intelligence",
-            report="Weekend & Holiday Brief v3",
-            date="2026-08-08",
-            entity="Market",
-            edition="saturday_initial",
+        result = await service.resolve_logical_identity(
+            ObsidianLogicalIdentity(
+                project="Evidence Intelligence",
+                report="Weekend & Holiday Brief v3",
+                date="2026-08-08",
+                entity="Market",
+                edition="saturday_initial",
+            )
         )
 
         assert result.resolution == "NEW_CANONICAL_IDENTITY"
@@ -147,12 +152,14 @@ def test_canonical_identity_inherited_layout_rolls_year_and_month() -> None:
                 )
             ]
         )
-        result = await service.resolve(
-            project="Evidence Intelligence",
-            report="Weekend & Holiday Brief v3",
-            date="2027-01-02",
-            entity="Market",
-            edition="saturday_initial",
+        result = await service.resolve_logical_identity(
+            ObsidianLogicalIdentity(
+                project="Evidence Intelligence",
+                report="Weekend & Holiday Brief v3",
+                date="2027-01-02",
+                entity="Market",
+                edition="saturday_initial",
+            )
         )
 
         assert result.canonical_path == (

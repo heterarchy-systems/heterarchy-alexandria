@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
 import pytest
-from fastapi.testclient import TestClient
-from tests.config_test_data import application_container
 
-from app.main import app as default_app, create_app
 from app.obsidian.application.graph.diagnostics import (
     obsidian_graph_note_diagnostics_service as graph_note_diagnostics_module,
 )
@@ -50,13 +46,6 @@ from app.obsidian.domain.repositories.index import (
     IObsidianIndexWriteRepository,
     ObsidianIndexRepositories,
 )
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
-from app.obsidian.infrastructure.models.obsidian_index_models import (
-    ObsidianEdgeORM,
-    ObsidianFileORM,
-)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -64,16 +53,8 @@ from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
 from app.shared.exceptions.common_exceptions import IndexMaintenanceConflictError
-from app.shared.infrastructure.database import Database
 
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
 _NOW = datetime(2026, 8, 3, tzinfo=UTC)
-_ROUTER_PACKAGES = [
-    "app.connections.interface.routers",
-    "app.memory.interface.routers",
-    "app.obsidian.interface.routers",
-    "app.operations.interface.routers",
-]
 
 
 def _note(
@@ -500,95 +481,3 @@ def test_rebuild_keeps_lease_until_blocking_parse_finishes_after_cancel(
     assert len(parse_arguments) == 1
     assert parse_finished.is_set()
     assert coordinator.active_operation is None
-
-
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"]
-
-
-def _orm_note(note_id: str, path: str) -> ObsidianFileORM:
-    return ObsidianFileORM(
-        note_id=note_id,
-        relative_path=path,
-        alexandria_type="context",
-        title=note_id,
-        status="active",
-        tags=[],
-        project="heterarchy-alexandria",
-        source="test",
-        content_hash=f"hash-{note_id}",
-        frontmatter_json={},
-        body=f"# {note_id}",
-        index_status="indexed",
-        error_message=None,
-        size_bytes=10,
-        modified_at=_NOW,
-        indexed_at=_NOW,
-    )
-
-
-def _orm_edge(edge_id: str) -> ObsidianEdgeORM:
-    return ObsidianEdgeORM(
-        edge_id=edge_id,
-        source_note_id="source",
-        target_note_id=None,
-        target_path="Alexandria/Missing.md",
-        relation="wikilink",
-        confidence=0.5,
-        source_kind="wikilink",
-        indexed_at=_NOW,
-    )
-
-
-def test_graph_note_diagnostics_rest_contract_reports_validation_only_status(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """REST diagnostics should expose status and per-note unresolved targets."""
-
-    async def seed_database(database_url: str) -> None:
-        database = Database(database_url=database_url, create_schema=True)
-        await database.initialize()
-        session = database.session()
-        try:
-            session.add(_orm_note("source", "Alexandria/Source.md"))
-            await session.flush()
-            session.add(_orm_edge("edge-missing"))
-            await session.commit()
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    database_url = _database_url()
-    anyio.run(seed_database, database_url)
-    monkeypatch.setenv("DATABASE_URL", database_url)
-    app = create_app(
-        application_container(
-            obsidian_vault_path=str(tmp_path / "vault"),
-            obsidian_vault_config_path=str(tmp_path / "vault-config.json"),
-        )
-    )
-
-    try:
-        with TestClient(app, raise_server_exceptions=False) as client:
-            build_status = client.get("/obsidian/graph/build/status")
-            validation = client.get(
-                "/obsidian/graph/notes/validate-links",
-                params={"path": "Alexandria/Source.md"},
-            )
-    finally:
-        default_app.state.container.wire(packages=_ROUTER_PACKAGES)
-
-    assert build_status.status_code == 200
-    assert build_status.json()["rebuild_note_graph_supported"] is True
-    assert build_status.json()["validation_only_supported"] is True
-    assert validation.status_code == 200
-    payload = validation.json()
-    assert payload["note"]["exists"] is True
-    assert payload["note"]["note_id"] == "source"
-    assert payload["outgoing"]["parsed_count"] == 1
-    assert payload["outgoing"]["resolved_count"] == 0
-    assert payload["outgoing"]["unresolved_count"] == 1
-    assert payload["outgoing"]["unresolved_targets"][0]["edge_id"] == "edge-missing"
-    assert payload["outgoing"]["unresolved_targets"][0]["code"] == "missing_target_note"
-    assert payload["projection"]["status"] == "ready"

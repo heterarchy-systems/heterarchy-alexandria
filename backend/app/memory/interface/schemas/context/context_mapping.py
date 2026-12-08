@@ -14,9 +14,7 @@ from app.memory.domain.entities.context_read_models import (
     ContextEmbeddingSourceStatus,
     ContextPack,
     ContextRecord,
-    ContextReindexResult,
     ContextSearchMatch,
-    ContextSoftRebuildResult,
     RagDependencyHealth,
 )
 from app.memory.domain.types.context_payload_types import (
@@ -27,9 +25,7 @@ from app.memory.domain.types.context_payload_types import (
     ContextPackPayload,
     ContextPayload,
     ContextProvenancePayload,
-    ContextReindexPayload,
     ContextSearchMatchPayload,
-    ContextSoftRebuildPayload,
     RagHealthPayload,
 )
 
@@ -209,24 +205,6 @@ def health_payload(health: RagDependencyHealth) -> RagHealthPayload:
     return payload
 
 
-def reindex_payload(result: ContextReindexResult) -> ContextReindexPayload:
-    """Return an API payload for context embedding reindex results.
-
-    Args:
-        result: Reindex result read model.
-
-    Returns:
-        Typed response payload for reindex results.
-    """
-    payload = ContextReindexPayload(
-        scanned=result.scanned,
-        updated=result.updated,
-        skipped=result.skipped,
-        warnings=list(result.warnings),
-    )
-    return payload
-
-
 def source_status_payload(
     status: ContextEmbeddingSourceStatus,
 ) -> ContextEmbeddingSourceStatusPayload:
@@ -247,38 +225,5 @@ def source_status_payload(
         missing_rows=status.missing_rows,
         current_fingerprint=status.current_fingerprint,
         stored_fingerprints=list(status.stored_fingerprints),
-    )
-    return payload
-
-
-def soft_rebuild_payload(
-    result: ContextSoftRebuildResult,
-) -> ContextSoftRebuildPayload:
-    """Return an API payload for soft embedding rebuild results.
-
-    Args:
-        result: Soft rebuild read model.
-
-    Returns:
-        Typed response payload for soft rebuild results.
-    """
-    payload = ContextSoftRebuildPayload(
-        mode=result.mode,
-        source_preservation=result.source_preservation,
-        hard_delete_performed=result.hard_delete_performed,
-        before=health_payload(result.before),
-        source_status_before=[
-            source_status_payload(status) for status in result.source_status_before
-        ],
-        reindex=reindex_payload(result.reindex),
-        after=health_payload(result.after),
-        source_status_after=[
-            source_status_payload(status) for status in result.source_status_after
-        ],
-        verification_query=result.verification_query,
-        verification_matches=result.verification_matches,
-        verification_context_ids=list(result.verification_context_ids),
-        verification_warnings=list(result.verification_warnings),
-        warnings=list(result.warnings),
     )
     return payload

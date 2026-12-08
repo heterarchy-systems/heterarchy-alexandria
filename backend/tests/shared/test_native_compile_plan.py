@@ -1,4 +1,4 @@
-"""Parity tests between the Rust compile plan and legacy change detectors."""
+"""Contract tests for the authoritative Rust native compile plan."""
 
 from __future__ import annotations
 
@@ -52,110 +52,72 @@ def _previous_document(relative_path: str, source_hash: str) -> dict:
     }
 
 
-def _legacy_decisions(
-    current: dict[str, str],
-    previous: dict[str, str],
-    *,
-    fingerprint_stale: bool,
-) -> dict[str, set[str]]:
-    """Reproduce the legacy set-difference detector decisions for comparison.
-
-    Args:
-        current: Mapping of path to current source hash.
-        previous: Mapping of path to previous source hash.
-        fingerprint_stale: Whether the embedding freshness key changed.
-
-    Returns:
-        Changed, added, removed, and re-embed path sets.
-    """
-    changed = {
-        path
-        for path, source_hash in current.items()
-        if path not in previous or previous[path] != source_hash
-    }
-    added = {path for path in changed if path not in previous}
-    removed = set(previous) - set(current)
-    reembed = changed | (set(previous) if fingerprint_stale else set())
-    return {"changed": changed, "added": added, "removed": removed, "reembed": reembed}
-
-
 @pytest.fixture(name="provider")
 def provider_fixture() -> object:
     """Create the native compile-plan provider."""
     return create_native_compile_plan_provider()
 
 
-def test_compile_plan_matches_legacy_change_detectors(provider: object) -> None:
-    """The plan must reproduce the legacy detector decisions on one corpus."""
-    previous_state = {
-        "Contexts/unchanged.md": "hash-unchanged",
-        "Contexts/changed.md": "hash-old",
-        "Contexts/removed.md": "hash-removed",
-    }
-    current_state = {
-        "Contexts/unchanged.md": "hash-unchanged",
-        "Contexts/changed.md": "hash-new",
-        "Contexts/added.md": "hash-added",
-    }
-    current_documents = [
-        _document(path, f"body of {path}", {"id": f"note-{path}"})
-        for path in sorted(current_state)
-    ]
+def test_compile_plan_detects_changed_added_and_removed_documents(
+    provider: object,
+) -> None:
+    """Compile plan emits upserts for new/changed notes and removals for deleted ones."""
+    unchanged_doc = _document(
+        "Contexts/unchanged.md",
+        "body of Contexts/unchanged.md",
+        {"id": "note-Contexts/unchanged.md"},
+    )
+    seed_plan = provider.compile(  # type: ignore[attr-defined]
+        policy=_policy(),
+        current_documents=[unchanged_doc],
+        previous={"embedding_fingerprint_key": _POLICY_KEY, "documents": []},
+    )
+    seed_upsert = seed_plan["upserts"][0]
     previous = {
         "embedding_fingerprint_key": _POLICY_KEY,
         "documents": [
-            _previous_document(path, source_hash)
-            for path, source_hash in sorted(previous_state.items())
+            {
+                "note_id": seed_upsert["note_id"],
+                "relative_path": seed_upsert["relative_path"],
+                "source_hash": seed_upsert["source_hash"],
+                "chunk_hashes": [
+                    chunk["content_hash"] for chunk in seed_upsert["chunks"]
+                ],
+                "edge_ids": [edge["edge_id"] for edge in seed_upsert["edges"]],
+            },
+            _previous_document("Contexts/changed.md", "hash-old"),
+            _previous_document("Contexts/removed.md", "hash-removed"),
         ],
     }
-    source_hashes = dict(current_state)
+    current_documents = [
+        _document(
+            "Contexts/added.md", "body of added", {"id": "note-Contexts/added.md"}
+        ),
+        _document(
+            "Contexts/changed.md",
+            "body of changed",
+            {"id": "note-Contexts/changed.md"},
+        ),
+        unchanged_doc,
+    ]
 
     plan = provider.compile(  # type: ignore[attr-defined]
         policy=_policy(),
         current_documents=current_documents,
         previous=previous,
     )
+
     assert plan["contract_version"] == COMPILE_PLAN_CONTRACT_VERSION
-
-    # Rust computes the authoritative source hashes from the submitted text.
-    for upsert in plan["upserts"]:
-        source_hashes[upsert["relative_path"]] = upsert["source_hash"]
-    previous_hashes = dict(previous_state)
-    legacy = _legacy_decisions(
-        source_hashes,
-        previous_hashes,
-        fingerprint_stale=False,
-    )
-
-    upsert_paths = {upsert["relative_path"] for upsert in plan["upserts"]}
-    removal_paths = {removal["relative_path"] for removal in plan["removals"]}
-    reembed_paths = {
-        upsert["relative_path"]
-        for upsert in plan["upserts"]
-        if upsert["embedding"]["action"] == "REEMBED"
+    assert {u["relative_path"] for u in plan["upserts"]} == {
+        "Contexts/added.md",
+        "Contexts/changed.md",
     }
-
-    assert upsert_paths == legacy["changed"]
-    assert removal_paths == legacy["removed"]
-    assert reembed_paths == legacy["reembed"] - {
-        path for path in upsert_paths if plan_upsert_is_metadata_only(plan, path)
-    }
-
-
-def plan_upsert_is_metadata_only(plan: dict, relative_path: str) -> bool:
-    """Return whether one upsert carries no embedding work.
-
-    Args:
-        plan: Decoded compile plan.
-        relative_path: Upsert path to inspect.
-
-    Returns:
-        True when the upsert re-embeds nothing.
-    """
-    for upsert in plan["upserts"]:
-        if upsert["relative_path"] == relative_path:
-            return upsert["embedding"]["action"] == "NONE"
-    return False
+    assert {r["relative_path"] for r in plan["removals"]} == {"Contexts/removed.md"}
+    assert {
+        u["relative_path"]
+        for u in plan["upserts"]
+        if u["embedding"]["action"] == "REEMBED"
+    } == {"Contexts/added.md", "Contexts/changed.md"}
 
 
 def test_compile_plan_is_deterministic_across_repeated_calls(

@@ -32,11 +32,9 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianNoteIndex,
     ObsidianSaveNote,
     ObsidianSearchQuery,
-    ObsidianVaultInventoryRequest,
     ObsidianVaultMoveApplyRequest,
     ObsidianVaultMovePlanRequest,
     ObsidianVaultMoveRequest,
-    ObsidianVaultSettingsUpdate,
     ObsidianWriteNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
@@ -52,9 +50,6 @@ from app.obsidian.infrastructure.models import (
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
-)
-from app.obsidian.infrastructure.obsidian_vault_config_store import (
-    ObsidianVaultConfigStore,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
@@ -234,34 +229,6 @@ def test_obsidian_index_bounds_and_overlaps_large_canonical_note_chunks(
     first_tail = set(chunk_texts[0].split()[-15:])
     second_head = set(chunk_texts[1].split()[:30])
     assert len(first_tail & second_head) >= 5
-
-
-def test_obsidian_init_creates_frontmatter_start_note(tmp_path: Path) -> None:
-    """Initializing the vault should create a managed START_HERE note."""
-
-    async def scenario() -> None:
-        database, session, service = await _service(tmp_path)
-        try:
-            note = await service.vault.initialize()
-            status = await service.vault.status()
-        finally:
-            await session.close()
-            await database.shutdown()
-
-        note_path = tmp_path / "vault" / "Alexandria" / "START_HERE.md"
-        note_text = note_path.read_text(encoding="utf-8")
-        assert note.note_id == "alexandria_start_here"
-        assert status.indexed_notes == 1
-        assert "alexandria_type: context" in note_text
-        assert "id: alexandria_start_here" in note_text
-        assert (tmp_path / "vault" / "Alexandria" / "_Inbox" / "Captures").exists()
-        assert (tmp_path / "vault" / "Alexandria" / "_Inbox" / "To Promote").exists()
-        assert (tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects").exists()
-        assert not (
-            tmp_path / "vault" / "Alexandria" / "Contexts" / "Project Context"
-        ).exists()
-
-    anyio.run(scenario)
 
 
 def test_obsidian_reindex_searches_frontmatter_notes(tmp_path: Path) -> None:
@@ -814,32 +781,6 @@ def test_obsidian_reindex_rejects_duplicate_context_content(tmp_path: Path) -> N
     assert error_codes == ["DUPLICATE_CONTEXT_CONTENT"]
 
 
-def test_obsidian_reindex_rejects_missing_supersede_target(tmp_path: Path) -> None:
-    """Rebuild must not expose a replacement whose target is absent."""
-
-    async def scenario() -> tuple[int, list[str]]:
-        database, session, service = await _service(tmp_path)
-        root = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
-        root.mkdir(parents=True)
-        (root / "Replacement.md").write_text(
-            "---\nid: ctx_replacement\nalexandria_type: context\n"
-            "scope: PROJECT\nproject: project-a\nstatus: current\n"
-            "supersedes_context_id: ctx_absent\n---\n\n# Replacement",
-            encoding="utf-8",
-        )
-        try:
-            result = await service.vault.reindex()
-        finally:
-            await session.close()
-            await database.shutdown()
-        return result.files_indexed, [item.error_code for item in result.error_details]
-
-    files_indexed, error_codes = anyio.run(scenario)
-
-    assert files_indexed == 0
-    assert error_codes == ["INVALID_SUPERSEDE"]
-
-
 def test_obsidian_reindex_continues_after_one_index_write_failure(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -1270,61 +1211,18 @@ def test_obsidian_save_rejects_cross_type_note_id_collision(tmp_path: Path) -> N
     assert skill_file_exists is False
 
 
-def test_obsidian_save_rejects_dangling_superseded_by_reference(
-    tmp_path: Path,
-) -> None:
-    """A canonical backlink must reference a reciprocal replacement Context."""
-
-    async def scenario() -> tuple[str, bool]:
-        database, session, service = await _service(tmp_path)
-        try:
-            error = ""
-            try:
-                await service.notes.save_note(
-                    ObsidianSaveNote(
-                        title="Dangling Backlink",
-                        body="# Dangling\n\ninvalid replacement backlink",
-                        alexandria_type=AlexandriaNoteType.CONTEXT,
-                        note_id="ctx_dangling_backlink",
-                        status="superseded",
-                        project="project-a",
-                        frontmatter={
-                            "scope": "PROJECT",
-                            "superseded_by_context_id": "ctx_missing_replacement",
-                        },
-                    )
-                )
-            except ObsidianValidationError as exc:
-                error = str(exc)
-            path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Dangling Backlink.md"
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return error, path.exists()
-
-    error, file_exists = anyio.run(scenario)
-
-    assert "INVALID_SUPERSEDE" in error
-    assert file_exists is False
-
-
 def test_obsidian_context_save_scope_validation_returns_422(tmp_path: Path) -> None:
     """Context identity violations must use the API validation status contract."""
     del tmp_path
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.post(
-            "/obsidian/notes",
+            "/obsidian/notes/create",
             json={
                 "title": "Invalid Agent Context",
                 "body": "# Invalid\n\nagent_id is intentionally absent",
                 "alexandria_type": "context",
+                "path": "Alexandria/Contexts/Projects/invalid-agent-context.md",
+                "match_by": "path",
                 "project": "project-a",
                 "frontmatter": {"scope": "AGENT"},
             },
@@ -1396,70 +1294,6 @@ def test_explicit_note_routes_return_outcome_and_structured_conflict(
         "mutation_performed": False,
         "recommended_operation": "resolve_identity",
     }
-
-
-def test_obsidian_vault_settings_update_redirects_future_writes(
-    tmp_path: Path,
-) -> None:
-    """Runtime vault settings should persist and move future note writes."""
-
-    async def scenario() -> tuple[str, str, bool, bool, str | None]:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
-        session = database.session()
-        config_path = tmp_path / "vault-config.json"
-        target_vault = tmp_path / "Desktop" / "Alexandria"
-        store = ObsidianVaultConfigStore(
-            default_vault_path=str(tmp_path / "generated-vault"),
-            default_alexandria_root="Alexandria",
-            config_path=str(config_path),
-        )
-        service = create_obsidian_runtime(
-            repository=create_obsidian_index_repositories(session=session),
-            vault_config_store=store,
-        )
-        try:
-            status = await service.vault.configure(
-                ObsidianVaultSettingsUpdate(
-                    vault_path=str(target_vault),
-                    alexandria_root=".",
-                    initialize=True,
-                    reindex=True,
-                )
-            )
-            saved = await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Configured Vault Note",
-                    body="# Configured Vault Note\n\nSaved from plugin settings.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_configured_vault_note",
-                    frontmatter={"scope": "GLOBAL"},
-                )
-            )
-            persisted = loads_json(config_path.read_bytes())
-            persisted_path = (
-                persisted["vault_path"] if isinstance(persisted, dict) else None
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return (
-            status.vault_path,
-            status.alexandria_root,
-            (target_vault / "START_HERE.md").exists(),
-            (target_vault / saved.relative_path).exists(),
-            persisted_path if isinstance(persisted_path, str) else None,
-        )
-
-    status_path, alexandria_root, start_exists, note_exists, persisted_path = anyio.run(
-        scenario
-    )
-
-    assert status_path == str((tmp_path / "Desktop" / "Alexandria").resolve())
-    assert alexandria_root == "."
-    assert start_exists is True
-    assert note_exists is True
-    assert persisted_path == status_path
 
 
 def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
@@ -1958,176 +1792,6 @@ def test_obsidian_read_rejects_indexed_note_missing_frontmatter(tmp_path: Path) 
         assert "missing Alexandria frontmatter" in message
 
     anyio.run(scenario)
-
-
-def test_obsidian_save_note_redacts_secret_like_frontmatter_values(
-    tmp_path: Path,
-) -> None:
-    """Secret-like frontmatter strings should not be written raw."""
-
-    async def scenario() -> None:
-        database, session, service = await _service(tmp_path)
-        try:
-            saved = await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Frontmatter Redaction",
-                    body="# Frontmatter Redaction\n\nSafe body.",
-                    alexandria_type=AlexandriaNoteType.PROMPT,
-                    note_id="prompt_frontmatter_redaction",
-                    frontmatter={
-                        "prompt_kind": "template",
-                        "metadata": {
-                            "api_key": "sk-" + ("x" * 60),
-                        },
-                    },
-                )
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-
-        note_text = (tmp_path / "vault" / saved.relative_path).read_text(
-            encoding="utf-8"
-        )
-        assert "sk-" + ("x" * 60) not in note_text
-        assert "api_key" not in note_text
-        assert "potential secret-like frontmatter field was redacted" in note_text
-
-    anyio.run(scenario)
-
-
-def test_obsidian_vault_inventory_and_path_search(
-    tmp_path: Path,
-) -> None:
-    """Vault operation inventory should read managed notes without FTS dependency."""
-
-    async def scenario() -> tuple[list[str], list[str], list[str]]:
-        database, session, service = await _service(tmp_path)
-        try:
-            await service.notes.save_note(
-                ObsidianSaveNote(
-                    title="Loose Project Context",
-                    body="# Loose Project Context\n\nInventory marker.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_loose_project_context",
-                    relative_path=(
-                        "Alexandria/Contexts/Projects/Loose Project Context.md"
-                    ),
-                    project="heterarchy-alexandria",
-                    frontmatter={"scope": "PROJECT"},
-                )
-            )
-            inventory = await service.inventory.inventory(
-                ObsidianVaultInventoryRequest(scope_path="Alexandria/Contexts/Projects")
-            )
-            invalid_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "Invalid.md"
-            )
-            invalid_path.write_text("# Missing frontmatter\n", encoding="utf-8")
-            source_snapshot = await service.inventory.raw_source_snapshot()
-            assert source_snapshot.complete is True
-            managed_paths = [source.relative_path for source in source_snapshot.files]
-            matches = await service.inventory.search_paths(
-                query="Loose Project",
-                scope_path="Alexandria/Contexts/Projects",
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return (
-            [item.relative_path for item in inventory],
-            [item.note_id for item in matches],
-            managed_paths,
-        )
-
-    paths, matches, managed_paths = anyio.run(scenario)
-
-    assert paths == ["Alexandria/Contexts/Projects/Loose Project Context.md"]
-    assert matches == ["ctx_loose_project_context"]
-    assert managed_paths == [
-        "Alexandria/Contexts/Projects/Invalid.md",
-        "Alexandria/Contexts/Projects/Loose Project Context.md",
-    ]
-
-
-def test_obsidian_vault_inventory_accepts_implementation_history(
-    tmp_path: Path,
-) -> None:
-    """Vault inventory should classify implementation history notes."""
-
-    async def scenario() -> tuple[list[tuple[str, AlexandriaNoteType, str]], list[str]]:
-        database, session, service = await _service(tmp_path)
-        try:
-            history_dir = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "heterarchy-alexandria"
-                / "dev-size"
-                / "Implementation History"
-            )
-            history_dir.mkdir(parents=True)
-            (history_dir / "2026-07-17 PRD implementation history.md").write_text(
-                "---\n"
-                "alexandria_type: implementation_history\n"
-                "id: implementation_history_2026_07_17_prd\n"
-                "title: 2026-07-17 PRD implementation history\n"
-                "project: heterarchy-alexandria\n"
-                "status: active\n"
-                "---\n\n"
-                "# 2026-07-17 PRD implementation history\n\n"
-                "[Summarlization]\n"
-                "- Memory Compact gate was hardened.\n\n"
-                "[본문]\n"
-                "- Evidence and validation commands are preserved here.\n",
-                encoding="utf-8",
-            )
-            inventory = await service.inventory.inventory(
-                ObsidianVaultInventoryRequest(
-                    scope_path=(
-                        "Alexandria/Contexts/Projects/heterarchy-alexandria/dev-size/"
-                        "Implementation History"
-                    )
-                )
-            )
-            matches = await service.inventory.search_paths(
-                query="PRD implementation",
-                scope_path=(
-                    "Alexandria/Contexts/Projects/heterarchy-alexandria/dev-size/"
-                    "Implementation History"
-                ),
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return (
-            [
-                (item.note_id, item.alexandria_type, item.relative_path)
-                for item in inventory
-            ],
-            [item.note_id for item in matches],
-        )
-
-    inventory, matches = anyio.run(scenario)
-
-    assert inventory == [
-        (
-            "implementation_history_2026_07_17_prd",
-            AlexandriaNoteType.IMPLEMENTATION_HISTORY,
-            (
-                "Alexandria/Contexts/Projects/heterarchy-alexandria/dev-size/"
-                "Implementation History/2026-07-17 PRD implementation history.md"
-            ),
-        )
-    ]
-    assert matches == ["implementation_history_2026_07_17_prd"]
 
 
 def test_obsidian_vault_move_plan_blocks_overwrite(

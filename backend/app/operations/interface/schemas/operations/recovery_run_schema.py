@@ -57,31 +57,6 @@ class RecoveryRunRequestSchema(RecoveryPlanRequestSchema):
         )
 
 
-class RecoveryRunRetryRequestSchema(RecoveryRunRequestSchema):
-    """Request schema for retrying a recovery run."""
-
-    trigger: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1),
-        Field(description="Trigger for this recovery run retry request."),
-    ] = "retry"
-    parent_run_id: None = None
-
-    def to_contract(self) -> RecoveryPlanRequest:
-        """Convert schema to application retry contract.
-
-        Returns:
-            Application retry request contract with no parent override.
-        """
-        return RecoveryPlanRequest(
-            trigger=self.trigger,
-            actor=self.actor,
-            idempotency_key=self.idempotency_key,
-            parent_run_id=None,
-            expected_plan_hash=self.expected_plan_hash,
-        )
-
-
 class RecoveryRunStepResultResponse(StrictSchemaModel):
     """Recovery step execution result response."""
 

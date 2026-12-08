@@ -17,15 +17,14 @@ from app.obsidian.application.vault.vault_lifecycle_service import (
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianCompiledDocumentState,
     ObsidianNoteIndex,
-    ObsidianSaveNote,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.repositories.index import (
     IObsidianIndexCompilationRepository,
     IObsidianIndexWriteRepository,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -59,14 +58,6 @@ class _EmptyIndex(IObsidianIndexCompilationRepository, IObsidianIndexWriteReposi
         return 0
 
 
-async def _unexpected_save(payload: ObsidianSaveNote) -> ObsidianNote:
-    raise AssertionError("An empty reindex must not save a source note")
-
-
-async def _unexpected_read(path: str) -> ObsidianNote:
-    raise AssertionError("An empty reindex must not read a source note")
-
-
 async def _unexpected_supersession(
     superseded_context_id: str, replacement_context_id: str
 ) -> None:
@@ -82,10 +73,10 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
         loop_thread = threading.get_ident()
         entered = asyncio.Event()
         release = threading.Event()
-        original_save = ObsidianReportBundleRunStore.save
+        original_save = ObsidianCheckpointRunStore.save
 
         def gated_save(
-            store: ObsidianReportBundleRunStore,
+            store: ObsidianCheckpointRunStore,
             idempotency_key: str,
             record: JSONObject,
         ) -> None:
@@ -103,7 +94,7 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
                 record=record,
             )
 
-        monkeypatch.setattr(ObsidianReportBundleRunStore, "save", gated_save)
+        monkeypatch.setattr(ObsidianCheckpointRunStore, "save", gated_save)
         config = ObsidianVaultConfigStore(
             default_vault_path=str(tmp_path),
             default_alexandria_root="Alexandria",
@@ -120,8 +111,6 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
         service = ObsidianVaultLifecycleService(
             repository=repositories,
             vault_config_store=config,
-            save_note=_unexpected_save,
-            read_note_by_path=_unexpected_read,
             note_id_from_existing_file=lambda path: None,
             mark_context_superseded=_unexpected_supersession,
             context_reindex_hook=None,
@@ -163,7 +152,7 @@ def test_compile_receipt_save_is_owned_until_cancelled_reindex_finishes(
             await contender
             assert contender_entered.is_set()
             assert coordinator.active_operation is None
-            receipt = ObsidianReportBundleRunStore(tmp_path).load(
+            receipt = ObsidianCheckpointRunStore(tmp_path).load(
                 "compile-receipt:latest"
             )
             assert receipt is not None

@@ -30,8 +30,8 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     raw_obsidian_chunk_id,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
-    _obsidian_scope_recall_clause,
     _recall_visibility_conditions,
+    obsidian_scope_recall_clause,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
@@ -105,7 +105,7 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
                 ),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
             )
-            .where(_obsidian_scope_recall_clause(scope_filter))
+            .where(obsidian_scope_recall_clause(scope_filter))
         )
         rows = (
             await self._session.execute(

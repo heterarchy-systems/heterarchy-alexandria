@@ -40,14 +40,10 @@ from app.memory.interface.routers.context_recall_router import (
 from app.memory.interface.routers.context_retrieval_router import (
     router as context_retrieval_router,
 )
-from app.memory.interface.routers.context_router import router as context_router
 from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
 )
 from app.obsidian.interface.routers.obsidian_router import router as obsidian_router
-from app.obsidian.interface.routers.obsidian_settings_router import (
-    router as obsidian_settings_router,
-)
 from app.operations.application.recovery.execution.recovery_run_contracts import (
     resolve_recovery_service,
 )
@@ -56,9 +52,6 @@ from app.operations.interface.routers.maintenance.dead_letter_lifecycle_router i
 )
 from app.operations.interface.routers.maintenance.dead_letter_listing_router import (
     router as maintenance_dead_letter_listing_router,
-)
-from app.operations.interface.routers.maintenance.dead_letter_replay_router import (
-    router as maintenance_dead_letter_replay_router,
 )
 from app.operations.interface.routers.maintenance.jobs_router import (
     router as maintenance_jobs_router,
@@ -162,8 +155,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     # Validate every service feature before serving, without opening resources.
     container.vault_config()
     mcp_api_config = container.mcp_api_config()
-    container.memory.context_query_service.enable_async_mode()
-    container.memory.context_lifecycle_service.enable_async_mode()
     container.memory.context_retrieval_runtime.enable_async_mode()
     container.memory.context_search_service.enable_async_mode()
     container.memory.context_maintenance_service.enable_async_mode()
@@ -173,13 +164,10 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     container.obsidian.obsidian_runtime.enable_async_mode()
     container.obsidian.note_service.enable_async_mode()
     container.obsidian.note_reader.enable_async_mode()
-    container.obsidian.batch_note_service.enable_async_mode()
     container.obsidian.note_repair_service.enable_async_mode()
     container.obsidian.note_body_patcher.enable_async_mode()
     container.obsidian.vault_lifecycle_service.enable_async_mode()
-    container.obsidian.vault_inventory_service.enable_async_mode()
     container.obsidian.vault_move_service.enable_async_mode()
-    container.obsidian.index_error_repair_service.enable_async_mode()
     container.obsidian.recovery_sources.enable_async_mode()
     mcp_mount = McpHttpMount(build_mcp_http_auth_gate(mcp_config))
 
@@ -365,12 +353,10 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     )
     app.include_router(protected_resource_metadata_router)
     app.include_router(connection_hub_router)
-    app.include_router(context_router)
     app.include_router(context_retrieval_router)
     app.include_router(context_recall_router)
     app.include_router(memory_compact_router)
     app.include_router(obsidian_router)
-    app.include_router(obsidian_settings_router)
     app.include_router(operational_readiness_router)
     app.include_router(retrieval_diagnostics_router)
     app.include_router(recovery_plan_router)
@@ -379,7 +365,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     app.include_router(maintenance_jobs_router)
     app.include_router(maintenance_dead_letter_listing_router)
     app.include_router(maintenance_dead_letter_lifecycle_router)
-    app.include_router(maintenance_dead_letter_replay_router)
 
     @app.get("/")
     def root() -> dict[str, str]:

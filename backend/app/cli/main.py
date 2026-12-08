@@ -11,7 +11,6 @@ from typer.main import get_command
 
 from app.cli.commands import compact_app, graph_app, notes_app, ops_app
 from app.cli.mcp_server_commands import mcp_app
-from app.cli.memory_steward_commands import memory_steward_app
 
 app = typer.Typer(
     help="heterarchy-alexandria command line client.",
@@ -19,7 +18,6 @@ app = typer.Typer(
     add_completion=False,
 )
 app.add_typer(mcp_app, name="mcp")
-app.add_typer(memory_steward_app, name="memory-steward")
 app.add_typer(compact_app, name="compact")
 app.add_typer(notes_app, name="notes")
 app.add_typer(graph_app, name="graph")

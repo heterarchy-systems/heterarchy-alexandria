@@ -1,115 +1,69 @@
-"""Maintenance job payload staging store contracts."""
+"""Maintenance DLQ retirement payload archive store contracts."""
 
 from __future__ import annotations
 
 import os
 import uuid
-from typing import cast
 
 import anyio
-import pytest
 
-from app.operations.application.maintenance_batch_note_write_service import (
-    MaintenanceBatchNoteWriteService,
-)
-from app.operations.application.maintenance_job_queue import (
-    MaintenanceJobSubmitter,
-    MaintenanceQueueUnavailableError,
-)
 from app.operations.infrastructure.maintenance_job_payload_store import (
     MaintenanceJobPayloadStore,
 )
 from app.shared.infrastructure.database import Database
+from app.shared.types.extra_types import JSONValue
 
 
-def test_payload_store_roundtrips_and_deletes() -> None:
-    """Staged payloads load by id and disappear after deletion."""
+def test_payload_store_saves_if_absent_and_loads_retirement_archive() -> None:
+    """Insert-if-absent preserves the first archive winner and loads unknown IDs as None."""
 
-    async def scenario() -> tuple[dict | None, dict | None]:
+    async def scenario() -> tuple[
+        bool,
+        bool,
+        dict[str, JSONValue] | None,
+        dict[str, JSONValue] | None,
+    ]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
             create_schema=True,
         )
         await database.initialize()
         payload_id = uuid.uuid4().hex
-        body = {"requested_by": "mcp", "operations": [{"op": "update"}]}
+        winner_body: dict[str, JSONValue] = {
+            "entry_id": "7-0",
+            "retirement_reason": "first winner",
+        }
+        contender_body: dict[str, JSONValue] = {
+            "entry_id": "7-0",
+            "retirement_reason": "second contender",
+        }
         try:
             async with database.request_session() as session:
-                store = MaintenanceJobPayloadStore(session)
-                await store.save(payload_id, "batch_note_write", body)
+                first_inserted = await MaintenanceJobPayloadStore(
+                    session
+                ).save_if_absent(
+                    payload_id=payload_id,
+                    kind="maintenance_dlq_retirement",
+                    body=winner_body,
+                )
+            async with database.request_session() as session:
+                second_inserted = await MaintenanceJobPayloadStore(
+                    session
+                ).save_if_absent(
+                    payload_id=payload_id,
+                    kind="maintenance_dlq_retirement",
+                    body=contender_body,
+                )
             async with database.request_session() as session:
                 loaded = await MaintenanceJobPayloadStore(session).load(payload_id)
-            async with database.request_session() as session:
-                await MaintenanceJobPayloadStore(session).delete(payload_id)
-            async with database.request_session() as session:
-                deleted = await MaintenanceJobPayloadStore(session).load(payload_id)
-            return loaded, deleted
+                missing = await MaintenanceJobPayloadStore(session).load("missing")
+            return first_inserted, second_inserted, loaded, missing
         finally:
             await database.shutdown()
 
-    loaded, deleted = anyio.run(scenario)
+    first_inserted, second_inserted, loaded, missing = anyio.run(scenario)
 
-    assert loaded is not None
-    assert loaded["operations"] == [{"op": "update"}]
-    assert deleted is None
-
-
-def test_payload_store_loads_unknown_as_none() -> None:
-    """An unknown payload id loads as None without raising."""
-
-    async def scenario() -> dict | None:
-        database = Database(
-            database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
-        )
-        await database.initialize()
-        try:
-            async with database.request_session() as session:
-                return await MaintenanceJobPayloadStore(session).load("missing")
-        finally:
-            await database.shutdown()
-
-    assert anyio.run(scenario) is None
-
-
-def test_batch_submission_unknown_outcome_retains_stable_payload_identity() -> None:
-    """Redis may admit a job before losing its response; retries retain its payload."""
-
-    class UnknownRedisSubmitter:
-        def __init__(self):
-            self.requests = []
-
-        async def enqueue(self, request):
-            self.requests.append(request)
-            raise MaintenanceQueueUnavailableError("response lost after admission")
-
-    async def scenario():
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
-        queue = UnknownRedisSubmitter()
-        service = MaintenanceBatchNoteWriteService(
-            database, cast(MaintenanceJobSubmitter, queue)
-        )
-        operations = [
-            {
-                "op": "upsert",
-                "title": "A",
-                "body": "# A",
-                "relative_path": "Alexandria/A.md",
-            }
-        ]
-        try:
-            for _ in range(2):
-                with pytest.raises(MaintenanceQueueUnavailableError):
-                    await service.submit(operations, "test")
-            assert queue.requests[0].source_id == queue.requests[1].source_id
-            async with database.request_session() as session:
-                payload = await MaintenanceJobPayloadStore(session).load(
-                    queue.requests[0].source_id
-                )
-                assert payload is not None
-                assert payload["operations"] == operations
-        finally:
-            await database.shutdown()
-
-    anyio.run(scenario)
+    assert first_inserted is True
+    assert second_inserted is False
+    assert loaded == {"entry_id": "7-0", "retirement_reason": "first winner"}
+    assert missing is None

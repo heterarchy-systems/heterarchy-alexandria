@@ -61,53 +61,6 @@ def default_note_path(
     return f"{root}/{folder}/{safe_filename(title)}"
 
 
-def default_folders(root: str) -> tuple[str, ...]:
-    """Build the default Obsidian folder set."""
-    return (
-        root,
-        f"{root}/Memory Compacts",
-        f"{root}/Harnesses",
-        f"{root}/_Ops/Runs",
-        f"{root}/_Inbox/Captures",
-        f"{root}/_Inbox/To Promote",
-        f"{root}/_Inbox/Unsorted",
-        f"{root}/Contexts/Decisions",
-        f"{root}/Contexts/Handoffs",
-        f"{root}/Contexts/Bug Root Causes",
-        f"{root}/Contexts/Implementation History",
-        f"{root}/Contexts/Projects",
-        f"{root}/Contexts/Research",
-        f"{root}/Contexts/Plans",
-        f"{root}/Skills/Active",
-        f"{root}/Skills/Drafts",
-        f"{root}/Skills/Deprecated",
-        f"{root}/Prompts/System",
-        f"{root}/Prompts/Agent Roles",
-        f"{root}/Prompts/Task Prompts",
-        f"{root}/Prompts/Eval Prompts",
-        f"{root}/Wiki",
-        f"{root}/Schemas",
-        f"{root}/Sources",
-        f"{root}/Indexes",
-        f"{root}/Archive",
-    )
-
-
-def start_here_body() -> str:
-    """Build the Start Here note body."""
-    return """# Alexandria START HERE
-
-## Summary
-This Obsidian vault stores heterarchy-alexandria long-term memory, skills, prompts, and Memory Compacts as canonical Markdown.
-
-## Storage Rule
-Obsidian Markdown is the source of truth. PostgreSQL search state is a rebuildable projection.
-
-## Restore Prompt
-Start with the current Memory Compact, then search Contexts, Skills, and Prompts by task.
-"""
-
-
 def conversation_id() -> str:
     """Create a generic conversation identifier."""
     timestamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")

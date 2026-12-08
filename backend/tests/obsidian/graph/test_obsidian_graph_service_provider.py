@@ -10,7 +10,6 @@ from typing import cast
 import anyio
 import pytest
 from dependency_injector import providers
-from fastapi import HTTPException
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
@@ -54,7 +53,6 @@ from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFil
 from app.obsidian.infrastructure.repositories.reading.obsidian_index_note_store import (
     ObsidianIndexNoteStore,
 )
-from app.obsidian.interface.routers.notes.read_router import related_obsidian_notes
 from app.platform.config.vault_config import VaultConfig
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -226,7 +224,7 @@ def test_service_hydrates_provider_traversal_without_reindexing() -> None:
             repository=_IndexNotes((source, target)),
             graph_reader=await _active_graph(),
         )
-        related = await service.related_notes_by_path(source.relative_path)
+        related = await service.related_notes(source.note_id)
         return (
             related[0].note.note_id,
             related[0].relation.value,
@@ -244,22 +242,6 @@ def test_disabled_service_raises_explicit_graph_unavailable_error() -> None:
 
     with pytest.raises(ObsidianGraphUnavailableError):
         anyio.run(service.related_notes, "source")
-
-
-def test_related_route_maps_missing_graph_projection_to_503() -> None:
-    service = ObsidianGraphService(
-        repository=_IndexNotes((_note("source"),)),
-        graph_reader=None,
-    )
-
-    async def scenario() -> None:
-        await related_obsidian_notes(note_id="source", limit=10, service=service)
-
-    with pytest.raises(HTTPException) as raised:
-        anyio.run(scenario)
-
-    assert raised.value.status_code == 503
-    assert "projection is unavailable" in str(raised.value.detail)
 
 
 def test_index_note_lookup_api_has_no_related_traversal_surface() -> None:

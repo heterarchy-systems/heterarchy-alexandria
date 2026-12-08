@@ -3,35 +3,22 @@
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
 from app.container import ApplicationContainer
-from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
-    ContextEmbeddingMaintenanceService,
-)
-from app.memory.application.contexts.records.context_record_query_service import (
-    ContextRecordQueryService,
-)
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
-from app.memory.domain.entities.context_change_log import ContextDeltaPage
-from app.memory.domain.types.context_change_cursor import CONTEXT_CHANGE_LOG_SCOPE
 from app.memory.interface.schemas.context.context_brief_schema import (
     ContextBriefRequest,
     ContextBriefResponse,
 )
-from app.memory.interface.schemas.context.context_delta_schema import (
-    ContextDeltaResponse,
-)
 from app.memory.interface.schemas.context.context_index_schema import (
-    ContextSoftRebuildResponse,
     RagStatusResponse,
 )
 from app.memory.interface.schemas.context.context_mapping import (
     health_payload,
     pack_payload,
-    soft_rebuild_payload,
 )
 from app.memory.interface.schemas.context.context_search_schema import (
     ContextPackResponse,
@@ -41,7 +28,6 @@ from app.platform.composition.memory import ContextRetrievalRuntime
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.exceptions.route_exceptions import CONTEXT_ROUTE_EXCEPTION_MAPPING
 from app.shared.type_validation.strict_json_body import model_validate_json_body
-from app.shared.types.extra_types import JSONObject
 
 router = APIRouter(prefix="/memory/contexts", tags=["library-contexts"])
 
@@ -97,8 +83,7 @@ async def search_contexts(
     status_code=status.HTTP_200_OK,
     description=(
         "Run the Context search path and derive a budgeted model-delivery "
-        "brief with repetition suppression. The brief is a read-only "
-        "projection: it records no change-log entries."
+        "brief with repetition suppression."
     ),
     summary="Build a budgeted context brief",
 )
@@ -174,104 +159,3 @@ async def rag_status(
     )
     response = RagStatusResponse.model_validate(health_payload(health))
     return response
-
-
-@router.post(
-    "/retrieval/soft-rebuild",
-    response_model=ContextSoftRebuildResponse,
-    status_code=status.HTTP_200_OK,
-    description="Soft rebuild embeddings/vectors without deleting source rows.",
-    summary="Soft rebuild context embeddings",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def soft_rebuild_context_embeddings(
-    service: Annotated[
-        ContextEmbeddingMaintenanceService,
-        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
-    ],
-    limit: int = Query(default=100, ge=1, le=1000),
-    verification_query: str | None = Query(default=None),
-    project: str | None = Query(default=None),
-) -> ContextSoftRebuildResponse:
-    """Soft rebuild embedding/vector fields and return operator evidence.
-
-    Args:
-        limit: Maximum chunks to rebuild in this batch.
-        verification_query: Optional verification query to run after rebuild.
-        project: Optional project filter for verification.
-        service: Context application service.
-
-    Returns:
-        Soft rebuild evidence response.
-    """
-    result = await service.soft_rebuild_embeddings(
-        limit=limit,
-        verification_query=verification_query,
-        project=project,
-    )
-    response = ContextSoftRebuildResponse.model_validate(soft_rebuild_payload(result))
-    return response
-
-
-def _delta_payload(page: ContextDeltaPage) -> JSONObject:
-    """Build the delta response payload from one domain page.
-
-    Args:
-        page: Bounded change-log delta page.
-
-    Returns:
-        Typed payload for the delta response schema.
-    """
-    return {
-        "entries": [
-            {
-                "sequence": entry.sequence,
-                "context_id": entry.context_id,
-                "change_kind": entry.change_kind,
-                "content_hash": entry.content_hash.hex(),
-                "recorded_at": entry.recorded_at.isoformat(),
-            }
-            for entry in page.entries
-        ],
-        "next_cursor": page.next_cursor,
-        "has_more": page.has_more,
-    }
-
-
-@router.get(
-    "/retrieval/changes",
-    response_model=ContextDeltaResponse,
-    status_code=status.HTTP_200_OK,
-    description=(
-        "Return one bounded, sequence-ordered page of PG-observed Context "
-        "mutations (created, updated, superseded, archived, deleted) recorded "
-        "in the durable change log. Reads never mutate the log."
-    ),
-    summary="Read Context change deltas",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def read_context_changes(
-    http_response: Response,
-    service: Annotated[
-        ContextRecordQueryService,
-        Depends(Provide[ApplicationContainer.memory.context_query_service]),
-    ],
-    cursor_token: str | None = Query(default=None),
-    max_rows: int = Query(default=32, ge=1, le=64),
-) -> ContextDeltaResponse:
-    """Read one bounded Context change-log delta page.
-
-    Args:
-        http_response: Mutable HTTP response used for runtime provenance metadata.
-        service: Context application service.
-        cursor_token: Opaque cursor from a previous page, or None for a fresh read.
-        max_rows: Maximum entries for this page.
-
-    Returns:
-        Delta page with entries, next cursor, and has-more flag.
-    """
-    page = await service.context_delta(cursor_token=cursor_token, max_rows=max_rows)
-    http_response.headers["X-Alexandria-Change-Log-Scope"] = CONTEXT_CHANGE_LOG_SCOPE
-    return ContextDeltaResponse.model_validate(_delta_payload(page))

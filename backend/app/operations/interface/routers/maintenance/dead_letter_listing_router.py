@@ -8,18 +8,15 @@ from fastapi import APIRouter, Depends, Query, status
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterReader,
-    MaintenanceDeadLetterWriter,
 )
 from app.operations.interface.routers.maintenance.dependencies import (
     _required_dead_letter_reader,
-    _required_dead_letter_writer,
 )
 from app.operations.interface.routers.maintenance.route_exceptions import (
     MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING,
 )
 from app.operations.interface.schemas.operations.maintenance.dead_letter_inspection_schema import (
     MaintenanceDeadLetterListResponse,
-    MaintenanceDeadLetterPurgeResponse,
     MaintenanceDeadLetterResponse,
 )
 from app.shared.exceptions.exception_decorators import router_exception_status
@@ -62,31 +59,3 @@ async def list_maintenance_dead_letters(
             MaintenanceDeadLetterResponse.from_entity(entry) for entry in entries
         )
     )
-
-
-@router.delete(
-    path="/dead-letters",
-    response_model=MaintenanceDeadLetterPurgeResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Administrative bulk retention purge of dead-letter jobs",
-    description="Explicitly delete all live DLQ entries; normal cleanup uses inspect/retry/reconcile/retire.",
-)
-@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def purge_maintenance_dead_letters(
-    dead_letter_writer: Annotated[
-        MaintenanceDeadLetterWriter | None,
-        Depends(Provide[ApplicationContainer.maintenance_dead_letter_writer]),
-    ],
-) -> MaintenanceDeadLetterPurgeResponse:
-    """Perform an explicit administrative bulk retention purge.
-
-    Args:
-        dead_letter_writer: Injected maintenance DLQ writer port.
-
-    Returns:
-        Count of dead-letter entries removed by the purge.
-    """
-    writer = _required_dead_letter_writer(dead_letter_writer)
-    purged = await writer.purge_dead_letters()
-    return MaintenanceDeadLetterPurgeResponse(purged=purged)

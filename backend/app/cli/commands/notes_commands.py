@@ -8,16 +8,14 @@ import typer
 
 from app.cli import maintenance_command_context
 from app.cli.commands.notes_maintenance_commands import NotesMaintenanceCommands
-from app.cli.gateways.notes_http_gateway import NotesHttpGateway
+from app.cli.gateways.notes_http_gateway import NotesCrudHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.output import run_json_command
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianContextLifecycleStatus,
     ObsidianFrontmatterMode,
     ObsidianWriteMatchBy,
 )
-from app.shared.types.extra_types import JSONValue
 
 
 class NotesCrudCommands:
@@ -52,11 +50,13 @@ class NotesCrudCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = NotesHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.read_note(note_id=note_id, path=path, raw=raw)
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        return maintenance_command_context.run_api_command(
+            lambda client: NotesCrudHttpGateway(client).read_note(
+                note_id=note_id,
+                path=path,
+                raw=raw,
+            )
+        )
 
     @staticmethod
     def create(
@@ -182,9 +182,8 @@ class NotesCrudCommands:
             field_name="frontmatter",
         )
 
-        async def operation() -> JSONValue:
-            gateway = NotesHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.create_note(
+        return maintenance_command_context.run_api_command(
+            lambda client: NotesCrudHttpGateway(client).create_note(
                 title=title,
                 body=resolved_body,
                 alexandria_type=alexandria_type,
@@ -199,8 +198,7 @@ class NotesCrudCommands:
                 frontmatter_mode=frontmatter_mode,
                 idempotency_key=idempotency_key,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def update(
@@ -376,9 +374,8 @@ class NotesCrudCommands:
             field_name="frontmatter",
         )
 
-        async def operation() -> JSONValue:
-            gateway = NotesHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.update_note(
+        return maintenance_command_context.run_api_command(
+            lambda client: NotesCrudHttpGateway(client).update_note(
                 match_by=match_by,
                 note_id=note_id,
                 path=path,
@@ -398,8 +395,7 @@ class NotesCrudCommands:
                 idempotency_key=idempotency_key,
                 upsert=upsert,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
 
 notes_app = typer.Typer(

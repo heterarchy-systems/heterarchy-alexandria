@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from urllib.parse import quote
 
+from app.cli.gateways.gateway_url_helpers import encode_path_segment
 from app.cli.type_validate.command_option_enums import StewardReadinessMode
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
@@ -180,7 +180,7 @@ class CompactHttpGateway:
                 query["status"] = status.value
             return await self._client.get("/memory/compacts", params=query)
         if compact_id is not None:
-            encoded_id = quote(compact_id, safe="")
+            encoded_id = encode_path_segment(compact_id)
             return await self._client.get(f"/memory/compacts/{encoded_id}")
         current_query: JSONObject | None = (
             None if project is None else {"project": project}
@@ -216,7 +216,7 @@ class CompactDraftHttpGateway:
         Returns:
             Backend JSON updated draft payload requiring fresh review.
         """
-        encoded_id = quote(compact_id, safe="")
+        encoded_id = encode_path_segment(compact_id)
         return await self._client.post(
             f"/memory/compacts/{encoded_id}/draft",
             {
@@ -234,7 +234,7 @@ class CompactDraftHttpGateway:
         Returns:
             Backend JSON review receipt including ``review_hash`` fence.
         """
-        encoded_id = quote(compact_id, safe="")
+        encoded_id = encode_path_segment(compact_id)
         return await self._client.post(f"/memory/compacts/{encoded_id}/review", {})
 
     async def apply_reviewed(
@@ -252,7 +252,7 @@ class CompactDraftHttpGateway:
         Returns:
             Backend JSON promoted CURRENT Memory Compact payload.
         """
-        encoded_id = quote(compact_id, safe="")
+        encoded_id = encode_path_segment(compact_id)
         return await self._client.post(
             f"/memory/compacts/{encoded_id}/mark-current",
             {"expected_review_hash": expected_review_hash},

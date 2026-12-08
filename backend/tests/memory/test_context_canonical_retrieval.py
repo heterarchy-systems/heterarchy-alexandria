@@ -14,12 +14,10 @@ from typing import cast
 
 import anyio
 import pytest
-from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from tests.memory.context_embedding_test_providers import (
     TEST_EMBEDDING_DIMENSIONS,
     KeywordEmbeddingProvider,
-    MeanPoolingUpgradeEmbeddingProvider,
     unit_vector,
 )
 from tests.memory.context_retrieval_kernel_test_provider import (
@@ -44,7 +42,6 @@ from app.memory.infrastructure.providers.native_context_retrieval_kernel_provide
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
 )
-from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianChunkORM
 from app.shared.infrastructure.database import Database
 from app.shared.types.extra_types import JSONObject
 
@@ -501,61 +498,3 @@ def test_rag_health_degrades_when_embedding_status_probe_hits_storage_error(
         )
 
     anyio.run(scenario)
-
-
-def test_soft_rebuild_small_batches_make_forward_progress(tmp_path: Path) -> None:
-    """Repeated soft rebuild batches should not rebuild the same first chunk forever."""
-
-    async def scenario() -> tuple[list[int], list[str], int, int]:
-        async with _temporary_database() as database, database.session() as session:
-            for index in range(3):
-                await seed_obsidian_context(
-                    session,
-                    tmp_path / "vault",
-                    note_id=f"soft_rebuild_{index}",
-                    title=f"Soft rebuild batch target {index}",
-                    body=f"# Soft rebuild {index}\n\nsemantic-target batch {index}.\n",
-                    project="soft-rebuild",
-                )
-            old_service = create_context_services(
-                session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                embedding_provider=KeywordEmbeddingProvider(),
-                vector_retrieval_enabled=True,
-            )
-            await old_service.maintenance.reindex_embeddings(limit=20, force=True)
-            await session.commit()
-
-            service = create_context_services(
-                session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                embedding_provider=MeanPoolingUpgradeEmbeddingProvider(),
-                vector_retrieval_enabled=True,
-            )
-            indexed_chunks = int(
-                await session.scalar(
-                    select(func.count(ObsidianChunkORM.id)).where(
-                        ObsidianChunkORM.embedding_fingerprint_key.is_not(None)
-                    )
-                )
-                or 0
-            )
-            updated_counts: list[int] = []
-            statuses: list[str] = []
-            for _ in range(indexed_chunks):
-                report = await service.maintenance.soft_rebuild_embeddings(limit=1)
-                updated_counts.append(report.reindex.updated)
-                statuses.append(report.after.embedding.value)
-            refreshed_count = await session.scalar(
-                select(func.count(ObsidianChunkORM.id)).where(
-                    ObsidianChunkORM.embedding_pooling_mode == "mean-v2"
-                )
-            )
-        return updated_counts, statuses, int(refreshed_count or 0), indexed_chunks
-
-    updated_counts, statuses, refreshed_count, indexed_chunks = anyio.run(scenario)
-
-    assert indexed_chunks >= 3
-    assert all(count == 1 for count in updated_counts)
-    assert statuses[-1] == RagHealthState.HEALTHY.value
-    assert refreshed_count == indexed_chunks

@@ -187,26 +187,6 @@ class MemoryCompactService(_MemoryCompactReadFacade):
             expected_review_hash=expected_review_hash,
         )
 
-    async def archive(self, compact_id: str) -> MemoryCompact:
-        """Archive one Memory Compact.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Archived Memory Compact entity.
-        """
-        return await self._lifecycle_service.archive(compact_id)
-
-    async def delete(self, compact_id: str, *, confirm: bool = False) -> None:
-        """Hard delete one Memory Compact after explicit confirmation.
-
-        Args:
-            compact_id: Memory Compact identifier.
-            confirm: Explicit hard-delete confirmation flag.
-        """
-        await self._lifecycle_service.delete(compact_id, confirm=confirm)
-
     async def review(
         self,
         compact_id: str,

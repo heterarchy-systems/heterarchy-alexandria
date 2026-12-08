@@ -60,8 +60,8 @@ from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
 from app.obsidian.domain.event_enum.obsidian_relation_enums import (
     ObsidianRelateCompletionStatus,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -252,11 +252,11 @@ def test_public_upsert_retains_writer_lease_through_cancelled_intent_save(
         entered, release, replaced, gated_replace = _replace_gate(loop)
         tasks: list[asyncio.Task[object]] = []
         checkpoint_key = "verified-upsert:cancelled-public-upsert"
-        checkpoint_store = ObsidianReportBundleRunStore(tmp_path)
+        checkpoint_store = ObsidianCheckpointRunStore(tmp_path)
         checkpoint_adapter = TypeAdapter(ObsidianVerifiedUpsertCheckpoint)
 
         with patch(
-            "app.obsidian.infrastructure.obsidian_report_bundle_run_store.os.replace",
+            "app.obsidian.infrastructure.obsidian_checkpoint_run_store.os.replace",
             gated_replace,
         ):
             try:
@@ -320,7 +320,7 @@ def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
 
     async def scenario() -> None:
         coordinator = IndexMaintenanceCoordinator()
-        store = ObsidianReportBundleRunStore(tmp_path)
+        store = ObsidianCheckpointRunStore(tmp_path)
         if kind == "relate":
             checkpoint_key = "relate:cancelled-leaf"
             relation = ObsidianRelationType.DERIVED_FROM
@@ -412,7 +412,7 @@ def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
                 await save(record)
 
         with patch(
-            "app.obsidian.infrastructure.obsidian_report_bundle_run_store.os.replace",
+            "app.obsidian.infrastructure.obsidian_checkpoint_run_store.os.replace",
             gated_replace,
         ):
             try:

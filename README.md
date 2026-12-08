@@ -39,14 +39,16 @@ The repository, Python distribution, CLI, runtime identity, and persistent inter
 
 - FastAPI backend on `127.0.0.1:8000`
 - Streamable HTTP MCP endpoint at `POST /mcp/`
-- Minimal package CLI for launching MCP and checking memory readiness
-- MCP tools for Context Vault recall, RAG Context Packs, Memory Compact lifecycle, and Obsidian note/vault search, read, save, reindex, and safe move operations
-- PostgreSQL-backed operational storage for memory/reconciliation state, Local MCP OAuth, rebuildable Obsidian vault lexical and pgvector indexes (embeddings live on the vault index), and persistent graph rows
+- Package CLI (`heterarchy-alexandria`) with `mcp`, `compact`, `notes`, `graph`, and `ops` command groups
+- Core 5 MCP memory tools (`alexandria_context_brief`, `alexandria_recall`, `alexandria_read_note`, `alexandria_verified_upsert`, `alexandria_relate`)
+- PostgreSQL-backed operational storage for memory compaction state, Local MCP OAuth, rebuildable Obsidian vault lexical and pgvector indexes (embeddings live on the vault index), and persistent graph rows
 - Obsidian-backed Markdown notes under `SERVICE_OBSIDIAN_VAULT_PATH`
 
-Ordinary agents can use `recall`, `verified_upsert`, `relate`, and `verify`.
-These typed composites reuse
-the existing note, retrieval, graph, reconciliation and recovery authorities.
+Ordinary agents use the Core 5 MCP tools (`alexandria_context_brief`, `alexandria_recall`,
+`alexandria_read_note`, `alexandria_verified_upsert`, and `alexandria_relate`), while
+compact stewardship, note maintenance, graph care, and operational diagnostics run through
+`heterarchy-alexandria {compact, notes, graph, ops}`. These surfaces reuse
+the existing note, retrieval, graph, and recovery authorities.
 See the [agent memory operation guide](docs/agent-memory-platform.md) for retry,
 source/projection, temporal and trust-boundary semantics.
 
@@ -227,26 +229,20 @@ export SERVICE_MEMORY_COMPACT_NOTE_DIR="Memory Compacts"
 
 Use `SERVICE_ALEXANDRIA_OBSIDIAN_ROOT="."` when the vault itself is the Alexandria workspace. This avoids a nested `Alexandria/Alexandria` layout.
 
-After the backend is running, verify the Memory Steward/Vault maintenance bridge with the
-package CLI, not Makefile operational wrappers. Install/sync once, then use
-`--no-sync` for parseable JSON stdout:
+After the backend is running, verify operational readiness and CURRENT Memory Compact
+freshness with the package CLI. Install/sync once, then use `--no-sync` for parseable
+JSON stdout:
 
 ```bash
 cd backend
 make install-local
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward check \
-  --project heterarchy-alexandria \
-  --refresh-compact \
-  --summary
+uv run --no-sync --no-editable heterarchy-alexandria ops readiness
+uv run --no-sync --no-editable heterarchy-alexandria compact readiness \
+  --project heterarchy-alexandria
 ```
 
-The command returns parseable JSON and repairs only stale or missing CURRENT
-Memory Compacts. A healthy local bridge returns `ok: true`, empty `warnings`,
-healthy RAG fields, `review_queue_total: 0`, and a current compact id/age.
-When attention is needed, the summary includes `next_actions_count`,
-`next_action`, `next_action_tool`, `review_auto_move_candidates`, and
-`review_manual_required` so an agent can choose the next safe maintenance
-operation without reading a long diagnostic body.
+Each command emits parseable JSON reporting PostgreSQL/Vault/graph/RAG health, CURRENT
+Memory Compact age and review status, and structured warnings or recommended next actions.
 
 ## MCP endpoint
 
@@ -303,7 +299,7 @@ and configure `SERVICE_MCP_OAUTH_ISSUER`, `SERVICE_MCP_OAUTH_AUDIENCE`, and
 `SERVICE_MCP_OAUTH_JWKS_URL`.
 
 After changing or reinstalling the backend, an MCP `tools/list` smoke check should
-include the Memory Steward and Vault maintenance tools:
+expose the Core 5 MCP memory tools:
 
 ```bash
 cd backend
@@ -311,47 +307,18 @@ uv run --no-sync --no-editable heterarchy-alexandria mcp smoke-tools
 ```
 
 ```text
-alexandria_memory_steward_readiness
-alexandria_memory_steward_refresh_current_compact
-alexandria_vault_inventory
-alexandria_vault_path_search
-alexandria_vault_move_plan
-alexandria_vault_apply_moves
+alexandria_context_brief
+alexandria_recall
+alexandria_read_note
+alexandria_verified_upsert
+alexandria_relate
 ```
 
-Memory maintenance and explicit vault operations are exposed as narrow MCP capabilities. Provider/profile selection, external delegation, and autonomous skill-acquisition runtime are not part of the current requesting-agent surface.
-
-To check both MCP tool exposure and Memory Steward readiness in one script-friendly
-JSON result, run:
-
-```bash
-cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward check \
-  --project heterarchy-alexandria
-```
-
-For a status-only JSON result, including MCP endpoint/tool count, tool exposure,
-required Memory Steward/Vault MCP tool names, RAG health, review queue total,
-automatic/manual curation counts, the current compact id/age, and the first
-recommended maintenance action, add `--summary`:
-
-```bash
-cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward check \
-  --project heterarchy-alexandria \
-  --summary
-```
-
-For startup automation that also repairs only stale or missing CURRENT compacts,
-add `--refresh-compact`:
-
-```bash
-cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward check \
-  --project heterarchy-alexandria \
-  --refresh-compact \
-  --summary
-```
+Agent-facing MCP intentionally stays narrow around these Core 5 memory tools. Compact
+stewardship, raw note CRUD/repair/moves, graph audits, and operational maintenance run
+through the `heterarchy-alexandria` CLI against the same backend HTTP contracts.
+Provider/profile selection, external delegation, and autonomous skill-acquisition runtime
+are not part of the current requesting-agent surface.
 
 A minimal JSON-RPC initialize request for localhost `none` mode is:
 
@@ -371,81 +338,47 @@ curl -sS http://127.0.0.1:8000/mcp/ \
   }'
 ```
 
-## Memory Steward CLI and vault maintenance API
+## Package CLI and maintenance workflows
 
-The current package CLI exposes the `mcp` and `memory-steward` command groups.
-Use their help output for the supported commands; there is no `vault` or
-`obsidian` CLI group.
-
-Run a one-shot readiness check against the local backend:
+The package CLI exposes five command groups: `mcp`, `compact`, `notes`, `graph`, and `ops`.
+Inspect supported subcommands with `--help`:
 
 ```bash
 cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward readiness \
-  --project heterarchy-alexandria
+uv run --no-sync --no-editable heterarchy-alexandria --help
 ```
 
-The `memory-steward readiness` command reports readiness for the selected
-project. Vault maintenance is exposed through the FastAPI API and MCP tools,
-not through separate CLI commands:
-
-| Operation | HTTP API | MCP tool |
-| --- | --- | --- |
-| Inventory managed notes | `POST /obsidian/vault/inventory` | `alexandria_vault_inventory` |
-| Search managed paths | `POST /obsidian/vault/path-search` | `alexandria_vault_path_search` |
-| Plan safe moves | `POST /obsidian/vault/move-plan` | `alexandria_vault_move_plan` |
-| Apply explicit safe moves | `POST /obsidian/vault/apply-moves` | `alexandria_vault_apply_moves` |
-
-Review the move-plan response before sending explicit moves to the apply route.
-
-Connect an MCP client to the endpoint documented above, or inspect the local
-FastAPI OpenAPI document for request schemas when it is enabled.
-
-Use preflight in scripts or agent startup checks. It prints the same JSON-shaped
-readiness evidence, returns exit code `0` when ready, and returns exit code `2`
-when Memory Steward still needs attention:
+Check Memory Steward readiness, temporal coverage, or refresh/edit/review/apply a
+CURRENT Memory Compact draft:
 
 ```bash
 cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward preflight \
+uv run --no-sync --no-editable heterarchy-alexandria compact readiness \
   --project heterarchy-alexandria
-```
-
-Plan a CURRENT Memory Compact refresh without mutating the vault:
-
-```bash
-cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward refresh-current-compact \
-  --project heterarchy-alexandria
-```
-
-Apply the refresh only when the plan says `refresh_required: true`, or when an
-operator intentionally passes `--force`:
-
-```bash
-cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward refresh-current-compact \
+uv run --no-sync --no-editable heterarchy-alexandria compact refresh \
   --project heterarchy-alexandria \
+  --draft-only \
   --apply
 ```
 
-For a startup check that may repair only stale or missing CURRENT compacts, use:
+Key CLI and backend HTTP maintenance workflows:
 
-```bash
-cd backend
-uv run --no-sync --no-editable heterarchy-alexandria memory-steward preflight \
-  --project heterarchy-alexandria \
-  --refresh-compact
-```
+| Workflow | CLI command | HTTP API |
+| --- | --- | --- |
+| Compact readiness / diagnose / seal | `heterarchy-alexandria compact readiness` | `GET /operations/memory-steward/{readiness,diagnose,seal}` |
+| Temporal report coverage | `heterarchy-alexandria compact coverage` | `POST /obsidian/vault/temporal-coverage` |
+| Plan or apply safe note moves | `heterarchy-alexandria notes move-plan [--apply]` | `POST /obsidian/vault/{move-plan,apply-moves}` |
+| Graph projection & orphan care | `heterarchy-alexandria graph care` | `GET/POST /obsidian/graph/...` |
+| Source/index/graph note verification | `heterarchy-alexandria ops verify` | `POST /obsidian/verified-upsert/verify` |
+| Operational recovery & queue / DLQ | `heterarchy-alexandria ops {recover,reindex,queue}` | `GET/POST /operations/...` |
 
-This passes `--refresh-compact`, but it remains a no-op when the CURRENT compact
-is already fresh (`refresh_required: false`, `created: null`). It only creates a
-new CURRENT compact when readiness reports a missing, stale, or timestamp-less
-compact. Use `--max-compact-age-days 14` to tighten freshness during a check.
+Review the dry-run `notes move-plan` output before passing `--apply` to execute moves and
+automatic wikilink rewrites. Connect an MCP client to `/mcp/` for Core 5 memory access, or
+inspect the local FastAPI OpenAPI document for HTTP request schemas when enabled.
 
 ## Canonical memory, skills, and prompts
 
-Reusable artifacts live as Obsidian notes, not database library rows. PostgreSQL keeps operational memory/reconciliation and retrieval metadata, while the human-editable source of truth remains Markdown in the vault.
+Reusable artifacts live as Obsidian notes, not database library rows. PostgreSQL keeps operational memory compaction and retrieval metadata, while the human-editable source of truth remains Markdown in the vault.
 
 Memory Compact lifecycle APIs write Markdown under `SERVICE_MEMORY_COMPACT_NOTE_DIR`. Rebuild the Obsidian index with:
 
@@ -466,7 +399,7 @@ GET  /obsidian/notes/by-path/related?path=<path>
 GET  /obsidian/notes/{note_id}/related
 ```
 
-Vault maintenance is exposed separately through explicit inventory, path-search, move-plan, and apply-moves operations under `/obsidian/vault/...`. No separate collaboration workflow runtime or SQLite checkpoint database is part of the current product.
+Vault move operations are exposed through `POST /obsidian/vault/move-plan` and `POST /obsidian/vault/apply-moves` (or `heterarchy-alexandria notes move-plan [--apply]`). No separate collaboration workflow runtime or SQLite checkpoint database is part of the current product.
 
 ## Local development
 

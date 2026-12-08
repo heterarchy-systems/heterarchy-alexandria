@@ -17,9 +17,6 @@ from app.memory.application.contexts.embedding.context_embedding_service import 
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
-from app.memory.application.integration.obsidian_canonical_context_gateway import (
-    ObsidianCanonicalContextGateway,
-)
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
@@ -38,7 +35,6 @@ from app.memory.domain.repositories.contexts.graph.context_graph_candidate_expan
 from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider import (
     IContextGraphSignalProvider,
 )
-from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -108,21 +104,4 @@ def create_context_retrieval_runtime(
     )
     return ContextRetrievalRuntime(
         embedding=embedding, search=search, maintenance=maintenance
-    )
-
-
-def create_obsidian_canonical_context_gateway(
-    obsidian_runtime: ObsidianRuntime,
-) -> ObsidianCanonicalContextGateway:
-    """Bind canonical Context reads and lifecycle changes from one source graph.
-
-    Args:
-        obsidian_runtime: Fresh Obsidian source graph in the current session.
-
-    Returns:
-        Gateway using the graph's actual reader and lifecycle owner.
-    """
-    return ObsidianCanonicalContextGateway(
-        reader=obsidian_runtime.notes.reader,
-        context_lifecycle=obsidian_runtime.context_lifecycle,
     )

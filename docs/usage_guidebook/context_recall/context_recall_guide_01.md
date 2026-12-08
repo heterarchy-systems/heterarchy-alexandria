@@ -43,25 +43,29 @@ alexandria_verified_upsert(
 
 ## 2. recall 확인
 
-처음 smoke test는 embedding/model 상태와 무관하게 재현되도록 `FTS_ONLY`를 사용한다.
+`alexandria_context_brief` 또는 `alexandria_recall`을 호출해 저장한 기억이 회수되는지 확인한다.
+처음 smoke test에서 embedding 상태와 무관하게 재현하려면 `alexandria_context_brief(strategy="FTS_ONLY", ...)`를 사용할 수 있다.
 
 ```text
-alexandria_search(
-  query="durable decisions handoffs memory compacts",
-  strategy="FTS_ONLY",
-  project="heterarchy-alexandria",
-  limit=3,
+alexandria_recall(
+  request={
+    "query": "durable decisions handoffs memory compacts",
+    "project": "heterarchy-alexandria",
+    "limit": 3
+  }
 )
 ```
 
 성공 기준:
 
-- 결과에 `Context Pack` 또는 matching context/chunk 정보가 나온다.
+- 결과에 matching note/chunk와 provenance 정보가 나온다.
 - 저장한 title 또는 content 일부가 검색된다.
 
 ## 3. RAG 상태 확인
 
 ```bash
+heterarchy-alexandria ops rag-status
+# 또는
 curl -fsS http://127.0.0.1:8000/memory/contexts/rag/status | jq
 ```
 
@@ -74,12 +78,12 @@ curl -fsS http://127.0.0.1:8000/memory/contexts/rag/status | jq
 ## 4. 원문과 상태 확인
 
 ```bash
-curl -fsS http://127.0.0.1:8000/operations/readiness | jq
+heterarchy-alexandria ops readiness
 ```
 
-저장한 note는 `alexandria_read_note`(또는 `alexandria_verify`)로 vault 원문을 읽어 확인한다.
+저장한 note는 `alexandria_read_note`(또는 `heterarchy-alexandria ops verify`)로 vault 원문과 색인 정합성을 확인한다.
 SQL context 목록 API(`GET /memory/contexts`)는 제거되었다. FTS/vector/RAG 상태는
-`/memory/contexts/rag/status` 또는 `alexandria_rag_status`로 확인한다.
+`/memory/contexts/rag/status` 또는 `heterarchy-alexandria ops rag-status`로 확인한다.
 
 ## 흔한 실패
 

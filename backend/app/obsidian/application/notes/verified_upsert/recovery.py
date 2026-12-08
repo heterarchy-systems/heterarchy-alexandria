@@ -30,8 +30,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
 from app.obsidian.domain.verified_upsert_exceptions import (
     ObsidianVerifiedUpsertRecoveryRequiredError,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianDomainError,
@@ -61,7 +61,7 @@ class VerifiedUpsertRecovery:
         self,
         request: ObsidianVerifiedUpsertRequest,
         checkpoint: ObsidianVerifiedUpsertCheckpoint,
-        store: ObsidianReportBundleRunStore,
+        store: ObsidianCheckpointRunStore,
         checkpoint_key: str,
     ) -> ObsidianVerifiedUpsertResult | None:
         """Resolve durable intent by exact readback before permitting a retry."""
@@ -158,7 +158,7 @@ class VerifiedUpsertRecovery:
         self,
         request: ObsidianVerifiedUpsertRequest,
         checkpoint_key: str,
-        store: ObsidianReportBundleRunStore,
+        store: ObsidianCheckpointRunStore,
         intent: ObsidianVerifiedUpsertCheckpoint,
         error: Exception,
     ) -> ObsidianVerifiedUpsertResult:

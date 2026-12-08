@@ -12,12 +12,11 @@ from app.cli.gateways.ops_http_gateway import (
     OpsStatusHttpGateway,
 )
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.output import run_json_command
 from app.cli.type_validate.command_option_enums import MaintenanceQueueAction
 from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceDeadLetterRetirementClassification,
 )
-from app.shared.types.extra_types import JSONObject, JSONValue
+from app.shared.types.extra_types import JSONObject
 
 
 def _build_verify_payload(
@@ -100,13 +99,9 @@ class OpsDiagnosticsCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = OpsStatusHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.operational_readiness()
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsStatusHttpGateway(client).operational_readiness()
+        )
 
     @staticmethod
     def rag_status() -> int:
@@ -116,13 +111,9 @@ class OpsDiagnosticsCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = OpsStatusHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.rag_status()
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsStatusHttpGateway(client).rag_status()
+        )
 
     @staticmethod
     def skill_contract() -> int:
@@ -132,13 +123,9 @@ class OpsDiagnosticsCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = OpsStatusHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.skill_contract_status()
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsStatusHttpGateway(client).skill_contract_status()
+        )
 
     @staticmethod
     def verify(
@@ -213,13 +200,9 @@ class OpsDiagnosticsCommands:
             json_file=json_file,
         )
 
-        async def operation() -> JSONValue:
-            gateway = OpsStatusHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.verify_note(payload=payload)
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsStatusHttpGateway(client).verify_note(payload=payload)
+        )
 
 
 class OpsMaintenanceCommands:
@@ -294,11 +277,8 @@ class OpsMaintenanceCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = OpsMaintenanceHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.recover(
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsMaintenanceHttpGateway(client).recover(
                 dry_run=not apply,
                 trigger=trigger,
                 actor=actor,
@@ -308,8 +288,7 @@ class OpsMaintenanceCommands:
                 run_id=run_id,
                 reindex_vault=reindex_vault,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def reindex(
@@ -354,18 +333,14 @@ class OpsMaintenanceCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = OpsMaintenanceHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.reindex_embeddings(
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsMaintenanceHttpGateway(client).reindex_embeddings(
                 requested_by=requested_by,
                 source_id=source_id,
                 limit=limit,
                 force=force,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def queue(
@@ -444,11 +419,8 @@ class OpsMaintenanceCommands:
             Process-style exit code.
         """
 
-        async def operation() -> JSONValue:
-            gateway = OpsMaintenanceHttpGateway(
-                maintenance_command_context.build_api_client()
-            )
-            return await gateway.maintenance_queue(
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsMaintenanceHttpGateway(client).maintenance_queue(
                 action=action,
                 job_ids=job_id,
                 entry_id=entry_id,
@@ -458,8 +430,7 @@ class OpsMaintenanceCommands:
                 classification=classification,
                 retired_by=retired_by,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
 
 ops_app = typer.Typer(

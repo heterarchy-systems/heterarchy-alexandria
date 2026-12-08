@@ -7,7 +7,6 @@ from app.operations.application.maintenance_dlq_service import (
 )
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterReader,
-    MaintenanceDeadLetterWriter,
     MaintenanceJobSubmitter,
 )
 
@@ -41,18 +40,6 @@ def _required_dead_letter_reader(
             detail="Redis maintenance queue is disabled",
         )
     return reader
-
-
-def _required_dead_letter_writer(
-    writer: MaintenanceDeadLetterWriter | None,
-) -> MaintenanceDeadLetterWriter:
-    """Require the composed DLQ writer capability."""
-    if writer is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is disabled",
-        )
-    return writer
 
 
 def _required_dlq_service(

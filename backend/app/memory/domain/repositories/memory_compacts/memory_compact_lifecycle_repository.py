@@ -10,7 +10,7 @@ from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactRevie
 
 
 class IMemoryCompactLifecycleRepository(ABC):
-    """Promote, archive, and explicitly remove Memory Compact artifacts."""
+    """Edit drafts and promote Memory Compact artifacts."""
 
     async def edit_draft(
         self, compact_id: str, markdown_body: str, expected_state_hash: str
@@ -54,23 +54,4 @@ class IMemoryCompactLifecycleRepository(ABC):
 
         Returns:
             Updated current compact.
-        """
-
-    @abstractmethod
-    async def archive(self, compact_id: str) -> MemoryCompact:
-        """Archive one compact.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Archived compact.
-        """
-
-    @abstractmethod
-    async def delete(self, compact_id: str) -> None:
-        """Explicitly remove one compact and dependent source refs.
-
-        Args:
-            compact_id: Memory Compact identifier.
         """

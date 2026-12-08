@@ -18,9 +18,7 @@ from app.obsidian.application.service.notes.obsidian_note_service import (
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianWriteMode
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
-    ObsidianNoteResponse,
     ObsidianNoteWriteResponse,
-    ObsidianSaveNoteRequest,
     ObsidianWriteNoteRequest,
 )
 from app.shared.exceptions.exception_decorators import router_exception_status
@@ -28,38 +26,6 @@ from app.shared.exceptions.route_exceptions import OBSIDIAN_SAVE_ROUTE_EXCEPTION
 from app.shared.type_validation.strict_json_body import model_validate_json_body
 
 router = APIRouter()
-
-
-@router.post(
-    "/notes",
-    response_model=ObsidianNoteResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Save Obsidian note",
-    description="Create or replace one Alexandria-managed Markdown note.",
-)
-@router_exception_status(OBSIDIAN_SAVE_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def save_obsidian_note(
-    request: Annotated[
-        ObsidianSaveNoteRequest,
-        Depends(model_validate_json_body(ObsidianSaveNoteRequest)),
-    ],
-    service: Annotated[
-        ObsidianNoteService,
-        Depends(Provide[ApplicationContainer.obsidian.note_service]),
-    ],
-) -> ObsidianNoteResponse:
-    """Save one Obsidian Markdown note.
-
-    Args:
-        request: Save request body.
-        service: Obsidian application service.
-
-    Returns:
-        Saved note response.
-    """
-    note = await service.save_note(payload=request.to_command())
-    return ObsidianNoteResponse.from_entity(note)
 
 
 async def _write_obsidian_note(

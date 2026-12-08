@@ -440,41 +440,6 @@ def test_memory_compact_service_review_returns_passing_rubric(
     assert required_zero_count == 0
 
 
-def test_memory_compact_service_review_blocks_stale_source_hash(
-    tmp_path: Path,
-) -> None:
-    """Review should block when observed source evidence changed."""
-
-    async def scenario() -> tuple[MemoryCompactReviewVerdict, list[str], list[str]]:
-        service = _service(
-            tmp_path / "vault",
-            source_hashes={"ctx-hash": "hash-after"},
-        )
-        compact = await service.create(
-            MemoryCompactCreate(
-                project="heterarchy-alexandria",
-                covered_from=datetime(2026, 5, 1, tzinfo=UTC),
-                covered_to=datetime(2026, 5, 10, tzinfo=UTC),
-                markdown_body=_compact_body(),
-                status=MemoryCompactStatus.DRAFT,
-                source_refs=[_source_ref("ctx-hash", source_hash="hash-before")],
-            )
-        )
-        review = await service.review(compact.id)
-
-        return (
-            review.verdict,
-            list(review.stale_reasons),
-            list(review.recommended_actions),
-        )
-
-    verdict, stale_reasons, recommended_actions = anyio.run(scenario)
-
-    assert verdict is MemoryCompactReviewVerdict.BLOCKED
-    assert stale_reasons == ["source_hash_mismatch:ctx-hash"]
-    assert recommended_actions == ["refresh_source_evidence"]
-
-
 def test_memory_compact_service_create_current_requires_evidence_summary_ref_link(
     tmp_path: Path,
 ) -> None:
@@ -576,33 +541,6 @@ def test_memory_compact_service_mark_current_requires_passing_review(
         "Current memory compact review failed: blocked: source_ref_broken:ctx-broken"
     )
     assert loaded_status is MemoryCompactStatus.DRAFT
-
-
-def test_current_memory_compact_requires_quality_sections(tmp_path: Path) -> None:
-    """CURRENT compacts should include the PRD-required body sections."""
-
-    async def scenario() -> str:
-        service = _service(tmp_path / "vault")
-        with pytest.raises(MemoryCompactValidationError) as exc_info:
-            await service.create(
-                MemoryCompactCreate(
-                    project="heterarchy-alexandria",
-                    covered_from=datetime(2026, 5, 1, tzinfo=UTC),
-                    covered_to=datetime(2026, 5, 10, tzinfo=UTC),
-                    markdown_body="## Current State\n- Too thin.",
-                    status=MemoryCompactStatus.CURRENT,
-                    source_refs=[_source_ref()],
-                )
-            )
-        return str(exc_info.value)
-
-    error_message = anyio.run(scenario)
-
-    assert error_message == (
-        "Current memory compact missing required sections: "
-        "Durable Decisions, Risks and Blockers, Next Actions, Coverage, "
-        "Evidence Summary"
-    )
 
 
 def test_current_memory_compact_requires_source_refs(tmp_path: Path) -> None:

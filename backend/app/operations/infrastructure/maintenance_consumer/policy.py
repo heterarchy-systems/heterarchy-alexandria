@@ -10,7 +10,6 @@ from app.operations.application.maintenance_job_queue import (
     MaintenanceJobDelivery,
 )
 from app.operations.domain.entities.maintenance_job import (
-    BatchNoteWriteJobResult,
     EmbeddingReindexJobResult,
     MaintenanceJobAttempt,
     MaintenanceJobSnapshot,
@@ -43,7 +42,7 @@ class MaintenanceConsumerSnapshotPolicy:
         attempt: int,
         status: MaintenanceJobStatus,
         *,
-        result: EmbeddingReindexJobResult | BatchNoteWriteJobResult | None = None,
+        result: EmbeddingReindexJobResult | None = None,
         error_summary: str | None = None,
     ) -> bool:
         """Check a durable terminal readback against the exact delivery generation.

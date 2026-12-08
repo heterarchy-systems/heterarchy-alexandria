@@ -47,9 +47,6 @@ from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repo
 from app.operations.application.diagnostics.operational_retrieval_diagnostics_service import (
     OperationalRetrievalDiagnosticsService,
 )
-from app.operations.application.maintenance_batch_note_write_service import (
-    MaintenanceBatchNoteWriteService,
-)
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
     OperationalReadinessCache,
@@ -275,11 +272,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         submitter=maintenance_job_submitter,
         reader=maintenance_dead_letter_reader,
     )
-    maintenance_batch_note_write_service = providers.Factory(
-        MaintenanceBatchNoteWriteService,
-        database=database,
-        submitter=maintenance_job_submitter,
-    )
     db_session = providers.Factory(create_session, database=database)
     index_maintenance_coordinator = providers.Resource(
         create_index_maintenance_coordinator,
@@ -378,7 +370,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         reader=maintenance_dead_letter_reader,
         writer=maintenance_dead_letter_writer,
         archive_namespace=maintenance_queue_config.provided.dead_letter_stream_name,
-        outcome_factory=obsidian.mutation_outcome_service.provider,
     )
     recovery_callbacks = providers.Factory(
         create_recovery_callbacks,

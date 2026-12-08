@@ -93,16 +93,6 @@ class ObsidianNoteWriteResult:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianExactPathStatus:
-    """Existence and identity result for one canonical managed path."""
-
-    exists: bool
-    relative_path: str
-    note_id: str | None = None
-    index_status: ObsidianIndexStatus | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianNoteRawRead:
     """Raw malformed-note read result for operator repair inspection."""
 
@@ -252,21 +242,6 @@ class ObsidianVaultLocation:
 
     vault_path: str
     alexandria_root: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianVaultInventoryItem:
-    """One managed Markdown note discovered by vault inventory."""
-
-    note_id: str
-    relative_path: str
-    alexandria_type: AlexandriaNoteType
-    title: str
-    status: str
-    tags: tuple[str, ...]
-    project: str | None
-    size_bytes: int
-    modified_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

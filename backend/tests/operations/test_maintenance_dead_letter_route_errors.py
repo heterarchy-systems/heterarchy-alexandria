@@ -13,12 +13,10 @@ from app.main import app as main_app
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterLifecycleConflictError,
     MaintenanceDeadLetterNotFoundError,
-    MaintenanceDeadLetterSourceGoneError,
     MaintenanceQueueUnavailableError,
 )
 from app.operations.interface.routers.maintenance import (
     dead_letter_lifecycle_router,
-    dead_letter_replay_router,
 )
 
 _RETIRE_BODY = {
@@ -29,7 +27,7 @@ _RETIRE_BODY = {
 
 
 class _FailingDeadLetterEffects:
-    """Fake effect boundary that fails every lifecycle and replay call."""
+    """Fake effect boundary that fails every lifecycle call."""
 
     def __init__(self, error: Exception) -> None:
         self._error = error
@@ -43,9 +41,6 @@ class _FailingDeadLetterEffects:
     async def retire(
         self, entry_id: str, *, reason: str, classification: object, retired_by: str
     ) -> object:
-        raise self._error
-
-    async def replay_dead_letter(self, entry_id: str) -> object:
         raise self._error
 
 
@@ -84,14 +79,6 @@ class _FailingDeadLetterEffects:
             503,
             "Maintenance DLQ archive or Redis cleanup is unavailable",
         ),
-        (
-            "POST",
-            "/dead-letters/7-0/replay",
-            None,
-            MaintenanceDeadLetterSourceGoneError("trimmed"),
-            409,
-            "Dead-letter source entry is no longer available for replay",
-        ),
     ],
 )
 def test_dead_letter_route_maps_effect_failure_to_stable_http_error(
@@ -107,13 +94,9 @@ def test_dead_letter_route_maps_effect_failure_to_stable_http_error(
     async def scenario() -> tuple[int, object]:
         api = FastAPI()
         api.include_router(dead_letter_lifecycle_router.router)
-        api.include_router(dead_letter_replay_router.router)
         effects = providers.Object(_FailingDeadLetterEffects(error))
         container = main_app.state.container
-        with (
-            container.maintenance_dlq_service.override(effects),
-            container.maintenance_dead_letter_writer.override(effects),
-        ):
+        with container.maintenance_dlq_service.override(effects):
             async with AsyncClient(
                 transport=ASGITransport(app=api, raise_app_exceptions=False),
                 base_url="http://test",

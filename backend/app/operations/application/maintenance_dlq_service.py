@@ -3,34 +3,16 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from app.obsidian.domain.contracts.obsidian_batch_contracts import (
-    BatchValidationError,
-    BatchWriteOperation,
-)
-from app.obsidian.domain.entities.obsidian_mutation_outcome import (
-    ObsidianMutationOutcome,
-)
-from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
-    ObsidianMutationOutcomeStatus,
-)
 from app.operations.application.dlq.archive_codec import ArchiveCodec
-from app.operations.application.dlq.batch_identity import batch_operation_identity
 from app.operations.application.dlq.contracts import (
     ArchiveReader,
     ArchiveWriter,
-    NoteOutcomeReader,
-    PayloadReader,
 )
 from app.operations.application.dlq.live_inspection import LiveInspection
-from app.operations.application.dlq.reconcile_verdict import (
-    ReconcileVerdict,
-    classify_receipts,
-    reconcile_source,
-)
+from app.operations.application.dlq.reconcile_verdict import reconcile_source
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterNotFoundError,
     MaintenanceDeadLetterNotRetryableError,
@@ -40,32 +22,26 @@ from app.operations.application.maintenance_job_queue import (
 )
 from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterInspection,
-    MaintenanceDeadLetterReconcileItem,
     MaintenanceDeadLetterReconcileResult,
     MaintenanceDeadLetterRetireResult,
     MaintenanceDeadLetterRetryResult,
 )
 from app.operations.domain.event_enum.maintenance_job_enums import (
-    MaintenanceDeadLetterOutcomeClass,
     MaintenanceDeadLetterRetirementClassification,
-    MaintenanceJobKind,
     MaintenanceJobStatus,
 )
-from app.shared.types.extra_types import JSONValue
 
 
 class MaintenanceDeadLetterLifecycleService:
-    """Apply evidence gates around the existing Redis queue and note receipts."""
+    """Apply evidence gates around the existing Redis queue and archive store."""
 
     def __init__(
         self,
         reader: MaintenanceDeadLetterReader,
         writer: MaintenanceDeadLetterWriter,
         archive_namespace: str,
-        payload_reader: PayloadReader,
         archive_writer: ArchiveWriter,
         archive_reader: ArchiveReader,
-        note_outcome_reader: NoteOutcomeReader,
     ) -> None:
         """Bind bounded DLQ coordination to its existing effect owners.
 
@@ -73,10 +49,8 @@ class MaintenanceDeadLetterLifecycleService:
             reader: Retained dead-letter evidence capability.
             writer: Retry and retirement mutation capability.
             archive_namespace: DLQ stream identity used to derive archive IDs.
-            payload_reader: Reader for staged batch payloads.
             archive_writer: Insert-if-absent retirement archive writer.
             archive_reader: Reader for persisted archive winners.
-            note_outcome_reader: Canonical note receipt reader.
         """
         if not archive_namespace.strip():
             raise ValueError("archive_namespace must not be blank")
@@ -85,8 +59,7 @@ class MaintenanceDeadLetterLifecycleService:
         self._archive_namespace = archive_namespace.strip()
         self._archive_writer = archive_writer
         self._archive_reader = archive_reader
-        self._note_outcome_reader = note_outcome_reader
-        self._live_inspection = LiveInspection(payload_reader=payload_reader)
+        self._live_inspection = LiveInspection()
         self._archive_codec = ArchiveCodec()
 
     async def inspect(self, entry_id: str) -> MaintenanceDeadLetterInspection:
@@ -101,7 +74,7 @@ class MaintenanceDeadLetterLifecycleService:
         normalized_entry_id = _entry_id(entry_id)
         context = await self._reader.get_dead_letter(normalized_entry_id)
         if context is not None:
-            return await self._live_inspection.inspect(context)
+            return self._live_inspection.inspect(context)
         archive_id = self.archive_id(normalized_entry_id)
         archive = await self._archive_reader(archive_id)
         if archive is None:
@@ -130,13 +103,6 @@ class MaintenanceDeadLetterLifecycleService:
         inspection = await self.inspect(entry_id)
         retryable = inspection.retryable
         outcome_class = inspection.outcome_class
-        if (
-            inspection.entry.kind is MaintenanceJobKind.BATCH_NOTE_WRITE
-            and not inspection.retired
-        ):
-            reconciliation = await self.reconcile(entry_id)
-            retryable = reconciliation.retryable
-            outcome_class = reconciliation.outcome_class
         if inspection.retired:
             return MaintenanceDeadLetterRetryResult(
                 entry_id=inspection.entry.entry_id,
@@ -197,81 +163,25 @@ class MaintenanceDeadLetterLifecycleService:
         )
 
     async def reconcile(self, entry_id: str) -> MaintenanceDeadLetterReconcileResult:
-        """Compare retained batch operations with canonical note receipts.
+        """Reconcile retained dead-letter source evidence without mutating the queue.
 
         Args:
-            entry_id: Dead-letter entry whose source operations are examined.
+            entry_id: Dead-letter entry whose retained evidence is examined.
 
         Returns:
-            Per-item evidence and the bounded recommendation.
+            Reconciliation verdict and bounded recommendation.
         """
         inspection = await self.inspect(entry_id)
-        items: tuple[MaintenanceDeadLetterReconcileItem, ...] = ()
-        source = reconcile_source(inspection)
-        if isinstance(source, ReconcileVerdict):
-            verdict = source
-        else:
-            items = await self._receipt_items(source)
-            verdict = classify_receipts(items)
+        verdict = reconcile_source(inspection)
         return MaintenanceDeadLetterReconcileResult(
             entry_id=inspection.entry.entry_id,
             job_id=inspection.entry.job_id,
             outcome_class=verdict.outcome_class,
             retryable=verdict.retryable,
-            items=items,
+            items=(),
             recommended_action=verdict.recommended_action,
             source_available=verdict.source_available,
         )
-
-    async def _receipt_items(
-        self, raw_operations: Sequence[JSONValue]
-    ) -> tuple[MaintenanceDeadLetterReconcileItem, ...]:
-        """Read the canonical receipt for each retained source operation.
-
-        Args:
-            raw_operations: Retained batch operation payloads in source order.
-
-        Returns:
-            Per-operation evidence, with unreadable inputs kept as items.
-        """
-        items: list[MaintenanceDeadLetterReconcileItem] = []
-        for index, raw_operation in enumerate(raw_operations):
-            try:
-                operation = BatchWriteOperation.from_payload(raw_operation)
-                idempotency_key, effect_identity = batch_operation_identity(operation)
-            except BatchValidationError, TypeError, ValueError:
-                items.append(
-                    MaintenanceDeadLetterReconcileItem(
-                        index=index,
-                        idempotency_key="",
-                        effect_identity="",
-                        status=MaintenanceDeadLetterOutcomeClass.NON_RETRYABLE.value,
-                        evidence=("source_operation_invalid",),
-                    )
-                )
-                continue
-            try:
-                outcome = await self._note_outcome_reader(idempotency_key)
-            except (OSError, RuntimeError, ValueError) as exc:
-                items.append(
-                    MaintenanceDeadLetterReconcileItem(
-                        index=index,
-                        idempotency_key=idempotency_key,
-                        effect_identity=effect_identity,
-                        status=ObsidianMutationOutcomeStatus.UNKNOWN.value,
-                        evidence=("receipt_reader_failed", type(exc).__name__),
-                    )
-                )
-                continue
-            items.append(
-                _reconcile_item(
-                    index=index,
-                    idempotency_key=idempotency_key,
-                    effect_identity=effect_identity,
-                    outcome=outcome,
-                )
-            )
-        return tuple(items)
 
     async def retire(
         self,
@@ -316,7 +226,7 @@ class MaintenanceDeadLetterLifecycleService:
             normalized_entry_id
         )
         if archive is None:
-            inspection = await self._live_inspection.inspect(reserved)
+            inspection = self._live_inspection.inspect(reserved)
             archive_body = self._archive_codec.encode(
                 inspection=inspection,
                 archive_id=archive_id,
@@ -396,31 +306,3 @@ def _reason(value: str, field: str) -> str:
     if not normalized or len(normalized) > 500:
         raise ValueError(f"{field} must contain 1..500 characters")
     return normalized
-
-
-def _reconcile_item(
-    index: int,
-    idempotency_key: str,
-    effect_identity: str,
-    outcome: ObsidianMutationOutcome,
-) -> MaintenanceDeadLetterReconcileItem:
-    """Capture a canonical note receipt for one retained source operation.
-
-    Args:
-        index: Original operation position.
-        idempotency_key: Stable note mutation key.
-        effect_identity: Stable source effect identity.
-        outcome: Canonical note mutation receipt.
-
-    Returns:
-        Immutable per-item reconciliation evidence.
-    """
-    return MaintenanceDeadLetterReconcileItem(
-        index=index,
-        idempotency_key=idempotency_key,
-        effect_identity=effect_identity,
-        status=outcome.status.value,
-        evidence=outcome.evidence,
-        canonical_path=outcome.canonical_path,
-        content_hash=outcome.content_hash,
-    )

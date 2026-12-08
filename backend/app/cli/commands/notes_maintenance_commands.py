@@ -7,11 +7,9 @@ from typing import Annotated
 import typer
 
 from app.cli import maintenance_command_context
-from app.cli.gateways.notes_http_gateway import NotesHttpGateway
+from app.cli.gateways.notes_http_gateway import NotesMaintenanceHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.output import run_json_command
 from app.cli.type_validate.command_option_enums import MutationOperationKindOption
-from app.shared.types.extra_types import JSONValue
 
 
 def _resolve_outcome_arguments(
@@ -132,16 +130,14 @@ class NotesMaintenanceCommands:
             field_name="raw",
         )
 
-        async def operation() -> JSONValue:
-            gateway = NotesHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.repair_note(
+        return maintenance_command_context.run_api_command(
+            lambda client: NotesMaintenanceHttpGateway(client).repair_note(
                 path=path,
                 expected_content_hash=expected_content_hash,
                 replacement_frontmatter=replacement_frontmatter,
                 raw_content=raw_content,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def move_plan(
@@ -212,17 +208,15 @@ class NotesMaintenanceCommands:
         if moves is None:
             raise ValueError("One of --moves-json or --moves-file is required")
 
-        async def operation() -> JSONValue:
-            gateway = NotesHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.move_plan(
+        return maintenance_command_context.run_api_command(
+            lambda client: NotesMaintenanceHttpGateway(client).move_plan(
                 moves=moves,
                 apply=apply,
                 report_path=report_path,
                 reindex=reindex,
                 verification_query=verification_query,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )
 
     @staticmethod
     def outcome(
@@ -285,12 +279,10 @@ class NotesMaintenanceCommands:
             )
         )
 
-        async def operation() -> JSONValue:
-            gateway = NotesHttpGateway(maintenance_command_context.build_api_client())
-            return await gateway.mutation_outcome(
+        return maintenance_command_context.run_api_command(
+            lambda client: NotesMaintenanceHttpGateway(client).mutation_outcome(
                 operation=resolved_operation,
                 idempotency_key=resolved_key,
                 mutation_id=resolved_mutation_id,
             )
-
-        return run_json_command(operation, error_prefix="Alexandria API error")
+        )

@@ -35,10 +35,17 @@ def _candidate_limit(limit: int) -> int:
     return max(limit, limit * OBSIDIAN_MATCH_LIMIT_MULTIPLIER)
 
 
-def _obsidian_scope_recall_clause(
+def obsidian_scope_recall_clause(
     scope_filter: ScopeIdentity,
 ) -> ColumnElement[bool]:
-    """Build a scope recall predicate backed by stored Obsidian recall columns."""
+    """Build a scope recall predicate backed by stored Obsidian recall columns.
+
+    Args:
+        scope_filter: Validated scope identity filter.
+
+    Returns:
+        SQLAlchemy boolean predicate over stored Obsidian recall columns.
+    """
     return scope_recall_clause(
         ScopeRecallColumns(
             scope=ObsidianFileORM.recall_scope,

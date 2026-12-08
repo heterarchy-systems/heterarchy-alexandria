@@ -20,22 +20,8 @@ from app.obsidian.domain.entities.obsidian_note import (
 )
 from app.obsidian.interface.schemas.obsidian.obsidian_string_types import (
     ObsidianPathText,
-    ObsidianQueryText,
 )
 from app.shared.schemas.common_schemas import StrictSchemaModel
-
-
-class ObsidianVaultPathSearchRequest(StrictSchemaModel):
-    """Metadata/path search request for vault operation planning."""
-
-    query: Annotated[
-        ObsidianQueryText,
-        Field(description="Query for this Obsidian vault path search request."),
-    ]
-    scope_path: Annotated[
-        str | None,
-        Field(description="Scope path for this Obsidian vault path search request."),
-    ] = None
 
 
 class ObsidianVaultMoveRequestSchema(StrictSchemaModel):

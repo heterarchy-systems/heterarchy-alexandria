@@ -15,7 +15,6 @@ from tests.operations.test_recovery_run_service import _plan
 
 from app.operations.application.recovery.execution.recovery_run_manifest import (
     RecoveryActiveLockStore,
-    RecoveryManifestStore,
     active_lock_path,
     manifest_path_by_id,
 )
@@ -33,11 +32,9 @@ from app.operations.domain.event_enum.operational_recovery_enums import (
 from app.operations.interface.routers.recovery_run_router import (
     get_recovery_run,
     recovery_run,
-    retry_recovery_run,
 )
 from app.operations.interface.schemas.operations.recovery_run_schema import (
     RecoveryRunRequestSchema,
-    RecoveryRunRetryRequestSchema,
 )
 from app.obsidian.application.service.obsidian_service_ports import (
     ObsidianReadPort,
@@ -168,37 +165,7 @@ def test_get_unknown_recovery_run_returns_404(monkeypatch: pytest.MonkeyPatch) -
     assert error.detail == {"code": "RECOVERY_RUN_NOT_FOUND", "run_id": "missing"}
 
 
-def test_retry_unknown_recovery_run_returns_404(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def fake_retry(self, run_id, request):
-        del self, run_id, request
-        return None
-
-    monkeypatch.setattr(RecoveryRunService, "retry", fake_retry)
-
-    async def scenario():
-        with pytest.raises(HTTPException) as raised:
-            await retry_recovery_run(
-                run_id="missing",
-                request=RecoveryRunRetryRequestSchema(expected_plan_hash="0" * 64),
-                http_request=_request(),
-                database=SimpleNamespace(),
-                context_service=SimpleNamespace(),
-                obsidian_sources=_recovery_sources(),
-                graph_projection_service=HealthyGraphProjectionService(),
-                context_service_factory=lambda: SimpleNamespace(),
-                obsidian_sources_factory=_recovery_sources,
-                callbacks=None,
-            )
-        return raised.value
-
-    error = anyio.run(scenario)
-    assert error.status_code == 404
-    assert error.detail == {"code": "RECOVERY_RUN_NOT_FOUND", "run_id": "missing"}
-
-
-def test_orphaned_active_run_get_and_retry_return_stable_503_without_mutation(
+def test_orphaned_active_run_get_returns_stable_503_without_mutation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -208,7 +175,7 @@ def test_orphaned_active_run_get_and_retry_return_stable_503_without_mutation(
     recovery_root = active_path.parent
     before_files = _files_under(recovery_root)
 
-    async def scenario() -> tuple[HTTPException, HTTPException]:
+    async def scenario() -> HTTPException:
         with pytest.raises(HTTPException) as raised_get:
             await get_recovery_run(
                 run_id=plan.id,
@@ -217,68 +184,13 @@ def test_orphaned_active_run_get_and_retry_return_stable_503_without_mutation(
                 obsidian_sources=_recovery_sources(),
                 graph_projection_service=HealthyGraphProjectionService(),
             )
-        with pytest.raises(HTTPException) as raised_retry:
-            await retry_recovery_run(
-                run_id=plan.id,
-                request=RecoveryRunRetryRequestSchema(expected_plan_hash="0" * 64),
-                http_request=_request(),
-                database=SimpleNamespace(),
-                context_service=SimpleNamespace(),
-                obsidian_sources=_recovery_sources(),
-                graph_projection_service=HealthyGraphProjectionService(),
-                context_service_factory=lambda: SimpleNamespace(),
-                obsidian_sources_factory=_recovery_sources,
-                callbacks=None,
-            )
-        return raised_get.value, raised_retry.value
+        return raised_get.value
 
-    get_error, retry_error = anyio.run(scenario)
-    expected_detail = {
+    get_error = anyio.run(scenario)
+    assert get_error.status_code == 503
+    assert get_error.detail == {
         "code": "RECOVERY_RUN_OBSERVATION_UNAVAILABLE",
         "run_id": plan.id,
     }
-    assert get_error.status_code == 503
-    assert get_error.detail == expected_detail
-    assert retry_error.status_code == 503
-    assert retry_error.detail == expected_detail
     assert _files_under(recovery_root) == before_files
     assert manifest_path_by_id(plan.id).exists() is False
-
-
-def test_retry_running_parent_returns_conflict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    plan = _plan(key="running-parent", automatic=True, steps=())
-    RecoveryActiveLockStore.write(plan)
-    manifest_path = manifest_path_by_id(plan.id)
-    parent_run = _run(run_id=plan.id)
-    parent_run.status = RecoveryRunStatus.RUNNING
-    parent_run.finished_at = None
-    parent_run.manifest_path = str(manifest_path)
-    parent_run.admitted_plan_hash = plan.plan_hash
-    RecoveryManifestStore.write(parent_run)
-
-    async def scenario() -> HTTPException:
-        with pytest.raises(HTTPException) as raised:
-            await retry_recovery_run(
-                run_id=plan.id,
-                request=RecoveryRunRetryRequestSchema(expected_plan_hash="0" * 64),
-                http_request=_request(),
-                database=SimpleNamespace(),
-                context_service=SimpleNamespace(),
-                obsidian_sources=_recovery_sources(),
-                graph_projection_service=HealthyGraphProjectionService(),
-                context_service_factory=lambda: SimpleNamespace(),
-                obsidian_sources_factory=_recovery_sources,
-                callbacks=None,
-            )
-        return raised.value
-
-    error = anyio.run(scenario)
-    assert error.status_code == 409
-    assert error.detail == {
-        "code": "RECOVERY_RUN_NOT_RETRYABLE",
-        "run_id": plan.id,
-        "status": RecoveryRunStatus.RUNNING.value,
-    }

@@ -276,30 +276,3 @@ class RagHealthPayload(TypedDict, closed=True):
     fingerprint: JSONObject | None
     warnings: list[str]
     source_statuses: list[ContextEmbeddingSourceStatusPayload]
-
-
-class ContextReindexPayload(TypedDict, closed=True):
-    """API payload for context embedding reindex results."""
-
-    scanned: int
-    updated: int
-    skipped: int
-    warnings: list[str]
-
-
-class ContextSoftRebuildPayload(TypedDict, closed=True):
-    """API payload for context embedding soft rebuild results."""
-
-    mode: str
-    source_preservation: str
-    hard_delete_performed: bool
-    before: RagHealthPayload
-    source_status_before: list[ContextEmbeddingSourceStatusPayload]
-    reindex: ContextReindexPayload
-    after: RagHealthPayload
-    source_status_after: list[ContextEmbeddingSourceStatusPayload]
-    verification_query: str | None
-    verification_matches: int
-    verification_context_ids: list[str]
-    verification_warnings: list[str]
-    warnings: list[str]

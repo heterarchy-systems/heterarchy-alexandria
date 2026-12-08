@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.cli.gateways.gateway_url_helpers import require_nonblank
 from app.cli.type_validate.command_option_enums import GraphCareAction, OrphanDecision
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
@@ -136,9 +137,7 @@ class GraphHttpGateway:
         Raises:
             ValueError: When ``idempotency_key`` is blank.
         """
-        normalized_key = idempotency_key.strip()
-        if not normalized_key:
-            raise ValueError("idempotency_key must not be blank")
+        normalized_key = require_nonblank(idempotency_key, "idempotency_key")
         payload: JSONObject = {
             "source_note_id": source_note_id,
             "target_note_id": target_note_id,

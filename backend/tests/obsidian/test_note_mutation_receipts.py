@@ -25,8 +25,8 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianWriteMatchBy,
     ObsidianWriteMode,
 )
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -152,7 +152,7 @@ def test_invalid_receipt_identity_and_started_evidence_fail_closed(
     async def scenario():
         database, session, service = await _services(tmp_path)
         vault = tmp_path / "vault"
-        store = ObsidianReportBundleRunStore(vault_path=vault)
+        store = ObsidianCheckpointRunStore(vault_path=vault)
         vault_store = ObsidianVaultConfigStore(
             default_vault_path=str(vault),
             default_alexandria_root="Alexandria",

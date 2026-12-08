@@ -78,7 +78,7 @@ class OperationalDataIntegrityService:
         """
         if not vault_status.vault_exists or not vault_status.alexandria_root_exists:
             return await run_critical_sync(
-                lambda: _build_integrity_snapshot(
+                lambda: build_integrity_snapshot(
                     vault_status=vault_status,
                     source_snapshot=None,
                     checked=False,
@@ -88,21 +88,21 @@ class OperationalDataIntegrityService:
             source_snapshot = await self._obsidian_service.raw_source_snapshot()
         except ObsidianDomainError, OSError, ValueError:
             return await run_critical_sync(
-                lambda: _build_integrity_snapshot(
+                lambda: build_integrity_snapshot(
                     vault_status=vault_status,
                     source_snapshot=None,
                     inventory_error=True,
                 )
             )
         return await run_critical_sync(
-            lambda: _build_integrity_snapshot(
+            lambda: build_integrity_snapshot(
                 vault_status=vault_status,
                 source_snapshot=source_snapshot,
             )
         )
 
 
-def _build_integrity_snapshot(
+def build_integrity_snapshot(
     vault_status: ObsidianVaultStatus,
     source_snapshot: ObsidianRawSourceSnapshot | None,
     *,

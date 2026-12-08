@@ -147,23 +147,6 @@ class ObsidianContextDuplicateQuery:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianVaultSettingsUpdate:
-    """Payload for changing the runtime Obsidian vault destination."""
-
-    vault_path: str
-    alexandria_root: str = "."
-    initialize: bool = True
-    reindex: bool = True
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianVaultInventoryRequest:
-    """Request to inventory managed notes under one vault scope."""
-
-    scope_path: str | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianVaultMoveRequest:
     """One explicit safe vault move request."""
 

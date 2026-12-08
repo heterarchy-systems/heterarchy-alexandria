@@ -14,9 +14,6 @@ from app.obsidian.application.service.notes.obsidian_canonical_identity_service 
 from app.obsidian.application.service.notes.obsidian_context_lifecycle_service import (
     ObsidianContextLifecycleService,
 )
-from app.obsidian.application.service.notes.obsidian_index_error_repair_service import (
-    ObsidianIndexErrorRepairService,
-)
 from app.obsidian.application.service.notes.obsidian_note_service import (
     ObsidianNoteService,
 )
@@ -60,7 +57,6 @@ class ObsidianRuntime:
     vault: ObsidianVaultLifecycleService
     inventory: ObsidianVaultInventoryService
     moves: ObsidianVaultMoveService
-    index_errors: ObsidianIndexErrorRepairService
 
 
 def create_obsidian_runtime(
@@ -138,13 +134,10 @@ def create_obsidian_runtime(
     context_lifecycle = ObsidianContextLifecycleService(
         repository=repository,
         vault_config_store=vault_config_store,
-        read_note=notes.reader.read_note,
     )
     vault = ObsidianVaultLifecycleService(
         repository=repository,
         vault_config_store=vault_config_store,
-        save_note=notes.save_note,
-        read_note_by_path=notes.reader.read_note_by_path,
         note_id_from_existing_file=notes.write_target_resolver.note_id_from_existing_file,
         mark_context_superseded=mark_context_superseded,
         context_reindex_hook=context_reindex_hook,
@@ -162,12 +155,6 @@ def create_obsidian_runtime(
             search=notes.search,
             skill_publication_policy=skill_publication_policy,
             index_maintenance_coordinator=coordinator,
-        ),
-        index_errors=ObsidianIndexErrorRepairService(
-            repository=repository.errors,
-            vault_config_store=vault_config_store,
-            reindex=vault.reindex,
-            status=vault.status,
         ),
     )
 

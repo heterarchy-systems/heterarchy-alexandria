@@ -16,8 +16,8 @@ from tests.operations.test_operational_readiness_service import (
     _obsidian_status,
 )
 
-from app.obsidian.infrastructure.obsidian_report_bundle_run_store import (
-    ObsidianReportBundleRunStore,
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
 )
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
@@ -175,7 +175,7 @@ def test_receipt_reader_uses_the_canonical_compiler_run_store(tmp_path: Path) ->
         try:
             assert await service.vault.latest_compile_receipt() is None
             receipt = {"plan_fingerprint": "a" * 64, "policy_version": "policy-current"}
-            ObsidianReportBundleRunStore(vault_path=tmp_path / "vault").save(
+            ObsidianCheckpointRunStore(vault_path=tmp_path / "vault").save(
                 "compile-receipt:latest", receipt
             )
             assert await service.vault.latest_compile_receipt() == receipt

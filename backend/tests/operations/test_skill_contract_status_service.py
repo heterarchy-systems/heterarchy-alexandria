@@ -237,9 +237,11 @@ def test_vault_mirror_drift_and_catalog_gap_are_independent_runtime_evidence(
 
 def test_skill_contract_status_route_matches_mcp_gateway_path() -> None:
     """Mounted router path must match the path requested by the MCP gateway."""
+    from fastapi.routing import APIRoute
+
     from app.operations.interface.routers.skill_contract_router import router
 
-    route_paths = {getattr(route, "path", None) for route in router.routes}
+    route_paths = {route.path for route in router.routes if isinstance(route, APIRoute)}
     assert "/operations/skills/contract-status" in route_paths
     assert "/skills/contract-status" not in route_paths
 
@@ -247,7 +249,7 @@ def test_skill_contract_status_route_matches_mcp_gateway_path() -> None:
 def test_default_skill_root_supports_container_and_repo_layouts(tmp_path: Path) -> None:
     """Skill root auto-discovery must resolve both container (/app) and repo layouts."""
     from app.operations.application.skill_contract.skill_contract_status_service import (
-        _resolve_default_skill_root,
+        resolve_default_skill_root,
     )
 
     container_root = tmp_path / "container_app"
@@ -261,7 +263,7 @@ def test_default_skill_root_supports_container_and_repo_layouts(tmp_path: Path) 
         / "skill_contract"
         / "skill_contract_status_service.py"
     )
-    assert _resolve_default_skill_root(container_module) == container_skills
+    assert resolve_default_skill_root(container_module) == container_skills
 
     repo_root = tmp_path / "repo"
     repo_skills = repo_root / "skills_alexandria"
@@ -275,7 +277,7 @@ def test_default_skill_root_supports_container_and_repo_layouts(tmp_path: Path) 
         / "skill_contract"
         / "skill_contract_status_service.py"
     )
-    assert _resolve_default_skill_root(repo_module) == repo_skills
+    assert resolve_default_skill_root(repo_module) == repo_skills
 
     missing_module = (
         tmp_path
@@ -287,4 +289,4 @@ def test_default_skill_root_supports_container_and_repo_layouts(tmp_path: Path) 
         / "skill_contract"
         / "skill_contract_status_service.py"
     )
-    assert _resolve_default_skill_root(missing_module) is None
+    assert resolve_default_skill_root(missing_module) is None
