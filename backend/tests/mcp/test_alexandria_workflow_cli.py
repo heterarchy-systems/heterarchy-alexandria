@@ -55,7 +55,7 @@ def _install_mock_backend(
     return recorded
 
 
-def test_compact_cli_workflows_cover_readiness_coverage_refresh_get_and_draft_lifecycle(
+def test_compact_cli_workflows_cover_readiness_refresh_get_and_draft_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
@@ -71,46 +71,10 @@ def test_compact_cli_workflows_cover_readiness_coverage_refresh_get_and_draft_li
             [
                 "compact",
                 "readiness",
-                "--mode",
-                "compact",
                 "--project",
                 "proj-a",
                 "--max-compact-age-days",
                 "14",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    assert cli.main(["compact", "readiness", "--mode", "diagnose"]) == 0
-    capsys.readouterr()
-    assert cli.main(["compact", "readiness", "--mode", "seal"]) == 0
-    capsys.readouterr()
-
-    exclusions_file = tmp_path / "exclusions.json"
-    exclusions_file.write_text(
-        '[{"family": "daily", "date": "2026-09-01"}]',
-        encoding="utf-8",
-    )
-    assert (
-        cli.main(
-            [
-                "compact",
-                "coverage",
-                "--project",
-                "proj-a",
-                "--start-date",
-                "2026-09-01",
-                "--end-date",
-                "2026-09-07",
-                "--family",
-                "daily",
-                "--family",
-                "weekly",
-                "--not-expected-file",
-                str(exclusions_file),
-                "--timezone",
-                "UTC",
             ]
         )
         == 0
@@ -232,9 +196,6 @@ def test_compact_cli_workflows_cover_readiness_coverage_refresh_get_and_draft_li
 
     assert [(r.method, r.path) for r in recorded] == [
         ("GET", "/operations/memory-steward/readiness"),
-        ("GET", "/operations/memory-steward/diagnose"),
-        ("GET", "/operations/memory-steward/seal"),
-        ("POST", "/obsidian/vault/temporal-coverage"),
         ("POST", "/operations/memory-steward/refresh-current-compact"),
         ("GET", "/memory/compacts/current"),
         ("GET", "/memory/compacts/cmp%2F1"),
@@ -245,15 +206,7 @@ def test_compact_cli_workflows_cover_readiness_coverage_refresh_get_and_draft_li
         ("POST", "/memory/compacts/cmp-1/mark-current"),
     ]
     assert recorded[0].params == {"max_compact_age_days": "14", "project": "proj-a"}
-    assert recorded[3].body == {
-        "project": "proj-a",
-        "start_date": "2026-09-01",
-        "end_date": "2026-09-07",
-        "timezone": "UTC",
-        "families": ["daily", "weekly"],
-        "not_expected": [{"family": "daily", "date": "2026-09-01"}],
-    }
-    assert recorded[4].body == {
+    assert recorded[1].body == {
         "max_compact_age_days": 30,
         "apply": True,
         "force": False,
@@ -271,21 +224,21 @@ def test_compact_cli_workflows_cover_readiness_coverage_refresh_get_and_draft_li
         "semantic_template": {"decisions": "Keep CLI thin"},
         "final_markdown": "# Final Compact\nBody\n",
     }
-    assert recorded[7].params == {
+    assert recorded[4].params == {
         "limit": "50",
         "offset": "5",
         "project": "proj-a",
         "status": "DRAFT",
     }
-    assert recorded[8].body == {
+    assert recorded[5].body == {
         "markdown_body": "# Edited Draft\nDetails\n",
         "expected_draft_hash": "a" * 64,
     }
-    assert recorded[9].body == {
+    assert recorded[6].body == {
         "markdown_body": "# Stdin Draft\n",
         "expected_draft_hash": "b" * 64,
     }
-    assert recorded[11].body == {"expected_review_hash": "c" * 64}
+    assert recorded[8].body == {"expected_review_hash": "c" * 64}
 
 
 def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outcome(
@@ -580,63 +533,6 @@ def test_graph_cli_workflows_cover_all_care_actions_and_relate(
         == 0
     )
     capsys.readouterr()
-    assert (
-        cli.main(
-            [
-                "graph",
-                "care",
-                "--action",
-                "list_orphans",
-                "--project",
-                "proj-a",
-                "--limit",
-                "10",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    assert (
-        cli.main(["graph", "care", "--action", "orphan_status", "--note-id", "n-1"])
-        == 0
-    )
-    capsys.readouterr()
-    assert (
-        cli.main(
-            [
-                "graph",
-                "care",
-                "--action",
-                "acknowledge_orphan",
-                "--note-id",
-                "n-1",
-                "--decision",
-                "IGNORED_WITH_REASON",
-                "--reason",
-                "Intentional standalone index",
-                "--acknowledged-by",
-                "steward",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    assert (
-        cli.main(
-            [
-                "graph",
-                "care",
-                "--action",
-                "suggest_relations",
-                "--path",
-                "Alexandria/a.md",
-                "--limit",
-                "80",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
 
     relate_file = tmp_path / "relate.json"
     relate_file.write_text(
@@ -650,10 +546,6 @@ def test_graph_cli_workflows_cover_all_care_actions_and_relate(
         ("GET", "/obsidian/graph/projection/status"),
         ("POST", "/obsidian/graph/projection/rebuild"),
         ("GET", "/obsidian/graph/issues"),
-        ("POST", "/obsidian/graph/orphans"),
-        ("POST", "/obsidian/graph/orphans/status"),
-        ("POST", "/obsidian/graph/orphans/acknowledge"),
-        ("POST", "/obsidian/graph/orphans/suggest-relations"),
         ("POST", "/obsidian/notes/relate"),
     ]
     assert recorded[2].params == {
@@ -662,14 +554,7 @@ def test_graph_cli_workflows_cover_all_care_actions_and_relate(
         "limit": "25",
         "cursor": "cur-1",
     }
-    assert recorded[5].body == {
-        "note_id": "n-1",
-        "decision": "IGNORED_WITH_REASON",
-        "acknowledged_by": "steward",
-        "reason": "Intentional standalone index",
-    }
-    assert recorded[6].body == {"limit": 50, "path": "Alexandria/a.md"}
-    assert recorded[7].body == {
+    assert recorded[3].body == {
         "source_note_id": "n-1",
         "target_note_id": "n-2",
         "relation": "cites",
@@ -681,7 +566,7 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Ops subcommands should route readiness, verify, recovery, reindex, and all 7 queue actions."""
+    """Ops subcommands should route readiness, verify, direct rebuild, reindex, and all 7 queue actions."""
     recorded = _install_mock_backend(
         monkeypatch,
         lambda req: (200, {"ok": True, "path": req.path}),
@@ -690,8 +575,6 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
     assert cli.main(["ops", "readiness"]) == 0
     capsys.readouterr()
     assert cli.main(["ops", "rag-status"]) == 0
-    capsys.readouterr()
-    assert cli.main(["ops", "skill-contract"]) == 0
     capsys.readouterr()
     assert (
         cli.main(
@@ -714,25 +597,7 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
     )
     capsys.readouterr()
 
-    assert cli.main(["ops", "recover", "--trigger", "operator", "--actor", "cli"]) == 0
-    capsys.readouterr()
-    plan_hash = "e" * 64
-    assert (
-        cli.main(
-            [
-                "ops",
-                "recover",
-                "--apply",
-                "--idempotency-key",
-                "rec-1",
-                "--expected-plan-hash",
-                plan_hash,
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    assert cli.main(["ops", "recover", "--run-id", "run/42"]) == 0
+    assert cli.main(["ops", "recover"]) == 0
     capsys.readouterr()
     assert cli.main(["ops", "recover", "--reindex-vault"]) == 0
     capsys.readouterr()
@@ -767,12 +632,9 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
     assert cli.main(["ops", "queue", "--action", "dlq_list", "--limit", "15"]) == 0
     capsys.readouterr()
     assert (
-        cli.main(["ops", "queue", "--action", "dlq_inspect", "--entry-id", "1700-0"])
-        == 0
-    )
-    capsys.readouterr()
-    assert (
-        cli.main(["ops", "queue", "--action", "dlq_reconcile", "--entry-id", "1700-0"])
+        cli.main(
+            ["ops", "queue", "--action", "dlq_inspect", "--entry-id", "job-dead-1"]
+        )
         == 0
     )
     capsys.readouterr()
@@ -784,30 +646,10 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
                 "--action",
                 "dlq_retry",
                 "--entry-id",
-                "1700-0",
+                "job-dead-1",
                 "--apply",
                 "--reason",
                 "retry after fix",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    assert (
-        cli.main(
-            [
-                "ops",
-                "queue",
-                "--action",
-                "dlq_retire",
-                "--entry-id",
-                "1700-0",
-                "--classification",
-                "OBSOLETE",
-                "--reason",
-                "superseded",
-                "--retired-by",
-                "steward",
             ]
         )
         == 0
@@ -817,22 +659,17 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
     assert [(r.method, r.path) for r in recorded] == [
         ("GET", "/operations/readiness"),
         ("GET", "/memory/contexts/rag/status"),
-        ("GET", "/operations/skills/contract-status"),
         ("POST", "/obsidian/verified-upsert/verify"),
-        ("POST", "/operations/recovery/plan"),
-        ("POST", "/operations/recovery/runs"),
-        ("GET", "/operations/recovery/runs/run%2F42"),
+        ("POST", "/obsidian/index/rebuild"),
         ("POST", "/obsidian/index/rebuild"),
         ("POST", "/operations/maintenance/embedding-reindex/jobs"),
         ("GET", "/operations/maintenance/queue/status"),
         ("POST", "/operations/maintenance/jobs/batch-status"),
         ("GET", "/operations/maintenance/dead-letters"),
-        ("GET", "/operations/maintenance/dead-letters/1700-0"),
-        ("POST", "/operations/maintenance/dead-letters/1700-0/reconcile"),
-        ("POST", "/operations/maintenance/dead-letters/1700-0/retry"),
-        ("POST", "/operations/maintenance/dead-letters/1700-0/retire"),
+        ("GET", "/operations/maintenance/dead-letters/job-dead-1"),
+        ("POST", "/operations/maintenance/dead-letters/job-dead-1/retry"),
     ]
-    assert recorded[3].body == {
+    assert recorded[2].body == {
         "identity": {
             "project": "proj-a",
             "report": "daily",
@@ -842,24 +679,13 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
         }
     }
     assert recorded[5].body == {
-        "trigger": "manual",
-        "actor": "Hermes",
-        "idempotency_key": "rec-1",
-        "expected_plan_hash": plan_hash,
-    }
-    assert recorded[8].body == {
         "requested_by": "ops-cli",
         "source_id": "nightly",
         "limit": 100,
         "force": True,
     }
-    assert recorded[10].body == {"job_ids": ["j-1", "j-2"]}
-    assert recorded[14].body == {"dry_run": False, "reason": "retry after fix"}
-    assert recorded[15].body == {
-        "reason": "superseded",
-        "classification": "OBSOLETE",
-        "retired_by": "steward",
-    }
+    assert recorded[7].body == {"job_ids": ["j-1", "j-2"]}
+    assert recorded[10].body == {"dry_run": False, "reason": "retry after fix"}
 
 
 def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choices(
@@ -897,10 +723,22 @@ def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choic
     )
     assert "Alexandria CLI error" in capsys.readouterr().err
 
-    assert cli.main(["ops", "recover", "--apply", "--idempotency-key", "k1"]) == 1
-    assert "expected_plan_hash is required" in capsys.readouterr().err
+    assert cli.main(["ops", "skill-contract"]) == 2
+    assert capsys.readouterr().err != ""
+
+    assert cli.main(["compact", "coverage"]) == 2
+    assert capsys.readouterr().err != ""
 
     assert cli.main(["graph", "care", "--action", "not_a_real_action"]) == 2
+    assert capsys.readouterr().err != ""
+
+    assert cli.main(["compact", "readiness", "--mode", "diagnose"]) == 2
+    assert capsys.readouterr().err != ""
+
+    assert cli.main(["ops", "queue", "--action", "dlq_reconcile"]) == 2
+    assert capsys.readouterr().err != ""
+
+    assert cli.main(["ops", "queue", "--action", "dlq_retire"]) == 2
     assert capsys.readouterr().err != ""
 
 

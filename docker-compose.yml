@@ -17,8 +17,6 @@ services:
     depends_on:
       alexandria-postgres:
         condition: service_healthy
-      alexandria-redis:
-        condition: service_healthy
 
   alexandria-postgres:
     container_name: alexandria-postgres
@@ -45,30 +43,10 @@ services:
         aliases:
           - postgres
 
-  alexandria-redis:
-    container_name: alexandria-redis
-    image: redis:8.8.1-alpine
-    env_file:
-      - ./runtime-performance.env
-    entrypoint: ["/bin/sh", "/usr/local/bin/alexandria-redis-start.sh"]
-    volumes:
-      - ./scripts/redis-start.sh:/usr/local/bin/alexandria-redis-start.sh:ro
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
-      start_period: 5s
-    restart: unless-stopped
-    networks:
-      - alexandria-network
-
 volumes:
   embedding-model-cache:
     name: heterarchy-alexandria_embedding-model-cache-v2
   postgres-data:
-  redis-data:
 
 networks:
   alexandria-network:

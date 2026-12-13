@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,9 +24,6 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianEdgeORM,
     ObsidianFileORM,
-)
-from app.obsidian.infrastructure.repositories.obsidian_chunk_embeddings import (
-    existing_chunk_embeddings,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
     note_from_model,
@@ -88,6 +85,7 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
             )
             await self._session.delete(path_model)
             await self._session.flush()
+        is_new_note = model is None
         if model is None:
             model = ObsidianFileORM(note_id=payload.note_id)
             self._session.add(model)
@@ -107,7 +105,9 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         model.size_bytes = payload.size_bytes
         model.modified_at = aware_utc_datetime(payload.modified_at)
         model.indexed_at = now
-        await self._replace_chunks(payload=payload, now=now)
+        if is_new_note:
+            await self._session.flush()
+        await self._replace_chunks(payload=payload, now=now, is_new_note=is_new_note)
         await self._replace_edges(payload=payload, now=now)
         await self._session.flush()
         return note_from_model(model)
@@ -142,60 +142,93 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         self,
         payload: ObsidianNoteIndex,
         now: datetime,
+        *,
+        is_new_note: bool,
     ) -> None:
-        """Execute replace chunks.
+        """Diff and persist chunks while keeping unchanged chunk rows intact.
 
         Args:
-            payload: Validated payload for this operation.
+            payload: Validated indexed note payload containing chunks.
+            now: Shared UTC index timestamp for newly created chunks.
+            is_new_note: Whether the parent file row has no prior indexed chunks.
         """
-        with self._session.no_autoflush:
-            existing_embeddings = await existing_chunk_embeddings(
-                session=self._session,
-                note_id=payload.note_id,
-            )
-        await self._session.execute(
-            delete(ObsidianChunkORM).where(ObsidianChunkORM.note_id == payload.note_id)
-        )
-        chunk_models: list[ObsidianChunkORM] = []
+        existing_by_index: dict[int, tuple[str, str, str | None, int]] = {}
+        stale_chunk_ids: list[str] = []
+        if not is_new_note:
+            with self._session.no_autoflush:
+                existing_rows = (
+                    await self._session.execute(
+                        select(
+                            ObsidianChunkORM.id,
+                            ObsidianChunkORM.chunk_index,
+                            ObsidianChunkORM.content_hash,
+                            ObsidianChunkORM.heading_path,
+                            ObsidianChunkORM.token_count,
+                        ).where(ObsidianChunkORM.note_id == payload.note_id)
+                    )
+                ).all()
+            for (
+                chunk_id,
+                chunk_index,
+                content_hash,
+                heading_path,
+                token_count,
+            ) in existing_rows:
+                if chunk_index in existing_by_index:
+                    stale_chunk_ids.append(chunk_id)
+                else:
+                    existing_by_index[chunk_index] = (
+                        chunk_id,
+                        content_hash,
+                        heading_path,
+                        token_count,
+                    )
+
+        handled_indexes: set[int] = set()
+        new_chunk_models: list[ObsidianChunkORM] = []
+        metadata_updates: list[tuple[str, str | None, int]] = []
         for chunk in payload.chunks:
-            chunk_id = new_uuid()
-            embedding = existing_embeddings.get((chunk.chunk_index, chunk.content_hash))
-            chunk_models.append(
+            existing = existing_by_index.get(chunk.chunk_index)
+            if existing is not None:
+                handled_indexes.add(chunk.chunk_index)
+                if existing[1] == chunk.content_hash:
+                    if (
+                        existing[2] != chunk.heading_path
+                        or existing[3] != chunk.token_count
+                    ):
+                        metadata_updates.append(
+                            (existing[0], chunk.heading_path, chunk.token_count)
+                        )
+                    continue
+                stale_chunk_ids.append(existing[0])
+            new_chunk_models.append(
                 ObsidianChunkORM(
-                    id=chunk_id,
+                    id=new_uuid(),
                     note_id=payload.note_id,
                     chunk_index=chunk.chunk_index,
                     heading_path=chunk.heading_path,
                     text=chunk.text,
                     token_count=chunk.token_count,
                     content_hash=chunk.content_hash,
-                    embedding=None if embedding is None else embedding.embedding,
-                    embedding_model=None if embedding is None else embedding.model,
-                    embedding_dimensions=None
-                    if embedding is None
-                    else embedding.dimensions,
-                    embedding_provider=None
-                    if embedding is None
-                    else embedding.provider,
-                    embedding_provider_version=None
-                    if embedding is None
-                    else embedding.provider_version,
-                    embedding_pooling_mode=None
-                    if embedding is None
-                    else embedding.pooling_mode,
-                    embedding_normalize=None
-                    if embedding is None
-                    else embedding.normalize,
-                    embedding_fingerprint_key=None
-                    if embedding is None
-                    else embedding.fingerprint_key,
-                    embedding_indexed_at=None
-                    if embedding is None
-                    else embedding.indexed_at,
                     created_at=now,
                 )
             )
-        self._session.add_all(chunk_models)
+        for chunk_index, existing in existing_by_index.items():
+            if chunk_index not in handled_indexes:
+                stale_chunk_ids.append(existing[0])
+
+        if stale_chunk_ids:
+            await self._session.execute(
+                delete(ObsidianChunkORM).where(ObsidianChunkORM.id.in_(stale_chunk_ids))
+            )
+        for chunk_id, heading_path, token_count in metadata_updates:
+            await self._session.execute(
+                update(ObsidianChunkORM)
+                .where(ObsidianChunkORM.id == chunk_id)
+                .values(heading_path=heading_path, token_count=token_count)
+            )
+        if new_chunk_models:
+            self._session.add_all(new_chunk_models)
 
     async def _replace_edges(
         self,

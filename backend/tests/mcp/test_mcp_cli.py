@@ -24,9 +24,7 @@ from app.cli.type_validate.command_option_enums import (
     GraphCareAction,
     MaintenanceQueueAction,
     MutationOperationKindOption,
-    OrphanDecision,
     RequiredMcpTool,
-    StewardReadinessMode,
 )
 from app.cli.type_validate.mcp_protocol_payload_contracts import (
     decode_mcp_json_response,
@@ -90,13 +88,18 @@ def test_cli_type_contracts_use_str_enums() -> None:
     for enum_cls in (
         McpTransport,
         RequiredMcpTool,
-        StewardReadinessMode,
         GraphCareAction,
-        OrphanDecision,
         MaintenanceQueueAction,
         MutationOperationKindOption,
     ):
         assert issubclass(enum_cls, StrEnum)
+    assert [action.value for action in MaintenanceQueueAction] == [
+        "queue_status",
+        "jobs",
+        "dlq_list",
+        "dlq_inspect",
+        "dlq_retry",
+    ]
     assert [transport.value for transport in McpTransport] == [
         "stdio",
         "sse",

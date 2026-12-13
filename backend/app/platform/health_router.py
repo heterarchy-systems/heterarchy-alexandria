@@ -9,10 +9,8 @@ from fastapi.responses import Response
 
 from app.platform.lifecycle.state import LifecycleState
 from app.platform.schemas.health_schema import (
-    HeartbeatHealthPayload,
     LiveHealthPayload,
     ReadyHealthPayload,
-    heartbeat_payload_from_snapshot,
     ready_payload_from_snapshot,
 )
 from app.shared.serialization.model_codec import dumps_model
@@ -32,7 +30,7 @@ def install_health_routes(
     Args:
         app: FastAPI app where endpoints are registered.
         lifecycle: Process-local lifecycle state.
-        refresh_dependency_health: Optional callback to refresh dependency status before ready/heartbeat.
+        refresh_dependency_health: Optional callback to refresh dependency status before ready.
 
     Returns:
         None.
@@ -68,25 +66,6 @@ def install_health_routes(
             await refresh_dependency_health()
         snapshot = lifecycle.snapshot()
         payload = ready_payload_from_snapshot(snapshot)
-        return json_response(
-            payload=dumps_model(payload),
-            status_code=status_code_from_ready(snapshot.ready),
-        )
-
-    @app.get("/health/heartbeat", response_model=HeartbeatHealthPayload)
-    async def get_health_heartbeat() -> Response:
-        """Return detailed heartbeat status.
-
-        Args:
-            None.
-
-        Returns:
-            Return value.
-        """
-        if refresh_dependency_health is not None:
-            await refresh_dependency_health()
-        snapshot = lifecycle.snapshot()
-        payload = heartbeat_payload_from_snapshot(snapshot)
         return json_response(
             payload=dumps_model(payload),
             status_code=status_code_from_ready(snapshot.ready),

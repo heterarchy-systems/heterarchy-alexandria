@@ -14,7 +14,7 @@ Hermes/agent/MCP request
 → human curation in Obsidian after save
 ```
 
-Obsidian Markdown is the human-facing source of truth for reusable memory, skills, and prompts. PostgreSQL stores durable indexed source and operational state; Redis owns the bounded maintenance queue. Rust owns deterministic graph projection, traversal, and candidate selection.
+Obsidian Markdown is the human-facing source of truth for reusable memory, skills, and prompts. PostgreSQL stores durable indexed source, operational state, and the bounded maintenance queue. Rust owns deterministic graph projection, traversal, and candidate selection.
 
 ## Active backend objects
 
@@ -24,7 +24,7 @@ Active public material is organized around:
 - `context` / `context_pack`: recall-oriented Context Vault records and RAG packets derived from the Obsidian vault index (there is no SQL context store); public manual context-write/review routes stay removed.
 - `obsidian note`: Markdown-backed memory, skill, and prompt artifacts created, indexed, searched, read, related, and moved through Core 5 MCP tools and `heterarchy-alexandria {notes, graph}` CLI workflows.
 - `graph projection`: PostgreSQL-sourced, Rust-computed rebuildable graph read model.
-- `memory_steward`: readiness, temporal coverage, CURRENT compact refresh, and 20/20 review lifecycle.
+- `memory_steward`: readiness, CURRENT compact refresh, and 20/20 review lifecycle.
 
 Historical SQLite library item kinds such as generic `SKILL`, `PROMPT`, and `HARNESS` item rows were removed from live backend APIs. Keep those names only in migration files, pruning contracts, compatibility notes, or Markdown artifact labels where they describe user-facing content rather than a live SQLite CRUD surface.
 
@@ -40,7 +40,7 @@ Historical SQLite library item kinds such as generic `SKILL`, `PROMPT`, and `HAR
 
 ### Memory Steward
 
-Memory Steward owns CURRENT Memory Compact freshness, temporal report coverage,
+Memory Steward owns CURRENT Memory Compact freshness,
 draft semantic review, and promotion. It is separate from Context Vault retrieval
 and does not delegate ordinary recall to a provider.
 

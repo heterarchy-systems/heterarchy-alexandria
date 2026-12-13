@@ -17,18 +17,21 @@ from tests.config_test_data import (
     embedding_config_values,
     maintenance_queue_config_values,
     mcp_config_values,
-    redis_config_values,
+    status_cache_config_values,
     vault_config_values,
 )
 
 from app.platform.config.app_config import AppConfig
 from app.platform.config.database_config import DatabaseConfig
+from app.platform.config.maintenance_config import (
+    MaintenanceQueueConfig,
+    StatusCacheConfig,
+)
 from app.platform.config.mcp_config import McpApiConfig, McpConfig
 from app.platform.config.memory_config import (
     EmbeddingConfig,
     EmbeddingModelArtifactConfig,
 )
-from app.platform.config.redis_config import MaintenanceQueueConfig, RedisConfig
 from app.platform.config.vault_config import VaultConfig
 
 _CASES = (
@@ -44,15 +47,15 @@ _CASES = (
     ),
     (VaultConfig, "vault", "SERVICE_", vault_config_values()),
     (DatabaseConfig, "database", "DATABASE_", database_config_values()),
-    (RedisConfig, "redis", "SERVICE_REDIS_", redis_config_values()),
+    (StatusCacheConfig, "app", "SERVICE_", status_cache_config_values()),
     (
         MaintenanceQueueConfig,
-        "redis",
-        "SERVICE_REDIS_MAINTENANCE_",
+        "app",
+        "SERVICE_",
         maintenance_queue_config_values(),
     ),
 )
-_GROUPS = ("app", "mcp", "memory", "vault", "database", "redis")
+_GROUPS = ("app", "mcp", "memory", "vault", "database")
 
 
 def _env_values(prefix: str, values: dict[str, object]) -> dict[str, str]:

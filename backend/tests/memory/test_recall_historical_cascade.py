@@ -13,7 +13,7 @@ from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
 from app.memory.application.contexts.records.context_service_ports import (
-    ContextSearchDiagnosticsPort,
+    ContextTemporalSearchPort,
 )
 from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
@@ -137,7 +137,7 @@ def test_historical_strict_project_cascade_stops_on_confident_related_match() ->
     exact_resolver = _RecordingExactSelectorResolver()
     current_context_service = AsyncMock(spec=ContextSearchService)
     service = RecallService(
-        cast(ContextSearchDiagnosticsPort, current_context_service),
+        cast(ContextTemporalSearchPort, current_context_service),
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
         exact_selector_resolver=cast(RecallExactSelectorResolver, exact_resolver),
     )
@@ -167,7 +167,7 @@ def test_historical_strict_project_cascade_stops_on_confident_related_match() ->
     result = anyio.run(scenario)
 
     assert exact_resolver.calls == []
-    current_context_service.explain_search.assert_not_awaited()
+    current_context_service.search.assert_not_awaited()
     assert [temporal_request.project for temporal_request in temporal.requests] == [
         primary_project,
         first_related_project,

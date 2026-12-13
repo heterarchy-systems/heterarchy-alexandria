@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{
+use super::types::{
     GraphCandidatePathHop, GraphCandidateSelection, GraphComputeError, GraphProjection,
     GraphProjectionEdge, GraphSelectedCandidate, GraphTitleRelevance, GraphTraversalRequest,
     GraphTraversalResult, TraversalDirection,

@@ -132,7 +132,6 @@ def test_fts_original_match_stops_before_broader_fallbacks() -> None:
         5,
         _recall(query).recall_filter,
         None,
-        None,
     )
 
     assert [match.context.id for match in matches] == ["original"]
@@ -151,7 +150,6 @@ def test_fts_empty_original_uses_first_nonempty_focused_fallback() -> None:
         RagStrategy.FTS_ONLY,
         5,
         _recall(query).recall_filter,
-        None,
         None,
     )
 

@@ -1,14 +1,14 @@
 //! Strict JSON wire for prepare -> `FastEmbed` inference -> finalize in one native call.
 
-use fastembed::TextEmbedding;
 use heterarchy_alexandria_core::bulk_embedding::{
-    BULK_EMBEDDING_VERSION, BulkEmbeddingPolicy, BulkEmbeddingRequest, EmbeddingDocumentInput,
-    EmbeddingInputKind, EmbeddingModelContract, finalize_embedding_batch, prepare_embedding_batch,
+    BULK_EMBEDDING_VERSION, BulkEmbeddingPolicy, BulkEmbeddingPreparation, BulkEmbeddingRequest,
+    EmbeddingDocumentInput, EmbeddingInputKind, EmbeddingModelContract, InferenceBatchOutput,
+    finalize_embedding_batch, prepare_embedding_batch,
 };
 use heterarchy_alexandria_core::document_analysis::DocumentId;
 use serde::Deserialize;
 
-use crate::fastembed_runtime::EMBEDDING_RUNTIME_CONTRACT_VERSION;
+pub(crate) const EMBEDDING_RUNTIME_CONTRACT_VERSION: u16 = 4;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,10 +55,17 @@ struct EmbeddingDocumentWire {
     heading: Option<String>,
 }
 
-pub(crate) fn run_bulk_embedding_payload(
+/// Prepare, run caller-supplied inference, and finalize one bulk embedding JSON payload.
+///
+/// Preparation and finalization execute outside any session inference lock; only the
+/// `infer` callback interacts with the inference runtime.
+pub(crate) fn run_bulk_embedding_payload_with<F>(
     payload: &[u8],
-    model: &mut TextEmbedding,
-) -> Result<Vec<u8>, String> {
+    infer: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnOnce(&BulkEmbeddingPreparation, usize) -> Result<Vec<InferenceBatchOutput>, String>,
+{
     let wire: BulkEmbeddingRuntimeWire = serde_json::from_slice(payload)
         .map_err(|error| format!("NATIVE_BULK_EMBEDDING_INPUT_ERROR: {error}"))?;
     validate_versions(wire.contract_version, wire.embedding_version)?;
@@ -67,8 +74,7 @@ pub(crate) fn run_bulk_embedding_payload(
     let request = request_from_wire(wire.request)?;
     let preparation = prepare_embedding_batch(request)
         .map_err(|error| format!("NATIVE_BULK_EMBEDDING_INPUT_ERROR: {error}"))?;
-    let inference_batches =
-        crate::fastembed_runtime::infer_prepared_batches(&preparation, model, batch_size)?;
+    let inference_batches = infer(&preparation, batch_size)?;
     let result = finalize_embedding_batch(preparation, inference_batches)
         .map_err(|error| format!("NATIVE_BULK_EMBEDDING_RESULT_ERROR: {error}"))?;
     serde_json::to_vec(&result)
@@ -138,7 +144,9 @@ fn document_from_wire(wire: EmbeddingDocumentWire) -> Result<EmbeddingDocumentIn
 
 #[cfg(test)]
 mod tests {
-    use super::validate_runtime_version;
+    use heterarchy_alexandria_core::bulk_embedding::InferenceBatchOutput;
+
+    use super::{run_bulk_embedding_payload_with, validate_runtime_version};
 
     #[test]
     fn rejects_runtime_version_two_for_an_owned_session() {
@@ -148,5 +156,60 @@ mod tests {
         };
         assert!(error.contains("expected embedding runtime version 4, found 2"));
         assert!(validate_runtime_version(4).is_ok());
+    }
+
+    #[test]
+    fn prepares_and_finalizes_payload_around_inference_callback() {
+        let payload = br#"{
+            "contract_version": 1,
+            "embedding_version": 1,
+            "runtime": {"version": 4},
+            "request": {
+                "model": {
+                    "provider": "FASTEMBED_LOCAL",
+                    "model": "intfloat/multilingual-e5-small",
+                    "provider_version": "5.17.4",
+                    "pooling_mode": "mean",
+                    "normalize": true,
+                    "dimensions": 2,
+                    "document_input_format": "metadata-v1+e5-passage-prefix-v1",
+                    "input_kind": "e5_passage"
+                },
+                "batch_size": 1,
+                "documents": [
+                    {"item_id": "doc-0", "content": "alpha", "title": null, "heading": null},
+                    {"item_id": "doc-1", "content": "beta", "title": null, "heading": null}
+                ]
+            }
+        }"#;
+        let mut observed_batch_count = 0_usize;
+        let encoded = run_bulk_embedding_payload_with(payload, |preparation, batch_size| {
+            assert_eq!(batch_size, 1);
+            observed_batch_count = preparation.batches.len();
+            Ok(preparation
+                .batches
+                .iter()
+                .map(|batch| {
+                    InferenceBatchOutput::new(
+                        batch.batch_index,
+                        batch
+                            .items
+                            .iter()
+                            .map(|_| vec![0.25_f32, 0.75_f32])
+                            .collect(),
+                    )
+                })
+                .collect())
+        });
+        let Ok(bytes) = encoded else {
+            unreachable!("valid bulk embedding wire payload must encode");
+        };
+        assert_eq!(observed_batch_count, 2);
+        let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(error) => unreachable!("encoded bulk response must be valid JSON: {error}"),
+        };
+        assert_eq!(parsed["metrics"]["item_count"], 2);
+        assert_eq!(parsed["metrics"]["batch_count"], 2);
     }
 }

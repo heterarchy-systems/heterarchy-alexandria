@@ -557,7 +557,7 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
             graph_signal_provider=_RaisingGraphSignals(RuntimeError("enrich db err")),
             session_rollback=rollback,
         )
-        exec_res = await executor_db.execute(
+        exec_pack = await executor_db.execute(
             query="이 기억은 무엇과 관련되어 있고 어떤 관계가 있나?",
             strategy=RagStrategy.AUTO,
             limit=3,
@@ -570,11 +570,10 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
             session_id=None,
             include_lifecycle_statuses=None,
             prefer_memory_functions=None,
-            collect_trace=False,
         )
-        assert [match.context.id for match in exec_res.pack.matches] == ["ctx-seed"]
-        assert any("GRAPH_EXPANSION_UNAVAILABLE" in w for w in exec_res.pack.warnings)
-        assert any("GRAPH_CONTEXT_UNAVAILABLE" in w for w in exec_res.pack.warnings)
+        assert [match.context.id for match in exec_pack.matches] == ["ctx-seed"]
+        assert any("GRAPH_EXPANSION_UNAVAILABLE" in w for w in exec_pack.warnings)
+        assert any("GRAPH_CONTEXT_UNAVAILABLE" in w for w in exec_pack.warnings)
         assert rollbacks == 2
 
         executor_cancel_expand = ContextSearchExecutor(
@@ -600,7 +599,6 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
                 session_id=None,
                 include_lifecycle_statuses=None,
                 prefer_memory_functions=None,
-                collect_trace=False,
             )
         executor_cancel_enrich = ContextSearchExecutor(
             search_sources=[source],
@@ -623,7 +621,6 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
                 session_id=None,
                 include_lifecycle_statuses=None,
                 prefer_memory_functions=None,
-                collect_trace=False,
             )
         assert rollbacks == 2
 

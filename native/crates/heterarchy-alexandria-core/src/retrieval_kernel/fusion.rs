@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{
+use super::trace::RetrievalFusionTrace;
+use super::types::{
     BestRetrievalCandidate, CandidateRepresentative, FusedRetrievalCandidate,
     HYBRID_CANDIDATE_MULTIPLIER, MAX_HYBRID_CANDIDATE_LIMIT, RECIPROCAL_RANK_FUSION_CONSTANT,
-    RetrievalCandidate, RetrievalFusionTrace, RetrievalKernelError, RetrievalLane,
-    RetrievalScoreInput, VECTOR_RECIPROCAL_RANK_WEIGHT, validate_lane_count,
+    RetrievalCandidate, RetrievalKernelError, RetrievalLane, RetrievalScoreInput,
+    VECTOR_RECIPROCAL_RANK_WEIGHT, validate_context_id, validate_finite, validate_lane_count,
 };
 
 const FUSED_RETRIEVAL_REASON: &str = "Context ranked across lexical and semantic vector evidence using best-lane reciprocal-rank fusion.";
@@ -103,10 +104,10 @@ where
     VectorIdentity: AsRef<str>,
 {
     for context_id in fts_context_ids.iter().map(AsRef::as_ref) {
-        super::validate_context_id(context_id)?;
+        validate_context_id(context_id)?;
     }
     for context_id in vector_context_ids.iter().map(AsRef::as_ref) {
-        super::validate_context_id(context_id)?;
+        validate_context_id(context_id)?;
     }
     Ok(merge_hybrid_indexed(fts_context_ids, vector_context_ids, limit, false)?.results)
 }
@@ -126,10 +127,10 @@ where
     VectorIdentity: AsRef<str>,
 {
     for context_id in fts_context_ids.iter().map(AsRef::as_ref) {
-        super::validate_context_id(context_id)?;
+        validate_context_id(context_id)?;
     }
     for context_id in vector_context_ids.iter().map(AsRef::as_ref) {
-        super::validate_context_id(context_id)?;
+        validate_context_id(context_id)?;
     }
     let merged = merge_hybrid_indexed(fts_context_ids, vector_context_ids, limit, true)?;
     let trace = merged.trace.ok_or_else(|| {
@@ -173,8 +174,8 @@ where
         .iter()
         .zip(scores)
         .map(|(identity, &score)| {
-            super::validate_context_id(identity.as_ref())?;
-            super::validate_finite("score", score)?;
+            validate_context_id(identity.as_ref())?;
+            validate_finite("score", score)?;
             Ok(ScoreReference { identity, score })
         })
         .collect::<Result<Vec<_>, RetrievalKernelError>>()?;

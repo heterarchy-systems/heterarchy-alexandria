@@ -16,65 +16,13 @@ from app.memory.interface.schemas.context.context_brief_schema import (
 from app.memory.interface.schemas.context.context_index_schema import (
     RagStatusResponse,
 )
-from app.memory.interface.schemas.context.context_mapping import (
-    health_payload,
-    pack_payload,
-)
-from app.memory.interface.schemas.context.context_search_schema import (
-    ContextPackResponse,
-    ContextSearchRequest,
-)
+from app.memory.interface.schemas.context.context_mapping import health_payload
 from app.platform.composition.memory import ContextRetrievalRuntime
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.exceptions.route_exceptions import CONTEXT_ROUTE_EXCEPTION_MAPPING
 from app.shared.type_validation.strict_json_body import model_validate_json_body
 
 router = APIRouter(prefix="/memory/contexts", tags=["library-contexts"])
-
-
-@router.post(
-    "/retrieval/search",
-    response_model=ContextPackResponse,
-    status_code=status.HTTP_200_OK,
-    description="Search Context Vault and return a Context Pack.",
-    summary="Search contexts",
-)
-@router_exception_status(CONTEXT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def search_contexts(
-    request: Annotated[
-        ContextSearchRequest, Depends(model_validate_json_body(ContextSearchRequest))
-    ],
-    service: Annotated[
-        ContextSearchService,
-        Depends(Provide[ApplicationContainer.memory.context_search_service]),
-    ],
-) -> ContextPackResponse:
-    """Search contexts for RAG.
-
-    Args:
-        request: Context search request.
-        service: Context application service.
-
-    Returns:
-        Context Pack response.
-    """
-    pack = await service.search(
-        query=request.query,
-        strategy=request.strategy,
-        limit=request.limit,
-        project=request.project,
-        kind=request.kind,
-        include_scopes=request.include_scopes,
-        workspace_id=request.workspace_id,
-        agent_id=request.agent_id,
-        user_id=request.user_id,
-        session_id=request.session_id,
-        include_lifecycle_statuses=request.include_lifecycle_statuses,
-        prefer_memory_functions=request.prefer_memory_functions,
-    )
-    response = ContextPackResponse.model_validate(pack_payload(pack))
-    return response
 
 
 @router.post(

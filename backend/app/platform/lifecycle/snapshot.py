@@ -16,7 +16,6 @@ class LifecycleSnapshot:
     """Read-only snapshot of lifecycle state."""
 
     status: LifecycleStatus
-    redis_status: DependencyHealthStatus
     database_status: DependencyHealthStatus
     started_at: datetime
     drain_started_at: datetime | None
@@ -26,33 +25,24 @@ class LifecycleSnapshot:
     def draining(self) -> bool:
         """Whether the lifecycle state is currently ``draining``.
 
-        Args:
-            None.
-
         Returns:
-            Return value.
+            True when lifecycle status is DRAINING.
         """
-        draining = self.status is LifecycleStatus.DRAINING
-        return draining
+        return self.status is LifecycleStatus.DRAINING
 
     @property
     def ready(self) -> bool:
         """Whether the service is ready to accept new traffic.
 
-        Args:
-            None.
-
         Returns:
-            Return value.
+            True when lifecycle is running and required dependencies are ready.
         """
-        ready = lifecycle_is_ready(
+        return lifecycle_is_ready(
             status=self.status,
             dependencies=DependencyStatusStore(
-                redis_status=self.redis_status,
                 database_status=self.database_status,
             ),
         )
-        return ready
 
 
 def lifecycle_accepts_traffic(status: LifecycleStatus) -> bool:
@@ -64,11 +54,10 @@ def lifecycle_accepts_traffic(status: LifecycleStatus) -> bool:
     Returns:
         Whether dependency health reports should remain traffic-ready.
     """
-    accepts_traffic = status not in {
+    return status not in {
         LifecycleStatus.DRAINING,
         LifecycleStatus.STOPPING,
     }
-    return accepts_traffic
 
 
 def lifecycle_is_ready(
@@ -84,9 +73,6 @@ def lifecycle_is_ready(
     Returns:
         Whether new traffic can be accepted.
     """
-    ready = (
-        status is LifecycleStatus.RUNNING
-        and dependency_is_ready(dependencies.redis_status)
-        and dependency_is_ready(dependencies.database_status)
+    return status is LifecycleStatus.RUNNING and dependency_is_ready(
+        dependencies.database_status
     )
-    return ready

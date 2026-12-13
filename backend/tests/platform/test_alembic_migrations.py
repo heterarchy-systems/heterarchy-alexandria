@@ -434,8 +434,8 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert _expected_head() == "202612081200_drop_changelog"
-    assert version == "202612081200_drop_changelog"
+    assert _expected_head() == "202612140030_pg_maint_jobs"
+    assert version == "202612140030_pg_maint_jobs"
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
@@ -833,3 +833,171 @@ def test_alembic_search_perf_migration_round_trips_upgrade_and_downgrade() -> No
     assert (
         "(note_id, id)" not in down_chunk_indexes["ix_obsidian_chunks_note_id"].lower()
     )
+
+
+def test_alembic_pg_maintenance_jobs_migration_upgrades_and_downgrades_reversibly() -> (
+    None
+):
+    """202612140030_pg_maint_jobs drops maintenance_job_payloads, creates maintenance_jobs, and downgrades cleanly."""
+    base_url = os.environ["DATABASE_URL"]
+    admin_url = base_url.rsplit("/", maxsplit=1)[0] + "/postgres"
+    temp_db_name = f"alexandria_maint_mig_{uuid4().hex[:12]}"
+    temp_db_url = base_url.rsplit("/", maxsplit=1)[0] + f"/{temp_db_name}"
+
+    async def create_temp_db() -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text(f'CREATE DATABASE "{temp_db_name}"'))
+        finally:
+            await engine.dispose()
+
+    async def drop_temp_db() -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = :name AND pid <> pg_backend_pid()"
+                    ),
+                    {"name": temp_db_name},
+                )
+                await conn.execute(text(f'DROP DATABASE IF EXISTS "{temp_db_name}"'))
+        finally:
+            await engine.dispose()
+
+    async def inspect_state() -> tuple[
+        str | None,
+        set[str],
+        set[str],
+        dict[str, str],
+        set[str],
+    ]:
+        engine = create_async_engine(temp_db_url)
+        try:
+            async with engine.connect() as conn:
+                version = await conn.scalar(
+                    text("SELECT version_num FROM alembic_version")
+                )
+                tables = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT tablename FROM pg_tables "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename IN ('maintenance_job_payloads', 'maintenance_jobs')"
+                            )
+                        )
+                    ).all()
+                )
+                columns = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'maintenance_jobs'"
+                            )
+                        )
+                    ).all()
+                )
+                indexes = {
+                    str(row[0]): str(row[1])
+                    for row in (
+                        await conn.execute(
+                            text(
+                                "SELECT indexname, indexdef FROM pg_indexes "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename IN ('maintenance_jobs', 'maintenance_job_payloads')"
+                            )
+                        )
+                    ).all()
+                }
+                constraints = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid = to_regclass('public.maintenance_jobs')"
+                            )
+                        )
+                    ).all()
+                )
+                return (
+                    None if version is None else str(version),
+                    tables,
+                    columns,
+                    indexes,
+                    constraints,
+                )
+        finally:
+            await engine.dispose()
+
+    previous_url = os.environ["DATABASE_URL"]
+    anyio.run(create_temp_db)
+    try:
+        os.environ["DATABASE_URL"] = temp_db_url
+        config = Config()
+        config.set_main_option("script_location", "migrations")
+
+        command.upgrade(config, "202612081200_drop_changelog")
+        before_state = anyio.run(inspect_state)
+
+        command.upgrade(config, "202612140030_pg_maint_jobs")
+        upgraded_state = anyio.run(inspect_state)
+
+        command.downgrade(config, "202612081200_drop_changelog")
+        downgraded_state = anyio.run(inspect_state)
+
+        command.upgrade(config, "head")
+        reupgraded_state = anyio.run(inspect_state)
+    finally:
+        os.environ["DATABASE_URL"] = previous_url
+        anyio.run(drop_temp_db)
+
+    expected_columns = {
+        "job_id",
+        "kind",
+        "status",
+        "requested_by",
+        "source_id",
+        "dedup_key",
+        "batch_limit",
+        "force",
+        "attempt",
+        "max_attempts",
+        "available_at",
+        "lease_owner",
+        "lease_expires_at",
+        "started_at",
+        "finished_at",
+        "result_json",
+        "last_error",
+        "created_at",
+        "updated_at",
+    }
+
+    for pre_state in (before_state, downgraded_state):
+        version, tables, columns, indexes, _constraints = pre_state
+        assert version == "202612081200_drop_changelog"
+        assert tables == {"maintenance_job_payloads"}
+        assert columns == set()
+        assert "ix_maintenance_job_payloads_kind" in indexes
+
+    for head_state in (upgraded_state, reupgraded_state):
+        version, tables, columns, indexes, constraints = head_state
+        assert version == "202612140030_pg_maint_jobs"
+        assert tables == {"maintenance_jobs"}
+        assert columns == expected_columns
+        assert "ck_maintenance_jobs_status" in constraints
+        assert "ix_maintenance_jobs_status_available_at_created_at" in indexes
+        assert (
+            "(status, available_at, created_at)"
+            in indexes["ix_maintenance_jobs_status_available_at_created_at"]
+        )
+        assert "ix_maintenance_jobs_dedup_key_created_at" in indexes
+        assert (
+            "(dedup_key, created_at)"
+            in indexes["ix_maintenance_jobs_dedup_key_created_at"]
+        )

@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.obsidian.interface.routers.graph.orphan_router import (
-    router as graph_orphan_router,
-)
 from app.obsidian.interface.routers.graph.rebuild_router import (
     router as graph_rebuild_router,
 )
@@ -22,9 +19,6 @@ from app.obsidian.interface.routers.notes.source_router import router as source_
 from app.obsidian.interface.routers.notes.write_router import router as write_router
 from app.obsidian.interface.routers.obsidian_relation_router import (
     router as relation_router,
-)
-from app.obsidian.interface.routers.obsidian_temporal_coverage_router import (
-    router as temporal_coverage_router,
 )
 from app.obsidian.interface.routers.obsidian_vault_index_router import (
     router as vault_index_router,
@@ -47,8 +41,6 @@ router.include_router(read_router)
 router.include_router(write_router)
 router.include_router(graph_status_router)
 router.include_router(graph_rebuild_router)
-router.include_router(graph_orphan_router)
 router.include_router(vault_maintenance_router)
-router.include_router(temporal_coverage_router)
 
 __all__ = ["router"]

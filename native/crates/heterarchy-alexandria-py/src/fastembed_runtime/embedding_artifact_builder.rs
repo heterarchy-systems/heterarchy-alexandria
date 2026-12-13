@@ -6,7 +6,7 @@ use heterarchy_alexandria_model_buffer::MutableModelBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::{MultilingualE5Session, initialize_session, prepare_session};
+use super::session::{MultilingualE5Session, initialize_session, prepare_session};
 
 const ASSET_NAMES: [&str; 5] = [
     "onnx/model.onnx",

@@ -1,7 +1,7 @@
-use super::{
+use super::types::{
     BULK_EMBEDDING_VERSION, BulkEmbeddingError, BulkEmbeddingErrorCode, BulkEmbeddingPreparation,
     BulkEmbeddingResult, BulkEmbeddingResultMetrics, EmbeddingRecord, InferenceBatchOutput,
-    current_contract_version,
+    PreparedEmbeddingItem, current_contract_version,
 };
 
 /// Validate runtime vectors while preserving exact input identity and order.
@@ -99,7 +99,7 @@ fn validate_batch_identity(expected: usize, actual: usize) -> Result<(), BulkEmb
 
 fn validate_vector(
     batch_index: usize,
-    item: &super::PreparedEmbeddingItem,
+    item: &PreparedEmbeddingItem,
     vector: &[f32],
     expected_dimensions: usize,
 ) -> Result<(), BulkEmbeddingError> {

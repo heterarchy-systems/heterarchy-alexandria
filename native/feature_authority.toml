@@ -176,11 +176,7 @@ contains = "def _python_finalize("
 authority = "rust"
 python_retirement = "complete"
 legacy_inventory_complete = true
-golden_corpora = [
-    "backend/benchmarks/golden_cases.exact_title.v1.json",
-    "backend/benchmarks/golden_cases.semantic.v1.json",
-    "native/corpora/retrieval_kernel/v1/cases.json",
-]
+golden_corpora = ["native/corpora/retrieval_kernel/v1/cases.json"]
 forbidden_python_imports_when_rust = [
     "app.memory.application.retrieval.ranking.context_ranking",
 ]

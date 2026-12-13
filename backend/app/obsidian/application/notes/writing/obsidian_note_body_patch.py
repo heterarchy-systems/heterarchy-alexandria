@@ -10,13 +10,11 @@ from pathlib import Path
 import anyio
 import anyio.to_thread
 
+import app.obsidian.application.notes.writing.obsidian_note_persistence as source_persistence
 from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import (
     _validated_source_path,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
-from app.obsidian.application.notes.writing import (
-    obsidian_note_persistence as source_persistence,
-)
 from app.obsidian.application.service.notes.obsidian_body_patch import (
     PreparedObsidianBodyPatch,
     prepare_body_patch_source,
@@ -39,9 +37,6 @@ from app.obsidian.infrastructure.markdown.paths import (
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
-)
-from app.operations.application.skill_contract.skill_publication_policy import (
-    active_skill_path,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -161,8 +156,8 @@ class ObsidianNoteBodyPatcher:
                 "BODY_PATCH_INVALID: caller replacements are invalid"
             ) from exc
 
-        async with self._index_maintenance_coordinator.operation(
-            "obsidian_body_patch", wait=True
+        async with self._index_maintenance_coordinator.write_operation(
+            "obsidian_body_patch"
         ):
             safe_path = str(safe_relative_path(path))
             config = self._vault_config_store.current()
@@ -183,11 +178,6 @@ class ObsidianNoteBodyPatcher:
                 raise ObsidianValidationError(
                     "BODY_PATCH_PATH_INVALID: source path is not a managed note"
                 ) from exc
-            if active_skill_path(canonical_path):
-                raise ObsidianValidationError(
-                    "BODY_PATCH_SKILL_PATH_UNSUPPORTED: Active Skill metadata is "
-                    "managed by the publication policy"
-                )
             if not absolute.exists():
                 raise ObsidianNotFoundError("Obsidian note not found")
 

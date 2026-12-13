@@ -71,30 +71,6 @@ services:
         aliases: [postgres, alexandria-postgres]
     deploy: *local-placement
 
-  alexandria-redis:
-    image: ${ALEXANDRIA_SWARM_REDIS_IMAGE:?set the Redis image}
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - . /run/secrets/settings; exec /bin/sh /usr/local/bin/alexandria-redis-start.sh
-    stop_grace_period: 60s
-    secrets:
-      - source: redis-settings
-        target: settings
-        mode: 0400
-    volumes:
-      - redis-data:/data
-      - ${ALEXANDRIA_SWARM_REDIS_START:?set the Redis start script path}:/usr/local/bin/alexandria-redis-start.sh:ro
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 5s
-    networks:
-      internal:
-        aliases: [alexandria-redis]
-    deploy: *local-placement
-
 volumes:
   embedding-model-cache:
     external: true
@@ -102,9 +78,6 @@ volumes:
   postgres-data:
     external: true
     name: heterarchy-alexandria_postgres-data
-  redis-data:
-    external: true
-    name: heterarchy-alexandria_redis-data
 
 secrets:
   backend-settings:
@@ -113,9 +86,6 @@ secrets:
   postgres-settings:
     external: true
     name: alexandria-postgres-settings-${ALEXANDRIA_SWARM_SETTINGS_VERSION:?set the settings version}
-  redis-settings:
-    external: true
-    name: alexandria-redis-settings-${ALEXANDRIA_SWARM_SETTINGS_VERSION:?set the settings version}
 
 networks:
   internal:

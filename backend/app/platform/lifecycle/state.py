@@ -2,10 +2,6 @@
 
 This state is shared only within a single Python process. In uvicorn/gunicorn
 multi-worker mode, each worker has its own lifecycle state.
-
-This is currently a bootstrap implementation; when shared DB/Redis infrastructure
-is introduced, drain coordination, short-lived failure counters, and lifecycle
-event history should be revisited on external shared storage.
 """
 
 from __future__ import annotations
@@ -122,7 +118,6 @@ class LifecycleState:
         with self._lock:
             return LifecycleSnapshot(
                 status=self._status,
-                redis_status=self._dependencies.redis_status,
                 database_status=self._dependencies.database_status,
                 started_at=self._started_at,
                 drain_started_at=self._drain_started_at,
@@ -130,7 +125,7 @@ class LifecycleState:
             )
 
     def _lifecycle_accepts_traffic(self) -> bool:
-        """Execute lifecycle accepts traffic.
+        """Return whether lifecycle accepts traffic.
 
         Returns:
             Whether lifecycle accepts traffic.

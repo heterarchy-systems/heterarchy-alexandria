@@ -1,15 +1,11 @@
-"""Maintenance queue contracts independent of Redis implementation details."""
+"""PostgreSQL maintenance queue contracts and typed domain exceptions."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
 
 from app.operations.domain.entities.maintenance_job import (
-    EmbeddingReindexJobResult,
-    MaintenanceDeadLetterContext,
-    MaintenanceDeadLetterEntry,
+    MaintenanceDeadLetterRetryResult,
     MaintenanceJobRequest,
     MaintenanceJobSnapshot,
     MaintenanceQueueSnapshot,
@@ -17,14 +13,7 @@ from app.operations.domain.entities.maintenance_job import (
 
 
 class MaintenanceQueueUnavailableError(RuntimeError):
-    """Raised when Redis queueing is disabled or unavailable."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class MaintenanceJobNotAdmitted:
-    """Typed rejection of execution admission for one Streams delivery."""
-
-    acknowledgement_repaired: bool = False
+    """Raised when the PostgreSQL maintenance queue is disabled or unreachable."""
 
 
 class MaintenanceSubmissionRateLimitError(RuntimeError):
@@ -41,35 +30,15 @@ class MaintenanceSubmissionRateLimitError(RuntimeError):
 
 
 class MaintenanceDeadLetterNotFoundError(RuntimeError):
-    """Raised when a dead-letter entry identifier does not exist."""
-
-
-class MaintenanceDeadLetterSourceGoneError(RuntimeError):
-    """Raised when the source stream entry behind a dead letter was trimmed."""
+    """Raised when a dead-letter job identifier does not exist."""
 
 
 class MaintenanceDeadLetterLifecycleConflictError(RuntimeError):
-    """Raised when a retry or retirement loses the per-entry lifecycle CAS."""
-
-
-class MaintenanceDeadLetterNotRetryableError(RuntimeError):
-    """Raised when evidence does not permit a same-ID retry."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class MaintenanceJobDelivery:
-    """One Redis Streams delivery awaiting acknowledgement."""
-
-    stream_id: str
-    job: MaintenanceJobSnapshot
+    """Raised when a retry targets a job that is not in DEAD_LETTER state."""
 
 
 class MaintenanceJobSubmitter(ABC):
-    """Submit jobs and read bounded status through the queue authority."""
-
-    @abstractmethod
-    async def ensure_consumer_group(self) -> None:
-        """Create the Redis stream and consumer group idempotently."""
+    """Submit jobs, inspect bounded status, and manage dead-letter retries."""
 
     @abstractmethod
     async def enqueue(self, request: MaintenanceJobRequest) -> MaintenanceJobSnapshot:
@@ -94,14 +63,6 @@ class MaintenanceJobSubmitter(ABC):
         """
 
     @abstractmethod
-    async def queue_status(self) -> MaintenanceQueueSnapshot:
-        """Read bounded backlog and consumer evidence.
-
-        Returns:
-            Aggregate maintenance queue snapshot.
-        """
-
-    @abstractmethod
     async def get_many(
         self, job_ids: tuple[str, ...]
     ) -> tuple[MaintenanceJobSnapshot | None, ...]:
@@ -111,170 +72,45 @@ class MaintenanceJobSubmitter(ABC):
             job_ids: Between one and fifty existing job identifiers.
 
         Returns:
-            Snapshots in request order; absent or expired identities remain None.
-
-        Raises:
-            ValueError: When the batch is empty or exceeds its bound.
-            MaintenanceQueueUnavailableError: When an underlying read fails.
+            Snapshots in request order; absent identities remain None.
         """
 
+    @abstractmethod
+    async def queue_status(self) -> MaintenanceQueueSnapshot:
+        """Read aggregate backlog and lifecycle counts.
 
-class MaintenanceDeadLetterReader(ABC):
-    """Inspect retained dead-letter and original-job evidence."""
+        Returns:
+            Aggregate maintenance queue snapshot.
+        """
 
     @abstractmethod
     async def list_dead_letters(
-        self, limit: int
-    ) -> tuple[MaintenanceDeadLetterEntry, ...]:
-        """Read the newest dead-letter entries without mutating the stream.
+        self, limit: int = 50
+    ) -> tuple[MaintenanceJobSnapshot, ...]:
+        """List newest DEAD_LETTER jobs without mutating queue state.
 
         Args:
-            limit: Maximum number of entries to return, bounded by the caller.
+            limit: Maximum number of dead-letter rows to return (1..200).
 
         Returns:
-            Newest-first dead-letter entries.
+            Newest-first dead-letter job snapshots.
         """
-
-    @abstractmethod
-    async def get_dead_letter(
-        self, entry_id: str
-    ) -> MaintenanceDeadLetterContext | None:
-        """Read one exact dead letter and its retained source evidence.
-
-        Args:
-            entry_id: Exact dead-letter stream entry identifier.
-
-        Returns:
-            Retained evidence, or None when the dead letter is absent.
-        """
-
-
-class MaintenanceDeadLetterWriter(ABC):
-    """Apply explicit same-ID retry and retirement mutations."""
 
     @abstractmethod
     async def retry_dead_letter(
-        self, entry_id: str, reason: str
-    ) -> MaintenanceJobSnapshot:
-        """Requeue the original identity under a lifecycle CAS.
-
-        Args:
-            entry_id: Dead-letter stream entry identifier.
-            reason: Nonblank retry justification.
-
-        Returns:
-            Same-identity job snapshot after the lifecycle transition.
-        """
-
-    @abstractmethod
-    async def reserve_dead_letter_retirement(
-        self, entry_id: str
-    ) -> MaintenanceDeadLetterContext:
-        """Reserve an entry before provenance archival.
-
-        Args:
-            entry_id: Dead-letter stream entry identifier.
-
-        Returns:
-            Evidence reserved for archive-before-delete retirement.
-        """
-
-    @abstractmethod
-    async def finalize_dead_letter_retirement(
-        self, entry_id: str, source_stream_id: str, job_id: str | None = None
-    ) -> bool:
-        """Delete only the reserved pair after archive commit.
-
-        Args:
-            entry_id: Reserved dead-letter stream entry identifier.
-            source_stream_id: Exact retained source stream entry.
-            job_id: Retained job identity when the entry is already absent.
-
-        Returns:
-            Whether the exact pair is retired.
-        """
-
-
-class MaintenanceJobConsumer(ABC):
-    """Worker-facing Redis Streams operations."""
-
-    @abstractmethod
-    async def ensure_consumer_group(self) -> None:
-        """Create the Redis stream and consumer group idempotently."""
-
-    @abstractmethod
-    async def receive(self, consumer_name: str) -> MaintenanceJobDelivery | None:
-        """Claim one retry-eligible or newly submitted job.
-
-        Args:
-            consumer_name: Unique Redis Streams consumer name for this worker loop.
-
-        Returns:
-            Claimed job delivery, or None when no work is available.
-        """
-
-    @abstractmethod
-    async def mark_running(
         self,
-        delivery: MaintenanceJobDelivery,
-    ) -> int | MaintenanceJobNotAdmitted:
-        """Atomically admit a delivery or return its typed rejection.
+        job_id: str,
+        *,
+        dry_run: bool,
+        reason: str,
+    ) -> MaintenanceDeadLetterRetryResult:
+        """Preview or reset a DEAD_LETTER job back to QUEUED with attempt=0.
 
         Args:
-            delivery: Claimed maintenance job and Redis stream identifier.
+            job_id: Target dead-letter job identifier.
+            dry_run: When True, validate retry eligibility without mutating the row.
+            reason: Nonblank operator reason for retry.
 
         Returns:
-            Persisted one-based attempt number, or a non-admission outcome.
-        """
-
-    @abstractmethod
-    def hold_lease(
-        self,
-        delivery: MaintenanceJobDelivery,
-        consumer_name: str,
-    ) -> AbstractAsyncContextManager[None]:
-        """Keep an admitted delivery from being reclaimed while it executes.
-
-        Args:
-            delivery: Admitted maintenance job and Redis stream identifier.
-            consumer_name: Redis Streams consumer that owns the pending entry.
-
-        Returns:
-            Context that renews the delivery's lease until it exits.
-        """
-
-    @abstractmethod
-    async def mark_succeeded(
-        self,
-        delivery: MaintenanceJobDelivery,
-        attempt: int,
-        result: EmbeddingReindexJobResult,
-    ) -> bool:
-        """Persist success under the admitted attempt fence and acknowledge.
-
-        Args:
-            delivery: Claimed maintenance job and Redis stream identifier.
-            attempt: Actual one-based attempt returned by admission.
-            result: Bounded kind-specific result to persist.
-
-        Returns:
-            Whether this attempt published the success outcome.
-        """
-
-    @abstractmethod
-    async def mark_failed(
-        self,
-        delivery: MaintenanceJobDelivery,
-        attempt: int,
-        error_summary: str,
-    ) -> bool | None:
-        """Persist retry or terminal failure under the admitted attempt fence.
-
-        Args:
-            delivery: Claimed maintenance job and Redis stream identifier.
-            attempt: Current one-based execution attempt number.
-            error_summary: Bounded operator-safe failure summary.
-
-        Returns:
-            True when terminal, False when retryable, or None when fenced out.
+            Retry preview or applied transition result.
         """

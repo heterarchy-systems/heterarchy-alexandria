@@ -1,4 +1,4 @@
-use super::{
+use super::types::{
     BULK_EMBEDDING_VERSION, BulkEmbeddingError, BulkEmbeddingPreparation,
     BulkEmbeddingPreparationMetrics, BulkEmbeddingRequest, EmbeddingDocumentInput,
     EmbeddingInputKind, PreparedEmbeddingBatch, PreparedEmbeddingItem, current_contract_version,

@@ -18,8 +18,10 @@ from app.container import ApplicationContainer
 from app.obsidian.application.notes.reading.obsidian_note_reader import (
     ObsidianNoteReader,
 )
-from app.obsidian.application.notes.writing import (
+from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
     ObsidianNoteBodyPatcher,
+)
+from app.obsidian.application.notes.writing.obsidian_note_repair import (
     ObsidianNoteRepair,
 )
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (

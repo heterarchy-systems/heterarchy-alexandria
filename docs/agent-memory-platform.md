@@ -90,10 +90,10 @@ remain null, and an
 outage is not treated as proof of revision age. Database-dependent probes stop
 after a failed database check while source availability remains observable.
 
-Use the existing recovery plan/run operations referenced by diagnostics. Source
-reads stay read-only; mutation and authentication continue to require their own
-authorities. Recovery admission and active-record updates are fenced across
-processes, with atomic durable record replacement.
+Use the bounded recovery and maintenance operations referenced by diagnostics
+(`heterarchy-alexandria ops recover` and `heterarchy-alexandria ops reindex`).
+Source reads stay read-only; mutation and authentication continue to require
+their own authorities.
 
 ## Evidence boundaries
 

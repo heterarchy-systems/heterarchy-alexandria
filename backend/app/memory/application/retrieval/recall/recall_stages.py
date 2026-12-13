@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.memory.application.contexts.records.context_service_ports import (
-    ContextSearchDiagnosticsPort,
+    ContextTemporalSearchPort,
 )
 from app.memory.application.retrieval.planning.context_scope_filter import (
     filter_context_matches,
@@ -50,7 +50,7 @@ class RecallStageExecutor:
 
     def __init__(
         self,
-        context_service: ContextSearchDiagnosticsPort,
+        context_service: ContextTemporalSearchPort,
         temporal_recall_service: MemoryTemporalRecallService,
         exact_selector_resolver: RecallExactSelectorResolver,
         session_rollback: Callable[[], Awaitable[None]] | None = None,
@@ -234,7 +234,7 @@ class RecallStageExecutor:
             asyncio.CancelledError: If the async operation is cancelled.
         """
         try:
-            result = await self._context_service.explain_search(
+            pack = await self._context_service.search(
                 query=query,
                 strategy=strategy,
                 limit=request.limit,
@@ -249,7 +249,7 @@ class RecallStageExecutor:
                 or None,
             )
             temporal_view = await self._temporal_recall_service.apply_view(
-                result.pack,
+                pack,
                 MemoryTemporalRecallRequest(
                     query=query,
                     mode=MemoryTemporalRecallMode.CURRENT,
@@ -289,7 +289,7 @@ class RecallStageExecutor:
             )
         degraded = RecallStagePolicy.pack_is_degraded(
             warnings=temporal_view.warnings,
-            effective_strategy=result.pack.effective_strategy,
+            effective_strategy=pack.effective_strategy,
             requested_strategy=strategy,
         )
         return _StageOutput(
@@ -299,7 +299,7 @@ class RecallStageExecutor:
                 status=RecallStageStatus.ATTEMPTED,
                 hit_count=len(temporal_view.matches),
                 project=project,
-                effective_strategy=result.pack.effective_strategy,
+                effective_strategy=pack.effective_strategy,
                 reason=("matches" if temporal_view.matches else "no_matches"),
                 warnings=tuple(temporal_view.warnings),
                 degraded=degraded,

@@ -1,8 +1,8 @@
 # Local Alexandria Swarm
 
-`swarm.yml` runs the backend, PostgreSQL and Redis on the node that owns the
-existing volumes and Vault. The backend consumes maintenance jobs from Redis.
-Keep one replica per service.
+`swarm.yml` runs the backend and PostgreSQL on the node that owns the
+existing volumes and Vault. The backend runs the PostgreSQL-backed maintenance
+queue in-process. Keep one replica per service.
 The local HAProxy container attaches to `alexandria_internal` and publishes
 `127.0.0.1:8000`. The Swarm services use the overlay network for internal traffic.
 
@@ -43,7 +43,6 @@ the version to deploy:
 
 Before migrating from the separate maintenance worker, pause job submission
 and wait for queued and running jobs to finish. Check that the backend settings
-point to the same Redis stream and consumer group as the retiring worker and
 include the intended maintenance limits. The old worker still uses its existing
 shutdown grace period.
 
@@ -54,12 +53,11 @@ values were added directly to the Swarm service during migration, include them
 in the backend settings source before reapplying the full stack definition.
 
 The release script stops the legacy worker before updating the backend by
-digest. It checks backend readiness through the existing ingress and, when the
-maintenance queue is enabled, verifies that a Redis consumer is polling.
-It restores the prior backend before restarting the legacy worker if the
-rollout fails. After a successful cutover, the legacy worker stays at zero
-replicas until retired from the stack. Images with a different Alembic head
-require a separately backed-up migration before deployment.
+digest. It checks backend readiness through the existing ingress and restores
+the prior backend before restarting the legacy worker if the rollout fails.
+After a successful cutover, the legacy worker stays at zero replicas until
+retired from the stack. Images with a different Alembic head require a
+separately backed-up migration before deployment.
 
 The updated backend has a 120-second shutdown grace period. It stops taking
 new jobs and waits for admitted work to publish its result. A job that survives
@@ -67,7 +65,22 @@ past the grace period can require operator review after a forced stop.
 
 ## Local ingress and recovery
 
-If the ingress container needs to be recreated, use the saved image reference:
+To bring up or recover the existing Swarm services and local HAProxy ingress in
+dependency order (restoring a pruned local image tag or pulling the ingress
+image when needed):
+
+```bash
+make swarm_up
+```
+
+To force-restart all Swarm services (`postgres`, `backend`) and
+recreate `alexandria-swarm-ingress`:
+
+```bash
+make swarm_restart
+```
+
+If the ingress container needs to be recreated manually, use the saved image reference:
 
 ```bash
 docker run --pull=never -d --name alexandria-swarm-ingress --restart unless-stopped \
@@ -77,11 +90,10 @@ docker run --pull=never -d --name alexandria-swarm-ingress --restart unless-stop
 ```
 
 The PostgreSQL backup and restore-drill scripts find the current task by
-service name. The cutover backup also contains PostgreSQL, Redis, Vault and
+service name. The cutover backup also contains PostgreSQL, Vault and
 app-data archives with a checksum manifest.
 
 To return to Compose, prepare a configuration that uses the existing volumes
 and Vault. Stop the ingress container, remove the `alexandria` stack, and wait
 for all its tasks to exit before recreating the Compose containers. Start
-PostgreSQL and Redis first. Wait for both health checks before starting the
-backend.
+PostgreSQL first and wait for its health check before starting the backend.

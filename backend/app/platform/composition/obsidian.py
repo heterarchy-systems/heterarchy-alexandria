@@ -36,12 +36,6 @@ from app.obsidian.domain.repositories.index import (
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
-from app.operations.application.recovery.execution.recovery_run_contracts import (
-    ObsidianRecoverySources,
-)
-from app.operations.application.skill_contract.skill_publication_policy import (
-    SkillPublicationPolicy,
-)
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -68,19 +62,17 @@ def create_obsidian_runtime(
     | None = None,
     embedding_fingerprint_key: str | None = None,
     index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
-    skill_publication_policy: SkillPublicationPolicy | None = None,
 ) -> ObsidianRuntime:
     """Assemble source owners before publishing any cyclic lifecycle callbacks.
 
     Args:
-            repository: Index capabilities in the caller's current session.
+        repository: Index capabilities in the caller's current session.
         vault_path: Vault location used when no shared configuration store is given.
         alexandria_root: Managed folder for a newly composed configuration store.
         vault_config_store: Mutable location authority shared by all source owners.
         context_reindex_hook: Optional follow-up Context embedding recovery hook.
         embedding_fingerprint_key: Active compile embedding identity.
         index_maintenance_coordinator: Shared task-owned mutation admission lane.
-        skill_publication_policy: Active Skill publication admission policy.
 
     Returns:
         Fully bound source owners with live configuration and late lifecycle hooks.
@@ -129,7 +121,6 @@ def create_obsidian_runtime(
         index_maintenance_coordinator=coordinator,
         source_snapshot=inventory.source_snapshot,
         source_scan_limit=DEFAULT_SOURCE_SCAN_LIMIT,
-        skill_publication_policy=skill_publication_policy,
     )
     context_lifecycle = ObsidianContextLifecycleService(
         repository=repository,
@@ -153,29 +144,8 @@ def create_obsidian_runtime(
             vault_config_store=vault_config_store,
             reindex=vault.reindex,
             search=notes.search,
-            skill_publication_policy=skill_publication_policy,
             index_maintenance_coordinator=coordinator,
         ),
-    )
-
-
-def create_obsidian_recovery_sources(
-    obsidian_runtime: ObsidianRuntime,
-) -> ObsidianRecoverySources:
-    """Select recovery capabilities from one resolved source graph.
-
-    Args:
-        obsidian_runtime: Fresh graph resolved inside the recovery session.
-
-    Returns:
-        Source, verification and integrity owners with shared configuration.
-    """
-    return ObsidianRecoverySources(
-        vault=obsidian_runtime.vault,
-        reader=obsidian_runtime.notes.reader,
-        search=obsidian_runtime.notes,
-        revalidation=obsidian_runtime.notes.revalidation,
-        data_integrity=obsidian_runtime.inventory,
     )
 
 

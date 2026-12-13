@@ -1,4 +1,4 @@
-.PHONY: rust_toolchain python_ci rust_rules rust_fmt rust_check rust_test rust_ci ci runtime_revision runtime_rebuild
+.PHONY: rust_toolchain python_ci rust_rules rust_fmt rust_check rust_test rust_ci ci runtime_revision runtime_rebuild swarm_up swarm_restart
 
 PYTHONPYCACHEPREFIX ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/heterarchy-alexandria/pycache
 export PYTHONPYCACHEPREFIX
@@ -80,3 +80,9 @@ runtime_rebuild:
 	ALEXANDRIA_BUILD_REVISION="$$revision" ALEXANDRIA_BUILD_TIMESTAMP="$$timestamp" \
 		docker compose build alexandria-backend; \
 	docker compose up -d --no-build --force-recreate alexandria-backend
+
+swarm_up:
+	./deploy/swarm-up.sh
+
+swarm_restart:
+	./deploy/swarm-up.sh --restart

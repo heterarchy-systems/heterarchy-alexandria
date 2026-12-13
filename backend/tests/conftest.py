@@ -21,8 +21,8 @@ from tests.config_test_data import (
     config_environment_values,
     embedding_artifact_config_values,
     maintenance_queue_config_values,
-    redis_config_values,
     service_config_values,
+    status_cache_config_values,
 )
 
 from app.platform.config.database_config import DatabaseConfig
@@ -57,10 +57,10 @@ os.environ.update(
 )
 os.environ["ALEXANDRIA_API_URL"] = "http://localhost:8000"
 os.environ["ALEXANDRIA_API_TIMEOUT_SECONDS"] = "30.0"
-os.environ.update(config_environment_values("SERVICE_REDIS_", redis_config_values()))
+os.environ.update(config_environment_values("SERVICE_", status_cache_config_values()))
 os.environ.update(
     config_environment_values(
-        "SERVICE_REDIS_MAINTENANCE_", maintenance_queue_config_values()
+        "SERVICE_", maintenance_queue_config_values(queue_enabled=False)
     )
 )
 
@@ -69,7 +69,6 @@ os.environ.update(
 os.environ["DATABASE_URL"] = _TEST_DATABASE_URL
 os.environ["SERVICE_OBSIDIAN_VAULT_PATH"] = str(_TEST_VAULT_PATH)
 os.environ["SERVICE_ALEXANDRIA_OBSIDIAN_ROOT"] = "Alexandria"
-os.environ["SERVICE_REDIS_URL"] = ""
 os.environ["SERVICE_RAG_EMBEDDING_RECOVERY_ON_STARTUP"] = "false"
 os.environ["SERVICE_RAG_EMBEDDING_RECOVERY_ON_VAULT_REINDEX"] = "false"
 

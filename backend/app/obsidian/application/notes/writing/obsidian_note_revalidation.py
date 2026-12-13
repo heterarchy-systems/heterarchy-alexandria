@@ -9,6 +9,7 @@ import anyio
 import anyio.to_thread
 from typing_extensions import TypedDict
 
+import app.obsidian.application.notes.writing.obsidian_note_persistence as source_persistence
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
     context_content_hash,
     context_identity_from_frontmatter,
@@ -16,9 +17,6 @@ from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_map
 from app.obsidian.application.notes.obsidian_note_indexer import (
     note_index_from_path,
     read_source_text,
-)
-from app.obsidian.application.notes.writing import (
-    obsidian_note_persistence as source_persistence,
 )
 from app.obsidian.application.service.obsidian_service_ports import (
     ObsidianRevalidationPort,

@@ -50,35 +50,25 @@ _SERVICE_CONFIG_VALUES: dict[str, object] = {
     "memory_compact_note_dir": "Alexandria/Memory Compacts",
 }
 
-_REDIS_CONFIG_VALUES: dict[str, object] = {
-    "url": None,
-    "max_connections": 8,
+_STATUS_CACHE_CONFIG_VALUES: dict[str, object] = {
+    "cache_enabled": True,
     "operational_readiness_ttl_seconds": 5,
     "graph_status_ttl_seconds": 5,
     "embedding_health_ttl_seconds": 10,
 }
 
 _MAINTENANCE_QUEUE_CONFIG_VALUES: dict[str, object] = {
-    "redis_url": None,
     "queue_enabled": True,
-    "stream_name": "alexandria:maintenance:v1",
-    "dead_letter_stream_name": "alexandria:maintenance:dead:v1",
-    "consumer_group": "alexandria-maintenance-workers-v1",
-    "status_key_prefix": "alexandria:maintenance:job:v1",
-    "dedup_key_prefix": "alexandria:maintenance:dedup:v1",
-    "rate_key_prefix": "alexandria:rate:v1",
     "embedding_threads": 1,
     "worker_concurrency": 1,
     "batch_limit": 250,
     "max_attempts": 3,
-    "retry_idle_seconds": 15,
-    "block_milliseconds": 2000,
-    "status_ttl_seconds": 86400,
+    "lease_seconds": 120.0,
+    "retry_delay_seconds": 15.0,
+    "poll_interval_seconds": 2.0,
     "dedup_cooldown_seconds": 60,
     "submission_limit": 6,
     "submission_window_seconds": 60,
-    "max_stream_length": 10000,
-    "worker_max_connections": 2,
 }
 
 
@@ -168,19 +158,14 @@ def alexandria_api_settings_values(**overrides: object) -> dict[str, object]:
     return {"base_url": "http://localhost:8000", "timeout": 30.0} | overrides
 
 
-def redis_config_values(**overrides: object) -> dict[str, object]:
-    """Return explicit valid inputs for the complete Redis settings model."""
-    return _REDIS_CONFIG_VALUES | overrides
+def status_cache_config_values(**overrides: object) -> dict[str, object]:
+    """Return explicit valid inputs for the in-memory status cache settings."""
+    return _STATUS_CACHE_CONFIG_VALUES | overrides
 
 
 def maintenance_queue_config_values(**overrides: object) -> dict[str, object]:
-    """Return explicit valid inputs using declared queue validation aliases."""
-    values = _MAINTENANCE_QUEUE_CONFIG_VALUES | overrides
-    values["SERVICE_REDIS_URL"] = values.pop("redis_url")
-    values["SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS"] = values.pop(
-        "embedding_threads"
-    )
-    return values
+    """Return explicit valid inputs for the PostgreSQL maintenance queue settings."""
+    return _MAINTENANCE_QUEUE_CONFIG_VALUES | overrides
 
 
 def config_environment_values(
@@ -196,15 +181,9 @@ def config_environment_values(
             "SERVICE_RAG_EMBEDDING_",
             "ort_load_config_from_model",
         ): "ORT_LOAD_CONFIG_FROM_MODEL",
-        ("SERVICE_REDIS_MAINTENANCE_", "redis_url"): "SERVICE_REDIS_URL",
         (
-            "SERVICE_REDIS_MAINTENANCE_",
+            "SERVICE_",
             "embedding_threads",
-        ): "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS",
-        ("SERVICE_REDIS_MAINTENANCE_", "SERVICE_REDIS_URL"): "SERVICE_REDIS_URL",
-        (
-            "SERVICE_REDIS_MAINTENANCE_",
-            "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS",
         ): "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS",
     }
     encoded: dict[str, str] = {}
@@ -241,12 +220,20 @@ def application_container(**overrides: object) -> Any:
     from app.container import ApplicationContainer
     from app.platform.config.app_config import AppConfig
     from app.platform.config.database_config import DatabaseConfig
+    from app.platform.config.maintenance_config import (
+        MaintenanceQueueConfig,
+        StatusCacheConfig,
+    )
     from app.platform.config.mcp_config import McpApiConfig, McpConfig
     from app.platform.config.memory_config import EmbeddingConfig
-    from app.platform.config.redis_config import MaintenanceQueueConfig, RedisConfig
     from app.platform.config.vault_config import VaultConfig
 
-    unknown = set(overrides) - _SERVICE_CONFIG_VALUES.keys()
+    allowed_keys = (
+        _SERVICE_CONFIG_VALUES.keys()
+        | _STATUS_CACHE_CONFIG_VALUES.keys()
+        | _MAINTENANCE_QUEUE_CONFIG_VALUES.keys()
+    )
+    unknown = set(overrides) - allowed_keys
     if unknown:
         raise ValueError(f"Unknown test configuration: {sorted(unknown)}")
     container = ApplicationContainer()
@@ -265,11 +252,11 @@ def application_container(**overrides: object) -> Any:
                 )
             ),
         ),
-        ("redis_config", RedisConfig, redis_config_values()),
+        ("status_cache_config", StatusCacheConfig, status_cache_config_values()),
         (
             "maintenance_queue_config",
             MaintenanceQueueConfig,
-            maintenance_queue_config_values(),
+            maintenance_queue_config_values(queue_enabled=False),
         ),
     )
     for name, model, values in models:
@@ -282,8 +269,6 @@ def application_container(**overrides: object) -> Any:
 
 @pytest.fixture
 def maintenance_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Supply explicit worker inputs when Redis tests run without the DB test profile."""
-    set_config_environment(
-        monkeypatch, "SERVICE_REDIS_MAINTENANCE_", maintenance_queue_config_values()
-    )
+    """Supply explicit worker inputs for isolated maintenance queue tests."""
+    set_config_environment(monkeypatch, "SERVICE_", maintenance_queue_config_values())
     set_config_environment(monkeypatch, "SERVICE_", embedding_config_values())

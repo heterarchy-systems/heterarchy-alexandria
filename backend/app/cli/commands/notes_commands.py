@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from app.cli import maintenance_command_context
+import app.cli.maintenance_command_context as maintenance_command_context
 from app.cli.commands.notes_maintenance_commands import NotesMaintenanceCommands
 from app.cli.gateways.notes_http_gateway import NotesCrudHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader

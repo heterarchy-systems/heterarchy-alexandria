@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 
 import anyio
 import pytest
@@ -21,21 +20,12 @@ from app.memory.domain.entities.context_read_models import (
     RagDependencyHealth,
 )
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.obsidian.application.service.obsidian_service_ports import (
-    ObsidianReadPort,
-    ObsidianRecoveryPort,
-    ObsidianRevalidationPort,
-    ObsidianSearchPort,
-)
 from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
-)
-from app.operations.application.recovery.execution.recovery_run_contracts import (
-    ObsidianRecoverySources,
 )
 from app.operations.interface.routers.operational_readiness_router import (
     operational_readiness,
@@ -133,17 +123,6 @@ class _FakeObsidianService:
         )
 
 
-def _recovery_sources(vault: _FakeObsidianService) -> ObsidianRecoverySources:
-    unused = SimpleNamespace()
-    return ObsidianRecoverySources(
-        vault=cast(ObsidianRecoveryPort, vault),
-        reader=cast(ObsidianReadPort, unused),
-        search=cast(ObsidianSearchPort, unused),
-        revalidation=ObsidianRevalidationPort(),
-        data_integrity=None,
-    )
-
-
 def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) -> None:
     """GET handler should expose the read-only snapshot response contract."""
 
@@ -197,7 +176,7 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
     assert payload["next_actions"] == ["reindex_embeddings"]
 
 
-def test_fastapi_resolves_readiness_and_recovery_dependencies(
+def test_fastapi_resolves_readiness_dependencies(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -237,20 +216,11 @@ def test_fastapi_resolves_readiness_and_recovery_dependencies(
                     )
                 )
             ),
-            root_container.obsidian.recovery_sources.override(
-                providers.Object(_recovery_sources(_FakeObsidianService(tmp_path)))
-            ),
             TestClient(app, raise_server_exceptions=False) as client,
         ):
             readiness_response = client.get("/operations/readiness")
-            recovery_response = client.post(
-                "/operations/recovery/plan",
-                json={"idempotency_key": "fastapi-di-contract"},
-            )
     finally:
         default_app.state.container.wire(packages=_ROUTER_PACKAGES)
 
     assert readiness_response.status_code == 200
     assert "reconciliation" not in readiness_response.json()
-    assert recovery_response.status_code == 200
-    assert recovery_response.json()["idempotency_key"] == "fastapi-di-contract"

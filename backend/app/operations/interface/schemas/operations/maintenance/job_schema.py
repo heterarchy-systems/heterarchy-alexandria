@@ -1,4 +1,4 @@
-"""HTTP schemas for Redis-backed maintenance jobs."""
+"""HTTP schemas for PostgreSQL-backed durable maintenance jobs and dead letters."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 
 from app.operations.domain.entities.maintenance_job import (
     EmbeddingReindexJobResult,
+    MaintenanceDeadLetterRetryResult,
     MaintenanceJobSnapshot,
     MaintenanceQueueSnapshot,
 )
@@ -49,21 +50,24 @@ class EmbeddingReindexJobRequest(StrictSchemaModel):
     requested_by: Annotated[
         str,
         StringConstraints(strict=True, min_length=1, max_length=120),
-        Field(description="Requested by for this embedding reindex job request."),
+        Field(description="Requester identity for this embedding reindex job."),
     ] = "manual"
     source_id: Annotated[
         str,
         StringConstraints(strict=True, min_length=1, max_length=200),
-        Field(description="Source identifier for this embedding reindex job request."),
+        Field(description="Source identifier used for deduplication."),
     ] = "manual"
     limit: Annotated[
         int,
         Field(
-            description="Limit for this embedding reindex job request.", ge=1, le=1000
+            description="Maximum chunks to process in this reindex batch.",
+            ge=1,
+            le=1000,
         ),
     ] = 250
     force: Annotated[
-        bool, Field(description="Force for this embedding reindex job request.")
+        bool,
+        Field(description="Rebuild matching embeddings even when already current."),
     ] = False
 
 
@@ -72,21 +76,12 @@ class EmbeddingReindexJobResultResponse(StrictSchemaModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    scanned: Annotated[
-        int,
-        Field(description="Scanned for this embedding reindex job result response."),
-    ]
-    updated: Annotated[
-        int,
-        Field(description="Updated for this embedding reindex job result response."),
-    ]
-    skipped: Annotated[
-        int,
-        Field(description="Skipped for this embedding reindex job result response."),
-    ]
+    scanned: Annotated[int, Field(description="Chunks scanned during reindex.")]
+    updated: Annotated[int, Field(description="Chunks re-embedded during reindex.")]
+    skipped: Annotated[int, Field(description="Chunks skipped because current.")]
     warnings: Annotated[
         tuple[str, ...],
-        Field(description="Warnings for this embedding reindex job result response."),
+        Field(description="Bounded warnings produced by the reindex batch."),
     ] = ()
 
     @classmethod
@@ -97,7 +92,7 @@ class EmbeddingReindexJobResultResponse(StrictSchemaModel):
         """Build this schema from a domain entity.
 
         Args:
-            result: Operation result to serialize or persist.
+            result: Operation result to serialize.
 
         Returns:
             Schema populated from the domain entity.
@@ -111,58 +106,44 @@ class EmbeddingReindexJobResultResponse(StrictSchemaModel):
 
 
 class MaintenanceJobResponse(StrictSchemaModel):
-    """Operator-visible queued maintenance lifecycle state."""
+    """Operator-visible durable maintenance job lifecycle state."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    job_id: Annotated[
-        str, Field(description="Job identifier for this maintenance job response.")
-    ]
-    kind: Annotated[
-        MaintenanceJobKind, Field(description="Kind for this maintenance job response.")
-    ]
+    job_id: Annotated[str, Field(description="Maintenance job identifier.")]
+    kind: Annotated[MaintenanceJobKind, Field(description="Maintenance job kind.")]
     status: Annotated[
         MaintenanceJobStatus,
-        Field(description="Status for this maintenance job response."),
+        Field(description="Current lifecycle status."),
     ]
-    requested_by: Annotated[
-        str, Field(description="Requested by for this maintenance job response.")
-    ]
-    source_id: Annotated[
-        str, Field(description="Source identifier for this maintenance job response.")
-    ]
-    limit: Annotated[int, Field(description="Limit for this maintenance job response.")]
-    force: Annotated[
-        bool, Field(description="Force for this maintenance job response.")
-    ]
-    attempts: Annotated[
-        int, Field(description="Attempts for this maintenance job response.")
-    ]
-    submitted_at: Annotated[
-        datetime, Field(description="Submitted at for this maintenance job response.")
+    requested_by: Annotated[str, Field(description="Original requester identity.")]
+    source_id: Annotated[str, Field(description="Deduplication source identifier.")]
+    limit: Annotated[int, Field(description="Configured batch chunk limit.")]
+    force: Annotated[bool, Field(description="Whether forced rebuild was requested.")]
+    attempts: Annotated[int, Field(description="Execution attempts consumed so far.")]
+    max_attempts: Annotated[int, Field(description="Configured maximum attempts.")]
+    submitted_at: Annotated[datetime, Field(description="UTC submission timestamp.")]
+    available_at: Annotated[
+        datetime, Field(description="UTC timestamp when eligible to claim.")
     ]
     started_at: Annotated[
         datetime | None,
-        Field(description="Started at for this maintenance job response."),
+        Field(description="UTC timestamp of first execution start."),
     ] = None
     finished_at: Annotated[
         datetime | None,
-        Field(description="Finished at for this maintenance job response."),
-    ] = None
-    stream_id: Annotated[
-        str | None,
-        Field(description="Stream identifier for this maintenance job response."),
+        Field(description="UTC timestamp of terminal completion or dead-lettering."),
     ] = None
     deduplicated: Annotated[
-        bool, Field(description="Deduplicated for this maintenance job response.")
+        bool, Field(description="Whether submission matched an active/recent job.")
     ] = False
     error_summary: Annotated[
         str | None,
-        Field(description="Error summary for this maintenance job response."),
+        Field(description="Last execution error summary when failed."),
     ] = None
     result: Annotated[
         EmbeddingReindexJobResultResponse | None,
-        Field(description="Result for this maintenance job response."),
+        Field(description="Completed embedding batch result when SUCCEEDED."),
     ] = None
 
     @classmethod
@@ -189,10 +170,11 @@ class MaintenanceJobResponse(StrictSchemaModel):
             limit=snapshot.limit,
             force=snapshot.force,
             attempts=snapshot.attempts,
+            max_attempts=snapshot.max_attempts,
             submitted_at=snapshot.submitted_at,
+            available_at=snapshot.available_at,
             started_at=snapshot.started_at,
             finished_at=snapshot.finished_at,
-            stream_id=snapshot.stream_id,
             deduplicated=snapshot.deduplicated,
             error_summary=snapshot.error_summary,
             result=mapped_result,
@@ -205,31 +187,22 @@ class MaintenanceJobsResponse(StrictSchemaModel):
     jobs: Annotated[
         list[MaintenanceJobResponse], Field(description="Known jobs in request order.")
     ]
-    missing_job_ids: Annotated[
-        list[str], Field(description="Unknown or expired job identities.")
-    ]
+    missing_job_ids: Annotated[list[str], Field(description="Unknown job identities.")]
 
 
 class MaintenanceQueueStatusResponse(StrictSchemaModel):
-    """Bounded Redis Streams backlog and worker evidence."""
+    """Aggregate PostgreSQL maintenance queue counts."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    stream_length: Annotated[
-        int,
-        Field(description="Stream length for this maintenance queue status response."),
-    ]
+    queued: Annotated[int, Field(description="Jobs currently in QUEUED state.")]
+    running: Annotated[int, Field(description="Jobs currently in RUNNING state.")]
+    retrying: Annotated[int, Field(description="Jobs currently in RETRYING state.")]
+    succeeded: Annotated[int, Field(description="Jobs in SUCCEEDED state.")]
+    dead_letter: Annotated[int, Field(description="Jobs in DEAD_LETTER state.")]
     pending: Annotated[
-        int, Field(description="Pending for this maintenance queue status response.")
-    ]
-    consumers: Annotated[
-        int, Field(description="Consumers for this maintenance queue status response.")
-    ]
-    dead_letter_length: Annotated[
         int,
-        Field(
-            description="Dead letter length for this maintenance queue status response."
-        ),
+        Field(description="Total active jobs (queued + running + retrying)."),
     ]
 
     @classmethod
@@ -240,14 +213,86 @@ class MaintenanceQueueStatusResponse(StrictSchemaModel):
         """Build this schema from a domain entity.
 
         Args:
-            snapshot: Operational snapshot to serialize or verify.
+            snapshot: Operational queue snapshot to serialize.
 
         Returns:
             Schema populated from the domain entity.
         """
         return cls(
-            stream_length=snapshot.stream_length,
+            queued=snapshot.queued,
+            running=snapshot.running,
+            retrying=snapshot.retrying,
+            succeeded=snapshot.succeeded,
+            dead_letter=snapshot.dead_letter,
             pending=snapshot.pending,
-            consumers=snapshot.consumers,
-            dead_letter_length=snapshot.dead_letter_length,
+        )
+
+
+class MaintenanceDeadLetterListResponse(StrictSchemaModel):
+    """Newest-first bounded DEAD_LETTER maintenance jobs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entries: Annotated[
+        tuple[MaintenanceJobResponse, ...],
+        Field(description="Newest-first dead-letter maintenance job rows."),
+    ] = ()
+
+
+class MaintenanceDeadLetterRetryRequest(StrictSchemaModel):
+    """Bounded same-ID dead-letter retry request."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dry_run: Annotated[
+        bool,
+        Field(description="Preview retry eligibility without mutating queue state."),
+    ] = False
+    reason: Annotated[
+        str,
+        StringConstraints(
+            strict=True, strip_whitespace=True, min_length=1, max_length=500
+        ),
+        Field(description="Operator reason for retry."),
+    ] = "operator retry"
+
+
+class MaintenanceDeadLetterRetryResponse(StrictSchemaModel):
+    """Bounded retry result preserving the original job identity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    job_id: Annotated[str, Field(description="Target maintenance job ID.")]
+    dry_run: Annotated[bool, Field(description="Whether the operation was a preview.")]
+    retryable: Annotated[bool, Field(description="Whether same-ID retry is permitted.")]
+    status: Annotated[
+        MaintenanceJobStatus,
+        Field(description="Resulting maintenance job status."),
+    ]
+    reason: Annotated[str, Field(description="Operator retry rationale.")]
+    job: Annotated[
+        MaintenanceJobResponse,
+        Field(description="Current maintenance job snapshot."),
+    ]
+
+    @classmethod
+    def from_entity(
+        cls,
+        result: MaintenanceDeadLetterRetryResult,
+    ) -> MaintenanceDeadLetterRetryResponse:
+        """Map a bounded retry result to the HTTP schema.
+
+        Args:
+            result: Domain retry preview or transition result.
+
+        Returns:
+            Validated HTTP response model.
+        """
+        return cls(
+            job_id=result.job_id,
+            dry_run=result.dry_run,
+            retryable=result.retryable,
+            status=result.status,
+            reason=result.reason,
+            job=MaintenanceJobResponse.from_entity(result.snapshot),
         )

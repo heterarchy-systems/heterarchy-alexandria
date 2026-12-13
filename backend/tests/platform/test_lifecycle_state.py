@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from app.platform.lifecycle.dependency_health import (
     dependency_status_when_lifecycle_drains,
     dependency_status_when_marked_healthy,
@@ -12,22 +13,18 @@ from app.platform.lifecycle.dependency_health_enums import (
     PlatformDependency,
 )
 from app.platform.lifecycle.dependency_status_store import DependencyStatusStore
-from app.platform.lifecycle.state import LifecycleState
 from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
+from app.platform.lifecycle.state import LifecycleState
 
 
-def test_dependency_status_store_marks_all_healthy_dependencies_draining() -> None:
-    """Dependency status store drains only dependencies currently ready for traffic."""
-    dependencies = DependencyStatusStore(
-        redis_status=DependencyHealthStatus.OK,
-        database_status=DependencyHealthStatus.DISABLED,
-    )
+def test_dependency_status_store_marks_healthy_database_draining() -> None:
+    """Dependency status store drains healthy database dependency."""
+    dependencies = DependencyStatusStore(database_status=DependencyHealthStatus.OK)
 
     dependencies.mark_all_draining()
 
     assert dependencies == DependencyStatusStore(
-        redis_status=DependencyHealthStatus.DRAINING,
-        database_status=DependencyHealthStatus.DISABLED,
+        database_status=DependencyHealthStatus.DRAINING,
     )
 
 
@@ -80,9 +77,9 @@ def test_lifecycle_stopping_transition_rejects_healthy_dependency_readiness() ->
     lifecycle.mark_running()
     lifecycle.mark_stopping()
 
-    lifecycle.dependencies.mark_healthy(PlatformDependency.REDIS)
+    lifecycle.dependencies.mark_healthy(PlatformDependency.DATABASE)
 
     snapshot = lifecycle.snapshot()
     assert snapshot.status is LifecycleStatus.STOPPING
-    assert snapshot.redis_status is DependencyHealthStatus.DRAINING
+    assert snapshot.database_status is DependencyHealthStatus.DRAINING
     assert snapshot.ready is False

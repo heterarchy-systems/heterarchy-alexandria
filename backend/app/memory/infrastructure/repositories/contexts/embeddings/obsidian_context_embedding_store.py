@@ -5,7 +5,22 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import Select, and_, case, func, or_, select, union_all
+from sqlalchemy import (
+    Boolean,
+    Integer,
+    Select,
+    String,
+    and_,
+    case,
+    cast as sql_cast,
+    column,
+    func,
+    or_,
+    select,
+    union_all,
+    update,
+    values,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -32,6 +47,7 @@ from app.shared.serialization.orjson_codec import loads_json
 from app.shared.types.extra_types import JSONObject
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JSONObject)
+_EMBEDDING_UPDATE_BATCH_SIZE = 200
 
 
 def _current_embedding_condition(
@@ -342,7 +358,7 @@ class ObsidianContextEmbeddingStore:
         self,
         updates: list[ContextChunkEmbeddingUpdate],
     ) -> int:
-        """Persist embedding updates for indexed Obsidian chunks.
+        """Persist embedding updates for indexed Obsidian chunks via batched SQL.
 
         Args:
             updates: Embedding updates keyed by prefixed Obsidian chunk id.
@@ -352,27 +368,77 @@ class ObsidianContextEmbeddingStore:
         """
         if not updates:
             return 0
-        raw_chunk_ids = [raw_obsidian_chunk_id(update.chunk_id) for update in updates]
-        rows = await self._session.scalars(
-            select(ObsidianChunkORM).where(ObsidianChunkORM.id.in_(raw_chunk_ids))
-        )
-        chunks_by_id = {chunk.id: chunk for chunk in rows.all()}
+        deduped_updates: dict[str, ContextChunkEmbeddingUpdate] = {}
+        for item in updates:
+            deduped_updates[raw_obsidian_chunk_id(item.chunk_id)] = item
+        ordered_items = tuple(deduped_updates.items())
         updated = 0
-        for update in updates:
-            chunk = chunks_by_id.get(raw_obsidian_chunk_id(update.chunk_id))
-            if chunk is None:
-                continue
-            chunk.embedding = update.embedding
-            chunk.embedding_model = update.embedding_model
-            chunk.embedding_dimensions = update.embedding_dimensions
-            chunk.embedding_provider = update.embedding_provider
-            chunk.embedding_provider_version = update.embedding_provider_version
-            chunk.embedding_pooling_mode = update.embedding_pooling_mode
-            chunk.embedding_normalize = update.embedding_normalize
-            chunk.embedding_fingerprint_key = update.embedding_fingerprint_key
-            chunk.embedding_indexed_at = update.embedding_indexed_at
-            updated += 1
-        await self._session.flush()
+        identity_map = self._session.sync_session.identity_map
+        for offset in range(0, len(ordered_items), _EMBEDDING_UPDATE_BATCH_SIZE):
+            batch = ordered_items[offset : offset + _EMBEDDING_UPDATE_BATCH_SIZE]
+            batch_rows = [
+                (
+                    raw_id,
+                    item.embedding,
+                    item.embedding_model,
+                    item.embedding_dimensions,
+                    item.embedding_provider,
+                    item.embedding_provider_version,
+                    item.embedding_pooling_mode,
+                    item.embedding_normalize,
+                    item.embedding_fingerprint_key,
+                    item.embedding_indexed_at,
+                )
+                for raw_id, item in batch
+            ]
+            payload_values = values(
+                column("chunk_id", String(255)),
+                column("embedding", ObsidianChunkORM.embedding.type),
+                column("embedding_model", String(255)),
+                column("embedding_dimensions", Integer),
+                column("embedding_provider", String(64)),
+                column("embedding_provider_version", String(128)),
+                column("embedding_pooling_mode", String(128)),
+                column("embedding_normalize", Boolean),
+                column("embedding_fingerprint_key", String(1024)),
+                column(
+                    "embedding_indexed_at",
+                    ObsidianChunkORM.embedding_indexed_at.type,
+                ),
+                name="embedding_updates",
+            ).data(batch_rows)
+            statement = (
+                update(ObsidianChunkORM)
+                .where(ObsidianChunkORM.id == payload_values.c.chunk_id)
+                .values(
+                    embedding=sql_cast(
+                        payload_values.c.embedding, ObsidianChunkORM.embedding.type
+                    ),
+                    embedding_model=payload_values.c.embedding_model,
+                    embedding_dimensions=sql_cast(
+                        payload_values.c.embedding_dimensions, Integer
+                    ),
+                    embedding_provider=payload_values.c.embedding_provider,
+                    embedding_provider_version=payload_values.c.embedding_provider_version,
+                    embedding_pooling_mode=payload_values.c.embedding_pooling_mode,
+                    embedding_normalize=sql_cast(
+                        payload_values.c.embedding_normalize, Boolean
+                    ),
+                    embedding_fingerprint_key=payload_values.c.embedding_fingerprint_key,
+                    embedding_indexed_at=sql_cast(
+                        payload_values.c.embedding_indexed_at,
+                        ObsidianChunkORM.embedding_indexed_at.type,
+                    ),
+                )
+                .returning(ObsidianChunkORM.id)
+                .execution_options(synchronize_session=False)
+            )
+            updated_ids = (await self._session.scalars(statement)).all()
+            updated += len(updated_ids)
+            for chunk_id in updated_ids:
+                loaded = identity_map.get((ObsidianChunkORM, (chunk_id,), None))
+                if loaded is not None:
+                    self._session.expire(loaded)
         return updated
 
 

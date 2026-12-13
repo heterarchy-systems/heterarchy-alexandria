@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-use super::RetrievalKernelError;
+use super::types::RetrievalKernelError;
 
 /// Ranked candidate byte-size and heading metadata for deterministic sibling stitching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

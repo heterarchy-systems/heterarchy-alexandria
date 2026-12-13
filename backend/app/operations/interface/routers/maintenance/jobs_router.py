@@ -1,25 +1,33 @@
-"""Redis Streams maintenance job submission and status routes."""
+"""PostgreSQL maintenance job submission, status, and dead-letter routes."""
 
 from typing import Annotated
 
 from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_job_queue import (
+    MaintenanceDeadLetterNotFoundError,
     MaintenanceJobSubmitter,
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.domain.entities.maintenance_job import MaintenanceJobRequest
-from app.operations.domain.event_enum.maintenance_job_enums import MaintenanceJobKind
+from app.operations.domain.event_enum.maintenance_job_enums import (
+    MaintenanceJobKind,
+    MaintenanceJobStatus,
+)
 from app.operations.interface.routers.maintenance.dependencies import (
     _required_submitter,
 )
 from app.operations.interface.routers.maintenance.route_exceptions import (
+    MAINTENANCE_DEAD_LETTER_ROUTE_EXCEPTION_MAPPING,
     MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING,
 )
 from app.operations.interface.schemas.operations.maintenance.job_schema import (
     EmbeddingReindexJobRequest,
+    MaintenanceDeadLetterListResponse,
+    MaintenanceDeadLetterRetryRequest,
+    MaintenanceDeadLetterRetryResponse,
     MaintenanceJobResponse,
     MaintenanceJobsRequest,
     MaintenanceJobsResponse,
@@ -44,7 +52,7 @@ async def get_maintenance_jobs(
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceJobsResponse:
-    """Read bounded batch progress through the existing queue authority.
+    """Read bounded batch progress through the PostgreSQL queue authority.
 
     Args:
         request: Existing job identifiers to inspect.
@@ -75,8 +83,8 @@ async def get_maintenance_jobs(
     status_code=status.HTTP_202_ACCEPTED,
     summary="Queue an embedding reindex job",
     description=(
-        "Submit a deduplicated Redis Streams job. The backend runs bounded "
-        "embedding work in the background under a PostgreSQL advisory lock."
+        "Submit a deduplicated PostgreSQL maintenance job. The backend runs "
+        "bounded embedding work in the background under short-lived leases."
     ),
 )
 @router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
@@ -96,7 +104,7 @@ async def enqueue_embedding_reindex_job(
 
     Args:
         request: Validated HTTP maintenance job request.
-        response: FastAPI response used to publish queue metadata headers.
+        response: FastAPI response used to publish deduplication headers.
         submitter: Injected maintenance queue submission port.
 
     Returns:
@@ -172,7 +180,7 @@ async def get_maintenance_queue_status(
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceQueueStatusResponse:
-    """Return aggregate Redis Streams backlog and worker evidence.
+    """Return aggregate PostgreSQL maintenance queue status counts.
 
     Args:
         submitter: Injected maintenance queue query port.
@@ -183,3 +191,105 @@ async def get_maintenance_queue_status(
     queue = _required_submitter(submitter)
     snapshot = await queue.queue_status()
     return MaintenanceQueueStatusResponse.from_entity(snapshot)
+
+
+@router.get(
+    "/dead-letters",
+    response_model=MaintenanceDeadLetterListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List dead-letter maintenance jobs",
+)
+@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
+@inject
+async def list_maintenance_dead_letters(
+    submitter: Annotated[
+        MaintenanceJobSubmitter | None,
+        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
+    ],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> MaintenanceDeadLetterListResponse:
+    """List newest DEAD_LETTER rows from PostgreSQL maintenance_jobs.
+
+    Args:
+        submitter: Injected maintenance queue query port.
+        limit: Maximum number of dead-letter entries to return.
+
+    Returns:
+        Bounded dead-letter listing response.
+    """
+    queue = _required_submitter(submitter)
+    entries = await queue.list_dead_letters(limit)
+    return MaintenanceDeadLetterListResponse(
+        entries=tuple(MaintenanceJobResponse.from_entity(entry) for entry in entries)
+    )
+
+
+@router.get(
+    "/dead-letters/{job_id}",
+    response_model=MaintenanceJobResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inspect one dead-letter maintenance job",
+)
+@router_exception_status(MAINTENANCE_DEAD_LETTER_ROUTE_EXCEPTION_MAPPING)
+@inject
+async def get_maintenance_dead_letter(
+    job_id: str,
+    submitter: Annotated[
+        MaintenanceJobSubmitter | None,
+        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
+    ],
+) -> MaintenanceJobResponse:
+    """Return one DEAD_LETTER maintenance job snapshot by job_id.
+
+    Args:
+        job_id: Dead-letter maintenance job identifier.
+        submitter: Injected maintenance queue query port.
+
+    Returns:
+        Dead-letter maintenance job snapshot.
+    """
+    queue = _required_submitter(submitter)
+    snapshot = await queue.get(job_id)
+    if snapshot is None or snapshot.status is not MaintenanceJobStatus.DEAD_LETTER:
+        raise MaintenanceDeadLetterNotFoundError(
+            f"Dead-letter job {job_id!r} was not found"
+        )
+    return MaintenanceJobResponse.from_entity(snapshot)
+
+
+@router.post(
+    "/dead-letters/{job_id}/retry",
+    response_model=MaintenanceDeadLetterRetryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retry one dead-letter maintenance job",
+)
+@router_exception_status(MAINTENANCE_DEAD_LETTER_ROUTE_EXCEPTION_MAPPING)
+@inject
+async def retry_maintenance_dead_letter(
+    job_id: str,
+    request: Annotated[
+        MaintenanceDeadLetterRetryRequest,
+        Depends(model_validate_json_body(MaintenanceDeadLetterRetryRequest)),
+    ],
+    submitter: Annotated[
+        MaintenanceJobSubmitter | None,
+        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
+    ],
+) -> MaintenanceDeadLetterRetryResponse:
+    """Preview or reset a DEAD_LETTER job back to QUEUED with attempt=0.
+
+    Args:
+        job_id: Target dead-letter maintenance job identifier.
+        request: Validated dry-run flag and operator retry reason.
+        submitter: Injected maintenance queue mutation port.
+
+    Returns:
+        Bounded same-ID retry preview or requeue result.
+    """
+    queue = _required_submitter(submitter)
+    result = await queue.retry_dead_letter(
+        job_id,
+        dry_run=request.dry_run,
+        reason=request.reason,
+    )
+    return MaintenanceDeadLetterRetryResponse.from_entity(result)

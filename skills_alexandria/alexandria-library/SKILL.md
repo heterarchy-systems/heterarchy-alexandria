@@ -47,8 +47,8 @@ that has been read and verified.
 | Logical project/report/date/entity output | Core MCP: `alexandria_verified_upsert` with a stable key and source CAS on replacement |
 | Typed relationship between existing notes | Core MCP: `alexandria_relate` (or CLI: `heterarchy-alexandria graph relate`) |
 | Generic exact-path note, anchor patch, repair, move-plan or outcome | [Safe Markdown Storage](../safe-markdown-storage/SKILL.md) (`heterarchy-alexandria notes ...`) |
-| Project-aware final CURRENT or period coverage | [CURRENT Refresh](../alexandria-current-refresh/SKILL.md) (`heterarchy-alexandria compact ...`) |
-| Orphan debt, link evidence or relation suggestions | [Graph Care](../alexandria-graph-care/SKILL.md) (`heterarchy-alexandria graph care ...`) |
+| Project-aware final CURRENT refresh | [CURRENT Refresh](../alexandria-current-refresh/SKILL.md) (`heterarchy-alexandria compact ...`) |
+| Graph projection health, link issues, or typed relations | [Graph Care](../alexandria-graph-care/SKILL.md) (`heterarchy-alexandria graph care ...`) |
 | Read-only note/identity/projection diagnosis | CLI: `heterarchy-alexandria ops verify` with exactly one selector |
 | Source/index/RAG recovery | [Operational Sync](../operational-sync/SKILL.md) (`heterarchy-alexandria ops ...`) |
 | Batch jobs, lost write response or DLQ | [Maintenance and DLQ](../alexandria-maintenance-dlq/SKILL.md) (`heterarchy-alexandria ops queue` / `notes outcome`) |
@@ -68,10 +68,9 @@ receipts (`heterarchy-alexandria notes outcome`) before retry. UNKNOWN or
 corrupt evidence cannot be cured by a fresh key or by calling a timeout a
 failure.
 
-`heterarchy-alexandria ops skill-contract` compares repo skills, registered
-schemas and Active mirrors. Repo edits do not reload a running deployment or
-publish a Vault mirror. A missing capability remains an explicit gap; use
-available exact reads for diagnosis and continue independent work.
+Repo edits do not reload a running deployment. A missing capability remains an
+explicit gap; use available exact reads for diagnosis and continue independent
+work.
 
 Markdown owns note source/relationships; PostgreSQL owns indexed/runtime
 persistence; Rust owns deterministic retrieval/graph compute. Runtime status

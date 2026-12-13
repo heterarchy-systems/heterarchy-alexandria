@@ -6,17 +6,16 @@ mod bulk_embedding_runtime_wire;
 mod compile_plan_wire;
 mod document_index_wire;
 mod fastembed_runtime;
-mod graph_diagnostics_wire;
 mod graph_traversal_wire;
 mod retrieval_kernel_compact;
 
+use bulk_embedding_runtime_wire::EMBEDDING_RUNTIME_CONTRACT_VERSION;
 use compile_plan_wire::{compile_plan_payload, resolve_note_targets_payload};
 use document_index_wire::compute_document_index_batch_payload;
 use fastembed_runtime::{
-    EMBEDDING_RUNTIME_CONTRACT_VERSION, MultilingualE5RuntimeBuilder, MultilingualE5Session,
+    MultilingualE5RuntimeBuilder, MultilingualE5Session,
     create_multilingual_e5_runtime_builder as create_runtime_builder,
 };
-use graph_diagnostics_wire::compute_graph_diagnostics_payload;
 use graph_traversal_wire::{
     compute_graph_candidate_selection_payload, compute_graph_projection_read_payload,
 };
@@ -341,18 +340,6 @@ fn compute_graph_json<'python>(
     let owned_payload = payload.to_vec();
     let encoded = python
         .detach(move || compute_graph_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
-}
-
-#[pyfunction]
-fn compute_graph_diagnostics_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || compute_graph_diagnostics_payload(&owned_payload))
         .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(python, &encoded))
 }
@@ -774,14 +761,14 @@ pub mod heterarchy_alexandria_native {
     use super::{
         MultilingualE5RuntimeBuilder, MultilingualE5Session, analyze_document_batch_json,
         chunk_markdown_batch_json, compile_plan_json, compute_contract_version,
-        compute_document_index_batch_json, compute_graph_diagnostics_json, compute_graph_json,
-        compute_hash_batch_json, create_multilingual_e5_runtime_builder,
-        embedding_runtime_contract_version, extract_reference_batch_json,
-        feature_authority_schema_version, native_build_profile, native_git_revision,
-        native_package_version, read_graph_projection_json, resolve_note_targets_json,
-        retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
-        retrieval_merge_hybrid_indices_with_trace, retrieval_plan_stitched_chunks,
-        retrieval_rank_best_indices, select_graph_projection_candidates_json,
+        compute_document_index_batch_json, compute_graph_json, compute_hash_batch_json,
+        create_multilingual_e5_runtime_builder, embedding_runtime_contract_version,
+        extract_reference_batch_json, feature_authority_schema_version, native_build_profile,
+        native_git_revision, native_package_version, read_graph_projection_json,
+        resolve_note_targets_json, retrieval_hybrid_candidate_limit,
+        retrieval_merge_hybrid_indices, retrieval_merge_hybrid_indices_with_trace,
+        retrieval_plan_stitched_chunks, retrieval_rank_best_indices,
+        select_graph_projection_candidates_json,
     };
 }
 

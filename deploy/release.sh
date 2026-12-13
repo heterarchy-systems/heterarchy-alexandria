@@ -5,7 +5,6 @@ repository=ghcr.io/heterarchy-systems/heterarchy-alexandria
 backend=alexandria_alexandria-backend
 worker=alexandria_alexandria-maintenance-worker
 postgres=alexandria_alexandria-postgres
-redis=alexandria_alexandria-redis
 entrypoint=/usr/local/bin/alexandria-swarm-app
 version=${1:-}
 if [[ $# != 1 || ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -75,41 +74,6 @@ require_no_pending_jobs() {
         fail "Maintenance queue has $pending active jobs. Drain the queue and retry."
 }
 
-wait_for_maintenance_consumer() {
-    local redis_task
-    for attempt in {1..45}; do
-        redis_task=$(running_task "$redis") || return 1
-        if [[ "$redis_task" =~ ^[a-f0-9]+$ ]] &&
-            docker exec "$redis_task" redis-cli CLIENT LIST TYPE normal 2>/dev/null |
-                awk '/cmd=xreadgroup([[:space:]]|$)/ { found=1 } END { exit !found }'; then
-            return 0
-        fi
-        sleep 2
-    done
-    printf 'The backend maintenance consumer did not connect to Redis.\n' >&2
-    return 1
-}
-
-maintenance_queue_enabled_for_task() {
-    local task=$1
-    docker exec -i "$task" /bin/sh -ec '. /run/secrets/settings; exec /app/.venv/bin/python -' <<'PY_CONFIG'
-from importlib import import_module
-from importlib.util import find_spec
-
-legacy_module = "app.platform.config.maintenance_queue_config"
-module = legacy_module if find_spec(legacy_module) else "app.platform.config.redis_config"
-config = import_module(module).MaintenanceQueueConfig()
-print("enabled" if config.queue_enabled else "disabled")
-PY_CONFIG
-}
-
-maintenance_queue_enabled() {
-    local backend_task
-    backend_task=$(running_task "$backend") || return 1
-    [[ "$backend_task" =~ ^[a-f0-9]+$ ]] || return 1
-    maintenance_queue_enabled_for_task "$backend_task"
-}
-
 wait_for_update() {
     local service=$1 expected_state=$2 state
     for attempt in {1..90}; do
@@ -139,7 +103,7 @@ verify_worker_stability() {
 
 ready() {
     curl --noproxy '*' --fail --silent --show-error --max-time 5 http://127.0.0.1:8000/health/ready |
-        jq -e '.status == "ok" and .checks.app == "ok" and .checks.redis == "ok" and .checks.database == "ok"' >/dev/null
+        jq -e '.status == "ok" and .checks.app == "ok" and .checks.database == "ok"' >/dev/null
 }
 
 restore_previous_images() {
@@ -210,24 +174,6 @@ wait_for_task "$backend" "$previous_id" healthy && ready ||
 if [[ "$worker_was_running" == true ]]; then
     wait_for_task "$worker" "$previous_id" running ||
         fail 'The active legacy worker is not healthy.'
-    legacy_worker_task=$(running_task "$worker") ||
-        fail 'The active legacy worker task is missing.'
-    [[ "$legacy_worker_task" =~ ^[a-f0-9]+$ ]] ||
-        fail 'The active legacy worker task is not running.'
-    legacy_queue_enabled=$(maintenance_queue_enabled_for_task "$legacy_worker_task") ||
-        fail 'Could not read the active legacy worker queue setting.'
-    [[ "$legacy_queue_enabled" == enabled || "$legacy_queue_enabled" == disabled ]] ||
-        fail 'The active legacy worker queue setting is invalid.'
-    backend_queue_enabled=$(maintenance_queue_enabled) ||
-        fail 'Could not read the backend queue setting.'
-    [[ "$backend_queue_enabled" == enabled || "$backend_queue_enabled" == disabled ]] ||
-        fail 'The backend queue setting is invalid.'
-    if [[ "$legacy_queue_enabled" == enabled &&
-        "$backend_queue_enabled" != enabled ]]; then
-        fail 'The active legacy worker has queue processing enabled, but the backend does not.'
-    fi
-else
-    legacy_queue_enabled=disabled
 fi
 
 tag="$repository:$version"
@@ -241,10 +187,6 @@ image=$(docker image inspect "$tag" | jq -er --arg repository "$repository" --ar
     | if length == 1 then .[0] else error("expected one published manifest digest") end')
 [[ "$image" =~ @sha256:[a-f0-9]{64}$ ]] || fail 'Expected one published manifest digest.'
 target_id=$(docker image inspect --format '{{.Id}}' "$image")
-docker run --rm --pull=never --network none \
-    --entrypoint /app/.venv/bin/python "$image" \
-    -c 'from app.operations.workers.redis_maintenance_worker import maintenance_worker_lifespan; assert callable(maintenance_worker_lifespan)' ||
-    fail 'The selected image does not include the integrated maintenance consumer.'
 if [[ "$image" == "$previous_ref" ]]; then
     printf 'Alexandria %s is already deployed at %s.\n' "$version" "$image"
     exit 0
@@ -263,18 +205,14 @@ target_schema=$(docker run --rm --pull=never --network none --entrypoint /app/.v
     fail 'The image changes the database schema. Use a separate backed-up migration before this rollout.'
 
 if [[ "$worker_was_running" == true ]]; then
-    if [[ "$legacy_queue_enabled" == enabled ]]; then
-        require_no_pending_jobs
-    fi
+    require_no_pending_jobs
 fi
 
 rollout_started=true
 if [[ "$worker_was_running" == true ]]; then
     docker service scale --detach=true "$worker=0" >/dev/null
     wait_for_worker_stop
-    if [[ "$legacy_queue_enabled" == enabled ]]; then
-        require_no_pending_jobs
-    fi
+    require_no_pending_jobs
 fi
 docker service update --detach=true --with-registry-auth --no-resolve-image \
     --update-order stop-first --update-failure-action pause --update-monitor 15s \
@@ -283,20 +221,6 @@ docker service update --detach=true --with-registry-auth --no-resolve-image \
 wait_for_update "$backend" completed
 wait_for_task "$backend" "$target_id" healthy
 ready
-backend_queue_enabled=$(maintenance_queue_enabled) ||
-    fail 'Could not read the backend queue setting after rollout.'
-case "$backend_queue_enabled" in
-    enabled)
-        wait_for_maintenance_consumer ||
-            fail 'The integrated maintenance consumer did not become active.'
-        ;;
-    disabled)
-        printf 'Maintenance queue processing is disabled in backend settings.\n'
-        ;;
-    *)
-        fail 'The backend queue setting is invalid after rollout.'
-        ;;
-esac
 if worker_service_exists; then
     [[ "$(service_replicas "$worker")" == 0 ]] ||
         fail 'The legacy worker resumed while the integrated backend was starting.'

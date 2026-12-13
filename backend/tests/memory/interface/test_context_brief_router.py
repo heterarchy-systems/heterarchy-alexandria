@@ -9,12 +9,16 @@ from pathlib import Path
 from uuid import uuid4
 
 import anyio
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.main import app
 from app.memory.domain.event_enum.context_enums import ContextKind
+from app.memory.interface.routers.context_retrieval_router import (
+    router as context_retrieval_router,
+)
 from app.shared.infrastructure.database import Database
 
 _BRIEF_CONTENT = (
@@ -76,3 +80,15 @@ def test_tiny_budget_fails_typed_instead_of_empty_success(tmp_path: Path) -> Non
         )
 
     assert tiny.status_code == 422
+
+
+def test_context_retrieval_router_omits_retired_search_route() -> None:
+    """Dead POST /retrieval/search route must stay removed while brief and rag status survive."""
+    registered_paths = {
+        route.path
+        for route in context_retrieval_router.routes
+        if isinstance(route, APIRoute)
+    }
+    assert "/memory/contexts/retrieval/search" not in registered_paths
+    assert "/memory/contexts/retrieval/brief" in registered_paths
+    assert "/memory/contexts/rag/status" in registered_paths

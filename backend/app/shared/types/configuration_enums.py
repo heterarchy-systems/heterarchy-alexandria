@@ -11,4 +11,3 @@ class SettingsModule(StrEnum):
     MEMORY = "memory"
     VAULT = "vault"
     DATABASE = "database"
-    REDIS = "redis"

@@ -9,7 +9,7 @@ Use Alexandria's Core MCP (`alexandria_read_note`, `alexandria_verified_upsert`,
 `alexandria_relate`) and `heterarchy-alexandria notes` CLI boundaries for agent
 writes. Obsidian Markdown is the canonical source; PostgreSQL, FTS, embeddings,
 and graph state are projections. Do not write the Vault directly or mutate
-SQL/Redis to make a projection look healthy.
+PostgreSQL to make a projection look healthy.
 
 ## Select the write boundary
 
@@ -72,9 +72,8 @@ heterarchy-alexandria notes repair \
 
 ## Skills and Memory Compacts
 
-Create or edit Skills in the default `Skills/Drafts/` area. Before Active
-publication, run `heterarchy-alexandria ops skill-contract` and require real
-tool, schema, and build/runtime revision checks.
+Create or edit Skills in the default `Skills/Drafts/` area or the requested
+managed path using the canonical note write boundaries.
 
 Do not directly rewrite a CURRENT Memory Compact through this skill. Use
 [CURRENT Refresh](../alexandria-current-refresh/SKILL.md) for its

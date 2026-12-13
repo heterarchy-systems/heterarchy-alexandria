@@ -4,13 +4,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import cast
 
 from dependency_injector import containers, providers
-from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.mcp_server.runtime_tool_catalog import registered_runtime_tool_names
 from app.memory.application.contexts.graph.context_graph_candidate_expansion_service import (
     ContextGraphCandidateExpansionService,
 )
@@ -44,59 +41,37 @@ from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_
 from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repository import (
     create_postgresql_obsidian_graph_projection_repositories,
 )
-from app.operations.application.diagnostics.operational_retrieval_diagnostics_service import (
-    OperationalRetrievalDiagnosticsService,
-)
 from app.operations.application.readiness.operational_readiness_cache import (
+    InMemoryOperationalReadinessCache,
     NoopOperationalReadinessCache,
+    OperationalDataIntegrityCache,
     OperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_runtime_provenance_service import (
     OperationalRuntimeProvenanceService,
 )
-from app.operations.application.skill_contract.skill_contract_status_service import (
-    SkillContractStatusService,
-)
-from app.operations.application.skill_contract.skill_publication_policy import (
-    configured_skill_runtime_provider,
-)
 from app.operations.application.steward.memory_steward_compact_service import (
     MemoryStewardCompactService,
 )
-from app.operations.application.steward.memory_steward_service import (
-    MemoryStewardDiagnoseService,
-    MemoryStewardSealService,
-)
-from app.operations.infrastructure.redis_operational_readiness_cache import (
-    RedisOperationalReadinessCache,
-    RedisReadinessClient,
-)
 from app.platform.composition.obsidian import create_obsidian_exact_selector_resolver
 from app.platform.composition.operations import (
-    create_maintenance_dead_letter_reader,
-    create_maintenance_dead_letter_writer,
     create_maintenance_job_submitter,
     create_operational_readiness_service,
 )
-from app.platform.composition.recovery import (
-    create_maintenance_dlq_service,
-    create_recovery_callbacks,
-)
 from app.platform.config.app_config import AppConfig
 from app.platform.config.database_config import DatabaseConfig
+from app.platform.config.maintenance_config import (
+    MaintenanceQueueConfig,
+    StatusCacheConfig,
+)
 from app.platform.config.mcp_config import McpApiConfig, McpConfig
 from app.platform.config.memory_config import EmbeddingConfig
-from app.platform.config.redis_config import (
-    MaintenanceQueueConfig,
-    RedisConfig,
-)
 from app.platform.config.vault_config import VaultConfig
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
 from app.shared.infrastructure.database import Database
 from app.shared.infrastructure.postgres_advisory_lock import PostgresAdvisoryLock
-from app.shared.infrastructure.redis_client import initialize_redis_client
 from app.shared.security.secret_cipher import SecretCipher, SecretCipherSettings
 
 
@@ -108,9 +83,8 @@ async def initialize_database(database_url: str) -> AsyncGenerator[Database]:
     the engine must not make canonical source reads depend on PostgreSQL uptime.
 
     Args:
-        database_url [str]: Async SQLAlchemy database URL used to create the resource.
+        database_url: Async SQLAlchemy database URL used to create the resource.
 
-        database_url: Database url used by this operation.
     Yields:
         Database: Initialized database resource for the application lifecycle.
     """
@@ -122,28 +96,32 @@ async def initialize_database(database_url: str) -> AsyncGenerator[Database]:
 
 
 def create_operational_readiness_cache(
-    config: RedisConfig,
-    client: Redis | None,
+    config: StatusCacheConfig,
 ) -> OperationalReadinessCache:
-    """Create an optional Redis readiness cache with a no-op fallback.
+    """Create a process-local monotonic TTL readiness cache or no-op fallback.
 
     Args:
-        config: Validated optional Redis settings.
-        client: Shared process-wide Redis client, or None when disabled.
+        config: Validated in-memory status cache settings.
 
     Returns:
-        Redis-backed or disabled operational-readiness cache.
+        In-memory TTL or disabled operational-readiness cache.
     """
-    if config.url is None or client is None:
+    if not config.cache_enabled:
         return NoopOperationalReadinessCache()
-    return RedisOperationalReadinessCache(
-        client=cast(RedisReadinessClient, client),
+    return InMemoryOperationalReadinessCache(
         ttl_seconds=config.operational_readiness_ttl_seconds,
     )
 
 
 def create_session(database: Database) -> AsyncSession:
-    """Create a request-local async SQLAlchemy session from Database."""
+    """Create a request-local async SQLAlchemy session from Database.
+
+    Args:
+        database: Initialized PostgreSQL database coordinator.
+
+    Returns:
+        Request-scoped or new AsyncSession.
+    """
     return database.session()
 
 
@@ -181,14 +159,20 @@ def create_secret_cipher(config: AppConfig) -> SecretCipher:
         app_env=config.app_env,
         secret_encryption_key=config.secret_encryption_key,
     )
-    cipher = SecretCipher.from_settings(settings)
-    return cipher
+    return SecretCipher.from_settings(settings)
 
 
 def create_graph_signal_provider(
     reader: IObsidianGraphProjectionReader,
 ) -> IContextGraphSignalProvider:
-    """Create Context graph evidence over the active PostgreSQL/Rust projection."""
+    """Create Context graph evidence over the active PostgreSQL/Rust projection.
+
+    Args:
+        reader: PostgreSQL graph projection reader.
+
+    Returns:
+        Context graph signal provider.
+    """
     return ObsidianGraphContextSignalService(reader=reader)
 
 
@@ -197,7 +181,16 @@ def create_graph_candidate_expansion_provider(
     selector: IObsidianGraphCandidateSelectionComputeProvider,
     session: AsyncSession,
 ) -> IContextGraphCandidateExpansionProvider:
-    """Create the measured AUTO-only multi-hop graph expansion provider."""
+    """Create the measured AUTO-only multi-hop graph expansion provider.
+
+    Args:
+        reader: PostgreSQL graph projection reader.
+        selector: Native Rust graph candidate selection compute provider.
+        session: Request-scoped SQLAlchemy async session.
+
+    Returns:
+        Context graph candidate expansion provider.
+    """
     return ContextGraphCandidateExpansionService(
         projection_reader=reader,
         selector=selector,
@@ -239,38 +232,23 @@ class ApplicationContainer(containers.DeclarativeContainer):
     vault_config = providers.Singleton(VaultConfig)
     secret_cipher = providers.Singleton(create_secret_cipher, config=app_config)
     database_config = providers.Singleton(DatabaseConfig)
-    redis_config = providers.Singleton(RedisConfig)
+    status_cache_config = providers.Singleton(StatusCacheConfig)
     maintenance_queue_config = providers.Singleton(MaintenanceQueueConfig)
     database = providers.Resource(
         initialize_database,
         database_url=database_config.provided.url,
     )
-    redis_client = providers.Resource(
-        initialize_redis_client,
-        config=redis_config,
-    )
-    operational_readiness_cache = providers.Factory(
+    operational_readiness_cache = providers.Singleton(
         create_operational_readiness_cache,
-        config=redis_config,
-        client=redis_client,
+        config=status_cache_config,
+    )
+    operational_data_integrity_cache = providers.Singleton(
+        OperationalDataIntegrityCache,
     )
     maintenance_job_submitter = providers.Resource(
         create_maintenance_job_submitter,
-        client=redis_client,
+        database=database,
         config=maintenance_queue_config,
-    )
-    maintenance_dead_letter_reader = providers.Resource(
-        create_maintenance_dead_letter_reader,
-        client=redis_client,
-        config=maintenance_queue_config,
-        submitter=maintenance_job_submitter,
-    )
-    maintenance_dead_letter_writer = providers.Resource(
-        create_maintenance_dead_letter_writer,
-        client=redis_client,
-        config=maintenance_queue_config,
-        submitter=maintenance_job_submitter,
-        reader=maintenance_dead_letter_reader,
     )
     db_session = providers.Factory(create_session, database=database)
     index_maintenance_coordinator = providers.Resource(
@@ -335,10 +313,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         graph_projection_writer=graph_projection_writer,
         index_maintenance_coordinator=index_maintenance_coordinator,
     )
-    operational_retrieval_diagnostics_service = providers.Factory(
-        OperationalRetrievalDiagnosticsService,
-        context_service=memory.context_search_service,
-    )
     recall_exact_selector_resolver = providers.Factory(
         create_obsidian_exact_selector_resolver,
         obsidian_runtime=obsidian.obsidian_runtime,
@@ -355,33 +329,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         OperationalRuntimeProvenanceService,
         config=app_config,
     )
-    skill_contract_status_service = providers.Singleton(
-        SkillContractStatusService,
-        config=app_config,
-        tool_names_provider=registered_runtime_tool_names,
-        runtime_contract_provider=providers.Callable(
-            configured_skill_runtime_provider, config=app_config
-        ),
-        vault_config_store=obsidian.vault_config_store,
-    )
-    maintenance_dlq_service = providers.Factory(
-        create_maintenance_dlq_service,
-        database=database,
-        reader=maintenance_dead_letter_reader,
-        writer=maintenance_dead_letter_writer,
-        archive_namespace=maintenance_queue_config.provided.dead_letter_stream_name,
-    )
-    recovery_callbacks = providers.Factory(
-        create_recovery_callbacks,
-        config=embedding_config,
-        database=database,
-        embedding_owner=memory.context_embedding_recovery_service,
-        graph_factory=obsidian.graph_projection_rebuild_service.provider,
-        links_factory=obsidian.graph_issue_list_service.provider,
-        compact_factory=memory.memory_compact_service.provider,
-        dead_letter_reader=maintenance_dead_letter_reader,
-        dlq_service=maintenance_dlq_service,
-    )
     operational_readiness_service = providers.Factory(
         create_operational_readiness_service,
         config=app_config,
@@ -389,6 +336,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         context_retrieval_runtime=memory.context_retrieval_runtime,
         obsidian_runtime=obsidian.obsidian_runtime,
         readiness_cache=operational_readiness_cache,
+        data_integrity_cache=operational_data_integrity_cache,
         projection_integrity_service=obsidian.context_projection_integrity_service,
         runtime_provenance_service=operational_runtime_provenance_service,
         graph_projection_service=obsidian.graph_projection_rebuild_service,
@@ -397,16 +345,4 @@ class ApplicationContainer(containers.DeclarativeContainer):
         MemoryStewardCompactService,
         context_readiness=memory.context_maintenance_service,
         compact_service=memory.memory_compact_service,
-    )
-    memory_steward_diagnose_service = providers.Factory(
-        MemoryStewardDiagnoseService,
-        readiness_service=operational_readiness_service,
-        maintenance_queue=maintenance_job_submitter,
-        compact_port=memory.memory_compact_service,
-    )
-    memory_steward_seal_service = providers.Factory(
-        MemoryStewardSealService,
-        readiness_service=operational_readiness_service,
-        maintenance_queue=maintenance_job_submitter,
-        compact_port=memory.memory_compact_service,
     )

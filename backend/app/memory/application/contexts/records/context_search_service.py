@@ -5,9 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 
-from app.memory.application.contexts.diagnostics.context_search_trace import (
-    ContextSearchExplainResult,
-)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -20,7 +17,6 @@ from app.memory.application.contexts.records.context_search_executor import (
 )
 from app.memory.application.contexts.records.context_service_ports import (
     ContextRetrievalCanaryPort,
-    ContextSearchDiagnosticsPort,
     ContextTemporalSearchPort,
 )
 from app.memory.application.retrieval.context_brief import (
@@ -29,6 +25,9 @@ from app.memory.application.retrieval.context_brief import (
     build_context_brief,
 )
 from app.memory.application.retrieval.context_pack import select_pack_matches
+from app.memory.application.retrieval.recall.recall_request_cache import (
+    recall_request_cache_scope,
+)
 from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
@@ -63,10 +62,8 @@ from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider
 from app.memory.domain.types.context_payload_types import ContextBriefPayload
 
 
-class ContextSearchService(
-    ContextRetrievalCanaryPort, ContextSearchDiagnosticsPort, ContextTemporalSearchPort
-):
-    """Deliver Context packs, explanations, readiness probes and derived briefs."""
+class ContextSearchService(ContextRetrievalCanaryPort, ContextTemporalSearchPort):
+    """Deliver Context packs, readiness probes and derived briefs."""
 
     def __init__(
         self,
@@ -132,7 +129,7 @@ class ContextSearchService(
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
     ) -> ContextPack:
-        """Return a Context pack for one query without diagnostic instrumentation.
+        """Return a Context pack for one query.
 
         Args:
             query: Search query text.
@@ -151,7 +148,7 @@ class ContextSearchService(
         Returns:
             Context pack containing retrieved matches and warnings.
         """
-        result = await self._executor.execute(
+        return await self._executor.execute(
             query=query,
             strategy=strategy,
             limit=limit,
@@ -164,62 +161,7 @@ class ContextSearchService(
             session_id=session_id,
             include_lifecycle_statuses=include_lifecycle_statuses,
             prefer_memory_functions=prefer_memory_functions,
-            collect_trace=False,
         )
-        return result.pack
-
-    async def explain_search(
-        self,
-        query: str,
-        strategy: RagStrategy = RagStrategy.HYBRID,
-        limit: int = 5,
-        project: str | None = None,
-        kind: ContextKind | None = None,
-        include_scopes: list[ContextScope] | None = None,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
-        prefer_memory_functions: list[MemoryFunction] | None = None,
-    ) -> ContextSearchExplainResult:
-        """Run the same retrieval path while collecting bounded operator diagnostics.
-
-        Args:
-            query: Search query text.
-            strategy: Requested retrieval strategy.
-            limit: Maximum matches.
-            project: Optional project filter.
-            kind: Optional Context kind filter.
-            include_scopes: Optional recall scope filters.
-            workspace_id: Optional workspace filter.
-            agent_id: Optional agent filter.
-            user_id: Optional user filter.
-            session_id: Optional session filter.
-            include_lifecycle_statuses: Optional administrative lifecycle filter.
-            prefer_memory_functions: Optional soft functional-memory preference.
-
-        Returns:
-            Normal Context pack paired with execution diagnostics.
-        """
-        execution = await self._executor.execute(
-            query=query,
-            strategy=strategy,
-            limit=limit,
-            project=project,
-            kind=kind,
-            include_scopes=include_scopes,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
-            user_id=user_id,
-            session_id=session_id,
-            include_lifecycle_statuses=include_lifecycle_statuses,
-            prefer_memory_functions=prefer_memory_functions,
-            collect_trace=True,
-        )
-        if execution.trace is None:
-            raise RuntimeError("CONTEXT_SEARCH_TRACE_UNAVAILABLE")
-        return ContextSearchExplainResult(pack=execution.pack, trace=execution.trace)
 
     async def context_brief(
         self,
@@ -272,62 +214,65 @@ class ContextSearchService(
                 candidate entry or the serialized payload exceeds its cap.
         """
         use_current_filter = not include_lifecycle_statuses
-        pack = await self.search(
-            query=query,
-            strategy=strategy,
-            limit=limit,
-            project=project,
-            kind=kind,
-            include_scopes=include_scopes,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
-            user_id=user_id,
-            session_id=session_id,
-            include_lifecycle_statuses=include_lifecycle_statuses,
-            prefer_memory_functions=prefer_memory_functions,
-        )
-        if use_current_filter:
-            temporal_service = MemoryTemporalRecallService(self)
-            temporal_request = MemoryTemporalRecallRequest(
+        with recall_request_cache_scope():
+            pack = await self.search(
                 query=query,
-                mode=MemoryTemporalRecallMode.CURRENT,
                 strategy=strategy,
                 limit=limit,
                 project=project,
                 kind=kind,
-                include_scopes=tuple(include_scopes or ()),
+                include_scopes=include_scopes,
                 workspace_id=workspace_id,
                 agent_id=agent_id,
                 user_id=user_id,
                 session_id=session_id,
+                include_lifecycle_statuses=include_lifecycle_statuses,
+                prefer_memory_functions=prefer_memory_functions,
             )
-            temporal_pack = await temporal_service.apply_view(pack, temporal_request)
-            backfill_limit = min(max(limit, 1) * 3, 100)
-            if (
-                len(temporal_pack.matches) < len(pack.matches)
-                and backfill_limit > limit
-            ):
-                backfill_pack = await self.search(
+            if use_current_filter:
+                temporal_service = MemoryTemporalRecallService(self)
+                temporal_request = MemoryTemporalRecallRequest(
                     query=query,
+                    mode=MemoryTemporalRecallMode.CURRENT,
                     strategy=strategy,
-                    limit=backfill_limit,
+                    limit=limit,
                     project=project,
                     kind=kind,
-                    include_scopes=include_scopes,
+                    include_scopes=tuple(include_scopes or ()),
                     workspace_id=workspace_id,
                     agent_id=agent_id,
                     user_id=user_id,
                     session_id=session_id,
-                    include_lifecycle_statuses=include_lifecycle_statuses,
-                    prefer_memory_functions=prefer_memory_functions,
                 )
                 temporal_pack = await temporal_service.apply_view(
-                    backfill_pack,
-                    temporal_request,
+                    pack, temporal_request
                 )
-            matches = [item.match for item in temporal_pack.matches]
-        else:
-            matches = list(pack.matches)
+                backfill_limit = min(max(limit, 1) * 3, 100)
+                if (
+                    len(temporal_pack.matches) < len(pack.matches)
+                    and backfill_limit > limit
+                ):
+                    backfill_pack = await self.search(
+                        query=query,
+                        strategy=strategy,
+                        limit=backfill_limit,
+                        project=project,
+                        kind=kind,
+                        include_scopes=include_scopes,
+                        workspace_id=workspace_id,
+                        agent_id=agent_id,
+                        user_id=user_id,
+                        session_id=session_id,
+                        include_lifecycle_statuses=include_lifecycle_statuses,
+                        prefer_memory_functions=prefer_memory_functions,
+                    )
+                    temporal_pack = await temporal_service.apply_view(
+                        backfill_pack,
+                        temporal_request,
+                    )
+                matches = [item.match for item in temporal_pack.matches]
+            else:
+                matches = list(pack.matches)
 
         selected = select_pack_matches(matches)
         suppression_hashes: dict[str, frozenset[str]] | None = None

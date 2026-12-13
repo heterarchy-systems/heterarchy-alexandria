@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -12,7 +10,6 @@ ENV_COMPOSE_PATH = REPOSITORY_ROOT / "env-compose.yml"
 DOCKERFILE_PATH = REPOSITORY_ROOT / "backend" / "Dockerfile"
 ROOT_MAKEFILE_PATH = REPOSITORY_ROOT / "Makefile"
 PERFORMANCE_ENV_PATH = REPOSITORY_ROOT / "runtime-performance.env"
-REDIS_START_PATH = REPOSITORY_ROOT / "scripts" / "redis-start.sh"
 
 
 def _read(path: Path) -> str:
@@ -20,7 +17,7 @@ def _read(path: Path) -> str:
 
 
 def test_app_processes_extend_one_shared_env_compose_contract() -> None:
-    """API and worker should share one explicit application runtime definition."""
+    """Backend service should use one explicit application runtime definition."""
     compose = _read(COMPOSE_PATH)
     shared = _read(ENV_COMPOSE_PATH)
 
@@ -68,11 +65,6 @@ def test_runtime_image_build_requires_and_bakes_one_source_revision() -> None:
     )
     assert "runtime_revision:" in makefile
     assert "runtime_rebuild:" in makefile
-    assert (
-        "docker inspect --format '{{.State.Running}}' alexandria-maintenance-worker"
-        in makefile
-    )
-    assert "Drain active maintenance jobs and stop the legacy" in makefile
     assert "docker compose build alexandria-backend" in makefile
     assert "docker compose up -d --no-build --force-recreate" in makefile
 
@@ -92,27 +84,16 @@ def test_compose_execs_uvicorn_with_in_process_maintenance() -> None:
 
 
 def test_runtime_tuning_is_explicit_and_separate_from_credentials() -> None:
-    """Deterministic performance knobs should not be duplicated in Compose."""
+    """Deterministic embedding performance knobs should not be duplicated in Compose."""
     compose_sources = _read(COMPOSE_PATH) + _read(ENV_COMPOSE_PATH)
     performance = _read(PERFORMANCE_ENV_PATH)
     performance_owned_names = (
-        "SERVICE_REDIS_OPERATIONAL_READINESS_TTL_SECONDS",
-        "SERVICE_REDIS_GRAPH_STATUS_TTL_SECONDS",
-        "SERVICE_REDIS_EMBEDDING_HEALTH_TTL_SECONDS",
         "SERVICE_RAG_EMBEDDING_CACHE_DIR",
         "SERVICE_RAG_EMBEDDING_THREADS",
         "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS",
-        "SERVICE_REDIS_MAINTENANCE_WORKER_CONCURRENCY",
-        "SERVICE_REDIS_MAINTENANCE_BATCH_LIMIT",
-        "SERVICE_REDIS_MAINTENANCE_MAX_ATTEMPTS",
-        "SERVICE_REDIS_MAINTENANCE_RETRY_IDLE_SECONDS",
-        "SERVICE_REDIS_MAINTENANCE_DEDUP_COOLDOWN_SECONDS",
-        "ALEXANDRIA_REDIS_MAXMEMORY",
     )
 
     assert ":-" not in compose_sources
-    assert "SERVICE_REDIS_URL=redis://alexandria-redis:6379/0\n" in performance
-    assert "SERVICE_REDIS_URL" not in compose_sources
     for name in performance_owned_names:
         assert name not in compose_sources
         assert f"{name}=" in performance
@@ -124,17 +105,18 @@ def test_performance_profile_matches_the_measured_single_user_host() -> None:
 
     assert "SERVICE_RAG_EMBEDDING_THREADS=4\n" in performance
     assert "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS=8\n" in performance
-    assert "SERVICE_REDIS_MAINTENANCE_WORKER_CONCURRENCY=1\n" in performance
-    assert "SERVICE_REDIS_MAINTENANCE_BATCH_LIMIT=250\n" in performance
-    assert "SERVICE_REDIS_MAINTENANCE_RETRY_IDLE_SECONDS=120\n" in performance
-    assert "SERVICE_REDIS_MAINTENANCE_DEDUP_COOLDOWN_SECONDS=300\n" in performance
 
 
 def test_compose_uses_postgres_as_the_runtime_database() -> None:
     """PostgreSQL should use explicit Alexandria-owned environment mappings."""
     compose = _read(COMPOSE_PATH)
-    postgres_start = compose.index("  alexandria-postgres:")
-    postgres_end = compose.index("\n  alexandria-redis:", postgres_start)
+    postgres_start = compose.index("\n  alexandria-postgres:")
+    next_sections = [
+        idx
+        for marker in ("\n  alexandria-", "\nvolumes:")
+        if (idx := compose.find(marker, postgres_start + 1)) != -1
+    ]
+    postgres_end = min(next_sections)
     postgres_service = compose[postgres_start:postgres_end]
 
     assert "image: pgvector/pgvector:pg17" in postgres_service
@@ -147,48 +129,3 @@ def test_compose_uses_postgres_as_the_runtime_database() -> None:
     assert "          - postgres\n" in postgres_service
     assert "- postgres-data:/var/lib/postgresql/data" in postgres_service
     assert "  postgres-data:\n" in compose
-
-
-def test_compose_runs_redis_as_a_bounded_queue_safe_store() -> None:
-    """Redis should preserve Streams jobs without becoming canonical storage."""
-    compose = _read(COMPOSE_PATH)
-    script = _read(REDIS_START_PATH)
-    redis_start = compose.index("  alexandria-redis:")
-    redis_end = compose.index("\nvolumes:", redis_start)
-    redis_service = compose[redis_start:redis_end]
-
-    assert "image: redis:8.8.1-alpine" in redis_service
-    assert "      - ./runtime-performance.env\n" in redis_service
-    assert (
-        'entrypoint: ["/bin/sh", "/usr/local/bin/alexandria-redis-start.sh"]'
-        in redis_service
-    )
-    assert (
-        "./scripts/redis-start.sh:/usr/local/bin/alexandria-redis-start.sh:ro"
-        in redis_service
-    )
-    assert '--save ""' in script
-    assert "--appendonly yes" in script
-    assert "--appendfsync everysec" in script
-    assert '--maxmemory "${ALEXANDRIA_REDIS_MAXMEMORY}"' in script
-    assert "--maxmemory-policy noeviction" in script
-    assert '["CMD", "redis-cli", "ping"]' in redis_service
-    assert "- redis-data:/data" in redis_service
-    assert "  redis-data:\n" in compose
-    assert "6379:6379" not in redis_service
-
-
-def test_redis_start_script_fails_closed_for_blank_memory_budget() -> None:
-    """A blank Redis memory budget must fail before the image entrypoint runs."""
-    env = {"PATH": os.environ["PATH"], "ALEXANDRIA_REDIS_MAXMEMORY": "   "}
-
-    result = subprocess.run(
-        ["/bin/sh", str(REDIS_START_PATH)],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode != 0
-    assert "ALEXANDRIA_REDIS_MAXMEMORY must not be blank" in result.stderr

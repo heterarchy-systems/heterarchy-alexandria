@@ -6,8 +6,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from typing_extensions import TypedDict as ClosedTypedDict
 
 from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest import (
@@ -17,17 +17,16 @@ from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest 
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
 from app.obsidian.application.vault.compile_inputs import VaultCompileInputMapper
 from app.obsidian.application.vault.index_errors import VaultIndexDiagnostics
+from app.obsidian.application.vault.vault_lifecycle_contracts import (
+    ObsidianMarkSupersededHook,
+)
+from app.obsidian.application.vault.vault_reindex_scanner import VaultReindexScanner
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
     ObsidianReindexResult,
 )
 from app.obsidian.domain.repositories.index import (
     ObsidianIndexRepositories,
-)
-from app.obsidian.infrastructure.markdown.paths import (
-    canonical_relative_path,
-    discover_managed_markdown_paths,
-    validate_discovered_note_path,
 )
 from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
     ObsidianCheckpointRunStore,
@@ -46,11 +45,6 @@ from app.shared.infrastructure.native_compute.native_compile_plan import (
     create_native_compile_plan_provider,
 )
 from app.shared.types.types_convert_utils import now_utc
-
-if TYPE_CHECKING:
-    from app.obsidian.application.vault.vault_lifecycle_service import (
-        ObsidianMarkSupersededHook,
-    )
 
 
 class CompileReceiptPayload(ClosedTypedDict, closed=True):
@@ -114,8 +108,12 @@ class VaultReindexExecutor:
             Reindex summary with counts and warnings.
         """
         config = self._vault_config_store.current()
-        root = self._root_path(config)
-        if not root.exists():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        root, root_exists = await anyio.to_thread.run_sync(
+            partial(_resolve_existing_root, self._root_path, config),
+            limiter=limiter,
+        )
+        if not root_exists:
             indexed = await self._repository.compilation.list_indexed_note_identifiers()
             return ObsidianReindexResult(
                 files_seen=0,
@@ -126,77 +124,10 @@ class VaultReindexExecutor:
                 ),
                 errors=("Alexandria Obsidian root does not exist",),
             )
-        files_seen = 0
-        files_skipped = 0
-        skip_reasons: dict[str, int] = {}
-        diagnostics = _ReindexDiagnostics()
-        seen_paths: set[str] = set()
-        candidates: list[ContextReindexCandidate] = []
-        discovered_paths = discover_managed_markdown_paths(root)
-        paths_by_logical_identity: dict[str, list[Path]] = {}
-        for path in discovered_paths:
-            physical_relative_path = str(path.relative_to(config.vault_path))
-            logical_relative_path = canonical_relative_path(physical_relative_path)
-            paths_by_logical_identity.setdefault(logical_relative_path, []).append(path)
-        colliding_paths = {
-            relative_path
-            for relative_path, physical_paths in paths_by_logical_identity.items()
-            if len(physical_paths) > 1
-        }
-        for path in discovered_paths:
-            files_seen += 1
-            relative_path = str(path.relative_to(config.vault_path))
-            logical_relative_path = canonical_relative_path(relative_path)
-            if logical_relative_path in colliding_paths:
-                await self._index_diagnostics.record(
-                    relative_path=relative_path,
-                    context_id=self._note_id_from_existing_file(path),
-                    error=ObsidianValidationError(
-                        "CANONICAL_PATH_COLLISION: multiple physical Markdown "
-                        f"paths normalize to {relative_path}"
-                    ),
-                    errors=diagnostics.errors,
-                    details=diagnostics.details,
-                )
-                continue
-            seen_paths.add(relative_path)
-            try:
-                validated_path = validate_discovered_note_path(
-                    vault_path=config.vault_path,
-                    managed_root=config.alexandria_root,
-                    candidate=path,
-                )
-                payload = note_index_from_path(
-                    path=validated_path,
-                    relative_path=relative_path,
-                    alexandria_root=config.alexandria_root,
-                )
-                if payload is None:
-                    await self._repository.errors.clear_index_error(relative_path)
-                    files_skipped += 1
-                    skip_reasons["missing_alexandria_frontmatter"] = (
-                        skip_reasons.get("missing_alexandria_frontmatter", 0) + 1
-                    )
-                    continue
-                candidates.append(
-                    ContextReindexCandidate(path=validated_path, payload=payload)
-                )
-            except (
-                OSError,
-                ValueError,
-                ObsidianIndexWriteError,
-                ObsidianValidationError,
-            ) as exc:
-                await self._index_diagnostics.record(
-                    relative_path=relative_path,
-                    context_id=self._note_id_from_existing_file(path),
-                    error=exc,
-                    errors=diagnostics.errors,
-                    details=diagnostics.details,
-                )
-        previous_states = (
-            await self._repository.compilation.list_compiled_document_states()
+        incremental_states = (
+            await self._repository.compilation.list_incremental_document_states()
         )
+        previous_by_path = {state.relative_path: state for state in incremental_states}
         current_embedding_fingerprint_key = (
             self._embedding_fingerprint_key or "__embedding_disabled__"
         )
@@ -208,19 +139,66 @@ class VaultReindexExecutor:
                 or "__embedding_incomplete__"
             )
         )
+        scanner = VaultReindexScanner(
+            note_indexer=note_index_from_path,
+            note_id_from_existing_file=self._note_id_from_existing_file,
+        )
+        scan = await anyio.to_thread.run_sync(
+            partial(
+                scanner.scan,
+                vault_path=config.vault_path,
+                alexandria_root=config.alexandria_root,
+                root=root,
+                previous_by_path=previous_by_path,
+            ),
+            limiter=limiter,
+        )
+        diagnostics = _ReindexDiagnostics()
+        for scan_error in scan.errors:
+            await self._index_diagnostics.record(
+                relative_path=scan_error.relative_path,
+                context_id=scan_error.context_id,
+                error=scan_error.error,
+                errors=diagnostics.errors,
+                details=diagnostics.details,
+            )
+        files_skipped = 0
+        skip_reasons: dict[str, int] = {}
+        for unmanaged_path in scan.unmanaged_paths:
+            await self._repository.errors.clear_index_error(unmanaged_path)
+            files_skipped += 1
+            skip_reasons["missing_alexandria_frontmatter"] = (
+                skip_reasons.get("missing_alexandria_frontmatter", 0) + 1
+            )
+        embedding_policy_changed = (
+            previous_embedding_fingerprint_key != current_embedding_fingerprint_key
+        )
         policy = self._compile_inputs.policy(current_embedding_fingerprint_key)
         current_documents = [
-            self._compile_inputs.document(candidate) for candidate in candidates
+            self._compile_inputs.document(candidate)
+            for candidate in scan.parsed_candidates
         ]
+        current_documents.extend(
+            self._compile_inputs.unchanged_document(
+                state,
+                include_details=embedding_policy_changed,
+            )
+            for state in scan.unchanged_states
+        )
+        current_documents.sort(key=lambda document: document["relative_path"])
         compile_provider = create_native_compile_plan_provider()
         previous_snapshot = self._compile_inputs.previous_snapshot(
-            states=previous_states,
+            states=incremental_states,
             embedding_fingerprint_key=previous_embedding_fingerprint_key,
         )
-        plan: CompilePlanResult = compile_provider.compile(
-            policy=policy,
-            current_documents=current_documents,
-            previous=previous_snapshot,
+        plan: CompilePlanResult = await anyio.to_thread.run_sync(
+            partial(
+                compile_provider.compile,
+                policy=policy,
+                current_documents=current_documents,
+                previous=previous_snapshot,
+            ),
+            limiter=limiter,
         )
         for diagnostic in plan["diagnostics"]:
             await self._index_diagnostics.record(
@@ -231,7 +209,8 @@ class VaultReindexExecutor:
                 details=diagnostics.details,
             )
         payload_by_path = {
-            candidate.payload.relative_path: candidate for candidate in candidates
+            candidate.payload.relative_path: candidate
+            for candidate in scan.parsed_candidates
         }
         resolved_targets: dict[str, dict[str, str]] = {}
         indexed_candidates: list[ContextReindexCandidate] = []
@@ -297,7 +276,7 @@ class VaultReindexExecutor:
             tuple(
                 removal["relative_path"]
                 for removal in plan["removals"]
-                if removal["relative_path"] not in seen_paths
+                if removal["relative_path"] not in scan.seen_paths
             )
         )
         edge_targets_resolved = sum(
@@ -329,7 +308,7 @@ class VaultReindexExecutor:
         )
         await save_compile_receipt(vault_path=config.vault_path, receipt=receipt)
         return ObsidianReindexResult(
-            files_seen=files_seen,
+            files_seen=scan.files_seen,
             files_indexed=len(successfully_reconciled),
             files_skipped=files_skipped,
             stale_marked=stale_marked,
@@ -358,3 +337,20 @@ async def save_compile_receipt(
     await run_critical_sync(
         partial(store.save, idempotency_key="compile-receipt:latest", record=receipt)
     )
+
+
+def _resolve_existing_root(
+    root_path: Callable[[ObsidianVaultConfig], Path],
+    config: ObsidianVaultConfig,
+) -> tuple[Path, bool]:
+    """Resolve the managed root path and check existence off the event loop.
+
+    Args:
+        root_path: Managed-root resolver bound by the lifecycle service.
+        config: Current Obsidian vault configuration.
+
+    Returns:
+        Tuple of resolved root path and whether it exists on disk.
+    """
+    root = root_path(config)
+    return root, root.exists()

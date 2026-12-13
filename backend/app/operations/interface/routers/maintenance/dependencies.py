@@ -1,54 +1,27 @@
-"""Redis Streams maintenance job submission and status routes."""
+"""Dependency guards for PostgreSQL maintenance job routes."""
 
 from fastapi import HTTPException, status
 
-from app.operations.application.maintenance_dlq_service import (
-    MaintenanceDeadLetterLifecycleService,
-)
-from app.operations.application.maintenance_job_queue import (
-    MaintenanceDeadLetterReader,
-    MaintenanceJobSubmitter,
-)
+from app.operations.application.maintenance_job_queue import MaintenanceJobSubmitter
 
 
 def _required_submitter(
     submitter: MaintenanceJobSubmitter | None,
 ) -> MaintenanceJobSubmitter:
-    """Execute required submitter.
+    """Require an active maintenance job queue submitter.
 
     Args:
-        submitter: Submitter used by this operation.
+        submitter: Optional injected maintenance queue submitter.
 
     Returns:
-        MaintenanceJobSubmitter result produced by required submitter.
+        Active MaintenanceJobSubmitter instance.
+
+    Raises:
+        HTTPException: 503 when maintenance queueing is disabled.
     """
     if submitter is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is disabled",
+            detail="Maintenance queue is disabled",
         )
     return submitter
-
-
-def _required_dead_letter_reader(
-    reader: MaintenanceDeadLetterReader | None,
-) -> MaintenanceDeadLetterReader:
-    """Require the composed DLQ reader capability."""
-    if reader is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Redis maintenance queue is disabled",
-        )
-    return reader
-
-
-def _required_dlq_service(
-    service: MaintenanceDeadLetterLifecycleService | None,
-) -> MaintenanceDeadLetterLifecycleService:
-    """Require the composed DLQ lifecycle application service."""
-    if service is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Maintenance DLQ lifecycle is disabled",
-        )
-    return service

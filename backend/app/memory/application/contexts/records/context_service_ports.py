@@ -5,9 +5,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from app.memory.application.contexts.diagnostics.context_search_trace import (
-    ContextSearchExplainResult,
-)
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
     ContextReindexResult,
@@ -17,7 +14,6 @@ from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextRecallLifecycleStatus,
     ContextScope,
-    MemoryFunction,
     RagStrategy,
 )
 
@@ -56,46 +52,6 @@ class ContextRetrievalCanaryPort(ABC):
         """
 
 
-class ContextSearchDiagnosticsPort(ABC):
-    """Expose explain-only Context retrieval diagnostics to operational tooling."""
-
-    @abstractmethod
-    async def explain_search(
-        self,
-        query: str,
-        strategy: RagStrategy = RagStrategy.HYBRID,
-        limit: int = 5,
-        project: str | None = None,
-        kind: ContextKind | None = None,
-        include_scopes: list[ContextScope] | None = None,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
-        prefer_memory_functions: list[MemoryFunction] | None = None,
-    ) -> ContextSearchExplainResult:
-        """Run normal Context recall with bounded execution diagnostics.
-
-        Args:
-            query: Search query text.
-            strategy: Requested retrieval strategy.
-            limit: Maximum matches.
-            project: Optional project filter.
-            kind: Optional Context kind filter.
-            include_scopes: Optional recall scope filters.
-            workspace_id: Optional workspace filter.
-            agent_id: Optional agent filter.
-            user_id: Optional user filter.
-            session_id: Optional session filter.
-            include_lifecycle_statuses: Optional administrative lifecycle filter.
-            prefer_memory_functions: Optional soft functional-memory preference.
-
-        Returns:
-            Normal Context pack paired with bounded retrieval execution diagnostics.
-        """
-
-
 class ContextEmbeddingReindexPort(ABC):
     """Expose bounded Context embedding reindex capability."""
 
@@ -124,7 +80,7 @@ class ContextRecoveryPort(ContextReadinessPort, ContextEmbeddingReindexPort, ABC
 
 
 class ContextTemporalSearchPort(ABC):
-    """Expose ranked Context search to temporal reconciliation."""
+    """Expose ranked Context search to temporal and high-level recall callers."""
 
     @abstractmethod
     async def search(

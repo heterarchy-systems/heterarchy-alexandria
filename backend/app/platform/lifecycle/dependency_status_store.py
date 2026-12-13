@@ -18,12 +18,10 @@ from app.platform.lifecycle.dependency_health_enums import (
 class DependencyStatusStore:
     """Mutable lifecycle-owned dependency health status store."""
 
-    redis_status: DependencyHealthStatus = DependencyHealthStatus.DISABLED
     database_status: DependencyHealthStatus = DependencyHealthStatus.DISABLED
 
     def mark_all_draining(self) -> None:
         """Move all healthy dependencies to draining state."""
-        self.redis_status = dependency_status_when_lifecycle_drains(self.redis_status)
         self.database_status = dependency_status_when_lifecycle_drains(
             self.database_status
         )
@@ -88,8 +86,16 @@ def _status_for(
     store: DependencyStatusStore,
     dependency: PlatformDependency,
 ) -> DependencyHealthStatus:
-    if dependency is PlatformDependency.REDIS:
-        return store.redis_status
+    """Read the status for a tracked platform dependency.
+
+    Args:
+        store: Lifecycle dependency status store.
+        dependency: Target platform dependency.
+
+    Returns:
+        Current dependency health status.
+    """
+    del dependency
     return store.database_status
 
 
@@ -98,7 +104,12 @@ def _set_status(
     dependency: PlatformDependency,
     status: DependencyHealthStatus,
 ) -> None:
-    if dependency is PlatformDependency.REDIS:
-        store.redis_status = status
-        return
+    """Update the status for a tracked platform dependency.
+
+    Args:
+        store: Lifecycle dependency status store.
+        dependency: Target platform dependency.
+        status: New dependency health status.
+    """
+    del dependency
     store.database_status = status

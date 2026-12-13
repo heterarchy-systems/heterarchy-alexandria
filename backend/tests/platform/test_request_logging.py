@@ -88,10 +88,8 @@ def test_request_log_metadata_preserves_failures_and_debugs_successes(
     [
         ("/health/live", 200, True),
         ("/health/ready", 302, True),
-        ("/health/heartbeat", 399, True),
         ("/health/live", 400, False),
         ("/health/ready", 401, False),
-        ("/health/heartbeat", 403, False),
         ("/health/live", 503, False),
         ("/other", 200, False),
     ],

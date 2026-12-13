@@ -1,4 +1,4 @@
-"""Typer commands for Alexandria graph care, orphan census, and typed relations."""
+"""Typer commands for Alexandria graph projection care and typed relations."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from typing import Annotated
 
 import typer
 
-from app.cli import maintenance_command_context
+import app.cli.maintenance_command_context as maintenance_command_context
 from app.cli.gateways.graph_http_gateway import GraphHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.type_validate.command_option_enums import GraphCareAction, OrphanDecision
+from app.cli.type_validate.command_option_enums import GraphCareAction
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
 
 
@@ -114,76 +114,46 @@ class GraphCliCommands:
                 help="Graph care operation to execute.",
             ),
         ] = GraphCareAction.PROJECTION_STATUS,
-        project: Annotated[
-            str | None,
-            typer.Option("--project", help="Optional project filter for list_orphans."),
-        ] = None,
         note_id: Annotated[
             str | None,
             typer.Option(
                 "--note-id",
-                help="Note identifier for issues, status, acknowledge, or suggestions.",
+                help="Source note identifier filter for list_issues.",
             ),
         ] = None,
         path: Annotated[
             str | None,
             typer.Option(
                 "--path",
-                help="Vault-relative note path for list_issues or suggest_relations.",
+                help="Vault-relative source note path filter for list_issues.",
             ),
         ] = None,
         code: Annotated[
             str | None,
             typer.Option("--code", help="Optional issue code filter for list_issues."),
         ] = None,
-        decision: Annotated[
-            OrphanDecision | None,
-            typer.Option(
-                "--decision",
-                case_sensitive=True,
-                help="Orphan disposition for acknowledge_orphan.",
-            ),
-        ] = None,
-        reason: Annotated[
-            str | None,
-            typer.Option(
-                "--reason",
-                help="Rationale required when acknowledging IGNORED_WITH_REASON.",
-            ),
-        ] = None,
-        acknowledged_by: Annotated[
-            str,
-            typer.Option(
-                "--acknowledged-by",
-                help="Operator or agent identity for acknowledge_orphan.",
-            ),
-        ] = "agent",
         limit: Annotated[
             int,
             typer.Option(
                 "--limit",
-                help="Maximum issues, orphans, or relation suggestions to return.",
+                help="Maximum issues to return for list_issues.",
             ),
         ] = 50,
         cursor: Annotated[
             str | None,
             typer.Option(
                 "--cursor",
-                help="Keyset pagination cursor for list_issues or list_orphans.",
+                help="Keyset pagination cursor for list_issues.",
             ),
         ] = None,
     ) -> int:
-        """Inspect or rebuild graph projection, audit link/orphan debt, or suggest relations.
+        """Inspect or rebuild graph projection or list link issues.
 
         Args:
             action: Graph care operation to perform.
-            project: Optional project filter.
-            note_id: Optional note identifier.
-            path: Optional vault-relative note path.
+            note_id: Optional source note identifier filter.
+            path: Optional vault-relative source note path filter.
             code: Optional issue code filter.
-            decision: Optional orphan acknowledgement disposition.
-            reason: Optional acknowledgement rationale.
-            acknowledged_by: Operator or agent identity.
             limit: Maximum records returned.
             cursor: Optional pagination cursor.
 
@@ -194,13 +164,9 @@ class GraphCliCommands:
         return maintenance_command_context.run_api_command(
             lambda client: GraphHttpGateway(client).care(
                 action=action,
-                project=project,
                 note_id=note_id,
                 path=path,
                 code=code,
-                decision=decision,
-                reason=reason,
-                acknowledged_by=acknowledged_by,
                 limit=limit,
                 cursor=cursor,
             )
@@ -295,7 +261,7 @@ class GraphCliCommands:
 
 
 graph_app = typer.Typer(
-    help="Audit graph projection health, orphan census debt, and typed note relations.",
+    help="Audit graph projection health, link issues, and typed note relations.",
     no_args_is_help=True,
     add_completion=False,
 )

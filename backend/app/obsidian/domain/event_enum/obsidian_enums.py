@@ -13,16 +13,6 @@ class ObsidianIdentityResolution(StrEnum):
     NEW = "NEW_CANONICAL_IDENTITY"
 
 
-class TemporalCoverageState(StrEnum):
-    """Per-family coverage classification for one target date."""
-
-    OPEN = "OPEN"
-    NOT_EXPECTED = "NOT_EXPECTED"
-    MISSING = "MISSING"
-    BACKFILL = "BACKFILL"
-    COMPLETE = "COMPLETE"
-
-
 class AlexandriaNoteType(StrEnum):
     """Managed Alexandria Markdown note kinds."""
 

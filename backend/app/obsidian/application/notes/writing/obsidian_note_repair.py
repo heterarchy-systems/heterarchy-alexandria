@@ -8,10 +8,8 @@ from functools import partial
 import anyio
 import anyio.to_thread
 
+import app.obsidian.application.notes.writing.obsidian_note_persistence as source_persistence
 from app.obsidian.application.notes.obsidian_note_indexer import read_source_text
-from app.obsidian.application.notes.writing import (
-    obsidian_note_persistence as source_persistence,
-)
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianFrontmatterRepairResult,
     ObsidianIndexError,
@@ -38,11 +36,6 @@ from app.obsidian.infrastructure.markdown.paths import (
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
-)
-from app.operations.application.skill_contract.skill_publication_policy import (
-    SkillPublicationPolicy,
-    active_skill_path,
-    default_skill_publication_policy,
 )
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -88,7 +81,6 @@ class ObsidianNoteRepair:
         vault_config_store: ObsidianVaultConfigStore,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         record_index_error: Callable[[ObsidianIndexError], Awaitable[None]],
-        skill_publication_policy: SkillPublicationPolicy | None,
     ) -> None:
         """Bind the repair operations to the shared source and write lane.
 
@@ -97,13 +89,11 @@ class ObsidianNoteRepair:
             vault_config_store: Authoritative runtime Vault location.
             index_maintenance_coordinator: Existing source mutation lock owner.
             record_index_error: Best-effort owner for reindex diagnostics.
-            skill_publication_policy: Loaded policy for Active Skill repair.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._record_index_error = record_index_error
-        self._skill_publication_policy = skill_publication_policy
 
     async def repair_note_raw(
         self,
@@ -129,8 +119,8 @@ class ObsidianNoteRepair:
         Returns:
             The repaired note as parsed and indexed after the write.
         """
-        async with self._index_maintenance_coordinator.operation(
-            "obsidian_raw_repair", wait=True
+        async with self._index_maintenance_coordinator.write_operation(
+            "obsidian_raw_repair"
         ):
             safe_path = str(safe_relative_path(path))
             config = self._vault_config_store.current()
@@ -167,14 +157,6 @@ class ObsidianNoteRepair:
                     "secret-like values; submit the exact source bytes instead"
                 )
             content = raw_content
-            if active_skill_path(safe_path):
-                policy = (
-                    self._skill_publication_policy
-                    or default_skill_publication_policy(None)
-                )
-                content = await anyio.to_thread.run_sync(
-                    partial(policy.validate_markdown, content, path=safe_path)
-                )
             try:
                 parse_markdown_document(content)
             except ValueError as exc:
@@ -256,8 +238,8 @@ class ObsidianNoteRepair:
             ObsidianValidationError: When the repair cannot preserve the body
                 or the replacement is not acceptable canonical frontmatter.
         """
-        async with self._index_maintenance_coordinator.operation(
-            "obsidian_frontmatter_repair", wait=True
+        async with self._index_maintenance_coordinator.write_operation(
+            "obsidian_frontmatter_repair"
         ):
             safe_path = str(safe_relative_path(path))
             config = self._vault_config_store.current()
@@ -310,14 +292,6 @@ class ObsidianNoteRepair:
                     "secret-like values; repair must fail closed"
                 )
             repaired_text = rendered_block + body_before
-            if active_skill_path(safe_path):
-                policy = (
-                    self._skill_publication_policy
-                    or default_skill_publication_policy(None)
-                )
-                repaired_text = await anyio.to_thread.run_sync(
-                    partial(policy.validate_markdown, repaired_text, path=safe_path)
-                )
             try:
                 index_payload = await run_critical_sync(
                     partial(

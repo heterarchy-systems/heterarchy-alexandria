@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from app.cli import maintenance_command_context
+import app.cli.maintenance_command_context as maintenance_command_context
 from app.cli.gateways.notes_http_gateway import NotesMaintenanceHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
 from app.cli.type_validate.command_option_enums import MutationOperationKindOption

@@ -1,4 +1,4 @@
-"""Typer commands for Memory Steward readiness, coverage, and compact lifecycles."""
+"""Typer commands for Memory Steward readiness and compact lifecycles."""
 
 from __future__ import annotations
 
@@ -6,13 +6,12 @@ from typing import Annotated
 
 import typer
 
-from app.cli import maintenance_command_context
+import app.cli.maintenance_command_context as maintenance_command_context
 from app.cli.gateways.compact_http_gateway import (
     CompactDraftHttpGateway,
     CompactHttpGateway,
 )
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.type_validate.command_option_enums import StewardReadinessMode
 from app.cli.type_validate.command_options import (
     ApplyOption,
     CoveredToOption,
@@ -24,26 +23,17 @@ from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatu
 
 
 class CompactStewardCommands:
-    """Typer command handlers for compact readiness, coverage, refresh, and reads."""
+    """Typer command handlers for compact readiness, refresh, and reads."""
 
     @staticmethod
     def readiness(
-        mode: Annotated[
-            StewardReadinessMode,
-            typer.Option(
-                "--mode",
-                case_sensitive=True,
-                help="Steward inspection mode (compact, diagnose, or seal).",
-            ),
-        ] = StewardReadinessMode.COMPACT,
         project: ProjectOption = None,
         max_compact_age_days: MaxCompactAgeDaysOption = 30,
     ) -> int:
-        """Inspect Memory Steward compact readiness, full diagnostics, or seal verdict.
+        """Inspect Memory Steward compact readiness.
 
         Args:
-            mode: Steward inspection mode.
-            project: Optional project scope filter for compact mode.
+            project: Optional project scope filter.
             max_compact_age_days: Maximum acceptable age for CURRENT compact freshness.
 
         Returns:
@@ -52,83 +42,8 @@ class CompactStewardCommands:
 
         return maintenance_command_context.run_api_command(
             lambda client: CompactHttpGateway(client).readiness(
-                mode=mode,
                 project=project,
                 max_compact_age_days=max_compact_age_days,
-            )
-        )
-
-    @staticmethod
-    def coverage(
-        project: Annotated[
-            str,
-            typer.Option("--project", help="Project identity to evaluate."),
-        ],
-        start_date: Annotated[
-            str,
-            typer.Option("--start-date", help="Inclusive ISO start date (YYYY-MM-DD)."),
-        ],
-        end_date: Annotated[
-            str,
-            typer.Option("--end-date", help="Inclusive ISO end date (YYYY-MM-DD)."),
-        ],
-        family: Annotated[
-            list[str] | None,
-            typer.Option(
-                "--family",
-                help="Expected report family name (repeatable).",
-            ),
-        ] = None,
-        not_expected_json: Annotated[
-            str | None,
-            typer.Option(
-                "--not-expected-json",
-                help="Inline JSON array (or @path) of {'family', 'date'} exclusions.",
-            ),
-        ] = None,
-        not_expected_file: Annotated[
-            str | None,
-            typer.Option(
-                "--not-expected-file",
-                help="File path (or '-' for stdin) with JSON exclusion array.",
-            ),
-        ] = None,
-        timezone: Annotated[
-            str,
-            typer.Option(
-                "--timezone",
-                help="IANA timezone for open-day and week boundary calculations.",
-            ),
-        ] = "Asia/Seoul",
-    ) -> int:
-        """Compute deterministic temporal packet coverage across a date range.
-
-        Args:
-            project: Project identity whose packets are evaluated.
-            start_date: Inclusive ISO start date.
-            end_date: Inclusive ISO end date.
-            family: Optional list of expected report families.
-            not_expected_json: Optional inline JSON array or ``@path`` of exclusions.
-            not_expected_file: Optional file path or ``-`` for stdin exclusions JSON.
-            timezone: IANA timezone name.
-
-        Returns:
-            Process-style exit code.
-        """
-        not_expected = InputPayloadReader.read_string_map_list(
-            not_expected_json,
-            not_expected_file,
-            field_name="not-expected",
-        )
-
-        return maintenance_command_context.run_api_command(
-            lambda client: CompactHttpGateway(client).temporal_coverage(
-                project=project,
-                start_date=start_date,
-                end_date=end_date,
-                families=family,
-                not_expected=not_expected,
-                timezone=timezone,
             )
         )
 
@@ -414,12 +329,11 @@ class CompactDraftCommands:
 
 
 compact_app = typer.Typer(
-    help="Inspect Memory Steward readiness, temporal coverage, and Memory Compacts.",
+    help="Inspect Memory Steward readiness and Memory Compacts.",
     no_args_is_help=True,
     add_completion=False,
 )
 compact_app.command("readiness")(CompactStewardCommands.readiness)
-compact_app.command("coverage")(CompactStewardCommands.coverage)
 compact_app.command("refresh")(CompactStewardCommands.refresh)
 compact_app.command("get")(CompactStewardCommands.get)
 compact_app.command("edit")(CompactDraftCommands.edit)

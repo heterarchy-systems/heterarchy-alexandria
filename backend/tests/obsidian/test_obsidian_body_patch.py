@@ -364,15 +364,6 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
                     expected_content_hash=raw.content_hash,
                     replacements=(("covered-through21", "alias attempt"),),
                 )
-            with pytest.raises(
-                ObsidianValidationError,
-                match="BODY_PATCH_SKILL_PATH_UNSUPPORTED",
-            ):
-                await service.notes.body_patcher.patch_note_body(
-                    path="Alexandria/Skills/Active/synthetic-active.md",
-                    expected_content_hash=raw.content_hash,
-                    replacements=(("covered-through21", "skill attempt"),),
-                )
             assert active_target.read_bytes() == original_bytes
             assert alias_path.is_symlink()
 

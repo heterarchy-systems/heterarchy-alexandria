@@ -1,6 +1,6 @@
 ---
 name: alexandria-current-refresh
-description: Draft, semantically edit, review and promote a project CURRENT Memory Compact with exact source/body fences; inspect temporal coverage before daily, weekly or monthly close decisions.
+description: Draft, semantically edit, review and promote a project CURRENT Memory Compact with exact source/body fences.
 ---
 
 # Alexandria CURRENT Refresh
@@ -18,9 +18,6 @@ returned hashes. A source origin type is not its privacy scope;
 AGENT/USER/SESSION/WORKSPACE-private observations cannot be exposed through
 public project CURRENT. Never invent IDs or echo a requested hash as observed
 source evidence.
-
-For date-based closure, read [Temporal coverage](references/temporal-coverage.md).
-OPEN days and missing expected sources cannot become a terminal all-clear.
 
 ## Draft, edit, review, apply
 

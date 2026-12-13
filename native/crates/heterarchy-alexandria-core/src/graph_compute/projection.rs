@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use caseless::default_case_fold_str;
 use unicode_normalization::UnicodeNormalization;
 
-use super::{
+use super::types::{
     AmbiguousLinkName, GraphIndexStatus, GraphProjection, GraphProjectionBatch,
     GraphProjectionEdge, GraphProjectionIssue, GraphProjectionIssueCode, GraphProjectionMetrics,
     GraphProjectionNode, GraphSourceEdge, GraphSourceNote, GraphStructuralDiagnostics,

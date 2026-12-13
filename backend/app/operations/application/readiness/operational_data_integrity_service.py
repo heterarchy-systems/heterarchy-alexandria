@@ -12,6 +12,10 @@ from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
 from app.obsidian.domain.entities.obsidian_raw_source_snapshot import (
     ObsidianRawSourceSnapshot,
 )
+from app.operations.application.readiness.operational_readiness_cache import (
+    OperationalDataIntegrityCache,
+    OperationalDataIntegrityCacheKey,
+)
 from app.operations.domain.entities.operational_data_integrity import (
     OperationalDataIntegritySnapshot,
     OperationalDataIntegrityWarning,
@@ -56,26 +60,47 @@ class _RawFrontmatterField:
 class OperationalDataIntegrityService:
     """Inspect managed Markdown selected by the Obsidian inventory boundary."""
 
-    def __init__(self, obsidian_service: ObsidianDataIntegrityPort) -> None:
+    def __init__(
+        self,
+        obsidian_service: ObsidianDataIntegrityPort,
+        cache: OperationalDataIntegrityCache | None = None,
+    ) -> None:
         """Create the diagnostic service.
 
         Args:
             obsidian_service: Obsidian status and bounded raw-source boundary.
+            cache: Optional process-scoped cache keyed by vault state and revision.
         """
         self._obsidian_service = obsidian_service
+        self._cache = cache
 
     async def snapshot(
         self,
         vault_status: ObsidianVaultStatus,
+        *,
+        current_source_revision: str | None = None,
     ) -> OperationalDataIntegritySnapshot:
         """Scan canonical managed Markdown and persisted index errors.
 
         Args:
             vault_status: Status already collected for operational readiness.
+            current_source_revision: Optional PostgreSQL source revision token for caching.
 
         Returns:
             Aggregated, non-mutating data-integrity diagnostics.
         """
+        cache_key = (
+            _data_integrity_cache_key(
+                vault_status=vault_status,
+                current_source_revision=current_source_revision,
+            )
+            if self._cache is not None and current_source_revision is not None
+            else None
+        )
+        if self._cache is not None and cache_key is not None:
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
         if not vault_status.vault_exists or not vault_status.alexandria_root_exists:
             return await run_critical_sync(
                 lambda: build_integrity_snapshot(
@@ -94,12 +119,51 @@ class OperationalDataIntegrityService:
                     inventory_error=True,
                 )
             )
-        return await run_critical_sync(
+        result = await run_critical_sync(
             lambda: build_integrity_snapshot(
                 vault_status=vault_status,
                 source_snapshot=source_snapshot,
             )
         )
+        if (
+            self._cache is not None
+            and cache_key is not None
+            and not any(
+                warning.code is OperationalDataIntegrityWarningCode.INVENTORY_SCAN_ERROR
+                for warning in result.warnings
+            )
+        ):
+            self._cache.set(cache_key, result)
+        return result
+
+
+def _data_integrity_cache_key(
+    vault_status: ObsidianVaultStatus,
+    current_source_revision: str,
+) -> OperationalDataIntegrityCacheKey:
+    """Build a deterministic cache key from observed vault counts and revision.
+
+    Args:
+        vault_status: Observed Obsidian vault counts and persisted index errors.
+        current_source_revision: Observed PostgreSQL source revision token.
+
+    Returns:
+        Frozen cache key matching unchanged vault metadata and index state.
+    """
+    return OperationalDataIntegrityCacheKey(
+        vault_path=vault_status.vault_path,
+        alexandria_root=vault_status.alexandria_root,
+        vault_exists=vault_status.vault_exists,
+        alexandria_root_exists=vault_status.alexandria_root_exists,
+        indexed_notes=vault_status.indexed_notes,
+        stale_notes=vault_status.stale_notes,
+        error_notes=vault_status.error_notes,
+        index_errors_signature=tuple(
+            (error.note_path, error.context_id, error.error_code.value)
+            for error in vault_status.index_errors
+        ),
+        current_source_revision=current_source_revision,
+    )
 
 
 def build_integrity_snapshot(

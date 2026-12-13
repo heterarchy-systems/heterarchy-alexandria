@@ -24,10 +24,9 @@ from app.obsidian.application.service.obsidian_service_ports import (
     ObsidianDataIntegrityPort,
     ObsidianReadinessPort,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError
-from app.operations.application.backup.operational_recovery_history import (
-    active_recovery_run_id,
-    last_successful_recovery_run_id,
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianIndexError,
+    ObsidianVaultStatus,
 )
 from app.operations.application.readiness.operational_data_integrity_service import (
     OperationalDataIntegrityService,
@@ -36,6 +35,7 @@ from app.operations.application.readiness.operational_database_probe import (
     OperationalDatabaseProbe,
 )
 from app.operations.application.readiness.operational_readiness_cache import (
+    OperationalDataIntegrityCache,
     OperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_retrieval_canary_service import (
@@ -62,7 +62,6 @@ from app.operations.application.readiness.policy.operational_subsystem_snapshots
     rag_snapshot,
 )
 from app.operations.domain.entities.operational_data_integrity import (
-    OperationalDataIntegritySnapshot,
     unchecked_data_integrity_snapshot,
 )
 from app.operations.domain.entities.operational_readiness import (
@@ -98,7 +97,7 @@ __all__ = (
 
 type _VaultProbeResult = tuple[
     OperationalVaultSnapshot,
-    OperationalDataIntegritySnapshot,
+    ObsidianVaultStatus | None,
     tuple[ObsidianIndexError, ...],
     tuple[str | None, str | None],
 ]
@@ -132,7 +131,7 @@ class OperationalReadinessService:
         context_service: ContextReadinessPort,
         obsidian_vault: ObsidianReadinessPort,
         readiness_cache: OperationalReadinessCache | None = None,
-        ignore_active_recovery_run_id: str | None = None,
+        data_integrity_cache: OperationalDataIntegrityCache | None = None,
         runtime_provenance_service: OperationalRuntimeProvenanceService | None = None,
         retrieval_canary_service: OperationalRetrievalCanaryService | None = None,
         projection_integrity_service: ContextProjectionIntegrityService | None = None,
@@ -149,14 +148,13 @@ class OperationalReadinessService:
             database: Shared database coordinator.
             context_service: Context/RAG service.
             obsidian_vault: Obsidian vault readiness owner.
-            obsidian_data_integrity: Optional canonical source inventory for integrity checks.
             readiness_cache: Optional fail-open short-lived snapshot cache.
-            ignore_active_recovery_run_id: Active run id to ignore for internal
-                verification.
+            data_integrity_cache: Optional process-scoped data-integrity scan cache.
             runtime_provenance_service: Optional runtime build identity probe.
             retrieval_canary_service: Optional bounded real-search readiness probe.
             projection_integrity_service: Optional persisted full projection integrity reader.
-            graph_projection_service: Optional graph projection status reader.
+            graph_projection_service: Canonical PostgreSQL graph status reader.
+            obsidian_data_integrity: Optional canonical source inventory for integrity checks.
             compile_receipt_required: Whether this path requires compiler evidence.
             expected_compile_policy_version: Current compiler policy fingerprint when known.
             expected_compile_plan_fingerprint: Exact compile plan expected by the
@@ -168,7 +166,7 @@ class OperationalReadinessService:
         self._obsidian_vault = obsidian_vault
         self._obsidian_data_integrity = obsidian_data_integrity
         self._readiness_cache = readiness_cache
-        self._ignore_active_recovery_run_id = ignore_active_recovery_run_id
+        self._data_integrity_cache = data_integrity_cache
         self._runtime_provenance_service = runtime_provenance_service
         self._retrieval_canary_service = retrieval_canary_service
         self._projection_integrity_service = projection_integrity_service
@@ -183,14 +181,9 @@ class OperationalReadinessService:
         Returns:
             Snapshot composed from database, vault, and RAG diagnostics.
         """
-        active_run_id = active_recovery_run_id()
-        if active_run_id == self._ignore_active_recovery_run_id:
-            active_run_id = None
         cache = (
             self._readiness_cache
-            if self._ignore_active_recovery_run_id is None
-            and active_run_id is None
-            and not self._compile_receipt_required
+            if not self._compile_receipt_required
             and self._expected_compile_policy_version is None
             and self._expected_compile_plan_fingerprint is None
             else None
@@ -199,19 +192,13 @@ class OperationalReadinessService:
             cached = await cache.get()
             if cached is not None:
                 return cached
-        snapshot = await self._build_snapshot(active_recovery_run_id=active_run_id)
+        snapshot = await self._build_snapshot()
         if cache is not None:
             await cache.set(snapshot)
         return snapshot
 
-    async def _build_snapshot(
-        self,
-        active_recovery_run_id: str | None,
-    ) -> OperationalReadinessSnapshot:
+    async def _build_snapshot(self) -> OperationalReadinessSnapshot:
         """Probe authoritative dependencies and build one fresh snapshot.
-
-        Args:
-            active_recovery_run_id: Identifier for active recovery run.
 
         Returns:
             Constructed snapshot.
@@ -220,10 +207,10 @@ class OperationalReadinessService:
         database = await self._database_probe.snapshot()
         (
             vault,
-            data_integrity,
+            vault_status,
             index_errors,
             vault_warnings,
-        ) = await self._probe_vault_and_integrity(database)
+        ) = await self._probe_vault(database)
         (
             rag,
             runtime,
@@ -232,6 +219,18 @@ class OperationalReadinessService:
             graph,
             dep_warnings,
         ) = await self._probe_database_dependents(database)
+        data_integrity_source = self._obsidian_data_integrity
+        data_integrity = (
+            await OperationalDataIntegrityService(
+                data_integrity_source,
+                cache=self._data_integrity_cache,
+            ).snapshot(
+                vault_status,
+                current_source_revision=projection_integrity.current_source_revision,
+            )
+            if vault_status is not None and data_integrity_source is not None
+            else unchecked_data_integrity_snapshot()
+        )
         compile_receipt = await self._probe_compile_receipt()
         warnings = readiness_warnings(
             database=database,
@@ -242,8 +241,6 @@ class OperationalReadinessService:
             projection_integrity=projection_integrity,
         )
         warnings.extend(w for w in (*vault_warnings, *dep_warnings) if w is not None)
-        if active_recovery_run_id is not None:
-            warnings.append(_WarnCode.RECOVERY_IN_PROGRESS.value)
         warnings.extend(compile_receipt.warnings)
         warnings.extend(compile_receipt.blockers)
         blockers = readiness_blockers(warnings)
@@ -252,7 +249,6 @@ class OperationalReadinessService:
             vault=vault,
             rag=rag,
             warnings=warnings,
-            active_recovery_run_id=active_recovery_run_id,
         )
         finished = datetime.now(UTC)
         return OperationalReadinessSnapshot(
@@ -263,8 +259,8 @@ class OperationalReadinessService:
             vault=vault,
             database=database,
             rag=rag,
-            active_recovery_run_id=active_recovery_run_id,
-            last_successful_recovery_run_id=last_successful_recovery_run_id(),
+            active_recovery_run_id=None,
+            last_successful_recovery_run_id=None,
             warnings=tuple(warnings),
             blockers=tuple(blockers),
             next_actions=tuple(next_actions(warnings, index_errors=index_errors)),
@@ -276,17 +272,17 @@ class OperationalReadinessService:
             compile_receipt=compile_receipt,
         )
 
-    async def _probe_vault_and_integrity(
+    async def _probe_vault(
         self,
         database: OperationalDatabaseSnapshot,
     ) -> _VaultProbeResult:
-        """Probe vault metadata index, filesystem availability, and data integrity.
+        """Probe vault metadata index and filesystem availability.
 
         Args:
             database: Current database reachability snapshot.
 
         Returns:
-            Tuple of vault snapshot, data integrity snapshot, index errors, and
+            Tuple of vault snapshot, optional vault status, index errors, and
             metadata/source probe warnings.
         """
         metadata_warning: str | None = None
@@ -304,17 +300,9 @@ class OperationalReadinessService:
             obsidian_vault=self._obsidian_vault,
             vault_status=vault_status,
         )
-        data_integrity_source = self._obsidian_data_integrity
-        data_integrity = (
-            await OperationalDataIntegrityService(data_integrity_source).snapshot(
-                vault_status
-            )
-            if vault_status is not None and data_integrity_source is not None
-            else unchecked_data_integrity_snapshot()
-        )
         return (
             vault,
-            data_integrity,
+            vault_status,
             index_errors,
             (metadata_warning, source_warning),
         )

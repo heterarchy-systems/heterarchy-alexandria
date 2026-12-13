@@ -56,7 +56,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 )
 from app.platform.composition.obsidian import (
     ObsidianRuntime,
-    create_obsidian_recovery_sources,
     create_obsidian_runtime,
 )
 from app.shared.application.index_maintenance_coordinator import (
@@ -96,42 +95,6 @@ async def _service(
         index_maintenance_coordinator=coordinator,
     )
     return database, session, service
-
-
-def test_recovery_sources_share_the_runtime_owned_capabilities(
-    tmp_path: Path,
-) -> None:
-    """Recovery receives the reader, search, readiness, and integrity owners together."""
-
-    async def scenario() -> None:
-        database, session, runtime = await _service(tmp_path)
-        relative_path = "Alexandria/Contexts/recovery-source.md"
-        note_path = tmp_path / "vault" / relative_path
-        note_path.parent.mkdir(parents=True, exist_ok=True)
-        note_body = "# Recovery source\n\nObserved canonical Markdown.\n"
-        note_path.write_text(note_body, encoding="utf-8")
-        try:
-            sources = create_obsidian_recovery_sources(runtime)
-
-            assert sources.vault is runtime.vault
-            assert sources.reader is runtime.notes.reader
-            assert sources.search is runtime.notes
-            assert sources.revalidation is runtime.notes.revalidation
-            assert sources.data_integrity is runtime.inventory
-
-            integrity = sources.data_integrity
-            assert integrity is not None
-            snapshot = await integrity.raw_source_snapshot()
-            assert snapshot.complete is True
-            assert snapshot.errors == ()
-            assert [(item.relative_path, item.raw_text) for item in snapshot.files] == [
-                (relative_path, note_body)
-            ]
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    anyio.run(scenario)
 
 
 def test_note_write_waits_for_active_vault_reindex_lane(tmp_path: Path) -> None:

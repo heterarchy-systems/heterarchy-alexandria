@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 
@@ -9,6 +11,9 @@ import anyio
 import pytest
 
 from app.obsidian.application.notes.writing import obsidian_note_persistence
+from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
+    ObsidianNoteBodyPatcher,
+)
 from app.obsidian.application.notes.writing.obsidian_note_repair import (
     ObsidianNoteRepair,
 )
@@ -72,7 +77,6 @@ def test_raw_repair_rollback_preserves_external_edits(
         ),
         index_maintenance_coordinator=IndexMaintenanceCoordinator(),
         record_index_error=unexpected_index_error,
-        skill_publication_policy=None,
     )
     expected_error = (
         ObsidianWriteConflictError if external_edit else ObsidianValidationError
@@ -89,3 +93,80 @@ def test_raw_repair_rollback_preserves_external_edits(
     assert absolute.read_text(encoding="utf-8") == (
         foreign if external_edit else original
     )
+
+
+def test_single_note_body_patch_and_repairs_use_shared_write_operation(
+    tmp_path: Path,
+) -> None:
+    """Single-note patch and repair paths must use write_operation, not global exclusive locks."""
+
+    class _RecordingCoordinator(IndexMaintenanceCoordinator):
+        def __init__(self) -> None:
+            super().__init__(allow_concurrent_writes=True)
+            self.write_operations: list[str] = []
+
+        @asynccontextmanager
+        async def operation(
+            self, name: str, wait: bool = False
+        ) -> AsyncGenerator[None]:
+            del wait
+            raise AssertionError(f"unexpected global exclusive lock: {name}")
+            yield  # pragma: no cover
+
+        @asynccontextmanager
+        async def write_operation(self, name: str) -> AsyncGenerator[None]:
+            self.write_operations.append(name)
+            async with super().write_operation(name):
+                yield
+
+    vault = tmp_path / "vault"
+    (vault / "Alexandria").mkdir(parents=True)
+    coordinator = _RecordingCoordinator()
+    store = ObsidianVaultConfigStore(
+        default_vault_path=str(vault),
+        default_alexandria_root="Alexandria",
+        config_path=None,
+    )
+
+    async def ignore_error(_error: object) -> None:
+        return None
+
+    patcher = ObsidianNoteBodyPatcher(
+        repository=object(),
+        vault_config_store=store,
+        index_maintenance_coordinator=coordinator,
+        record_index_error=ignore_error,
+    )
+    repair = ObsidianNoteRepair(
+        repository=object(),
+        vault_config_store=store,
+        index_maintenance_coordinator=coordinator,
+        record_index_error=ignore_error,
+    )
+
+    async def scenario() -> None:
+        with pytest.raises(Exception):
+            await patcher.patch_note_body(
+                path="Alexandria/missing.md",
+                expected_content_hash="a" * 64,
+                replacements=[("before", "after")],
+            )
+        with pytest.raises(Exception):
+            await repair.repair_note_raw(
+                path="Alexandria/missing.md",
+                expected_content_hash="a" * 64,
+                raw_content="---\nid: x\n---\n\nbody\n",
+            )
+        with pytest.raises(Exception):
+            await repair.repair_note_frontmatter(
+                path="Alexandria/missing.md",
+                expected_content_hash="a" * 64,
+                replacement_frontmatter={"alexandria_type": "context", "title": "X"},
+            )
+
+    anyio.run(scenario)
+    assert coordinator.write_operations == [
+        "obsidian_body_patch",
+        "obsidian_raw_repair",
+        "obsidian_frontmatter_repair",
+    ]

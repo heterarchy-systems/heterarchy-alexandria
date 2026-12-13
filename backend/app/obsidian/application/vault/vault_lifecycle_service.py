@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Protocol
 
 import anyio
 import anyio.to_thread
 
 from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
+from app.obsidian.application.vault.vault_lifecycle_contracts import (
+    ObsidianMarkSupersededHook,
+)
 from app.obsidian.application.vault.vault_reindex import VaultReindexExecutor
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianReindexResult,
@@ -31,23 +33,6 @@ from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
 from app.shared.types.extra_types import JSONObject
-
-
-# protocol-contract: structural-seam
-class ObsidianMarkSupersededHook(Protocol):
-    """Reconcile a superseded Context during reindex."""
-
-    async def __call__(
-        self,
-        superseded_context_id: str,
-        replacement_context_id: str,
-    ) -> None:
-        """Mark one Context as superseded.
-
-        Args:
-            superseded_context_id: Context being replaced.
-            replacement_context_id: Canonical replacement Context.
-        """
 
 
 class ObsidianVaultLifecycleService(ObsidianRecoveryPort):

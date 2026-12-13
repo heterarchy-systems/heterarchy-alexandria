@@ -7,8 +7,6 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
-from redis.asyncio import Redis
-from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.connections.interface.routers.connection_hub_router import (
@@ -44,47 +42,27 @@ from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
 )
 from app.obsidian.interface.routers.obsidian_router import router as obsidian_router
-from app.operations.application.recovery.execution.recovery_run_contracts import (
-    resolve_recovery_service,
-)
-from app.operations.interface.routers.maintenance.dead_letter_lifecycle_router import (
-    router as maintenance_dead_letter_lifecycle_router,
-)
-from app.operations.interface.routers.maintenance.dead_letter_listing_router import (
-    router as maintenance_dead_letter_listing_router,
-)
 from app.operations.interface.routers.maintenance.jobs_router import (
     router as maintenance_jobs_router,
 )
 from app.operations.interface.routers.operational_readiness_router import (
     router as operational_readiness_router,
 )
-from app.operations.interface.routers.recovery_plan_router import (
-    router as recovery_plan_router,
+from app.operations.workers.postgres_maintenance_worker import (
+    maintenance_worker_lifespan,
 )
-from app.operations.interface.routers.recovery_run_router import (
-    router as recovery_run_router,
-)
-from app.operations.interface.routers.retrieval_diagnostics_router import (
-    router as retrieval_diagnostics_router,
-)
-from app.operations.interface.routers.skill_contract_router import (
-    router as skill_contract_router,
-)
-from app.operations.workers.redis_maintenance_worker import maintenance_worker_lifespan
 from app.platform.health_router import install_health_routes
 from app.platform.lifecycle.dependency_health_enums import PlatformDependency
 from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
+from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.platform.lifecycle.state import LifecycleState
 from app.platform.logging.formatter.config import configure_logging
 from app.platform.middleware.database_session import install_database_session_middleware
 from app.platform.middleware.public_surface_access import (
     install_public_surface_access_middleware,
 )
-from app.platform.middleware.redis_status_cache import (
-    install_redis_status_cache_middleware,
-)
 from app.platform.middleware.request_logging import install_request_logging_middleware
+from app.platform.middleware.status_cache import install_status_cache_middleware
 from app.shared.infrastructure.database import Database
 
 logger = logging.getLogger(__name__)
@@ -94,13 +72,16 @@ async def _recover_embeddings_after_startup(
     container: ApplicationContainer,
     database: Database,
 ) -> None:
-    """Run bounded embedding recovery in an isolated database request scope."""
+    """Run bounded embedding recovery in an isolated database request scope.
+
+    Args:
+        container: Root application container.
+        database: Initialized PostgreSQL database coordinator.
+    """
     try:
         async with database.request_session():
             context_maintenance_service: ContextEmbeddingMaintenanceService = (
-                await resolve_recovery_service(
-                    container.memory.context_maintenance_service
-                )
+                await resolve_provider(container.memory.context_maintenance_service)
             )
             recovery_service: ContextEmbeddingRecoveryService = (
                 container.memory.context_embedding_recovery_service()
@@ -168,45 +149,20 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     container.obsidian.note_body_patcher.enable_async_mode()
     container.obsidian.vault_lifecycle_service.enable_async_mode()
     container.obsidian.vault_move_service.enable_async_mode()
-    container.obsidian.recovery_sources.enable_async_mode()
     mcp_mount = McpHttpMount(build_mcp_http_auth_gate(mcp_config))
 
     async def refresh_dependency_health() -> None:
-        """Refresh dependency health before serving readiness requests.
-
-        Args:
-            None.
-
-        Returns:
-            None.
-        """
+        """Refresh dependency health before serving readiness requests."""
         if lifecycle.snapshot().status in {
             LifecycleStatus.DRAINING,
             LifecycleStatus.STOPPING,
         }:
             return
-        database = await resolve_recovery_service(container.database)
+        database = await resolve_provider(container.database)
         if await database.ping():
             lifecycle.dependencies.mark_healthy(PlatformDependency.DATABASE)
         else:
             lifecycle.dependencies.mark_unavailable(PlatformDependency.DATABASE)
-        if lifecycle.snapshot().status in {
-            LifecycleStatus.DRAINING,
-            LifecycleStatus.STOPPING,
-        }:
-            return
-        redis_client = await resolve_recovery_service(container.redis_client)
-        if redis_client is None:
-            lifecycle.dependencies.mark_disabled(PlatformDependency.REDIS)
-            return
-        try:
-            redis_healthy = await resolve_recovery_service(redis_client.ping)
-        except RedisError, OSError:
-            redis_healthy = False
-        if redis_healthy:
-            lifecycle.dependencies.mark_healthy(PlatformDependency.REDIS)
-        else:
-            lifecycle.dependencies.mark_unavailable(PlatformDependency.REDIS)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
@@ -216,16 +172,16 @@ def create_app(container: ApplicationContainer) -> FastAPI:
             _app: Active FastAPI app instance.
 
         Yields:
-            Values yielded by lifespan.
-
-        Returns:
-            Async lifecycle context.
+            None while the application is running.
         """
         configure_logging(app_config)
         embedding_recovery_task: asyncio.Task[None] | None = None
         try:
-            await resolve_recovery_service(container.init_resources)
-            database = await resolve_recovery_service(container.database)
+            await resolve_provider(container.init_resources)
+            database = await resolve_provider(container.database)
+            maintenance_queue = await resolve_provider(
+                container.maintenance_job_submitter
+            )
             local_oauth_runtime = None
             if mcp_config.mcp_auth_mode is McpAuthMode.LOCAL_OAUTH2:
                 secret_cipher = container.secret_cipher()
@@ -244,7 +200,6 @@ def create_app(container: ApplicationContainer) -> FastAPI:
                     name="alexandria-startup-embedding-recovery",
                 )
             lifecycle.dependencies.mark_starting(PlatformDependency.DATABASE)
-            lifecycle.dependencies.mark_starting(PlatformDependency.REDIS)
             lifecycle.mark_running()
             await refresh_dependency_health()
             mcp_api_client = AlexandriaApiClient(
@@ -267,6 +222,7 @@ def create_app(container: ApplicationContainer) -> FastAPI:
                     config=container.maintenance_queue_config(),
                     database=database,
                     container=container,
+                    queue=maintenance_queue,
                 ),
             ):
                 mcp_mount.set_app(mcp_app)
@@ -293,7 +249,7 @@ def create_app(container: ApplicationContainer) -> FastAPI:
                     ):
                         raise recovery_result
             finally:
-                await resolve_recovery_service(container.shutdown_resources)
+                await resolve_provider(container.shutdown_resources)
 
     docs_url, redoc_url, openapi_url = _docs_urls(app_config.app_env)
     app = FastAPI(
@@ -317,17 +273,8 @@ def create_app(container: ApplicationContainer) -> FastAPI:
         Returns:
             Active application database resource.
         """
-        database = await resolve_recovery_service(container.database)
+        database = await resolve_provider(container.database)
         return database
-
-    async def resolve_redis_client() -> Redis | None:
-        """Resolve the lifecycle-owned shared Redis client for middleware.
-
-        Returns:
-            Initialized shared Redis client, or None while Redis is disabled.
-        """
-        client = await resolve_recovery_service(container.redis_client)
-        return client
 
     container.wire(
         packages=[
@@ -339,11 +286,7 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     )
 
     install_database_session_middleware(app, resolve_database=resolve_database)
-    install_redis_status_cache_middleware(
-        app,
-        container.redis_config(),
-        resolve_redis_client,
-    )
+    install_status_cache_middleware(app, container.status_cache_config())
     install_public_surface_access_middleware(app)
     install_request_logging_middleware(app, logger=logger)
     install_health_routes(
@@ -358,20 +301,11 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     app.include_router(memory_compact_router)
     app.include_router(obsidian_router)
     app.include_router(operational_readiness_router)
-    app.include_router(retrieval_diagnostics_router)
-    app.include_router(recovery_plan_router)
-    app.include_router(skill_contract_router)
-    app.include_router(recovery_run_router)
     app.include_router(maintenance_jobs_router)
-    app.include_router(maintenance_dead_letter_listing_router)
-    app.include_router(maintenance_dead_letter_lifecycle_router)
 
     @app.get("/")
     def root() -> dict[str, str]:
         """Return service metadata for quick readiness checks.
-
-        Args:
-            None.
 
         Returns:
             Service metadata object.

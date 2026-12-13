@@ -1098,7 +1098,6 @@ fn require_ffi_parity_artifacts(repository_root: &Path) -> TaskResult<()> {
         "native/corpora/graph_compute/v1/cases.json",
         "native/tests/graph_compute_ffi_parity.py",
         "native/tests/graph_candidate_selection_ffi_parity.py",
-        "native/tests/graph_diagnostics_ffi_parity.py",
         "native/corpora/bulk_embedding/v1/cases.json",
         "native/corpora/bulk_embedding/v1/python_fastembed_numerical_baseline.json",
         "native/corpora/retrieval_kernel/v1/cases.json",
@@ -1153,7 +1152,6 @@ fn run_ffi_parity_scripts(repository_root: &Path, library: &Path) -> TaskResult<
         "../native/tests/hash_fingerprint_ffi_parity.py",
         "../native/tests/graph_compute_ffi_parity.py",
         "../native/tests/graph_candidate_selection_ffi_parity.py",
-        "../native/tests/graph_diagnostics_ffi_parity.py",
         "../native/tests/retrieval_kernel_ffi_parity.py",
     ] {
         run_command_in_directory_with_environment(
@@ -1227,34 +1225,23 @@ fn run_perf(repository_root: &Path) -> TaskResult<()> {
     )?;
     require_bulk_embedding_perf_reports(repository_root)?;
     require_retrieval_kernel_perf_reports(repository_root)?;
-    run_retrieval_benchmark_tool_gate(repository_root)?;
-    let live_retrieval_measured =
-        run_live_retrieval_perf_if_requested(repository_root, &artifact_paths.target_directory)?;
     let fastembed_inference_measured =
         fastembed_perf_cache_is_populated(&artifact_paths.fastembed_cache_directory)?;
 
     let rust_features = rust_authoritative_features(repository_root)?;
     if rust_features.is_empty() {
-        if fastembed_inference_measured && live_retrieval_measured {
+        if fastembed_inference_measured {
             println!(
-                "perf: PASS — cached native FastEmbed inference, retrieval-kernel JSON/compact real FFI, and live HYBRID exact-title/semantic endpoint recall measured"
-            );
-        } else if fastembed_inference_measured {
-            println!(
-                "perf: PARTIAL_PASS — bulk embedding including cached native FastEmbed inference and retrieval-kernel JSON/compact real FFI measured; live endpoint recall NOT RUN"
+                "perf: PASS — bulk embedding including cached native FastEmbed inference and retrieval-kernel JSON/compact real FFI measured"
             );
         } else {
             println!(
-                "perf: PARTIAL_PASS — bulk embedding preparation/finalization and retrieval-kernel JSON/compact real FFI measured; native FastEmbed inference and live endpoint recall NOT RUN"
+                "perf: PARTIAL_PASS — bulk embedding preparation/finalization and retrieval-kernel JSON/compact real FFI measured; native FastEmbed inference NOT RUN"
             );
         }
         return Ok(());
     }
-    validate_rust_authority_perf_evidence(
-        &rust_features,
-        fastembed_inference_measured,
-        live_retrieval_measured,
-    )?;
+    validate_rust_authority_perf_evidence(&rust_features, fastembed_inference_measured)?;
     println!(
         "perf: PASS — Rust-authoritative feature performance evidence is complete for {rust_features:?}"
     );
@@ -1264,23 +1251,15 @@ fn run_perf(repository_root: &Path) -> TaskResult<()> {
 fn validate_rust_authority_perf_evidence(
     rust_features: &[String],
     fastembed_inference_measured: bool,
-    live_retrieval_measured: bool,
 ) -> TaskResult<()> {
     for feature in rust_features {
         match feature.as_str() {
             "document_analysis" | "chunking" | "link_extraction" | "fingerprint"
-            | "graph_compute" => {}
+            | "graph_compute" | "retrieval_kernel" => {}
             "embedding_compute" if fastembed_inference_measured => {}
             "embedding_compute" => {
                 return Err(
                     "perf: BLOCKED — embedding_compute Rust authority requires cached real FastEmbed inference evidence"
-                        .to_owned(),
-                );
-            }
-            "retrieval_kernel" if live_retrieval_measured => {}
-            "retrieval_kernel" => {
-                return Err(
-                    "perf: BLOCKED — retrieval_kernel Rust authority requires live HYBRID exact-title and semantic endpoint evidence; rerun with HETERARCHY_ALEXANDRIA_PERF_LIVE=1 while the backend is healthy"
                         .to_owned(),
                 );
             }
@@ -1291,136 +1270,6 @@ fn validate_rust_authority_perf_evidence(
             }
         }
     }
-    Ok(())
-}
-
-fn run_live_retrieval_perf_if_requested(
-    repository_root: &Path,
-    target_directory: &Path,
-) -> TaskResult<bool> {
-    if !live_perf_requested()? {
-        return Ok(false);
-    }
-    let backend_root = repository_root.join("backend");
-    let scenarios = [
-        (
-            "benchmarks/golden_cases.exact_title.v1.json",
-            target_directory.join("live-retrieval-exact-title.json"),
-        ),
-        (
-            "benchmarks/golden_cases.semantic.v1.json",
-            target_directory.join("live-retrieval-semantic.json"),
-        ),
-    ];
-    for (corpus, output) in scenarios {
-        run_command_in_directory_with_environment(
-            &backend_root,
-            "uv",
-            &[
-                "run",
-                "--no-editable",
-                "python",
-                "-m",
-                "benchmarks.context_rag_api_benchmark",
-                "--golden-cases",
-                corpus,
-                "--strategy",
-                "HYBRID",
-                "--limit",
-                "3",
-                "--warmups",
-                "1",
-                "--repetitions",
-                "1",
-                "--timeout-seconds",
-                "10",
-                "--output",
-                &output.to_string_lossy(),
-            ],
-            &[],
-        )?;
-        validate_live_retrieval_report(&output)?;
-    }
-    Ok(true)
-}
-
-fn live_perf_requested() -> TaskResult<bool> {
-    match env::var("HETERARCHY_ALEXANDRIA_PERF_LIVE") {
-        Err(env::VarError::NotPresent) => Ok(false),
-        Err(error) => Err(format!("failed to read live perf environment: {error}")),
-        Ok(value) if value == "1" || value.eq_ignore_ascii_case("true") => Ok(true),
-        Ok(value) if value == "0" || value.eq_ignore_ascii_case("false") => Ok(false),
-        Ok(value) => Err(format!(
-            "HETERARCHY_ALEXANDRIA_PERF_LIVE must be 0/1/false/true, found {value}"
-        )),
-    }
-}
-
-fn validate_live_retrieval_report(path: &Path) -> TaskResult<()> {
-    let source = read_file(path)?;
-    let report: serde_json::Value = serde_json::from_str(&source).map_err(|error| {
-        format!(
-            "failed to parse live retrieval report {}: {error}",
-            path.display()
-        )
-    })?;
-    let cases = report
-        .get("cases")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("live retrieval report {} has no cases", path.display()))?;
-    let retrieval_kernel_authority = report
-        .get("environment")
-        .and_then(|environment| environment.get("retrieval_kernel_authority"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            format!(
-                "live retrieval report {} has no retrieval-kernel runtime provenance",
-                path.display()
-            )
-        })?;
-    if retrieval_kernel_authority != "rust" {
-        return Err(format!(
-            "live retrieval report {} was not served by the Rust retrieval kernel: authority={retrieval_kernel_authority}",
-            path.display()
-        ));
-    }
-    if cases.is_empty() {
-        return Err(format!(
-            "live retrieval report {} has no cases",
-            path.display()
-        ));
-    }
-    for case in cases {
-        let failed_samples = case
-            .get("failed_samples")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| {
-                format!(
-                    "live retrieval report {} has invalid failed_samples",
-                    path.display()
-                )
-            })?;
-        let ranking_stable = case
-            .get("ranking_stable")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| {
-                format!(
-                    "live retrieval report {} has invalid ranking_stable",
-                    path.display()
-                )
-            })?;
-        if failed_samples != 0 || !ranking_stable {
-            return Err(format!(
-                "live retrieval report {} contains failed or unstable samples",
-                path.display()
-            ));
-        }
-    }
-    println!(
-        "live-retrieval-perf: PASS corpus={} cases={}",
-        path.display(),
-        cases.len()
-    );
     Ok(())
 }
 
@@ -1497,8 +1346,6 @@ fn require_retrieval_kernel_perf_artifacts(repository_root: &Path) -> TaskResult
         "native/crates/heterarchy-alexandria-core/examples/retrieval_kernel_perf.rs",
         "native/tests/retrieval_kernel_compact_perf.py",
         "native/corpora/retrieval_kernel/v1/cases.json",
-        "backend/benchmarks/golden_cases.exact_title.v1.json",
-        "backend/benchmarks/golden_cases.semantic.v1.json",
     ] {
         require_non_empty_file(repository_root, relative_path)?;
     }
@@ -1731,14 +1578,6 @@ fn require_retrieval_kernel_perf_reports(repository_root: &Path) -> TaskResult<(
         require_non_empty_file(repository_root, relative_path)?;
     }
     Ok(())
-}
-
-fn run_retrieval_benchmark_tool_gate(repository_root: &Path) -> TaskResult<()> {
-    run_command(
-        repository_root,
-        "make",
-        &["-C", "backend", "benchmark_check"],
-    )
 }
 
 fn rust_authoritative_features(repository_root: &Path) -> TaskResult<Vec<String>> {

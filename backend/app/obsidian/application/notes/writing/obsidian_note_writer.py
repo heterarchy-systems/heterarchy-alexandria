@@ -6,9 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from functools import partial
 
-import anyio
-import anyio.to_thread
-
+import app.obsidian.application.notes.writing.obsidian_note_persistence as source_persistence
 from app.obsidian.application.graph.diagnostics.obsidian_graph_link_renderer import (
     add_or_update_alexandria_links_section,
 )
@@ -32,9 +30,6 @@ from app.obsidian.application.notes.mutations.receipts import (
 from app.obsidian.application.notes.obsidian_note_templates import (
     default_note_path,
     frontmatter_for_save,
-)
-from app.obsidian.application.notes.writing import (
-    obsidian_note_persistence as source_persistence,
 )
 from app.obsidian.application.service.notes.obsidian_note_service_contracts import (
     ObsidianNoteSupersedeHook,
@@ -71,12 +66,6 @@ from app.obsidian.infrastructure.markdown.paths import (
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
-from app.operations.application.skill_contract.skill_publication_policy import (
-    SkillPublicationPolicy,
-    active_skill_path,
-    default_skill_publication_policy,
-    skill_body_hash,
-)
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
     ObsidianNotFoundError,
@@ -108,7 +97,6 @@ class ObsidianNoteWriter:
         write_target_resolver: ObsidianWriteTargetResolver,
         mutation_receipts: NoteMutationReceipts,
         mark_context_superseded: ObsidianNoteSupersedeHook,
-        skill_publication_policy: SkillPublicationPolicy | None,
         record_index_error: Callable[[ObsidianIndexError], Awaitable[None]],
     ) -> None:
         """Create a writer with the existing index and receipt owners.
@@ -119,7 +107,6 @@ class ObsidianNoteWriter:
             write_target_resolver: Existing target identity/CAS resolver.
             mutation_receipts: Shared durable mutation receipt authority.
             mark_context_superseded: Existing Context lifecycle callback.
-            skill_publication_policy: Active Skill validation policy, when configured.
             record_index_error: Best-effort projection diagnostic writer.
         """
         self._repository = repository
@@ -127,7 +114,6 @@ class ObsidianNoteWriter:
         self._write_target_resolver = write_target_resolver
         self._mutation_receipts = mutation_receipts
         self._mark_context_superseded = mark_context_superseded
-        self._skill_publication_policy = skill_publication_policy
         self._record_index_error = record_index_error
 
     async def save_note_serialized(
@@ -154,7 +140,6 @@ class ObsidianNoteWriter:
         redaction = redact_secret_text(payload.body)
         if redaction.blocked:
             raise ObsidianValidationError("high-risk secret content cannot be saved")
-        declared_skill_metadata = dict(payload.frontmatter)
         frontmatter_payload, frontmatter_warnings = redacted_frontmatter(
             payload.frontmatter
         )
@@ -222,28 +207,6 @@ class ObsidianNoteWriter:
             body=redaction.redacted_content,
             frontmatter=frontmatter,
         )
-        if (
-            payload.alexandria_type is AlexandriaNoteType.SKILL
-            and active_skill_path(safe_path)
-            and payload.status.casefold() in {"active", "current"}
-        ):
-            publication = (
-                self._skill_publication_policy or default_skill_publication_policy(None)
-            )
-            declared = dict(frontmatter)
-            if "capability_fingerprint" not in declared_skill_metadata:
-                declared.pop("capability_fingerprint", None)
-            else:
-                declared["capability_fingerprint"] = declared_skill_metadata[
-                    "capability_fingerprint"
-                ]
-            verification = await anyio.to_thread.run_sync(
-                partial(publication.validate, body, declared, path=safe_path)
-            )
-            verification["skill_source_hash"] = skill_body_hash(
-                redaction.redacted_content
-            )
-            frontmatter.update(verification)
         if (
             frontmatter_mode is not None
             and existing_note is not None

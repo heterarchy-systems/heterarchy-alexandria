@@ -394,18 +394,11 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
     anyio.run(_with_lifespan, scenario)
 
 
-def test_registered_recovery_preview_has_real_bounded_capabilities() -> None:
-    """Real public dry-run uses composed owners without capability scaffolds."""
+def test_registered_direct_vault_recovery_rebuilds_index_and_graph() -> None:
+    """Direct CLI recovery triggers Vault index and graph projection rebuilds end to end."""
 
     async def scenario():
         server = _server()
-        from app.operations.application.recovery.execution.recovery_run_contracts import (
-            resolve_recovery_service,
-        )
-        from app.operations.application.recovery.execution.recovery_run_verification_service import (
-            RecoveryRunVerificationService,
-        )
-
         source_request = _upsert_request(
             key="wp15:recovery-source", body="# Recovery representative source"
         )
@@ -414,43 +407,13 @@ def test_registered_recovery_preview_has_real_bounded_capabilities() -> None:
         source = _payload(
             await _run_tool(server, "alexandria_verified_upsert", source_request)
         )
-        root = app.state.container
-        database = await resolve_recovery_service(root.database)
-        async with database.request_session():
-            obsidian_sources = await resolve_recovery_service(
-                root.obsidian.recovery_sources
-            )
-            context = await resolve_recovery_service(
-                root.memory.context_maintenance_service
-            )
-            graph = await resolve_recovery_service(
-                root.obsidian.graph_projection_rebuild_service
-            )
-            verifier = RecoveryRunVerificationService(
-                database=database,
-                context_service=context,
-                obsidian_sources=obsidian_sources,
-                graph_projection_service=graph,
-            )
-            proof = await verifier.verify_representative_search(
-                obsidian_sources=obsidian_sources,
-                source_path=source["canonical_path"],
-            )
-            assert proof["matched"] is True, proof
-            assert proof["expected_id"] == source["note_id"]
+        assert source["canonical_path"]
         ops_gateway = OpsMaintenanceHttpGateway(_client())
-        first = await ops_gateway.recover(
-            dry_run=True, idempotency_key="wp15:recovery-preview"
-        )
-        repeated = await ops_gateway.recover(
-            dry_run=True, idempotency_key="wp15:recovery-preview"
-        )
-        assert isinstance(first, dict) and isinstance(repeated, dict)
-        assert first["plan_hash"] == repeated["plan_hash"]
-        assert len(str(first["plan_hash"])) == 64
-        blocked_reasons = first["blocked_reasons"]
-        assert isinstance(blocked_reasons, list)
-        assert not any("unavailable" in str(reason) for reason in blocked_reasons)
-        assert first["dry_run"] is True
+        rebuilt = await ops_gateway.recover()
+        assert isinstance(rebuilt, dict)
+        assert int(rebuilt["files_indexed"]) >= 1
+        graph = rebuilt.get("graph_projection")
+        assert isinstance(graph, dict)
+        assert graph["status"] == "completed"
 
     anyio.run(_with_lifespan, scenario)

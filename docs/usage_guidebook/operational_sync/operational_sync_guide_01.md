@@ -17,7 +17,7 @@ heterarchy-alexandria에서 Obsidian Markdown을 원본으로 유지하면서 Po
 - Obsidian Markdown이 원본이다.
 - PostgreSQL FTS, vector, embedding, Rust graph projection은 재생성 가능한 index/state다.
 - queued embedding reindex는 source note/context를 삭제하지 않고 embedding metadata/vector만 갱신한다.
-- PostgreSQL, Redis, Vault를 API 밖에서 직접 수정하지 않는다.
+- PostgreSQL과 Vault를 API 밖에서 직접 수정하지 않는다.
 - 최종 목표는 `/operations/readiness`가 `READY`, `ready=true`, warnings/blockers/next_actions가 모두 빈 배열인 상태다.
 
 ## 0. 서비스 생존 확인
@@ -59,10 +59,8 @@ curl -sS -X POST http://127.0.0.1:8000/obsidian/index/rebuild | jq
 PostgreSQL/Rust graph projection 결과를 반환한다. 별도 graph database나
 Python compute fallback은 사용하지 않는다.
 
-일반 검색은 현재 인덱스를 읽기만 하며 자동 재색인하지 않는다. 검색과
-함께 명시적으로 갱신해야 하는 진단 상황에서만 HTTP 검색 요청에
-`"refresh": true`를 지정한다. 정상 운영에서는 이 옵션 대신 위의 전용
-rebuild endpoint를 사용한다.
+일반 조회와 recall은 현재 인덱스를 읽기만 하며 자동 재색인하지 않으므로, 색인
+갱신이 필요할 때는 위의 전용 rebuild endpoint를 사용한다.
 
 응답 예:
 
@@ -99,7 +97,7 @@ curl -fsS "http://127.0.0.1:8000/operations/maintenance/jobs/${job_id}" | jq
 
 응답에서 확인할 필드:
 
-- `status`: `QUEUED`, `RUNNING`, `SUCCEEDED`, or `FAILED`
+- `status`: `QUEUED`, `RUNNING`, `RETRYING`, `SUCCEEDED`, or `DEAD_LETTER`
 - `job_id`: persisted maintenance job identity
 - `source_id`: stable duplicate-suppression key
 
@@ -152,7 +150,7 @@ Vault/embedding/graph 유지보수 작업은 동시에 실행하지 않는다. �
 
 ## 6. Direct cache repair is not supported
 
-PostgreSQL, Redis, and the Vault are owned runtime boundaries. Do not delete or
+PostgreSQL and the Vault are owned runtime boundaries. Do not delete or
 rewrite index rows directly with a local database client. Re-run the bounded
 Vault reindex or embedding maintenance job, then inspect the returned evidence
 and readiness state.
@@ -177,25 +175,23 @@ curl -sS http://127.0.0.1:8000/operations/readiness | jq
 }
 ```
 
-대표 HYBRID 검색도 확인한다.
+대표 HYBRID context brief 조회도 확인한다.
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8000/memory/contexts/retrieval/search \
+curl -sS -X POST http://127.0.0.1:8000/memory/contexts/retrieval/brief \
   -H "Content-Type: application/json" \
   --data '{
     "query": "운영 안정성 자동 복구 루프",
     "strategy": "HYBRID",
     "limit": 3,
     "project": "heterarchy-alexandria"
-  }' | jq '{strategy, effective_strategy, warnings, matches: [.matches[] | {context_id: .context.id, title: .context.title, vector_score, why_retrieved}]}'
+  }' | jq '{query, total_bytes, entries: [.entries[] | {context_id, title, score}]}'
 ```
 
 정상 기대:
 
-- `effective_strategy`가 `HYBRID`
-- `warnings`가 빈 배열
-- 첫 결과에 `obsidian:prd_operational_readiness_recovery_v0_1` 또는 관련 PRD note가 포함
-- `why_retrieved`가 semantic embedding/vector match를 설명
+- `entries`가 비어 있지 않고 관련 PRD/운영 문서가 상위에 반환됨
+- `total_bytes`가 요청한 `byte_budget` 이내로 유지됨
 
 ## 8. readiness endpoint 500이면
 

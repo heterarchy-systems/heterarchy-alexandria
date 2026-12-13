@@ -1,4 +1,4 @@
-"""Explain-only Context retrieval flight-recorder contracts."""
+"""Context search routing, runtime sharing, and dead-route removal contracts."""
 
 from __future__ import annotations
 
@@ -13,9 +13,6 @@ from tests.memory.context_retrieval_kernel_test_provider import (
     create_test_context_retrieval_kernel_provider,
 )
 
-from app.memory.application.contexts.diagnostics import (
-    context_search_trace as trace_module,
-)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -46,7 +43,6 @@ from app.memory.domain.event_enum.context_enums import (
     ContextImportance,
     ContextKind,
     ContextRecallLifecycleStatus,
-    ContextRetrievalIntent,
     ContextScope,
     ContextSourceType,
     ContextStorageStatus,
@@ -189,21 +185,14 @@ class _RecordingKernel(IContextRetrievalKernelProvider):
         )
 
 
-def test_normal_search_does_not_collect_flight_recorder_metrics(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Normal recall must keep trace timing and traced native fusion off its fast path."""
+def test_normal_search_uses_untraced_native_merge() -> None:
+    """Normal recall must run direct merge without invoking traced fusion."""
     kernel = _RecordingKernel()
     service = _service(kernel=kernel)
 
-    def unexpected_perf_counter() -> float:
-        raise AssertionError("normal search must not collect flight-recorder timings")
-
-    monkeypatch.setattr(trace_module, "perf_counter", unexpected_perf_counter)
-
     async def scenario() -> ContextPack:
         return await service.search(
-            query="retrieval flight recorder",
+            query="retrieval fast path",
             strategy=RagStrategy.HYBRID,
             limit=2,
             project="heterarchy-alexandria",
@@ -216,73 +205,8 @@ def test_normal_search_does_not_collect_flight_recorder_metrics(
     assert kernel.trace_calls == 0
 
 
-def test_explain_hybrid_preserves_results_and_reports_bounded_trace() -> None:
-    """Explained HYBRID recall should execute one traced fusion with unchanged ranking."""
-    kernel = _RecordingKernel()
-    service = _service(kernel=kernel)
-
-    async def baseline_scenario() -> ContextPack:
-        return await service.search(
-            query="retrieval flight recorder",
-            strategy=RagStrategy.HYBRID,
-            limit=2,
-            project="heterarchy-alexandria",
-        )
-
-    async def explain_scenario():
-        return await service.explain_search(
-            query="retrieval flight recorder",
-            strategy=RagStrategy.HYBRID,
-            limit=2,
-            project="heterarchy-alexandria",
-        )
-
-    baseline = anyio.run(baseline_scenario)
-    explained = anyio.run(explain_scenario)
-
-    assert [match.context.id for match in explained.pack.matches] == [
-        match.context.id for match in baseline.matches
-    ]
-    assert [match.score for match in explained.pack.matches] == [
-        match.score for match in baseline.matches
-    ]
-    trace = explained.trace
-    assert trace.requested_strategy is RagStrategy.HYBRID
-    assert trace.effective_strategy is RagStrategy.HYBRID
-    assert trace.requested_limit == 2
-    assert trace.hybrid_candidate_limit == 12
-    assert trace.fts_source_calls == 1
-    assert trace.fts_query_variants_attempted == 1
-    assert trace.fts_source_candidate_count == 2
-    assert trace.fts_ranked_candidate_count == 2
-    assert trace.vector_candidate_count == 2
-    assert trace.post_fusion_match_count == 2
-    assert trace.filtered_match_count == 2
-    assert trace.kernel_fusion is not None
-    assert trace.kernel_fusion.fts_input_count == 2
-    assert trace.kernel_fusion.vector_input_count == 2
-    assert trace.kernel_fusion.fused_candidate_count == 3
-    assert trace.kernel_fusion.cross_lane_count == 1
-    assert trace.kernel_fusion.returned_count == 2
-    assert kernel.merge_calls == 1
-    assert kernel.trace_calls == 1
-    assert all(
-        value >= 0.0
-        for value in (
-            trace.timings.embedding_health_ms,
-            trace.timings.fts_ms,
-            trace.timings.vector_ms,
-            trace.timings.fusion_ms,
-            trace.timings.filter_ms,
-            trace.timings.graph_ms,
-            trace.timings.context_pack_ms,
-            trace.timings.total_ms,
-        )
-    )
-
-
-def test_explain_hybrid_degradation_reports_fts_without_fusion_trace() -> None:
-    """Health degradation should remain visible without pretending native fusion ran."""
+def test_hybrid_degradation_falls_back_to_fts_only() -> None:
+    """Health degradation should downgrade HYBRID to FTS_ONLY without vector calls."""
     kernel = _RecordingKernel()
     source = _FtsSource([_match("lexical", score=0.8, lane="fts")])
     embedding = _EmbeddingService([], default_strategy=RagStrategy.FTS_ONLY)
@@ -292,29 +216,22 @@ def test_explain_hybrid_degradation_reports_fts_without_fusion_trace() -> None:
         retrieval_kernel_provider=kernel,
     )
 
-    async def scenario():
-        return await service.explain_search(
-            query="degraded vector recall",
-            strategy=RagStrategy.HYBRID,
-            limit=3,
-            project="heterarchy-alexandria",
-        )
+    pack = anyio.run(
+        service.search,
+        "degraded vector recall",
+        RagStrategy.HYBRID,
+        3,
+        "heterarchy-alexandria",
+    )
 
-    explained = anyio.run(scenario)
-
-    assert explained.pack.effective_strategy is RagStrategy.FTS_ONLY
-    assert explained.trace.effective_strategy is RagStrategy.FTS_ONLY
-    assert explained.trace.kernel_fusion is None
-    assert explained.trace.vector_candidate_count == 0
-    assert explained.trace.fts_source_candidate_count == 1
-    assert explained.trace.post_fusion_match_count == 1
+    assert pack.effective_strategy is RagStrategy.FTS_ONLY
     assert embedding.vector_calls == 0
     assert kernel.merge_calls == 0
     assert kernel.trace_calls == 0
 
 
-def test_explain_auto_exact_uses_fts_only_and_records_plan() -> None:
-    """AUTO exact/title lookup should avoid vector and expose the deterministic plan."""
+def test_auto_exact_uses_fts_only_and_skips_vector() -> None:
+    """AUTO exact/title lookup should execute FTS_ONLY without vector recall."""
     kernel = _RecordingKernel()
     source = _FtsSource([_match("lexical", score=0.8, lane="fts")])
     embedding = _EmbeddingService([_match("semantic", score=0.9, lane="vector")])
@@ -324,50 +241,36 @@ def test_explain_auto_exact_uses_fts_only_and_records_plan() -> None:
         retrieval_kernel_provider=kernel,
     )
 
-    explained = anyio.run(
-        service.explain_search,
+    pack = anyio.run(
+        service.search,
         "Alexandria Memory Steward Contract",
         RagStrategy.AUTO,
         3,
         "heterarchy-alexandria",
     )
 
-    assert explained.pack.strategy is RagStrategy.AUTO
-    assert explained.pack.effective_strategy is RagStrategy.FTS_ONLY
+    assert pack.strategy is RagStrategy.AUTO
+    assert pack.effective_strategy is RagStrategy.FTS_ONLY
     assert embedding.vector_calls == 0
-    assert kernel.trace_calls == 0
-    assert explained.trace.retrieval_plan is not None
-    assert (
-        explained.trace.retrieval_plan.intent is ContextRetrievalIntent.EXACT_OR_TITLE
-    )
-    assert explained.trace.retrieval_plan.strategy is RagStrategy.FTS_ONLY
-    assert explained.trace.retrieval_plan.fts_budget == 3
-    assert explained.trace.retrieval_plan.vector_budget == 0
+    assert kernel.merge_calls == 0
 
 
-def test_explain_auto_semantic_uses_hybrid_and_degrades_with_existing_health_policy() -> (
-    None
-):
-    """AUTO semantic recall should reuse Hybrid fusion and the established FTS degradation."""
+def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
+    """AUTO semantic recall should run Hybrid and degrade cleanly to FTS_ONLY."""
     healthy_kernel = _RecordingKernel()
     healthy = _service(kernel=healthy_kernel)
-    explained = anyio.run(
-        healthy.explain_search,
+    pack = anyio.run(
+        healthy.search,
         "왜 retrieval quality가 떨어졌는지 설명해줘?",
         RagStrategy.AUTO,
         2,
         "heterarchy-alexandria",
     )
 
-    assert explained.pack.strategy is RagStrategy.AUTO
-    assert explained.pack.effective_strategy is RagStrategy.HYBRID
-    assert explained.trace.kernel_fusion is not None
-    assert explained.trace.retrieval_plan is not None
-    assert (
-        explained.trace.retrieval_plan.intent
-        is ContextRetrievalIntent.SEMANTIC_PARAPHRASE
-    )
-    assert healthy_kernel.trace_calls == 1
+    assert pack.strategy is RagStrategy.AUTO
+    assert pack.effective_strategy is RagStrategy.HYBRID
+    assert healthy_kernel.merge_calls == 1
+    assert healthy_kernel.trace_calls == 0
 
     degraded_kernel = _RecordingKernel()
     degraded_embedding = _EmbeddingService([], default_strategy=RagStrategy.FTS_ONLY)
@@ -381,19 +284,17 @@ def test_explain_auto_semantic_uses_hybrid_and_degrades_with_existing_health_pol
         embedding_service=cast(ContextEmbeddingService, degraded_embedding),
         retrieval_kernel_provider=degraded_kernel,
     )
-    degraded_explained = anyio.run(
-        degraded.explain_search,
+    degraded_pack = anyio.run(
+        degraded.search,
         "왜 retrieval quality가 떨어졌는지 설명해줘?",
         RagStrategy.AUTO,
         2,
         "heterarchy-alexandria",
     )
 
-    assert degraded_explained.pack.effective_strategy is RagStrategy.FTS_ONLY
-    assert degraded_explained.trace.retrieval_plan is not None
-    assert degraded_explained.trace.retrieval_plan.strategy is RagStrategy.HYBRID
+    assert degraded_pack.effective_strategy is RagStrategy.FTS_ONLY
     assert degraded_embedding.vector_calls == 0
-    assert degraded_kernel.trace_calls == 0
+    assert degraded_kernel.merge_calls == 0
 
 
 def test_auto_graph_lane_runs_only_for_explicit_graph_intent() -> None:

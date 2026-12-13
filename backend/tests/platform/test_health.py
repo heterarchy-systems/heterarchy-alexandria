@@ -33,7 +33,7 @@ def test_x_trace_id_passthrough_when_provided() -> None:
         assert response.headers.get("x-trace-id") == custom_trace_id
 
 
-def test_health_live_ready_heartbeat() -> None:
+def test_health_live_ready() -> None:
     with TestClient(app) as client:
         live_response = client.get("/health/live")
         assert live_response.status_code == 200
@@ -43,17 +43,9 @@ def test_health_live_ready_heartbeat() -> None:
         assert ready_response.status_code == 200
         ready_payload = ready_response.json()
         assert ready_payload["status"] == "ok"
-        assert ready_payload["checks"]["app"] == "ok"
-        assert ready_payload["checks"]["redis"] == "disabled"
-        assert ready_payload["checks"]["database"] == "ok"
+        assert ready_payload["checks"] == {"app": "ok", "database": "ok"}
 
-        heartbeat_response = client.get("/health/heartbeat")
-        assert heartbeat_response.status_code == 200
-        heartbeat_payload = heartbeat_response.json()
-        assert heartbeat_payload["heartbeat"]["lifecycle"] == "running"
-        assert heartbeat_payload["heartbeat"]["app"] == "ok"
-        assert heartbeat_payload["heartbeat"]["redis"] == "disabled"
-        assert heartbeat_payload["heartbeat"]["database"] == "ok"
+        assert client.get("/health/heartbeat").status_code == 404
 
 
 def test_health_openapi_documents_response_schemas() -> None:
@@ -66,6 +58,4 @@ def test_health_openapi_documents_response_schemas() -> None:
     assert schemas["/health/ready"]["get"]["responses"]["200"]["content"][
         "application/json"
     ]["schema"]["$ref"].endswith("/ReadyHealthPayload")
-    assert schemas["/health/heartbeat"]["get"]["responses"]["200"]["content"][
-        "application/json"
-    ]["schema"]["$ref"].endswith("/HeartbeatHealthPayload")
+    assert "/health/heartbeat" not in schemas

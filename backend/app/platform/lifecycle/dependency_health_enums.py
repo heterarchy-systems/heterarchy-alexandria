@@ -18,5 +18,4 @@ class DependencyHealthStatus(StrEnum):
 class PlatformDependency(StrEnum):
     """Platform dependency identifiers managed by lifecycle state."""
 
-    REDIS = "redis"
     DATABASE = "database"

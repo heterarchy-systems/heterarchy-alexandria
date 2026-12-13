@@ -6,7 +6,7 @@ import logging
 
 from fastapi.responses import Response
 
-HEALTHCHECK_PATHS = {"/health/live", "/health/ready", "/health/heartbeat"}
+HEALTHCHECK_PATHS = {"/health/live", "/health/ready"}
 RequestLogExtra = dict[str, str | int | float | None]
 
 

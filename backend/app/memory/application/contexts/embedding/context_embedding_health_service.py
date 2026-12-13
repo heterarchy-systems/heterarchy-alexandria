@@ -79,7 +79,10 @@ class ContextEmbeddingHealthService:
                 sources=self._search_sources,
             )
         except SQLAlchemyError as exc:
-            return _embedding_index_status_probe_failed_health(health, exc)
+            failed = _embedding_index_status_probe_failed_health(health, exc)
+            if cache is not None:
+                cache.recall_health = failed
+            return failed
         result = _health_with_embedding_index_status(
             health=health,
             index_status=index_status,
@@ -168,6 +171,16 @@ def _health_with_embedding_index_status(
     index_status: RagHealthState,
     source_statuses: tuple[ContextEmbeddingSourceStatus, ...],
 ) -> RagDependencyHealth:
+    """Apply persisted embedding index status to baseline dependency health.
+
+    Args:
+        health: Baseline RAG dependency health snapshot.
+        index_status: Persisted embedding index health state.
+        source_statuses: Optional per-source fingerprint diagnostics.
+
+    Returns:
+        Updated RAG dependency health snapshot.
+    """
     if index_status is not RagHealthState.REINDEX_REQUIRED:
         return replace(health, source_statuses=source_statuses)
     warning = (
@@ -209,6 +222,15 @@ async def _embedding_source_statuses(
     provider: EmbeddingProvider,
     sources: list[IContextSearchSource],
 ) -> list[ContextEmbeddingSourceStatus]:
+    """Collect per-source embedding fingerprint diagnostics across search sources.
+
+    Args:
+        provider: Active embedding provider supplying the current fingerprint.
+        sources: Configured Context retrieval sources.
+
+    Returns:
+        Source-level embedding fingerprint statuses in source order.
+    """
     fingerprint = provider.fingerprint()
     return [
         await source.embedding_source_status(
@@ -225,6 +247,15 @@ async def _embedding_index_status(
     provider: EmbeddingProvider,
     sources: list[IContextSearchSource],
 ) -> RagHealthState:
+    """Return the first persisted fingerprint mismatch status across search sources.
+
+    Args:
+        provider: Active embedding provider supplying the current fingerprint.
+        sources: Configured Context retrieval sources.
+
+    Returns:
+        ``REINDEX_REQUIRED`` on the first mismatched source, otherwise ``HEALTHY``.
+    """
     fingerprint = provider.fingerprint()
     for source in sources:
         source_status = await source.embedding_index_status(

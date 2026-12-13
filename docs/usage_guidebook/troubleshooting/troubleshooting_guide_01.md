@@ -35,7 +35,7 @@ uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ### 확인
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:8000/memory/contexts/retrieval/search \
+curl -fsS -X POST http://127.0.0.1:8000/memory/contexts/retrieval/brief \
   -H 'Content-Type: application/json' \
   --data '{"query":"your query","strategy":"FTS_ONLY","limit":5}' | jq
 ```

@@ -88,7 +88,6 @@ _BLOCKING_WARNING_CODES = (
             _WarnCode.RAG_FTS_NOT_HEALTHY.value,
             _WarnCode.RAG_DEFAULT_STRATEGY_NOT_HYBRID.value,
             _WarnCode.RAG_STATUS_WARNINGS_PRESENT.value,
-            _WarnCode.RECOVERY_IN_PROGRESS.value,
         }
     )
     | _RUNTIME_DRIFT_WARNINGS
@@ -201,7 +200,6 @@ def readiness_status(
     vault: OperationalVaultSnapshot,
     rag: OperationalRagSnapshot,
     warnings: list[str],
-    active_recovery_run_id: str | None,
 ) -> OperationalReadinessStatus:
     """Classify overall operational readiness status from subsystem evidence.
 
@@ -210,14 +208,11 @@ def readiness_status(
         vault: Vault readiness snapshot.
         rag: RAG readiness snapshot.
         warnings: Collected readiness warning codes.
-        active_recovery_run_id: Active recovery run identifier, if any.
 
     Returns:
         Classified operational readiness status.
     """
     del database, vault
-    if active_recovery_run_id is not None:
-        return OperationalReadinessStatus.RECOVERING
     warning_set = set(warnings)
     if warning_set & _RUNTIME_DRIFT_WARNINGS:
         return OperationalReadinessStatus.DEGRADED_RUNTIME_DRIFT
@@ -275,8 +270,6 @@ def next_actions(
         actions.append(_NextAction.REINDEX_EMBEDDINGS.value)
     if _WarnCode.DATABASE_UNREACHABLE.value in warning_set:
         actions.append(_NextAction.INSPECT_DATABASE.value)
-    if _WarnCode.RECOVERY_IN_PROGRESS.value in warning_set:
-        actions.append(_NextAction.INSPECT_RECOVERY_RUN.value)
     if warning_set & _RUNTIME_DRIFT_WARNINGS:
         actions.append(_NextAction.REBUILD_AND_REDEPLOY_RUNTIME.value)
     if warning_set & _RETRIEVAL_CANARY_WARNINGS:

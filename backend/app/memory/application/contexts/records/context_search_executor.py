@@ -4,12 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 
-from app.memory.application.contexts.diagnostics.context_search_trace import (
-    ContextSearchExecutionTrace,
-    ContextSearchTraceCollector,
-)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -30,11 +25,11 @@ from app.memory.application.retrieval.planning.context_scope_filter import (
 from app.memory.application.retrieval.planning.context_temporal_preference import (
     prefer_current_temporal_matches,
 )
-from app.memory.application.retrieval.session_recovery import safe_session_rollback
-from app.memory.domain.contracts.context_recall_contracts import (
-    ContextRecallFilter,
-    validated_scope_identity,
+from app.memory.application.retrieval.recall.recall_request_cache import (
+    cached_scope_identity,
 )
+from app.memory.application.retrieval.session_recovery import safe_session_rollback
+from app.memory.domain.contracts.context_recall_contracts import ContextRecallFilter
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
     ContextSearchMatch,
@@ -63,16 +58,8 @@ from app.shared.exceptions.memory_context_exceptions import MemoryContextValidat
 from app.shared.types.types_convert_utils import enum_value
 
 
-@dataclass(frozen=True, slots=True)
-class ContextSearchExecution:
-    """Internal search result with an optional explain-only trace."""
-
-    pack: ContextPack
-    trace: ContextSearchExecutionTrace | None
-
-
 class ContextSearchExecutor:
-    """Execute retrieval and ranking with optional bounded diagnostics."""
+    """Execute Context retrieval, optional graph enrichment, and pack construction."""
 
     def __init__(
         self,
@@ -84,7 +71,7 @@ class ContextSearchExecutor:
         | None = None,
         session_rollback: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
-        """Create the Context search service.
+        """Create the Context search executor.
 
         Args:
             search_sources: Configured FTS and vector recall sources.
@@ -118,9 +105,8 @@ class ContextSearchExecutor:
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
         prefer_memory_functions: list[MemoryFunction] | None,
-        collect_trace: bool,
-    ) -> ContextSearchExecution:
-        """Execute the shared Context retrieval pipeline with optional instrumentation.
+    ) -> ContextPack:
+        """Execute the shared Context retrieval pipeline.
 
         Args:
             query: Search query text.
@@ -135,10 +121,9 @@ class ContextSearchExecutor:
             session_id: Optional session identity.
             include_lifecycle_statuses: Optional administrative lifecycle filters.
             prefer_memory_functions: Optional soft functional-memory preference.
-            collect_trace: Whether explain-only counters and timings are collected.
 
         Returns:
-            Internal Context pack and optional execution trace.
+            Retrieved and ranked Context pack with warnings and rendered pack text.
 
         Raises:
             MemoryContextValidationError: If query or scope identity validation fails.
@@ -147,14 +132,6 @@ class ContextSearchExecutor:
             raise MemoryContextValidationError("query is required")
         strategy = enum_value(
             value=strategy, enum_type=RagStrategy, field_name="strategy"
-        )
-        collector = (
-            ContextSearchTraceCollector.create(
-                requested_strategy=strategy,
-                requested_limit=limit,
-            )
-            if collect_trace
-            else None
         )
         if kind is not None:
             kind = enum_value(value=kind, enum_type=ContextKind, field_name="kind")
@@ -188,10 +165,8 @@ class ContextSearchExecutor:
         )
         effective = selection.strategy
         prefer_memory_functions = list(selection.preferred_memory_functions)
-        if collector is not None:
-            collector.retrieval_plan = selection.adaptive_plan
         try:
-            scope_filter = validated_scope_identity(
+            scope_filter = cached_scope_identity(
                 include_scopes=tuple(include_scopes),
                 project=project,
                 workspace_id=workspace_id,
@@ -213,10 +188,7 @@ class ContextSearchExecutor:
         )
         warnings: list[str] = []
         if effective is not RagStrategy.FTS_ONLY:
-            started_at = collector.start_timer() if collector is not None else 0.0
             health = await self._embedding_service.recall_health()
-            if collector is not None:
-                collector.embedding_health_ms += collector.elapsed_ms(started_at)
             warnings.extend(health.warnings)
             if (
                 effective is RagStrategy.HYBRID
@@ -239,21 +211,13 @@ class ContextSearchExecutor:
             limit=limit,
             recall_filter=recall_filter,
             adaptive_plan=selection.adaptive_plan,
-            collector=collector,
         )
-        started_at = collector.start_timer() if collector is not None else 0.0
         matches = filter_context_matches(matches=matches, scope_filter=scope_filter)
-        if collector is not None:
-            collector.filter_ms += collector.elapsed_ms(started_at)
-            collector.filtered_match_count = len(matches)
         if (
             selection.adaptive_plan is not None
             and selection.adaptive_plan.graph_enabled
             and self._graph_candidate_expansion_provider is not None
         ):
-            expansion_started_at = (
-                collector.start_timer() if collector is not None else 0.0
-            )
             try:
                 expansion = await self._graph_candidate_expansion_provider.expand(
                     query=query,
@@ -271,38 +235,11 @@ class ContextSearchExecutor:
                     f"[GRAPH_EXPANSION_UNAVAILABLE; {_exception_class_name(exc)}]; "
                     "primary Context recall preserved."
                 )
-                if collector is not None:
-                    collector.graph_expansion_degraded = True
             else:
                 matches = list(expansion.matches)
                 warnings.extend(expansion.warnings)
-                if collector is not None:
-                    collector.graph_expansion_discovered_candidate_count = (
-                        expansion.discovered_candidate_count
-                    )
-                    collector.graph_expansion_selected_candidate_count = (
-                        expansion.selected_candidate_count
-                    )
-                    collector.graph_expansion_hydrated_candidate_count = (
-                        expansion.hydrated_candidate_count
-                    )
-                    collector.graph_expansion_filtered_candidate_count = (
-                        expansion.filtered_candidate_count
-                    )
-                    collector.graph_expansion_appended_candidate_count = (
-                        expansion.appended_candidate_count
-                    )
-                    collector.graph_expansion_applied = (
-                        expansion.appended_candidate_count > 0
-                    )
-            finally:
-                if collector is not None:
-                    collector.graph_expansion_ms += collector.elapsed_ms(
-                        expansion_started_at
-                    )
         if selection.graph_enabled and self._graph_signal_provider is not None:
             primary_matches = matches
-            started_at = collector.start_timer() if collector is not None else 0.0
             try:
                 graph_result = await self._graph_signal_provider.enrich(matches)
             # The optional provider is a recovery boundary: adapter failures must
@@ -316,8 +253,6 @@ class ContextSearchExecutor:
                     f"[GRAPH_CONTEXT_UNAVAILABLE; {_exception_class_name(exc)}]; "
                     "primary Context recall preserved."
                 )
-                if collector is not None:
-                    collector.graph_enrichment_degraded = True
             else:
                 candidate_matches = list(graph_result.matches)
                 if _preserves_primary_ranking(
@@ -325,33 +260,19 @@ class ContextSearchExecutor:
                 ):
                     matches = candidate_matches
                     warnings.extend(graph_result.warnings)
-                    if collector is not None:
-                        collector.graph_enrichment_applied = True
                 else:
                     warnings.append(
                         "Graph context lane returned invalid ranking; "
                         "primary Context recall preserved."
                     )
-                    if collector is not None:
-                        collector.graph_enrichment_degraded = True
-            finally:
-                if collector is not None:
-                    collector.graph_ms += collector.elapsed_ms(started_at)
-        if collector is not None:
-            collector.graph_evidence_match_count = sum(
-                bool(match.graph_evidence) for match in matches
-            )
         matches = prefer_current_temporal_matches(
             matches=matches, enabled=selection.temporal_current_preference
         )
         matches = prefer_memory_function_matches(
             matches=matches, preferred=prefer_memory_functions
         )
-        started_at = collector.start_timer() if collector is not None else 0.0
         rendered_pack = build_context_pack(query=query, matches=matches)
-        if collector is not None:
-            collector.context_pack_ms += collector.elapsed_ms(started_at)
-        pack = ContextPack(
+        return ContextPack(
             query=query,
             strategy=strategy,
             effective_strategy=effective,
@@ -360,9 +281,6 @@ class ContextSearchExecutor:
             matches=tuple(matches),
             context_pack=rendered_pack,
         )
-        if collector is None:
-            return ContextSearchExecution(pack=pack, trace=None)
-        return ContextSearchExecution(pack=pack, trace=collector.finish(effective))
 
 
 def _preserves_primary_ranking(
@@ -402,18 +320,12 @@ def _preserves_primary_ranking(
 
 
 def _exception_class_name(exc: Exception) -> str:
-    """Return a bounded ASCII exception class name for operator diagnostics.
+    """Return a bounded, secret-free exception class name.
 
     Args:
-        exc: Exception raised by the underlying operation.
+        exc: Caught exception instance.
 
     Returns:
-        Sanitized exception class name.
+        Exception class name truncated to at most 80 characters.
     """
-    class_name = type(exc).__name__
-    sanitized = "".join(
-        character
-        for character in class_name
-        if character.isascii() and (character.isalnum() or character == "_")
-    )
-    return (sanitized or "Exception")[:80]
+    return exc.__class__.__name__[:80]

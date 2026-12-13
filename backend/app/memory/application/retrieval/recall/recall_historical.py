@@ -93,21 +93,23 @@ class HistoricalRecallCascade:
             projects.append((request.project, RecallProjectAffinity.PRIMARY))
         else:
             projects.append((None, RecallProjectAffinity.PRIMARY))
+        related_projects = (
+            ()
+            if request.scope_mode is RecallScopeMode.STRICT
+            and ContextScope.PROJECT not in recall_scopes
+            else request.related_projects
+        )
         projects.extend(
-            (project, RecallProjectAffinity.RELATED)
-            for project in request.related_projects
+            (project, RecallProjectAffinity.RELATED) for project in related_projects
         )
         if (
             request.scope_mode is RecallScopeMode.AUTO
             or ContextScope.GLOBAL in recall_scopes
         ):
             projects.append((None, RecallProjectAffinity.GLOBAL))
-        seen_project_lanes: set[tuple[str | None, RecallProjectAffinity]] = set()
+        seen_project_lanes: set[tuple[str | None, tuple[ContextScope, ...]]] = set()
         effective_strategy = RagStrategy.AUTO
         for project, affinity in projects:
-            if (project, affinity) in seen_project_lanes:
-                continue
-            seen_project_lanes.add((project, affinity))
             scopes = (
                 (ContextScope.GLOBAL,)
                 if affinity is RecallProjectAffinity.GLOBAL
@@ -117,6 +119,9 @@ class HistoricalRecallCascade:
                     project=project,
                 )
             )
+            lane_key = (project, scopes)
+            if lane_key in seen_project_lanes:
+                continue
             try:
                 pack = await self._temporal_recall_service.recall(
                     MemoryTemporalRecallRequest(
@@ -160,6 +165,7 @@ class HistoricalRecallCascade:
                 )
                 degraded_subsystems.append("temporal_recall")
                 continue
+            seen_project_lanes.add(lane_key)
             effective_strategy = pack.effective_strategy
             warnings.extend(pack.warnings)
             stage_traces.append(

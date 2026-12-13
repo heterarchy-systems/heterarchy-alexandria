@@ -4,20 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
 import anyio
 import pytest
+from sqlalchemy.exc import OperationalError
 from tests.memory.context_embedding_test_providers import KeywordEmbeddingProvider
 from tests.memory.context_retrieval_kernel_test_provider import (
     TestContextRetrievalKernelProvider,
 )
 
-from app.memory.application.contexts.diagnostics.context_search_trace import (
-    ContextSearchExplainResult,
-)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -25,7 +22,7 @@ from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
 from app.memory.application.contexts.records.context_service_ports import (
-    ContextSearchDiagnosticsPort,
+    ContextTemporalSearchPort,
 )
 from app.memory.application.retrieval.context_pack import select_pack_matches
 from app.memory.application.retrieval.recall.recall_historical import (
@@ -97,11 +94,6 @@ from app.shared.types.extra_types import JSONObject
 NOW = datetime(2026, 9, 8, 12, 0, tzinfo=UTC)
 
 
-@dataclass(frozen=True, slots=True)
-class _Explain:
-    pack: ContextPack
-
-
 class _SearchFake:
     """Typed fake for the existing Context search authority."""
 
@@ -115,7 +107,7 @@ class _SearchFake:
         self._degraded_vector = degraded_vector
         self.calls: list[tuple[RagStrategy, str | None, tuple[ContextScope, ...]]] = []
 
-    async def explain_search(
+    async def search(
         self,
         *,
         query: str,
@@ -129,7 +121,7 @@ class _SearchFake:
         user_id: str | None,
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
-    ) -> ContextSearchExplainResult:
+    ) -> ContextPack:
         _ = (
             kind,
             limit,
@@ -147,24 +139,19 @@ class _SearchFake:
             and strategy in {RagStrategy.VECTOR_ONLY, RagStrategy.HYBRID}
             else strategy
         )
-        return cast(
-            ContextSearchExplainResult,
-            _Explain(
-                pack=ContextPack(
-                    query=query,
-                    strategy=strategy,
-                    effective_strategy=effective_strategy,
-                    warnings=(
-                        ("Vector retrieval degraded; using FTS_ONLY.",)
-                        if effective_strategy is RagStrategy.FTS_ONLY
-                        and strategy in {RagStrategy.VECTOR_ONLY, RagStrategy.HYBRID}
-                        else ()
-                    ),
-                    recall_scopes=tuple(include_scopes),
-                    matches=tuple(matches),
-                    context_pack="",
-                )
+        return ContextPack(
+            query=query,
+            strategy=strategy,
+            effective_strategy=effective_strategy,
+            warnings=(
+                ("Vector retrieval degraded; using FTS_ONLY.",)
+                if effective_strategy is RagStrategy.FTS_ONLY
+                and strategy in {RagStrategy.VECTOR_ONLY, RagStrategy.HYBRID}
+                else ()
             ),
+            recall_scopes=tuple(include_scopes),
+            matches=tuple(matches),
+            context_pack="",
         )
 
 
@@ -339,7 +326,7 @@ def _service(
         )
     )
     return RecallService(
-        cast(ContextSearchDiagnosticsPort, search),
+        cast(ContextTemporalSearchPort, search),
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal_service),
         exact_selector_resolver=_ExactEmpty(),
     )
@@ -517,7 +504,7 @@ def test_exact_source_survives_optional_temporal_projection_failure() -> None:
     match = _match("exact-source")
     search = _SearchFake(lambda _strategy, _project: [])
     service = RecallService(
-        cast(ContextSearchDiagnosticsPort, search),
+        cast(ContextTemporalSearchPort, search),
         temporal_recall_service=cast(MemoryTemporalRecallService, _TemporalFailure()),
         exact_selector_resolver=_ExactOne(match),
     )
@@ -691,7 +678,7 @@ class _RaisingSearchDiagnostics:
     def __init__(self, exc: BaseException) -> None:
         self._exc = exc
 
-    async def explain_search(self, **kwargs: object) -> object:
+    async def search(self, **kwargs: object) -> ContextPack:
         del kwargs
         raise self._exc
 
@@ -722,7 +709,7 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
 
         stage_exec_db = RecallStageExecutor(
             context_service=cast(
-                ContextSearchDiagnosticsPort,
+                ContextTemporalSearchPort,
                 _RaisingSearchDiagnostics(RuntimeError("db failed")),
             ),
             temporal_recall_service=cast(
@@ -749,7 +736,7 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
         ):
             stage_exec_prop = RecallStageExecutor(
                 context_service=cast(
-                    ContextSearchDiagnosticsPort,
+                    ContextTemporalSearchPort,
                     _RaisingSearchDiagnostics(propagated_exc),
                 ),
                 temporal_recall_service=cast(
@@ -771,7 +758,7 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
 
         exact_resolver_fail = RecallStageExecutor(
             context_service=cast(
-                ContextSearchDiagnosticsPort,
+                ContextTemporalSearchPort,
                 _SearchFake(lambda _s, _p: []),
             ),
             temporal_recall_service=cast(
@@ -787,7 +774,7 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
 
         exact_temporal_fail = RecallStageExecutor(
             context_service=cast(
-                ContextSearchDiagnosticsPort,
+                ContextTemporalSearchPort,
                 _SearchFake(lambda _s, _p: []),
             ),
             temporal_recall_service=cast(
@@ -810,7 +797,7 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
         ):
             exact_prop = RecallStageExecutor(
                 context_service=cast(
-                    ContextSearchDiagnosticsPort,
+                    ContextTemporalSearchPort,
                     _SearchFake(lambda _s, _p: []),
                 ),
                 temporal_recall_service=cast(
@@ -876,7 +863,7 @@ def test_d5_calibrated_confidence_gate_boundaries() -> None:
         if exact and match is not None:
             service = RecallService(
                 context_service=cast(
-                    ContextSearchDiagnosticsPort,
+                    ContextTemporalSearchPort,
                     _SearchFake(lambda _s, _p: []),
                 ),
                 temporal_recall_service=cast(
@@ -898,7 +885,7 @@ def test_d5_calibrated_confidence_gate_boundaries() -> None:
             )
         )
         service = RecallService(
-            context_service=cast(ContextSearchDiagnosticsPort, search),
+            context_service=cast(ContextTemporalSearchPort, search),
             temporal_recall_service=cast(
                 MemoryTemporalRecallService, _empty_temporal_fake()
             ),
@@ -1076,3 +1063,141 @@ def test_d5_recall_caches_query_embedding_and_index_health_once_across_stages() 
     assert source.vector_calls == 3
     assert provider.embed_query_calls == 1
     assert source.index_status_calls == 1
+
+
+def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
+    """Overlapping related-project and global-only stages should not re-query."""
+    search = _SearchFake(lambda _strategy, _project: [])
+    service = _service(search)
+
+    async def scenario() -> tuple[RecallResult, RecallResult]:
+        global_only = await service.recall(
+            RecallRequest(
+                query="global only query",
+                project=None,
+                scope_mode=RecallScopeMode.AUTO,
+            )
+        )
+        overlapping_related = await service.recall(
+            RecallRequest(
+                query="overlapping related project",
+                project="alexandria",
+                related_projects=("alexandria", "forge"),
+                scope_mode=RecallScopeMode.STRICT,
+                include_scopes=(ContextScope.PROJECT,),
+            )
+        )
+        return global_only, overlapping_related
+
+    global_only, overlapping_related = anyio.run(scenario)
+
+    assert global_only.trace.search_call_count == 1
+    assert any(
+        stage.route is RecallRoute.GLOBAL_SEMANTIC
+        and stage.status is RecallStageStatus.SKIPPED
+        and stage.reason == "covered_by_prior_stage"
+        for stage in global_only.trace.stages
+    )
+    assert overlapping_related.trace.search_call_count == 2
+    assert any(
+        stage.route is RecallRoute.RELATED_PROJECT_SEMANTIC
+        and stage.project == "alexandria"
+        and stage.status is RecallStageStatus.SKIPPED
+        and stage.reason == "covered_by_prior_stage"
+        for stage in overlapping_related.trace.stages
+    )
+    assert search.calls == [
+        (RagStrategy.HYBRID, None, (ContextScope.GLOBAL,)),
+        (RagStrategy.HYBRID, "alexandria", (ContextScope.PROJECT,)),
+        (RagStrategy.HYBRID, "forge", (ContextScope.PROJECT,)),
+    ]
+
+
+def test_recall_caches_failed_index_health_probe_within_request_scope() -> None:
+    """A failing SQL index-status probe must not repeat across fallback stages."""
+
+    class _FailingHealthSource(_CountingSearchSource):
+        async def embedding_index_status(
+            self,
+            *,
+            model_name: str,
+            dimensions: int,
+            fingerprint_key: str,
+        ) -> RagHealthState:
+            del model_name, dimensions, fingerprint_key
+            self.index_status_calls += 1
+            raise OperationalError("SELECT 1", {}, Exception("db unreachable"))
+
+    provider = _CountingEmbeddingProvider()
+    source = _FailingHealthSource()
+    kernel = TestContextRetrievalKernelProvider()
+    embedding = ContextEmbeddingService(
+        provider=provider,
+        vector_retrieval_enabled=True,
+        search_sources=[source],
+        retrieval_kernel_provider=kernel,
+    )
+    search_service = ContextSearchService(
+        search_sources=[source],
+        embedding_service=embedding,
+        retrieval_kernel_provider=kernel,
+    )
+    recall_service = RecallService(
+        context_service=search_service,
+        temporal_recall_service=MemoryTemporalRecallService(search_service),
+        exact_selector_resolver=_ExactEmpty(),
+    )
+
+    result = anyio.run(
+        recall_service.recall,
+        RecallRequest(
+            query="degraded health cache check",
+            project="proj-primary",
+            related_projects=("proj-related",),
+            scope_mode=RecallScopeMode.AUTO,
+        ),
+    )
+
+    assert result.outcome is RecallOutcome.DEGRADED_SEARCH
+    assert source.index_status_calls == 1
+    assert source.vector_calls == 0
+    assert provider.embed_query_calls == 0
+
+
+def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
+    """Historical recall should not re-query identical (project, scopes) lanes."""
+    temporal = _empty_temporal_fake()
+    historical = HistoricalRecallCascade(
+        temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
+    )
+
+    async def scenario() -> tuple[RecallResult, RecallResult]:
+        global_only = await historical.recall(
+            request=RecallRequest(
+                query="historical global",
+                project=None,
+                scope_mode=RecallScopeMode.AUTO,
+                as_of=NOW,
+            ),
+            recall_scopes=(ContextScope.GLOBAL,),
+            skipped_scopes=(),
+        )
+        strict_global = await historical.recall(
+            request=RecallRequest(
+                query="historical strict global",
+                project=None,
+                related_projects=("forge",),
+                scope_mode=RecallScopeMode.STRICT,
+                include_scopes=(ContextScope.GLOBAL,),
+                as_of=NOW,
+            ),
+            recall_scopes=(ContextScope.GLOBAL,),
+            skipped_scopes=(),
+        )
+        return global_only, strict_global
+
+    global_only, strict_global = anyio.run(scenario)
+
+    assert global_only.trace.search_call_count == 1
+    assert strict_global.trace.search_call_count == 1
+    assert len(temporal.requests) == 2

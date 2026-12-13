@@ -9,7 +9,6 @@ Each `{feature}_settings.env` belongs to the corresponding Config module:
 | `memory_settings.env` | Embedding provider/recovery and model artifact acquisition |
 | `vault_settings.env` | Vault paths and graph projection integrity freshness |
 | `database_settings.env` | PostgreSQL connection URL |
-| `redis_settings.env` | Redis status caches, maintenance queue submission limits, and worker settings |
 
 Copy each `*_settings.env.example` to the same filename without `.example`, then
 edit deployment values. Actual
@@ -25,5 +24,4 @@ required process environment. Docker Compose mounts this directory read-only at 
 Config models read their own files directly, rather than injecting file values
 over image-baked build provenance or baking credentials into an image.
 
-Redis cache and maintenance queue share one `SERVICE_REDIS_URL` value. API-only
-CLI commands load only the backend API fields from `mcp_settings.env`.
+API-only CLI commands load only the backend API fields from `mcp_settings.env`.

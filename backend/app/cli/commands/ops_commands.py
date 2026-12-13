@@ -6,16 +6,13 @@ from typing import Annotated
 
 import typer
 
-from app.cli import maintenance_command_context
+import app.cli.maintenance_command_context as maintenance_command_context
 from app.cli.gateways.ops_http_gateway import (
     OpsMaintenanceHttpGateway,
     OpsStatusHttpGateway,
 )
 from app.cli.input_payload_reader import InputPayloadReader
 from app.cli.type_validate.command_option_enums import MaintenanceQueueAction
-from app.operations.domain.event_enum.maintenance_job_enums import (
-    MaintenanceDeadLetterRetirementClassification,
-)
 from app.shared.types.extra_types import JSONObject
 
 
@@ -89,7 +86,7 @@ def _build_verify_payload(
 
 
 class OpsDiagnosticsCommands:
-    """Typer command handlers for readiness, RAG status, skill contracts, and note verification."""
+    """Typer command handlers for readiness, RAG status, and note verification."""
 
     @staticmethod
     def readiness() -> int:
@@ -113,18 +110,6 @@ class OpsDiagnosticsCommands:
 
         return maintenance_command_context.run_api_command(
             lambda client: OpsStatusHttpGateway(client).rag_status()
-        )
-
-    @staticmethod
-    def skill_contract() -> int:
-        """Compare repository skill bundles against the live runtime contract.
-
-        Returns:
-            Process-style exit code.
-        """
-
-        return maintenance_command_context.run_api_command(
-            lambda client: OpsStatusHttpGateway(client).skill_contract_status()
         )
 
     @staticmethod
@@ -210,84 +195,26 @@ class OpsMaintenanceCommands:
 
     @staticmethod
     def recover(
-        apply: Annotated[
-            bool,
-            typer.Option(
-                "--apply",
-                help="Apply the planned recovery run instead of returning a dry-run plan.",
-            ),
-        ] = False,
-        trigger: Annotated[
-            str,
-            typer.Option("--trigger", help="Recovery plan or run trigger label."),
-        ] = "manual",
-        actor: Annotated[
-            str,
-            typer.Option("--actor", help="Operator or agent requesting recovery."),
-        ] = "Hermes",
-        idempotency_key: Annotated[
-            str | None,
-            typer.Option(
-                "--idempotency-key",
-                help="Optional for dry-run; required when --apply is set.",
-            ),
-        ] = None,
-        parent_run_id: Annotated[
-            str | None,
-            typer.Option(
-                "--parent-run-id",
-                help="Optional parent recovery run identifier.",
-            ),
-        ] = None,
-        expected_plan_hash: Annotated[
-            str | None,
-            typer.Option(
-                "--expected-plan-hash",
-                help="Exact 64-char hex plan hash required when --apply is set.",
-            ),
-        ] = None,
-        run_id: Annotated[
-            str | None,
-            typer.Option(
-                "--run-id",
-                help="Existing recovery run identifier to inspect instead of planning/applying.",
-            ),
-        ] = None,
         reindex_vault: Annotated[
             bool,
             typer.Option(
                 "--reindex-vault",
-                help="Directly rebuild the Vault metadata index cache.",
+                help="Directly rebuild the Vault metadata index and PostgreSQL graph projection.",
             ),
         ] = False,
     ) -> int:
-        """Plan/apply operational recovery, read a persisted run, or rebuild the vault index.
+        """Directly rebuild the Vault metadata index and PostgreSQL graph projection.
 
         Args:
-            apply: Execute planned recovery when True; dry-run plan when False.
-            trigger: Recovery trigger source.
-            actor: Requesting operator or agent.
-            idempotency_key: Required idempotency key when applying recovery.
-            parent_run_id: Optional parent recovery run identifier.
-            expected_plan_hash: Required plan hash when applying recovery.
-            run_id: Optional persisted recovery run id to inspect.
-            reindex_vault: Trigger direct Vault index rebuild when True.
+            reindex_vault: Explicit flag alias for direct Vault index and graph projection rebuild.
 
         Returns:
             Process-style exit code.
         """
 
+        del reindex_vault
         return maintenance_command_context.run_api_command(
-            lambda client: OpsMaintenanceHttpGateway(client).recover(
-                dry_run=not apply,
-                trigger=trigger,
-                actor=actor,
-                idempotency_key=idempotency_key,
-                parent_run_id=parent_run_id,
-                expected_plan_hash=expected_plan_hash,
-                run_id=run_id,
-                reindex_vault=reindex_vault,
-            )
+            lambda client: OpsMaintenanceHttpGateway(client).recover()
         )
 
     @staticmethod
@@ -363,7 +290,7 @@ class OpsMaintenanceCommands:
             str | None,
             typer.Option(
                 "--entry-id",
-                help="Dead-letter entry id for dlq_inspect/reconcile/retry/retire.",
+                help="Dead-letter job id for dlq_inspect or dlq_retry.",
             ),
         ] = None,
         limit: Annotated[
@@ -384,36 +311,19 @@ class OpsMaintenanceCommands:
             str,
             typer.Option(
                 "--reason",
-                help="Operator rationale recorded for dlq_retry or dlq_retire.",
+                help="Operator rationale recorded for dlq_retry.",
             ),
         ] = "operator inspection",
-        classification: Annotated[
-            MaintenanceDeadLetterRetirementClassification | None,
-            typer.Option(
-                "--classification",
-                case_sensitive=True,
-                help="Terminal classification required when action=dlq_retire.",
-            ),
-        ] = None,
-        retired_by: Annotated[
-            str,
-            typer.Option(
-                "--retired-by",
-                help="Operator or automation identity recorded for dlq_retire.",
-            ),
-        ] = "cli",
     ) -> int:
-        """Inspect maintenance queue status, poll jobs, or reconcile/retry/retire DLQ entries.
+        """Inspect maintenance queue status, poll jobs, or inspect/retry DLQ entries.
 
         Args:
             action: Maintenance queue or DLQ operation.
-            job_id: Repeatable job identifiers for ``jobs``.
-            entry_id: Dead-letter entry identifier for single-entry DLQ actions.
+            job_id: Repeatable job identifiers for ``jobs`` (or single target for DLQ actions).
+            entry_id: Dead-letter job identifier for ``dlq_inspect`` or ``dlq_retry``.
             limit: Maximum entries returned for ``dlq_list``.
             apply: Execute requeue when True on ``dlq_retry``; preview when False.
-            reason: Rationale recorded on retry or retirement.
-            classification: Terminal classification required for ``dlq_retire``.
-            retired_by: Retiring actor recorded for ``dlq_retire``.
+            reason: Rationale recorded on retry.
 
         Returns:
             Process-style exit code.
@@ -427,20 +337,17 @@ class OpsMaintenanceCommands:
                 limit=limit,
                 dry_run=not apply,
                 reason=reason,
-                classification=classification,
-                retired_by=retired_by,
             )
         )
 
 
 ops_app = typer.Typer(
-    help="Inspect operational readiness, RAG health, recovery plans, and maintenance queues.",
+    help="Inspect operational readiness, RAG health, vault rebuilds, and maintenance queues.",
     no_args_is_help=True,
     add_completion=False,
 )
 ops_app.command("readiness")(OpsDiagnosticsCommands.readiness)
 ops_app.command("rag-status")(OpsDiagnosticsCommands.rag_status)
-ops_app.command("skill-contract")(OpsDiagnosticsCommands.skill_contract)
 ops_app.command("verify")(OpsDiagnosticsCommands.verify)
 ops_app.command("recover")(OpsMaintenanceCommands.recover)
 ops_app.command("reindex")(OpsMaintenanceCommands.reindex)

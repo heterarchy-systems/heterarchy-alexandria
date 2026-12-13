@@ -12,6 +12,9 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianCompiledDocumentState,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
+from app.obsidian.domain.repositories.index import (
+    ObsidianIncrementalDocumentState,
+)
 from app.obsidian.infrastructure.markdown.paths import canonical_relative_path
 from app.shared.infrastructure.native_compute.native_compile_plan import (
     CompileContextIdentityWire,
@@ -118,6 +121,90 @@ class VaultCompileInputMapper:
             ),
         )
 
+    @classmethod
+    def unchanged_document(
+        cls,
+        state: ObsidianIncrementalDocumentState,
+        *,
+        include_details: bool,
+    ) -> CompileDocumentWire:
+        """Build one compile input from persisted metadata for an unchanged note.
+
+        Args:
+            state: Persisted incremental document metadata from PostgreSQL.
+            include_details: Whether to populate stored chunk and edge records
+                for embedding-policy re-evaluation.
+
+        Returns:
+            Compile document wire preserving graph target resolution and Context
+            manifest validation without re-reading or re-chunking the note.
+        """
+        frontmatter = state.frontmatter
+        provided_chunks = (
+            [
+                CompileProvidedChunkWire(
+                    chunk_index=index,
+                    content_hash=chunk_hash,
+                )
+                for index, chunk_hash in enumerate(state.chunk_hashes)
+            ]
+            if include_details
+            else []
+        )
+        provided_edges = (
+            [
+                CompileProvidedEdgeWire(
+                    edge_id=edge.edge_id,
+                    source_note_id=edge.source_note_id,
+                    source_path=state.relative_path,
+                    target_note_id=edge.target_note_id,
+                    target_path=edge.target_path,
+                    relation=edge.relation,
+                    confidence=edge.confidence,
+                    source_kind=edge.source_kind,
+                )
+                for edge in state.edges
+            ]
+            if include_details
+            else []
+        )
+        return CompileDocumentWire(
+            relative_path=state.relative_path,
+            note_id=state.note_id,
+            title=state.title,
+            alexandria_type=state.alexandria_type,
+            status=state.status,
+            aliases=list(cls.aliases(frontmatter)),
+            text=None,
+            source_hash=state.source_hash,
+            body="",
+            frontmatter={},
+            edge_seeds=[],
+            provided_chunks=provided_chunks,
+            provided_edges=provided_edges,
+            manifest_candidate=CompileManifestCandidateWire(
+                note_id=state.note_id,
+                relative_path=state.relative_path,
+                canonical_relative_path=canonical_relative_path(state.relative_path),
+                is_context=state.alexandria_type == AlexandriaNoteType.CONTEXT.value,
+                identity=CompileContextIdentityWire(
+                    scope=_frontmatter_text(frontmatter, "scope"),
+                    project=_frontmatter_text(frontmatter, "project"),
+                    workspace_id=_frontmatter_text(frontmatter, "workspace_id"),
+                    agent_id=_frontmatter_text(frontmatter, "agent_id"),
+                    user_id=_frontmatter_text(frontmatter, "user_id"),
+                    session_id=_frontmatter_text(frontmatter, "session_id"),
+                    content_hash=_frontmatter_text(frontmatter, "content_hash"),
+                ),
+                supersedes_context_id=_frontmatter_text(
+                    frontmatter, "supersedes_context_id"
+                ),
+                superseded_by_context_id=_frontmatter_text(
+                    frontmatter, "superseded_by_context_id"
+                ),
+            ),
+        )
+
     @staticmethod
     def policy(embedding_fingerprint_key: str) -> CompilePolicyWire:
         """Construct the current vault compile policy.
@@ -136,7 +223,9 @@ class VaultCompileInputMapper:
 
     @staticmethod
     def previous_snapshot(
-        states: Sequence[ObsidianCompiledDocumentState],
+        states: Sequence[
+            ObsidianCompiledDocumentState | ObsidianIncrementalDocumentState
+        ],
         embedding_fingerprint_key: str,
     ) -> PreviousCompilationSnapshotWire:
         """Construct the previous-state snapshot for native compilation.
@@ -161,3 +250,17 @@ class VaultCompileInputMapper:
                 for state in states
             ],
         )
+
+
+def _frontmatter_text(frontmatter: JSONObject, key: str) -> str | None:
+    """Return one string-only frontmatter value for manifest reconstruction.
+
+    Args:
+        frontmatter: Persisted frontmatter JSON object.
+        key: Field name to read.
+
+    Returns:
+        String field value when present with string type, otherwise None.
+    """
+    value = frontmatter.get(key)
+    return value if isinstance(value, str) else None

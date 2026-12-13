@@ -66,5 +66,5 @@ heterarchy-alexandria ops recover --reindex-vault
 curl -fsS -X POST http://127.0.0.1:8000/obsidian/index/rebuild | jq
 ```
 
-Use `heterarchy-alexandria compact {get, readiness, coverage, refresh, edit, review, apply}`
+Use `heterarchy-alexandria compact {get, readiness, refresh, edit, review, apply}`
 for the Memory Steward compact lifecycle.

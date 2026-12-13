@@ -18,13 +18,17 @@ from app.obsidian.application.notes.reading.obsidian_note_readback import (
 from app.obsidian.application.notes.reading.obsidian_note_reader import (
     ObsidianNoteReader,
 )
-from app.obsidian.application.notes.writing import (
+from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
     ObsidianNoteBodyPatcher,
-    ObsidianNoteRepair,
-    ObsidianNoteRevalidation,
 )
 from app.obsidian.application.notes.writing.obsidian_note_persistence import (
     record_index_error_best_effort,
+)
+from app.obsidian.application.notes.writing.obsidian_note_repair import (
+    ObsidianNoteRepair,
+)
+from app.obsidian.application.notes.writing.obsidian_note_revalidation import (
+    ObsidianNoteRevalidation,
 )
 from app.obsidian.application.notes.writing.obsidian_note_writer import (
     ObsidianNoteWriter,
@@ -62,9 +66,6 @@ from app.obsidian.domain.repositories.index import (
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
-from app.operations.application.skill_contract.skill_publication_policy import (
-    SkillPublicationPolicy,
-)
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -96,7 +97,6 @@ class ObsidianNoteService(ObsidianSearchPort):
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
-        skill_publication_policy: SkillPublicationPolicy | None = None,
     ) -> None:
         """Create the canonical note service.
 
@@ -108,7 +108,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             index_maintenance_coordinator: Process-wide rebuildable-index write lane.
             source_snapshot: Source-owned bounded Markdown snapshot callback.
             source_scan_limit: Maximum source files to scan for ID fallback reads.
-            skill_publication_policy: Active Skill admission, composed lazily if absent.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
@@ -125,7 +124,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             repository=repository.notes, vault_config_store=vault_config_store
         )
         self._mutation_receipts = NoteMutationReceipts(vault_config_store)
-        self._skill_publication_policy = skill_publication_policy
         self._record_index_error = partial(
             record_index_error_best_effort,
             repository=repository.errors,
@@ -141,7 +139,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             write_target_resolver=self._write_target_resolver,
             mutation_receipts=self._mutation_receipts,
             mark_context_superseded=self._mark_context_superseded,
-            skill_publication_policy=skill_publication_policy,
             record_index_error=self._record_index_error,
         )
         self._repairer = ObsidianNoteRepair(
@@ -149,7 +146,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             vault_config_store=vault_config_store,
             index_maintenance_coordinator=index_maintenance_coordinator,
             record_index_error=self._record_index_error,
-            skill_publication_policy=skill_publication_policy,
         )
         self._body_patcher = ObsidianNoteBodyPatcher(
             repository=repository.writes,

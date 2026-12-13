@@ -1,18 +1,17 @@
-"""HTTP gateways for Memory Steward readiness, temporal coverage, and compact lifecycles."""
+"""HTTP gateways for Memory Steward readiness and compact lifecycles."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
 from app.cli.gateways.gateway_url_helpers import encode_path_segment
-from app.cli.type_validate.command_option_enums import StewardReadinessMode
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
 from app.shared.types.extra_types import JSONObject, JSONValue
 
 
 class CompactHttpGateway:
-    """Call backend Memory Steward readiness, coverage, refresh, and read endpoints."""
+    """Call backend Memory Steward readiness, refresh, and read endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
         """Initialize CompactHttpGateway with a shared backend API client.
@@ -25,24 +24,18 @@ class CompactHttpGateway:
     async def readiness(
         self,
         *,
-        mode: StewardReadinessMode = StewardReadinessMode.COMPACT,
         project: str | None = None,
         max_compact_age_days: int = 30,
     ) -> JSONValue:
-        """Read Memory Steward readiness, full diagnostics, or circulation seal verdict.
+        """Read Memory Steward compact readiness.
 
         Args:
-            mode: Steward inspection mode (``compact``, ``diagnose``, or ``seal``).
-            project: Optional project scope filter used in ``compact`` mode.
+            project: Optional project scope filter.
             max_compact_age_days: Maximum acceptable age for CURRENT compact freshness.
 
         Returns:
-            Backend JSON readiness, diagnostic, or seal response payload.
+            Backend JSON compact readiness response payload.
         """
-        if mode is StewardReadinessMode.DIAGNOSE:
-            return await self._client.get("/operations/memory-steward/diagnose")
-        if mode is StewardReadinessMode.SEAL:
-            return await self._client.get("/operations/memory-steward/seal")
         params: JSONObject = {"max_compact_age_days": max_compact_age_days}
         if project is not None:
             params["project"] = project
@@ -50,44 +43,6 @@ class CompactHttpGateway:
             "/operations/memory-steward/readiness",
             params=params,
         )
-
-    async def temporal_coverage(
-        self,
-        *,
-        project: str,
-        start_date: str,
-        end_date: str,
-        families: Sequence[str] | None = None,
-        not_expected: Sequence[Mapping[str, str]] | None = None,
-        timezone: str = "Asia/Seoul",
-    ) -> JSONValue:
-        """Build a deterministic temporal coverage matrix for managed report packets.
-
-        Args:
-            project: Project identity whose packets are evaluated.
-            start_date: Inclusive ISO start date (``YYYY-MM-DD``).
-            end_date: Inclusive ISO end date (``YYYY-MM-DD``).
-            families: Optional expected report family names.
-            not_expected: Optional explicit ``{"family", "date"}`` calendar exclusions.
-            timezone: IANA timezone for open-day and week boundary calculations.
-
-        Returns:
-            Backend JSON temporal coverage matrix payload.
-        """
-        payload: JSONObject = {
-            "project": project,
-            "start_date": start_date,
-            "end_date": end_date,
-            "timezone": timezone,
-        }
-        if families:
-            payload["families"] = list(families)
-        if not_expected:
-            exclusions: list[JSONValue] = [
-                dict[str, JSONValue](entry) for entry in not_expected
-            ]
-            payload["not_expected"] = exclusions
-        return await self._client.post("/obsidian/vault/temporal-coverage", payload)
 
     async def refresh_current(
         self,

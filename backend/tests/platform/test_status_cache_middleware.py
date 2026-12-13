@@ -1,0 +1,152 @@
+"""Short-lived in-memory graph and embedding status cache contracts."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.testclient import TestClient
+
+from app.platform.config.maintenance_config import StatusCacheConfig
+from app.platform.middleware.status_cache import InMemoryStatusCacheMiddleware
+
+
+def test_graph_and_embedding_status_use_monotonic_ttls_and_preserve_headers() -> None:
+    """Exact status GETs should cache for configured TTLs and expire deterministically."""
+    now = 100.0
+
+    def fake_clock() -> float:
+        return now
+
+    app = FastAPI()
+    app.add_middleware(
+        InMemoryStatusCacheMiddleware,
+        config=StatusCacheConfig(
+            _env_file=None,
+            cache_enabled=True,
+            graph_status_ttl_seconds=5,
+            embedding_health_ttl_seconds=10,
+        ),
+        clock=fake_clock,
+    )
+    calls = {"graph": 0, "embedding": 0}
+
+    @app.get("/obsidian/graph/projection/status")
+    async def graph_status() -> dict[str, int]:
+        calls["graph"] += 1
+        return {"calls": calls["graph"]}
+
+    @app.get("/memory/contexts/rag/status")
+    async def embedding_status(response: Response) -> dict[str, int]:
+        response.headers["X-Alexandria-Retrieval-Kernel-Authority"] = "rust"
+        calls["embedding"] += 1
+        return {"calls": calls["embedding"]}
+
+    with TestClient(app) as client:
+        first_graph = client.get("/obsidian/graph/projection/status")
+        second_graph = client.get("/obsidian/graph/projection/status")
+        first_embedding = client.get("/memory/contexts/rag/status")
+        second_embedding = client.get("/memory/contexts/rag/status")
+
+        assert first_graph.headers["X-Alexandria-Cache"] == "MISS"
+        assert second_graph.headers["X-Alexandria-Cache"] == "HIT"
+        assert first_embedding.headers["X-Alexandria-Cache"] == "MISS"
+        assert second_embedding.headers["X-Alexandria-Cache"] == "HIT"
+        assert (
+            first_embedding.headers["X-Alexandria-Retrieval-Kernel-Authority"] == "rust"
+        )
+        assert (
+            second_embedding.headers["X-Alexandria-Retrieval-Kernel-Authority"]
+            == "rust"
+        )
+        assert calls == {"graph": 1, "embedding": 1}
+
+        now = 106.0
+        third_graph = client.get("/obsidian/graph/projection/status")
+        third_embedding = client.get("/memory/contexts/rag/status")
+
+        assert third_graph.headers["X-Alexandria-Cache"] == "MISS"
+        assert third_embedding.headers["X-Alexandria-Cache"] == "HIT"
+        assert calls == {"graph": 2, "embedding": 1}
+
+        now = 111.0
+        fourth_embedding = client.get("/memory/contexts/rag/status")
+        assert fourth_embedding.headers["X-Alexandria-Cache"] == "MISS"
+        assert calls == {"graph": 2, "embedding": 2}
+
+
+def test_related_mutations_invalidate_cached_status_only_on_success() -> None:
+    """Successful write endpoints evict affected cached status entries; 5xx leaves cache intact."""
+    app = FastAPI()
+    app.add_middleware(
+        InMemoryStatusCacheMiddleware,
+        config=StatusCacheConfig(_env_file=None, cache_enabled=True),
+    )
+    calls = {"graph": 0, "embedding": 0, "fail_rebuild": 0}
+
+    @app.get("/obsidian/graph/projection/status")
+    async def graph_status() -> dict[str, int]:
+        calls["graph"] += 1
+        return {"calls": calls["graph"]}
+
+    @app.get("/memory/contexts/rag/status")
+    async def embedding_status() -> dict[str, int]:
+        calls["embedding"] += 1
+        return {"calls": calls["embedding"]}
+
+    @app.post("/obsidian/index/rebuild")
+    async def rebuild_index() -> dict[str, str]:
+        if calls["fail_rebuild"]:
+            raise HTTPException(status_code=503, detail="unavailable")
+        return {"status": "ok"}
+
+    @app.post("/operations/maintenance/embedding-reindex/jobs")
+    async def enqueue_reindex() -> dict[str, str]:
+        return {"job_id": "j-1"}
+
+    with TestClient(app) as client:
+        assert (
+            client.get("/obsidian/graph/projection/status").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )
+        assert (
+            client.get("/memory/contexts/rag/status").headers["X-Alexandria-Cache"]
+            == "MISS"
+        )
+
+        calls["fail_rebuild"] = 1
+        assert client.post("/obsidian/index/rebuild").status_code == 503
+        assert (
+            client.get("/obsidian/graph/projection/status").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "HIT"
+        )
+
+        calls["fail_rebuild"] = 0
+        assert client.post("/obsidian/index/rebuild").status_code == 200
+        assert (
+            client.get("/obsidian/graph/projection/status").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )
+        assert (
+            client.get("/memory/contexts/rag/status").headers["X-Alexandria-Cache"]
+            == "MISS"
+        )
+
+        assert (
+            client.post("/operations/maintenance/embedding-reindex/jobs").status_code
+            == 200
+        )
+        assert (
+            client.get("/obsidian/graph/projection/status").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "HIT"
+        )
+        assert (
+            client.get("/memory/contexts/rag/status").headers["X-Alexandria-Cache"]
+            == "MISS"
+        )

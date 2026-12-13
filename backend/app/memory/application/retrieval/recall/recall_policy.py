@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from app.memory.domain.contracts.context_recall_contracts import (
-    ScopeIdentity,
-    validated_scope_identity,
+from app.memory.application.retrieval.recall.recall_request_cache import (
+    cached_scope_identity,
 )
+from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.entities.recall import RecallMatch, RecallStageTrace
@@ -145,7 +145,7 @@ class RecallScopePolicy:
         if request.scope_mode is RecallScopeMode.STRICT:
             scopes = request.include_scopes or (ContextScope.GLOBAL,)
             try:
-                identity = validated_scope_identity(
+                identity = cached_scope_identity(
                     scopes,
                     request.project,
                     request.workspace_id,
@@ -182,7 +182,7 @@ class RecallScopePolicy:
         if not available:
             available.append(ContextScope.GLOBAL)
         try:
-            identity = validated_scope_identity(
+            identity = cached_scope_identity(
                 tuple(available),
                 request.project,
                 request.workspace_id,

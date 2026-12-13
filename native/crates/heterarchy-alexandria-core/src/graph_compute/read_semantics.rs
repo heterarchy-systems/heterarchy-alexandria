@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::{
+use super::algorithms::traverse_projection;
+use super::types::{
     GraphComputeError, GraphProjection, GraphProjectionEdge, GraphProjectionNode,
-    MAX_SELECTED_GRAPH_CANDIDATES, MAX_TRAVERSAL_RESULTS, traverse_projection,
+    MAX_SELECTED_GRAPH_CANDIDATES, MAX_TRAVERSAL_RESULTS,
 };
 
 const RESUME_PATH_TYPES: [&str; 3] = ["memory_compact", "job_plan", "implementation_history"];

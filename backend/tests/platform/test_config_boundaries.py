@@ -11,17 +11,17 @@ from tests.config_test_data import (
     database_config_values,
     embedding_config_values,
     mcp_config_values,
-    redis_config_values,
     service_config_values,
     set_config_environment,
+    status_cache_config_values,
     vault_config_values,
 )
 
 from app.platform.config.app_config import AppConfig
 from app.platform.config.database_config import DatabaseConfig
+from app.platform.config.maintenance_config import StatusCacheConfig
 from app.platform.config.mcp_config import McpConfig
 from app.platform.config.memory_config import EmbeddingConfig
-from app.platform.config.redis_config import RedisConfig
 from app.platform.config.vault_config import VaultConfig
 
 _FEATURES = (
@@ -80,21 +80,21 @@ def test_embedding_config_reads_explicit_recovery_settings_from_environment(
     assert config.rag_embedding_recovery_on_vault_reindex is False
 
 
-def test_redis_config_validates_url_normalization_and_ttl_bounds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Redis settings require explicit fields, normalize blank URLs, and bound TTL."""
-    monkeypatch.delenv("SERVICE_REDIS_MAX_CONNECTIONS", raising=False)
-    with pytest.raises(ValidationError):
-        RedisConfig(_env_file=None)
+def test_status_cache_config_provides_defaults_and_validates_ttl_bounds() -> None:
+    """In-memory status cache settings default cleanly without external env files and bound TTLs."""
+    default_config = StatusCacheConfig(_env_file=None)
+    assert default_config.cache_enabled is True
+    assert default_config.operational_readiness_ttl_seconds == 5
+    assert default_config.graph_status_ttl_seconds == 5
+    assert default_config.embedding_health_ttl_seconds == 10
 
-    assert RedisConfig(_env_file=None, **redis_config_values(url=None)).url is None
-    assert RedisConfig(_env_file=None, **redis_config_values(url="   ")).url is None
     for ttl_seconds in (0, 31):
         with pytest.raises(ValidationError):
-            RedisConfig(
+            StatusCacheConfig(
                 _env_file=None,
-                **redis_config_values(operational_readiness_ttl_seconds=ttl_seconds),
+                **status_cache_config_values(
+                    operational_readiness_ttl_seconds=ttl_seconds
+                ),
             )
 
 

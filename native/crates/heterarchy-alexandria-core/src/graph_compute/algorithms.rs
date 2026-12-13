@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
-use super::{
+use super::types::{
     GraphAdjacency, GraphAnalysis, GraphComputeError, GraphCycleComponent, GraphLineageRequest,
     GraphLineageResult, GraphProjection, GraphProjectionDiff, GraphProjectionEdge,
     GraphProjectionNode, GraphTraversalRequest, GraphTraversalResult, GraphTraversalVisit,

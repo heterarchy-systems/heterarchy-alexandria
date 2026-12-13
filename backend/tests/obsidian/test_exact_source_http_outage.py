@@ -11,7 +11,6 @@ from tests.config_test_data import application_container
 from app.main import create_app
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.platform.config.database_config import DatabaseConfig
-from app.platform.config.redis_config import RedisConfig
 
 pytestmark = pytest.mark.usefixtures("restore_default_app_wiring")
 
@@ -50,9 +49,6 @@ def test_exact_source_http_remains_readable_when_database_cannot_connect(
         with (
             application.state.container.database_config.override(
                 providers.Object(database_config)
-            ),
-            application.state.container.redis_config.override(
-                providers.Object(RedisConfig(_env_file=None, url=None))
             ),
             TestClient(application, raise_server_exceptions=False) as client,
         ):

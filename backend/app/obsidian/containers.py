@@ -25,9 +25,6 @@ from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_servic
 from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_service import (
     ObsidianGraphNoteDiagnosticsService,
 )
-from app.obsidian.application.graph.diagnostics.obsidian_graph_orphan_census_service import (
-    ObsidianGraphOrphanCensusService,
-)
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
@@ -44,18 +41,12 @@ from app.obsidian.application.notes.relations.obsidian_relate_service import (
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_service import (
     ObsidianVerifiedUpsertService,
 )
-from app.obsidian.application.service.vault.obsidian_temporal_coverage_service import (
-    ObsidianTemporalCoverageService,
-)
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
     IObsidianGraphProjectionReader,
     IObsidianGraphProjectionWriter,
-)
-from app.obsidian.infrastructure.graph.native_obsidian_graph_diagnostics_compute_provider import (
-    create_native_obsidian_graph_diagnostics_compute_provider,
 )
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (
     create_native_obsidian_graph_projection_compute_provider,
@@ -69,13 +60,8 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.operations.application.skill_contract.skill_publication_policy import (
-    SkillPublicationPolicy,
-    configured_skill_runtime_provider,
-)
 from app.platform.composition.obsidian import (
     create_obsidian_canonical_identity_service,
-    create_obsidian_recovery_sources,
     create_obsidian_runtime,
 )
 from app.platform.config.app_config import AppConfig
@@ -211,15 +197,8 @@ class ObsidianContainer(containers.DeclarativeContainer):
         vault_config_store=vault_config_store,
         index_maintenance_coordinator=index_maintenance_coordinator,
     )
-    skill_publication_policy = providers.Singleton(
-        SkillPublicationPolicy,
-        runtime_provider=providers.Callable(
-            configured_skill_runtime_provider, config=app_config
-        ),
-    )
     obsidian_runtime = providers.Factory(
         create_obsidian_runtime,
-        skill_publication_policy=skill_publication_policy,
         repository=index_repo,
         vault_config_store=vault_config_store,
         context_reindex_hook=providers.Factory(
@@ -241,10 +220,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
     note_body_patcher = note_service.provided.body_patcher
     vault_lifecycle_service = obsidian_runtime.provided.vault
     vault_move_service = obsidian_runtime.provided.moves
-    recovery_sources = providers.Factory(
-        create_obsidian_recovery_sources,
-        obsidian_runtime=obsidian_runtime,
-    )
     vault_reindex_service = providers.Factory(
         ObsidianVaultReindexService,
         vault_service=obsidian_runtime.provided.vault,
@@ -268,21 +243,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
         index_maintenance_coordinator=index_maintenance_coordinator,
         commit_projection=db_session.provided.commit,
         rollback_projection=db_session.provided.rollback,
-    )
-    temporal_coverage_service = providers.Factory(
-        ObsidianTemporalCoverageService,
-        vault_config_store=vault_config_store,
-    )
-    graph_diagnostics_compute_provider = providers.Singleton(
-        create_native_obsidian_graph_diagnostics_compute_provider
-    )
-    graph_orphan_census_service = providers.Factory(
-        ObsidianGraphOrphanCensusService,
-        graph_reader=graph_projection_reader,
-        vault_config_store=vault_config_store,
-        compute_provider=graph_diagnostics_compute_provider,
-        index_maintenance_coordinator=index_maintenance_coordinator,
-        source_reader=note_reader,
     )
     mutation_outcome_service = providers.Factory(
         ObsidianMutationOutcomeService,

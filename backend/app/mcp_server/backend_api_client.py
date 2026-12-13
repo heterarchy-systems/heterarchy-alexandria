@@ -92,22 +92,6 @@ class AlexandriaApiClient:
         """
         return await self._request("PATCH", path, payload, None)
 
-    async def post_query(
-        self,
-        path: str,
-        params: JSONObject,
-    ) -> JSONValue:
-        """Send a POST request whose bounded operation inputs are query parameters.
-
-        Args:
-            path: Backend path beginning with slash.
-            params: Query parameters encoding the bounded operation inputs.
-
-        Returns:
-            Decoded JSON response.
-        """
-        return await self._request("POST", path, None, params)
-
     async def delete(self, path: str, params: JSONObject | None = None) -> JSONValue:
         """Send a DELETE request to the backend.
 
