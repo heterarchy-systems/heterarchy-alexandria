@@ -1,4 +1,4 @@
-.PHONY: rust_toolchain python_ci rust_rules rust_fmt rust_check rust_test rust_ci ci runtime_revision runtime_rebuild swarm_up swarm_restart
+.PHONY: rust_toolchain python_ci rust_rules rust_fmt rust_check rust_test rust_ci ci runtime_revision runtime_rebuild compose_up compose_restart compose_down
 
 PYTHONPYCACHEPREFIX ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/heterarchy-alexandria/pycache
 export PYTHONPYCACHEPREFIX
@@ -69,11 +69,6 @@ runtime_revision:
 
 runtime_rebuild:
 	@set -eu; \
-	worker_running="$$(docker inspect --format '{{.State.Running}}' alexandria-maintenance-worker 2>/dev/null || true)"; \
-	if [ "$$worker_running" = true ]; then \
-		printf '%s\n' 'Drain active maintenance jobs and stop the legacy alexandria-maintenance-worker before rebuilding.' >&2; \
-		exit 1; \
-	fi; \
 	revision="$$( $(MAKE) --no-print-directory runtime_revision )"; \
 	timestamp="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 	echo "runtime revision: $$revision"; \
@@ -81,8 +76,16 @@ runtime_rebuild:
 		docker compose build alexandria-backend; \
 	docker compose up -d --no-build --force-recreate alexandria-backend
 
-swarm_up:
-	./deploy/swarm-up.sh
+compose_up:
+	@set -eu; \
+	revision="$$( $(MAKE) --no-print-directory runtime_revision )"; \
+	timestamp="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+	echo "runtime revision: $$revision"; \
+	ALEXANDRIA_BUILD_REVISION="$$revision" ALEXANDRIA_BUILD_TIMESTAMP="$$timestamp" \
+		docker compose up -d --build
 
-swarm_restart:
-	./deploy/swarm-up.sh --restart
+compose_restart:
+	docker compose restart
+
+compose_down:
+	docker compose down

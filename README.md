@@ -75,10 +75,12 @@ ALEXANDRIA_POSTGRES_PASSWORD=replace-with-a-private-local-password
 
 ### 2. Run the Service
 
-- **Local Docker Swarm (production-like single node)**: see [deploy/README.md](deploy/README.md) (`make swarm_up` / `make swarm_restart`).
-- **Docker Compose**:
+- **Docker Compose (recommended two-container runtime)**:
   ```bash
-  docker compose up --build
+  make compose_up        # build with sealed revision & start postgres + backend
+  make runtime_rebuild   # rebuild and recreate alexandria-backend only
+  make compose_restart   # restart containers
+  make compose_down      # stop containers
   ```
 - **Local Python process** (requires running PostgreSQL + built Rust extension):
   ```bash

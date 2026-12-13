@@ -47,6 +47,7 @@ volumes:
   embedding-model-cache:
     name: heterarchy-alexandria_embedding-model-cache-v2
   postgres-data:
+    name: heterarchy-alexandria_postgres-data
 
 networks:
   alexandria-network:
