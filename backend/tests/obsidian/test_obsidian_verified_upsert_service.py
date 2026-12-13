@@ -5,19 +5,20 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 
 import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.memory.domain.types.context_payload_types import ContextProvenancePayload
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_service import (
     ObsidianVerifiedUpsertService,
 )
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
 )
@@ -26,6 +27,10 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertOperation,
     ObsidianVerifiedUpsertRequest,
     ObsidianVerifiedUpsertSelector,
+)
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianNote,
+    ObsidianNoteWriteResult,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.domain.verified_upsert_exceptions import (
@@ -38,6 +43,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -325,3 +331,81 @@ def test_verified_upsert_verify_reads_real_source_without_mutation_lease(
         assert result.duplicate_safe is True
 
     anyio.run(scenario)
+
+
+def test_verified_upsert_readback_accepts_redacted_body_but_rejects_real_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writer's own secret redaction is not drift; a real source change still is."""
+    long_path = (
+        "/Users/someone/Documents/workspace/.codex/organization-native-20261209/x"
+    )
+    body = f"see {long_path} for details"
+
+    async def scenario() -> tuple[str, str]:
+        database = Database(
+            database_url=os.environ["DATABASE_URL"],
+            create_schema=True,
+        )
+        await database.initialize()
+        session = database.session()
+        vault_path = tmp_path / "redaction-vault"
+        (vault_path / "Alexandria").mkdir(parents=True)
+        try:
+            service, _ = _real_service(database, session, vault_path)
+            created = await service.upsert(_request(key="redacted-1", body=body))
+            stored = (vault_path / created.canonical_path).read_text(encoding="utf-8")
+            assert created.readback_verified is True
+
+            with_refs = _request(key="redacted-refs", body="fact")
+            refs = await service.upsert(
+                replace(
+                    with_refs,
+                    identity=replace(with_refs.identity, entity="SOL"),
+                    provenance=ContextProvenancePayload(
+                        source_actor_id=None,
+                        source_actor_type=None,
+                        source_run_id=None,
+                        external_run_id=None,
+                        artifact_refs=[long_path],
+                        evidence_refs=[],
+                        confidence=None,
+                    ),
+                )
+            )
+            assert refs.readback_verified is True
+
+            original = service._readback.verified_post_commit_readback
+
+            async def tamper_then_read(
+                write_result: ObsidianNoteWriteResult,
+            ) -> ObsidianNote | None:
+                source = vault_path / write_result.note.relative_path
+                source.write_text(
+                    source.read_text(encoding="utf-8").replace("details", "TAMPERED"),
+                    encoding="utf-8",
+                )
+                return await original(write_result)
+
+            monkeypatch.setattr(
+                service._readback, "verified_post_commit_readback", tamper_then_read
+            )
+            other = _request(key="redacted-2", body=body).identity
+            with pytest.raises(ObsidianWriteConflictError):
+                await service.upsert(
+                    replace(
+                        _request(key="redacted-2", body=body),
+                        identity=replace(other, entity="BTC"),
+                    )
+                )
+            return created.operation.value, stored
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    operation, stored = anyio.run(scenario)
+
+    assert operation == ObsidianVerifiedUpsertOperation.CREATED.value
+    assert "<REDACTED_LONG_VALUE>" in stored
+    assert long_path not in stored

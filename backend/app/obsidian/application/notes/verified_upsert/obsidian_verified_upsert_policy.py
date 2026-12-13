@@ -11,6 +11,9 @@ from app.obsidian.application.graph.relations.obsidian_graph_relation_contracts 
     ALEXANDRIA_LINKS_END,
     ALEXANDRIA_LINKS_START,
 )
+from app.obsidian.application.notes.frontmatter.obsidian_frontmatter_redaction import (
+    redacted_frontmatter,
+)
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertRequest,
 )
@@ -18,7 +21,8 @@ from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.serialization.orjson_codec import dumps_canonical_json
-from app.shared.types.extra_types import JSONObject, JSONValue
+from app.shared.types.extra_types import JSONObject
+from app.shared.utils.secret_redaction import redact_secret_text
 
 _MANAGED_LINKS_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"\n?{re.escape(ALEXANDRIA_LINKS_START)}.*?{re.escape(ALEXANDRIA_LINKS_END)}",
@@ -144,7 +148,7 @@ def verified_request_matches_note(
         and note.alexandria_type is request.alexandria_type
         and tuple(note.tags) == tuple(request.tags)
         and _same_text(note.source, request.source)
-        and _canonical_body(note.body) == _canonical_body(request.body)
+        and _canonical_body(note.body) == _canonical_body(_persisted_body(request.body))
         and _same_provenance(frontmatter, request)
     )
 
@@ -154,20 +158,35 @@ def is_active_status(status: object) -> bool:
     return isinstance(status, str) and status.casefold() in _ACTIVE_STATUSES
 
 
+def _persisted_provenance(fields: JSONObject) -> JSONObject:
+    """Return provenance fields as the note writer persists them after redaction.
+
+    The writer redacts every frontmatter string, so long paths or run ids are
+    stored redacted. Blocked content is rejected by the writer before storage.
+    """
+    try:
+        redacted, _warnings = redacted_frontmatter(fields)
+    except ObsidianValidationError:
+        return fields
+    return redacted
+
+
 def _same_provenance(
     frontmatter: JSONObject,
     request: ObsidianVerifiedUpsertRequest,
 ) -> bool:
     """Compare only typed provenance fields owned by the request."""
     provenance = request.provenance
-    expected: tuple[tuple[str, JSONValue], ...] = (
-        ("source_actor_id", provenance["source_actor_id"]),
-        ("source_run_id", provenance["source_run_id"]),
-        ("external_run_id", provenance["external_run_id"]),
-        ("artifact_refs", list(provenance["artifact_refs"])),
-        ("evidence_refs", list(provenance["evidence_refs"])),
+    expected = _persisted_provenance(
+        {
+            "source_actor_id": provenance["source_actor_id"],
+            "source_run_id": provenance["source_run_id"],
+            "external_run_id": provenance["external_run_id"],
+            "artifact_refs": list(provenance["artifact_refs"]),
+            "evidence_refs": list(provenance["evidence_refs"]),
+        }
     )
-    for field_name, value in expected:
+    for field_name, value in expected.items():
         if frontmatter.get(field_name) != value:
             return False
     actor_type = (
@@ -182,6 +201,17 @@ def _same_provenance(
         frontmatter.get("source_actor_type") == actor_type
         and frontmatter.get("confidence") == confidence
     )
+
+
+def _persisted_body(body: str) -> str:
+    """Return the body as the note writer persists it after secret redaction.
+
+    The writer redacts secret-like content before storage, so a stored body that
+    differs from the request only by that deterministic redaction is not drift.
+    Blocked content is rejected by the writer and never reaches a comparison.
+    """
+    redaction = redact_secret_text(body)
+    return body if redaction.blocked else redaction.redacted_content
 
 
 def _canonical_body(value: str) -> str:
