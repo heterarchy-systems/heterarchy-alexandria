@@ -21,7 +21,7 @@ reports.
 Read both existing note IDs (`alexandria_read_note`) before `alexandria_relate`.
 The relation request uses `source_note_id`, `target_note_id`, `relation`,
 `idempotency_key`, and optional `expected_source_hash`. Follow
-source/edge/backlink/projection evidence separately. Suggestions alone do not
+source/edge/backlink/projection evidence separately. Link diagnostics alone do not
 authorize relation mutations.
 
 For read-only source, index, duplicate, and graph verification, use the CLI with
