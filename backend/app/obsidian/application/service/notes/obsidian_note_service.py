@@ -3,15 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
 from functools import partial
 
-from app.obsidian.application.notes.mutations.receipt_identity import (
-    ReceiptIdentityPolicy,
-)
-from app.obsidian.application.notes.mutations.receipts import (
-    NoteMutationReceipts,
-)
 from app.obsidian.application.notes.reading.obsidian_note_readback import (
     ObsidianNoteReadback,
 )
@@ -45,7 +38,6 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSearchQuery,
     ObsidianWriteNote,
 )
-from app.obsidian.domain.entities.obsidian_mutation_outcome import NoteMutationReceipt
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
     ObsidianNoteWriteResult,
@@ -57,9 +49,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
     ObsidianWriteOperation,
 )
-from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
-    ObsidianMutationOutcomeStatus,
-)
 from app.obsidian.domain.repositories.index import (
     ObsidianIndexRepositories,
 )
@@ -69,20 +58,6 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
-from app.shared.exceptions.obsidian_exceptions import (
-    ObsidianCheckpointRecoveryRequiredError,
-    ObsidianIdentityConflictError,
-    ObsidianNotFoundError,
-    ObsidianWriteConflictError,
-)
-
-
-@dataclass(frozen=True, slots=True)
-class NoteMutationAdmission:
-    """Immutable receipt and replay outcome for one admitted mutation."""
-
-    receipt: NoteMutationReceipt
-    replay: ObsidianNote | None
 
 
 class ObsidianNoteService(ObsidianSearchPort):
@@ -123,7 +98,6 @@ class ObsidianNoteService(ObsidianSearchPort):
         self._readback = ObsidianNoteReadback(
             repository=repository.notes, vault_config_store=vault_config_store
         )
-        self._mutation_receipts = NoteMutationReceipts(vault_config_store)
         self._record_index_error = partial(
             record_index_error_best_effort,
             repository=repository.errors,
@@ -137,7 +111,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             repository=repository,
             vault_config_store=vault_config_store,
             write_target_resolver=self._write_target_resolver,
-            mutation_receipts=self._mutation_receipts,
             mark_context_superseded=self._mark_context_superseded,
             record_index_error=self._record_index_error,
         )
@@ -244,80 +217,39 @@ class ObsidianNoteService(ObsidianSearchPort):
         async with self._index_maintenance_coordinator.operation(
             name="obsidian_note_mutation", wait=True
         ):
-            admission = await self._admit_note_mutation(payload)
-            receipt = admission.receipt
-            if admission.replay is not None:
-                return admission.replay
-            try:
-                commit = await self._writer.save_note_serialized(
-                    payload=payload,
-                    receipt=receipt,
-                )
-                note = commit.note
-                note.mutation_receipt = await self._mutation_receipts.completed(
-                    receipt=receipt, note=note
-                )
-                return note
-            except Exception as exc:
-                await self._mutation_receipts.failed(
-                    receipt=receipt,
-                    error=exc,
-                    conflicted=isinstance(
-                        exc, (ObsidianWriteConflictError, ObsidianIdentityConflictError)
-                    ),
-                )
-                raise
+            commit = await self._writer.save_note_serialized(payload=payload)
+            return commit.note
 
     async def write_note(
         self,
         command: ObsidianWriteNote,
     ) -> ObsidianNoteWriteResult:
-        """Execute an explicit create, update, or upsert without identity guessing."""
+        """Execute an explicit create, update, or upsert without identity guessing.
+
+        Args:
+            command: Explicit create, update, or upsert note command.
+
+        Returns:
+            Structured write outcome and projection pipeline status.
+        """
         async with self._index_maintenance_coordinator.operation(
             name="obsidian_explicit_note_write", wait=True
         ):
-            admission = await self._admit_note_mutation(
-                payload=command.note, command=command
+            (
+                payload,
+                existing,
+                expected_operation,
+            ) = await self._write_target_resolver.resolve(command)
+            commit = await self._writer.save_note_serialized(
+                payload=payload,
+                existing_note=existing,
+                frontmatter_mode=command.frontmatter_mode,
             )
-            receipt = admission.receipt
-            if admission.replay is not None:
-                note, mutated, source_hash = (
-                    admission.replay,
-                    False,
-                    admission.replay.source_hash,
-                )
-                expected_operation = ObsidianWriteOperation.UNCHANGED
-            else:
-                try:
-                    (
-                        payload,
-                        existing,
-                        expected_operation,
-                    ) = await self._write_target_resolver.resolve(command)
-                    commit = await self._writer.save_note_serialized(
-                        payload=payload,
-                        existing_note=existing,
-                        frontmatter_mode=command.frontmatter_mode,
-                        receipt=receipt,
-                    )
-                    note, mutated, source_hash = (
-                        commit.note,
-                        commit.mutated,
-                        commit.source_hash,
-                    )
-                    note.mutation_receipt = await self._mutation_receipts.completed(
-                        receipt=receipt, note=note
-                    )
-                except Exception as exc:
-                    await self._mutation_receipts.failed(
-                        receipt=receipt,
-                        error=exc,
-                        conflicted=isinstance(
-                            exc,
-                            (ObsidianWriteConflictError, ObsidianIdentityConflictError),
-                        ),
-                    )
-                    raise
+            note, mutated, source_hash = (
+                commit.note,
+                commit.mutated,
+                commit.source_hash,
+            )
         operation = expected_operation if mutated else ObsidianWriteOperation.UNCHANGED
         return ObsidianNoteWriteResult(
             operation=operation,
@@ -333,59 +265,7 @@ class ObsidianNoteService(ObsidianSearchPort):
             if note.index_status is ObsidianIndexStatus.INDEXED
             else "unknown",
             graph_projection_status="stale" if mutated else "unknown",
-            reindex_required=mutated
-            or (
-                note.mutation_receipt is not None
-                and note.mutation_receipt.error_summary is not None
-            ),
-            warnings=("mutation_pipeline_reconciliation_required",)
-            if note.mutation_receipt is not None
-            and note.mutation_receipt.error_summary is not None
-            else (),
+            reindex_required=mutated,
+            warnings=(),
             source_hash=source_hash,
         )
-
-    async def _admit_note_mutation(
-        self,
-        payload: ObsidianSaveNote,
-        command: ObsidianWriteNote | None = None,
-    ) -> NoteMutationAdmission:
-        """Read back existing effects before target selection or source mutation.
-
-        Args:
-            payload: Validated save payload used to identify the mutation.
-            command: Explicit write command when this is a mode-specific write.
-
-        Returns:
-            The admitted receipt and a verified replay note when available.
-        """
-        key, identity = ReceiptIdentityPolicy.request_identity(
-            payload=payload, command=command
-        )
-        receipt = await self._mutation_receipts.admit(key=key, identity=identity)
-        if not receipt.effect_started:
-            return NoteMutationAdmission(receipt=receipt, replay=None)
-        try:
-            note = await self._reader.read_note_by_path(receipt.canonical_path or "")
-        except ObsidianNotFoundError:
-            note = None
-        outcome = await self._mutation_receipts.observe(receipt=receipt, note=note)
-        if (
-            outcome.status is ObsidianMutationOutcomeStatus.COMMITTED
-            and note is not None
-        ):
-            note.mutation_receipt = replace(outcome, replayed=True)
-            return NoteMutationAdmission(receipt=receipt, replay=note)
-        if outcome.status is ObsidianMutationOutcomeStatus.NOT_COMMITTED:
-            admitted = replace(
-                receipt,
-                effect_started=False,
-                status=ObsidianMutationOutcomeStatus.NOT_COMMITTED,
-            )
-            await self._mutation_receipts.save(admitted)
-            return NoteMutationAdmission(receipt=admitted, replay=None)
-        if outcome.status is ObsidianMutationOutcomeStatus.CONFLICTED:
-            raise ObsidianWriteConflictError(
-                "OBSIDIAN_WRITE_CONFLICT: mutation source drifted; reconcile before retry"
-            )
-        raise ObsidianCheckpointRecoveryRequiredError(receipt.mutation_id)

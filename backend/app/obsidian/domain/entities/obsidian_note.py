@@ -6,9 +6,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
-from app.obsidian.domain.entities.obsidian_mutation_outcome import (
-    ObsidianMutationOutcome,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
@@ -44,9 +41,6 @@ class ObsidianNote:
     modified_at: datetime
     indexed_at: datetime | None
     source_hash: str | None = None
-    mutation_receipt: ObsidianMutationOutcome | None = field(
-        default=None, compare=False
-    )
 
     def __post_init__(self) -> None:
         """Normalize note tags to an immutable sequence."""

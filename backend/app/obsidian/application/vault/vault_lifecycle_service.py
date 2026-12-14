@@ -5,9 +5,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
-import anyio
-import anyio.to_thread
-
 from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
 from app.obsidian.application.vault.vault_lifecycle_contracts import (
     ObsidianMarkSupersededHook,
@@ -22,9 +19,6 @@ from app.obsidian.domain.repositories.index import (
     ObsidianIndexRepositories,
 )
 from app.obsidian.infrastructure.markdown.paths import resolve_note_path
-from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
-    ObsidianCheckpointRunStore,
-)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfig,
     ObsidianVaultConfigStore,
@@ -32,7 +26,6 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
-from app.shared.types.extra_types import JSONObject
 
 
 class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
@@ -82,21 +75,6 @@ class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
         return ObsidianVaultLocation(
             vault_path=str(config.vault_path),
             alexandria_root=config.alexandria_root,
-        )
-
-    async def latest_compile_receipt(self) -> JSONObject | None:
-        """Read canonical compiler evidence through the existing durable run store.
-
-        Returns:
-            Persisted receipt, or None when compilation has not been used.
-        """
-        store = ObsidianCheckpointRunStore(
-            vault_path=self._vault_config_store.current().vault_path
-        )
-        return await anyio.to_thread.run_sync(
-            store.load,
-            "compile-receipt:latest",
-            limiter=anyio.to_thread.current_default_thread_limiter(),
         )
 
     async def status(self) -> ObsidianVaultStatus:

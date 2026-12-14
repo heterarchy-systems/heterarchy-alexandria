@@ -163,18 +163,6 @@ class ContextSearchMatchPayload(TypedDict, closed=True):
     graph_evidence: list[ContextGraphEvidencePayload] | None
 
 
-class ContextPackPayload(TypedDict, closed=True):
-    """API payload for one RAG Context Pack."""
-
-    query: str
-    strategy: RagStrategy
-    effective_strategy: RagStrategy
-    warnings: list[str]
-    recall_scopes: list[ContextScope]
-    matches: list[ContextSearchMatchPayload]
-    context_pack: str
-
-
 class ContextRefetchReferencePayload(TypedDict, closed=True):
     """Exact re-fetch reference through the existing retrieval API.
 

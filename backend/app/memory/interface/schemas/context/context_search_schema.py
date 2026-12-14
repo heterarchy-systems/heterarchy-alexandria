@@ -193,30 +193,3 @@ class ContextSearchMatchResponse(StrictSchemaModel):
         Field(description="Graph evidence for this context search match response."),
         exclude_none_field(),
     ] = None
-
-
-class ContextPackResponse(StrictSchemaModel):
-    """RAG context pack response."""
-
-    query: Annotated[str, Field(description="Query for this context pack response.")]
-    strategy: Annotated[
-        RagStrategy, Field(description="Strategy for this context pack response.")
-    ]
-    effective_strategy: Annotated[
-        RagStrategy,
-        Field(description="Effective strategy for this context pack response."),
-    ]
-    warnings: Annotated[
-        list[str], Field(description="Warnings for this context pack response.")
-    ]
-    recall_scopes: Annotated[
-        list[ContextScope],
-        Field(description="Recall scopes for this context pack response."),
-    ]
-    matches: Annotated[
-        list[ContextSearchMatchResponse],
-        Field(description="Matches for this context pack response."),
-    ]
-    context_pack: Annotated[
-        str, Field(description="Context pack for this context pack response.")
-    ]

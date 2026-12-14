@@ -62,7 +62,7 @@ def build_mcp_server(
         "Inspect source durability separately from projection state, preserve the same "
         "request and idempotency key on retry, and resolve unknown mutation outcomes "
         "by durable readback before retrying. For Memory Compact stewardship, raw note "
-        "CRUD/anchor-patch/repair/move-plan/outcome checks, graph care, and operational "
+        "CRUD/anchor-patch/repair/move-plan, graph care, and operational "
         "readiness/RAG/recovery/DLQ workflows, use the heterarchy-alexandria CLI "
         "(compact, notes, graph, ops)."
     )

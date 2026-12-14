@@ -39,6 +39,19 @@ def test_obsidian_write_schema_restores_enum_contracts() -> None:
     assert command.note.alexandria_type is AlexandriaNoteType.JOB_PLAN
     assert command.write_mode is ObsidianWriteMode.CREATE
 
+    with pytest.raises(ValidationError):
+        ObsidianWriteNoteRequest.model_validate_json(
+            dumps_json(
+                {
+                    "title": "Smoke",
+                    "body": "body",
+                    "alexandria_type": "job_plan",
+                    "match_by": "path",
+                    "idempotency_key": "retired-ordinary-key",
+                }
+            )
+        )
+
 
 def test_obsidian_high_level_schemas_normalize_uppercase_sha256_hashes() -> None:
     """Uppercase SHA-256 CAS hashes normalize to lowercase 64-hex digests."""

@@ -1,77 +1,14 @@
-"""In-memory cache boundaries for operational readiness and data integrity."""
+"""In-memory cache boundary for operational readiness snapshots."""
 
 from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from dataclasses import dataclass
 
-from app.operations.domain.entities.operational_data_integrity import (
-    OperationalDataIntegritySnapshot,
-)
 from app.operations.domain.entities.operational_readiness import (
     OperationalReadinessSnapshot,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class OperationalDataIntegrityCacheKey:
-    """Cache key representing an unchanged vault state and index revision."""
-
-    vault_path: str
-    alexandria_root: str
-    vault_exists: bool
-    alexandria_root_exists: bool
-    indexed_notes: int
-    stale_notes: int
-    error_notes: int
-    index_errors_signature: tuple[tuple[str, str | None, str], ...]
-    current_source_revision: str
-
-
-class OperationalDataIntegrityCache:
-    """Bounded single-entry in-memory cache for unchanged vault integrity scans."""
-
-    def __init__(self) -> None:
-        """Initialize an empty process-scoped data-integrity cache."""
-        self._entry: (
-            tuple[
-                OperationalDataIntegrityCacheKey,
-                OperationalDataIntegritySnapshot,
-            ]
-            | None
-        ) = None
-
-    def get(
-        self,
-        key: OperationalDataIntegrityCacheKey,
-    ) -> OperationalDataIntegritySnapshot | None:
-        """Return cached data-integrity diagnostics when the vault key matches.
-
-        Args:
-            key: Current vault counts, error signature, and source revision.
-
-        Returns:
-            Cached snapshot when unchanged, or None on a cache miss.
-        """
-        entry = self._entry
-        if entry is not None and entry[0] == key:
-            return entry[1]
-        return None
-
-    def set(
-        self,
-        key: OperationalDataIntegrityCacheKey,
-        snapshot: OperationalDataIntegritySnapshot,
-    ) -> None:
-        """Store the latest complete data-integrity snapshot.
-
-        Args:
-            key: Vault state and source revision key for the snapshot.
-            snapshot: Completed data-integrity snapshot to retain.
-        """
-        self._entry = (key, snapshot)
 
 
 class OperationalReadinessCache(ABC):

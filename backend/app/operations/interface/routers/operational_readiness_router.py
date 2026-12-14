@@ -35,8 +35,8 @@ router = APIRouter(prefix="/operations", tags=["operations"])
     status_code=status.HTTP_200_OK,
     summary="Get operational readiness",
     description=(
-        "Return read-only database, vault, and RAG readiness plus a separate "
-        "non-blocking canonical data-integrity status."
+        "Return read-only database, vault, RAG, projection-integrity, and graph "
+        "projection readiness."
     ),
 )
 @inject

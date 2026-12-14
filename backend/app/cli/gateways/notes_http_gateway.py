@@ -1,11 +1,10 @@
-"""HTTP gateway for Alexandria-managed Obsidian note reads, mutations, moves, and outcomes."""
+"""HTTP gateway for Alexandria-managed Obsidian note reads, mutations, and moves."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from app.cli.gateways.gateway_url_helpers import encode_path_segment, require_nonblank
-from app.cli.type_validate.command_option_enums import MutationOperationKindOption
+from app.cli.gateways.gateway_url_helpers import encode_path_segment
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
@@ -49,7 +48,6 @@ def _build_note_write_payload(
     frontmatter: JSONObject | None,
     frontmatter_mode: ObsidianFrontmatterMode,
     expected_content_hash: str | None = None,
-    idempotency_key: str | None = None,
 ) -> JSONObject:
     """Construct the JSON request payload for note create, update, or upsert endpoints.
 
@@ -67,7 +65,6 @@ def _build_note_write_payload(
         frontmatter: Optional custom frontmatter mapping.
         frontmatter_mode: Merge or replace strategy for custom frontmatter.
         expected_content_hash: Optional compare-and-swap content hash.
-        idempotency_key: Optional retry-stable mutation key.
 
     Returns:
         JSON payload dictionary matching backend write route schemas.
@@ -95,8 +92,6 @@ def _build_note_write_payload(
         payload["project"] = project
     if expected_content_hash is not None:
         payload["expected_content_hash"] = expected_content_hash
-    if idempotency_key is not None:
-        payload["idempotency_key"] = idempotency_key
     return payload
 
 
@@ -164,9 +159,8 @@ class NotesCrudHttpGateway:
         source: str = "cli",
         frontmatter: JSONObject | None = None,
         frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
-        idempotency_key: str | None = None,
     ) -> JSONValue:
-        """Create one managed note once per request identity without echoing body bytes.
+        """Create one managed note without echoing body bytes.
 
         Args:
             title: Human-readable note title.
@@ -181,10 +175,9 @@ class NotesCrudHttpGateway:
             source: Provenance source label recorded in frontmatter.
             frontmatter: Optional custom frontmatter mapping.
             frontmatter_mode: Frontmatter merge strategy.
-            idempotency_key: Optional retry-stable identity key.
 
         Returns:
-            Backend JSON create receipt with ``body`` omitted when echoed.
+            Backend JSON create response with ``body`` omitted when echoed.
         """
         payload = _build_note_write_payload(
             title=title,
@@ -199,7 +192,6 @@ class NotesCrudHttpGateway:
             source=source,
             frontmatter=frontmatter,
             frontmatter_mode=frontmatter_mode,
-            idempotency_key=idempotency_key,
         )
         response = await self._client.post("/obsidian/notes/create", payload)
         return _strip_write_body_echo(response)
@@ -223,7 +215,6 @@ class NotesCrudHttpGateway:
         source: str | None = None,
         frontmatter: JSONObject | None = None,
         frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
-        idempotency_key: str | None = None,
         upsert: bool = False,
     ) -> JSONValue:
         """Apply bounded anchor span patches or perform a full note update/upsert.
@@ -245,7 +236,6 @@ class NotesCrudHttpGateway:
             source: Optional source label for full-note writes.
             frontmatter: Optional custom frontmatter mapping for full-note writes.
             frontmatter_mode: Frontmatter merge strategy for full-note writes.
-            idempotency_key: Optional retry-stable mutation key for full-note writes.
             upsert: Call ``/obsidian/notes/upsert`` when True, else ``/obsidian/notes/update``.
 
         Returns:
@@ -327,14 +317,13 @@ class NotesCrudHttpGateway:
             frontmatter=frontmatter,
             frontmatter_mode=frontmatter_mode,
             expected_content_hash=expected_content_hash,
-            idempotency_key=idempotency_key,
         )
         response = await self._client.post(endpoint, payload)
         return _strip_write_body_echo(response)
 
 
 class NotesMaintenanceHttpGateway:
-    """Call backend Obsidian note repair, safe move-plan, and mutation-outcome endpoints."""
+    """Call backend Obsidian note repair and safe move-plan endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
         """Initialize NotesMaintenanceHttpGateway with a shared backend API client.
@@ -446,42 +435,3 @@ class NotesMaintenanceHttpGateway:
             "/obsidian/vault/move-plan",
             {"moves": move_items},
         )
-
-    async def mutation_outcome(
-        self,
-        *,
-        operation: MutationOperationKindOption = MutationOperationKindOption.NOTE_WRITE,
-        idempotency_key: str | None = None,
-        mutation_id: str | None = None,
-    ) -> JSONValue:
-        """Resolve one previously attempted fenced mutation outcome before retrying.
-
-        Args:
-            operation: Fenced mutation kind that recorded the durable receipt.
-            idempotency_key: Idempotency key supplied on the original mutation.
-            mutation_id: Direct note-write receipt identifier.
-
-        Returns:
-            Backend JSON mutation outcome verdict and evidence.
-
-        Raises:
-            ValueError: When selector count is not 1, key is blank, or operation mismatches ``mutation_id``.
-        """
-        selected = sum((idempotency_key is not None, mutation_id is not None))
-        if selected != 1:
-            raise ValueError(
-                "mutation outcome requires exactly one of idempotency_key or mutation_id"
-            )
-        if (
-            mutation_id is not None
-            and operation is not MutationOperationKindOption.NOTE_WRITE
-        ):
-            raise ValueError("mutation_id lookup only supports note_write")
-        payload: JSONObject = {"operation": operation.value}
-        if idempotency_key is not None:
-            payload["idempotency_key"] = require_nonblank(
-                idempotency_key, "idempotency_key"
-            )
-        if mutation_id is not None:
-            payload["mutation_id"] = mutation_id
-        return await self._client.post("/obsidian/mutations/outcome", payload)

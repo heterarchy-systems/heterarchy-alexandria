@@ -39,7 +39,6 @@ SERVICE_RAG_VECTOR_ENABLED=false
 SERVICE_OBSIDIAN_VAULT_PATH=/tmp/vault
 SERVICE_APP_VERSION=0.0.0
 SERVICE_RUNTIME_REVISION=prior-secret-revision
-SERVICE_RUNTIME_EXPECTED_REVISION=prior-secret-revision
 SERVICE_RUNTIME_BUILD_TIMESTAMP=prior-secret-timestamp
 set +a
 SETTINGS
@@ -86,7 +85,6 @@ docker exec "$backend" /bin/sh -ec 'tr "\000" "\n" </proc/1/environ' |
     jq -Rse --arg version "$version" --arg revision "$revision" --arg timestamp "$timestamp" '
         split("\n") | index("SERVICE_APP_VERSION=" + $version) != null and
         index("SERVICE_RUNTIME_REVISION=" + $revision) != null and
-        index("SERVICE_RUNTIME_EXPECTED_REVISION=" + $revision) != null and
         index("SERVICE_RUNTIME_BUILD_TIMESTAMP=" + $timestamp) != null' >/dev/null
 
 job_id=$(docker exec "$backend" curl -fsS --max-time 10 \

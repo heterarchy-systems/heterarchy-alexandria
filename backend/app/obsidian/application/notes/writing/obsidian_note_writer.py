@@ -24,9 +24,6 @@ from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import
 from app.obsidian.application.notes.lifecycle.obsidian_context_save_policy import (
     apply_context_save_policy,
 )
-from app.obsidian.application.notes.mutations.receipts import (
-    NoteMutationReceipts,
-)
 from app.obsidian.application.notes.obsidian_note_templates import (
     default_note_path,
     frontmatter_for_save,
@@ -43,7 +40,6 @@ from app.obsidian.application.vault.index_errors import (
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
 )
-from app.obsidian.domain.entities.obsidian_mutation_outcome import NoteMutationReceipt
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
     ObsidianNote,
@@ -95,24 +91,21 @@ class ObsidianNoteWriter:
         repository: ObsidianIndexRepositories,
         vault_config_store: ObsidianVaultConfigStore,
         write_target_resolver: ObsidianWriteTargetResolver,
-        mutation_receipts: NoteMutationReceipts,
         mark_context_superseded: ObsidianNoteSupersedeHook,
         record_index_error: Callable[[ObsidianIndexError], Awaitable[None]],
     ) -> None:
-        """Create a writer with the existing index and receipt owners.
+        """Create a writer with the existing index and source owners.
 
         Args:
             repository: PostgreSQL index projection and write boundary.
             vault_config_store: Shared current vault configuration.
             write_target_resolver: Existing target identity/CAS resolver.
-            mutation_receipts: Shared durable mutation receipt authority.
             mark_context_superseded: Existing Context lifecycle callback.
             record_index_error: Best-effort projection diagnostic writer.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
         self._write_target_resolver = write_target_resolver
-        self._mutation_receipts = mutation_receipts
         self._mark_context_superseded = mark_context_superseded
         self._record_index_error = record_index_error
 
@@ -121,13 +114,13 @@ class ObsidianNoteWriter:
         payload: ObsidianSaveNote,
         existing_note: ObsidianNote | None = None,
         frontmatter_mode: ObsidianFrontmatterMode | None = None,
-        receipt: NoteMutationReceipt | None = None,
     ) -> NoteWriteCommit:
         """Save one note while serializing canonical read-check-replace writes.
 
         Args:
             payload: Validated payload for this operation.
-            receipt: Durable ordinary-write admission when this is an effect path.
+            existing_note: Resolved existing note when executing an explicit update/upsert.
+            frontmatter_mode: Explicit frontmatter merge mode when set.
 
         Returns:
             Immutable committed note, mutation state and raw source hash.
@@ -239,14 +232,6 @@ class ObsidianNoteWriter:
             frontmatter = policy.frontmatter
             supersedes_context_id = policy.supersedes_context_id
         document = render_markdown_document(frontmatter=frontmatter, body=body)
-        if receipt is not None:
-            await self._mutation_receipts.started(
-                receipt,
-                path=safe_path,
-                note_id=note_id,
-                document=document,
-                absolute=absolute,
-            )
         index_payload = await run_critical_sync(
             partial(
                 source_persistence.persist_and_index,

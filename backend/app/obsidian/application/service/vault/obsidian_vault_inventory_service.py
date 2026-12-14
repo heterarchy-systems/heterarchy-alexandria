@@ -11,29 +11,17 @@ import anyio.to_thread
 from app.obsidian.application.notes.obsidian_note_indexer import (
     note_snapshot_payload_from_path,
 )
-from app.obsidian.application.service.obsidian_service_ports import (
-    ObsidianDataIntegrityPort,
-)
-from app.obsidian.application.service.vault.obsidian_raw_source_snapshot_reader import (
-    read_raw_source_snapshot,
-    source_validation_error_code,
-)
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianNoteIndex,
 )
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianVaultSourceSnapshot,
 )
-from app.obsidian.domain.entities.obsidian_raw_source_snapshot import (
-    ObsidianRawSourceSnapshot,
-)
 from app.obsidian.domain.policies.obsidian_source_scan_policy import (
-    DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY,
     DEFAULT_SOURCE_SCAN_MAX_ENTRIES,
     DEFAULT_SOURCE_SCAN_MAX_ERRORS,
     DEFAULT_SOURCE_SCAN_MAX_FILE_BYTES,
     DEFAULT_SOURCE_SCAN_MAX_TOTAL_BYTES,
-    ObsidianSourceScanPolicy,
 )
 from app.obsidian.infrastructure.markdown.paths import (
     resolve_note_path,
@@ -46,7 +34,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 
 
-class ObsidianVaultInventoryService(ObsidianDataIntegrityPort):
+class ObsidianVaultInventoryService:
     """Read bounded managed Markdown source snapshots without using the PostgreSQL index."""
 
     def __init__(self, vault_config_store: ObsidianVaultConfigStore) -> None:
@@ -56,25 +44,6 @@ class ObsidianVaultInventoryService(ObsidianDataIntegrityPort):
             vault_config_store: Runtime vault location provider.
         """
         self._vault_config_store = vault_config_store
-
-    async def raw_source_snapshot(
-        self,
-        policy: ObsidianSourceScanPolicy = DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY,
-    ) -> ObsidianRawSourceSnapshot:
-        """Read a bounded, raw source observation without index access.
-
-        Args:
-            policy: Positive source-count, traversal, byte and error limits.
-
-        Returns:
-            Raw managed Markdown and bounded completeness evidence.
-        """
-        config = self._vault_config_store.current()
-        return await read_raw_source_snapshot(
-            vault_path=config.vault_path,
-            alexandria_root=config.alexandria_root,
-            policy=policy,
-        )
 
     async def source_snapshot(
         self,
@@ -192,7 +161,7 @@ def _source_snapshot_sync(
         except ObsidianValidationError as exc:
             _append_source_error(
                 errors=errors,
-                error=source_validation_error_code(exc),
+                error=_source_validation_error_code(exc),
                 max_errors=max_errors,
             )
             continue
@@ -220,6 +189,20 @@ def _source_snapshot_sync(
         entries_seen=scan.entries_seen,
         total_bytes=scan.total_bytes,
     )
+
+
+def _source_validation_error_code(error: ObsidianValidationError) -> str:
+    """Map path-validation failures to bounded, secret-free scan codes.
+
+    Args:
+        error: Validation error raised during discovered path resolution.
+
+    Returns:
+        Sanitized machine-readable source scan error code.
+    """
+    if "PATH_SECURITY_VIOLATION" in str(error):
+        return "PATH_SECURITY_VIOLATION"
+    return "SOURCE_VALIDATION_FAILED"
 
 
 def _append_source_error(errors: list[str], error: str, max_errors: int) -> None:

@@ -164,14 +164,6 @@ contains = "def build_corpus("
 path = "native/tests/fastembed_numerical_parity.py"
 contains = "FastEmbedEmbeddingProvider"
 
-[[features.embedding_compute.legacy_python_markers]]
-path = "native/tests/bulk_embedding_perf.py"
-contains = "def _python_prepare("
-
-[[features.embedding_compute.legacy_python_markers]]
-path = "native/tests/bulk_embedding_perf.py"
-contains = "def _python_finalize("
-
 [features.retrieval_kernel]
 authority = "rust"
 python_retirement = "complete"

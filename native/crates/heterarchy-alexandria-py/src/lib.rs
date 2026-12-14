@@ -253,26 +253,6 @@ fn embedding_runtime_contract_version() -> u16 {
 }
 
 #[pyfunction]
-fn native_package_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
-
-#[pyfunction]
-fn native_git_revision() -> &'static str {
-    env!("HETERARCHY_ALEXANDRIA_NATIVE_GIT_REVISION")
-}
-
-#[pyfunction]
-fn native_build_profile() -> &'static str {
-    env!("HETERARCHY_ALEXANDRIA_NATIVE_BUILD_PROFILE")
-}
-
-#[pyfunction]
-fn feature_authority_schema_version() -> u16 {
-    1
-}
-
-#[pyfunction]
 fn analyze_document_batch_json<'python>(
     python: Python<'python>,
     payload: &[u8],
@@ -763,12 +743,10 @@ pub mod heterarchy_alexandria_native {
         chunk_markdown_batch_json, compile_plan_json, compute_contract_version,
         compute_document_index_batch_json, compute_graph_json, compute_hash_batch_json,
         create_multilingual_e5_runtime_builder, embedding_runtime_contract_version,
-        extract_reference_batch_json, feature_authority_schema_version, native_build_profile,
-        native_git_revision, native_package_version, read_graph_projection_json,
-        resolve_note_targets_json, retrieval_hybrid_candidate_limit,
-        retrieval_merge_hybrid_indices, retrieval_merge_hybrid_indices_with_trace,
-        retrieval_plan_stitched_chunks, retrieval_rank_best_indices,
-        select_graph_projection_candidates_json,
+        extract_reference_batch_json, read_graph_projection_json, resolve_note_targets_json,
+        retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
+        retrieval_merge_hybrid_indices_with_trace, retrieval_plan_stitched_chunks,
+        retrieval_rank_best_indices, select_graph_projection_candidates_json,
     };
 }
 
@@ -780,8 +758,6 @@ mod tests {
     use super::{
         analyze_document_batch_payload, chunk_markdown_batch_payload, compute_contract_version,
         compute_graph_payload, compute_hash_batch_payload, extract_reference_batch_payload,
-        feature_authority_schema_version, native_build_profile, native_git_revision,
-        native_package_version,
     };
 
     #[test]
@@ -828,14 +804,6 @@ mod tests {
     #[test]
     fn adapter_exposes_core_contract_version() {
         assert_eq!(compute_contract_version(), 1);
-    }
-
-    #[test]
-    fn adapter_exposes_runtime_provenance_contract() {
-        assert!(!native_package_version().is_empty());
-        assert!(!native_git_revision().is_empty());
-        assert!(!native_build_profile().is_empty());
-        assert_eq!(feature_authority_schema_version(), 1);
     }
 
     #[test]

@@ -264,9 +264,9 @@ def test_obsidian_reindex_excludes_hidden_internal_vault_directories(
         (obsidian_dir / "README.md").write_text("# Plugin Metadata\n", encoding="utf-8")
         try:
             result = await service.vault.reindex()
-            source_snapshot = await service.inventory.raw_source_snapshot()
+            source_snapshot = await service.inventory.source_snapshot(max_notes=16)
             assert source_snapshot.complete is True
-            paths = [source.relative_path for source in source_snapshot.files]
+            paths = [note.relative_path for note in source_snapshot.notes]
         finally:
             await session.close()
             await database.shutdown()

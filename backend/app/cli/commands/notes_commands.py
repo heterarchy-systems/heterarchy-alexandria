@@ -138,15 +138,8 @@ class NotesCrudCommands:
                 help="Frontmatter merge strategy (merge or replace_user_fields).",
             ),
         ] = ObsidianFrontmatterMode.MERGE,
-        idempotency_key: Annotated[
-            str | None,
-            typer.Option(
-                "--idempotency-key",
-                help="Retry-stable mutation identity key.",
-            ),
-        ] = None,
     ) -> int:
-        """Create a managed note once per request identity without echoing body bytes.
+        """Create a managed note without echoing body bytes.
 
         Args:
             title: Note title.
@@ -163,7 +156,6 @@ class NotesCrudCommands:
             frontmatter_json: Optional inline frontmatter JSON or ``@path``.
             frontmatter_file: Optional file path or ``-`` for frontmatter JSON.
             frontmatter_mode: Frontmatter merge strategy.
-            idempotency_key: Optional retry-stable key.
 
         Returns:
             Process-style exit code.
@@ -196,7 +188,6 @@ class NotesCrudCommands:
                 source=source,
                 frontmatter=frontmatter,
                 frontmatter_mode=frontmatter_mode,
-                idempotency_key=idempotency_key,
             )
         )
 
@@ -315,13 +306,6 @@ class NotesCrudCommands:
                 help="Frontmatter merge strategy for full note writes.",
             ),
         ] = ObsidianFrontmatterMode.MERGE,
-        idempotency_key: Annotated[
-            str | None,
-            typer.Option(
-                "--idempotency-key",
-                help="Retry-stable mutation identity key for full note writes.",
-            ),
-        ] = None,
         upsert: Annotated[
             bool,
             typer.Option(
@@ -352,7 +336,6 @@ class NotesCrudCommands:
             frontmatter_json: Optional inline frontmatter JSON or ``@path``.
             frontmatter_file: Optional file path or ``-`` for frontmatter JSON.
             frontmatter_mode: Frontmatter merge strategy.
-            idempotency_key: Optional retry-stable key.
             upsert: Whether to upsert instead of update-only.
 
         Returns:
@@ -392,14 +375,13 @@ class NotesCrudCommands:
                 source=source,
                 frontmatter=frontmatter,
                 frontmatter_mode=frontmatter_mode,
-                idempotency_key=idempotency_key,
                 upsert=upsert,
             )
         )
 
 
 notes_app = typer.Typer(
-    help="Read, write, patch, repair, move, and audit Alexandria-managed notes.",
+    help="Read, write, patch, repair, and move Alexandria-managed notes.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -408,4 +390,3 @@ notes_app.command("create")(NotesCrudCommands.create)
 notes_app.command("update")(NotesCrudCommands.update)
 notes_app.command("repair")(NotesMaintenanceCommands.repair)
 notes_app.command("move-plan")(NotesMaintenanceCommands.move_plan)
-notes_app.command("outcome")(NotesMaintenanceCommands.outcome)

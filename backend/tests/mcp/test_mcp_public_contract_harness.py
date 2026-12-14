@@ -182,17 +182,6 @@ def _minimal_request(tool_parameters: dict[str, Any]) -> dict[str, Any]:
     """
     generated = _generate_value(tool_parameters, tool_parameters)
     assert isinstance(generated, dict)
-    # The mutation-outcome selector has a runtime exactly-one validator that
-    # JSON Schema cannot express. Choose the original-key branch explicitly
-    # so the harness supplies a legal request without weakening that validator.
-    request = generated.get("request")
-    if (
-        isinstance(request, dict)
-        and request.get("operation") in {"verified_upsert", "relate", "note_write"}
-        and "idempotency_key" not in request
-        and "mutation_id" not in request
-    ):
-        request["idempotency_key"] = "a"
     return generated
 
 

@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn intra_threads_defaults_none_and_builder_sets() {
-        let o = InitOptions::<crate::ImageEmbeddingModel>::default();
+        let o = InitOptions::<crate::EmbeddingModel>::default();
         assert_eq!(o.intra_threads, None);
         let o = o.with_intra_threads(4);
         assert_eq!(o.intra_threads, Some(4));

@@ -10,17 +10,13 @@ from tests.operations.operational_readiness_fakes import HealthyGraphProjectionS
 
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
-from app.obsidian.domain.entities.obsidian_raw_source_snapshot import (
-    ObsidianRawSourceFile,
-    ObsidianRawSourceSnapshot,
-)
-from app.operations.application.readiness.operational_data_integrity_service import (
-    OperationalDataIntegrityService,
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianVaultLocation,
+    ObsidianVaultStatus,
 )
 from app.operations.application.readiness.operational_readiness_cache import (
     InMemoryOperationalReadinessCache,
-    OperationalDataIntegrityCache,
+    OperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
@@ -55,6 +51,10 @@ class _CountingObsidianService:
         vault = tmp_path / "vault"
         root = vault / "Alexandria"
         root.mkdir(parents=True, exist_ok=True)
+        self._location = ObsidianVaultLocation(
+            vault_path=str(vault),
+            alexandria_root="Alexandria",
+        )
         self._status = ObsidianVaultStatus(
             vault_path=str(vault),
             alexandria_root="Alexandria",
@@ -66,12 +66,15 @@ class _CountingObsidianService:
             index_errors=(),
         )
 
+    def vault_location(self) -> ObsidianVaultLocation:
+        return self._location
+
     async def status(self) -> ObsidianVaultStatus:
         self.calls += 1
         return self._status
 
 
-class _RecordingReadinessCache:
+class _RecordingReadinessCache(OperationalReadinessCache):
     def __init__(self, cached: OperationalReadinessSnapshot | None = None) -> None:
         self.cached = cached
         self.get_calls = 0
@@ -95,7 +98,6 @@ async def _fresh_snapshot(
         context_service=_CountingContextService(),
         obsidian_vault=_CountingObsidianService(tmp_path),
         graph_projection_service=HealthyGraphProjectionService(),
-        obsidian_data_integrity=None,
     )
     return await service.snapshot()
 
@@ -120,7 +122,6 @@ def test_cache_hit_skips_authoritative_dependency_probes(tmp_path: Path) -> None
                 obsidian_vault=obsidian_service,
                 readiness_cache=cache,
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -156,7 +157,6 @@ def test_cache_miss_stores_one_fresh_snapshot(tmp_path: Path) -> None:
                 obsidian_vault=obsidian_service,
                 readiness_cache=cache,
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -171,96 +171,6 @@ def test_cache_miss_stores_one_fresh_snapshot(tmp_path: Path) -> None:
             await database.shutdown()
 
     assert anyio.run(scenario) == (1, 1, 1, 1, True)
-
-
-def test_data_integrity_cache_reuses_unchanged_vault_scan_and_invalidates_on_change(
-    tmp_path: Path,
-) -> None:
-    """Unchanged vault state skips disk reads; revision or count drift rescans."""
-
-    class _CountingInventoryPort:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def raw_source_snapshot(self) -> ObsidianRawSourceSnapshot:
-            self.calls += 1
-            return ObsidianRawSourceSnapshot(
-                files=(
-                    ObsidianRawSourceFile(
-                        relative_path="Alexandria/Contexts/note.md",
-                        raw_text="---\nid: n1\nalexandria_type: context\ntitle: Note\n---\n\nBody\n",
-                    ),
-                ),
-                complete=True,
-                total_bytes_read=60,
-            )
-
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    status = ObsidianVaultStatus(
-        vault_path=str(vault),
-        alexandria_root="Alexandria",
-        vault_exists=True,
-        alexandria_root_exists=True,
-        indexed_notes=10,
-        stale_notes=0,
-        error_notes=0,
-    )
-    changed_status = ObsidianVaultStatus(
-        vault_path=str(vault),
-        alexandria_root="Alexandria",
-        vault_exists=True,
-        alexandria_root_exists=True,
-        indexed_notes=11,
-        stale_notes=0,
-        error_notes=0,
-    )
-
-    async def scenario() -> tuple[int, int, int, int, int, int]:
-        inventory = _CountingInventoryPort()
-        cache = OperationalDataIntegrityCache()
-        # Missing source revision must fail closed: never populate or reuse cache.
-        await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            status, current_source_revision=None
-        )
-        await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            status, current_source_revision=None
-        )
-        after_none_revisions = inventory.calls
-
-        first = await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            status, current_source_revision="rev-1"
-        )
-        second = await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            status, current_source_revision="rev-1"
-        )
-        assert second is first
-        after_hit = inventory.calls
-
-        await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            status, current_source_revision="rev-2"
-        )
-        after_revision_change = inventory.calls
-
-        await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            changed_status, current_source_revision="rev-2"
-        )
-        after_count_change = inventory.calls
-
-        await OperationalDataIntegrityService(inventory, cache=cache).snapshot(
-            changed_status, current_source_revision=None
-        )
-        after_trailing_none = inventory.calls
-        return (
-            after_none_revisions,
-            3,
-            after_hit,
-            after_revision_change,
-            after_count_change,
-            after_trailing_none,
-        )
-
-    assert anyio.run(scenario) == (2, 3, 3, 4, 5, 6)
 
 
 def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl_and_clear(

@@ -23,7 +23,6 @@ from app.cli.main import app as cli_app
 from app.cli.type_validate.command_option_enums import (
     GraphCareAction,
     MaintenanceQueueAction,
-    MutationOperationKindOption,
     RequiredMcpTool,
 )
 from app.cli.type_validate.mcp_protocol_payload_contracts import (
@@ -90,7 +89,6 @@ def test_cli_type_contracts_use_str_enums() -> None:
         RequiredMcpTool,
         GraphCareAction,
         MaintenanceQueueAction,
-        MutationOperationKindOption,
     ):
         assert issubclass(enum_cls, StrEnum)
     assert [action.value for action in MaintenanceQueueAction] == [

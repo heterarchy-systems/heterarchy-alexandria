@@ -32,9 +32,6 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
     ObsidianGraphProjectionSourceBuilder,
 )
-from app.obsidian.application.notes.mutations.outcome_service import (
-    ObsidianMutationOutcomeService,
-)
 from app.obsidian.application.notes.relations.obsidian_relate_service import (
     ObsidianRelateService,
 )
@@ -243,11 +240,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
         index_maintenance_coordinator=index_maintenance_coordinator,
         commit_projection=db_session.provided.commit,
         rollback_projection=db_session.provided.rollback,
-    )
-    mutation_outcome_service = providers.Factory(
-        ObsidianMutationOutcomeService,
-        reader=note_reader,
-        vault_config_store=vault_config_store,
     )
     relate_service = providers.Factory(
         ObsidianRelateService,

@@ -18,9 +18,7 @@ from app.cli.gateways.compact_http_gateway import (
     CompactDraftHttpGateway,
     CompactHttpGateway,
 )
-from app.cli.gateways.notes_http_gateway import NotesMaintenanceHttpGateway
 from app.cli.gateways.ops_http_gateway import OpsMaintenanceHttpGateway
-from app.cli.type_validate.command_option_enums import MutationOperationKindOption
 from app.main import app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
@@ -100,10 +98,10 @@ def _upsert_request(
     return {"request": request}
 
 
-def test_registered_verified_upsert_roundtrips_create_replay_update_cas_and_outcome() -> (
+def test_registered_verified_upsert_roundtrips_create_replay_update_cas_and_readback() -> (
     None
 ):
-    """Registered MCP JSON reaches the real write, replay, CAS, and receipt paths."""
+    """Registered MCP JSON reaches the real write, replay, CAS, and durable readback paths."""
 
     async def scenario() -> None:
         server = _server()
@@ -150,13 +148,15 @@ def test_registered_verified_upsert_roundtrips_create_replay_update_cas_and_outc
                 ),
             )
 
-        outcome = await NotesMaintenanceHttpGateway(_client()).mutation_outcome(
-            operation=MutationOperationKindOption.VERIFIED_UPSERT,
-            idempotency_key="wp15:update",
+        readback = _payload(
+            await _run_tool(
+                server,
+                "alexandria_read_note",
+                {"path": updated["canonical_path"]},
+            )
         )
-        assert isinstance(outcome, dict)
-        assert outcome["status"] == "COMMITTED"
-        assert outcome["canonical_path"] == updated["canonical_path"]
+        assert readback["content_hash"] == updated["content_hash"]
+        assert readback["path"] == updated["canonical_path"]
 
     anyio.run(_with_lifespan, scenario)
 

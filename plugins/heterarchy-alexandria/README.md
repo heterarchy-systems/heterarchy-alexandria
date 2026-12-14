@@ -14,13 +14,11 @@ Version 0.2.0 aligns the bundled skills with the Alexandria 0.2.0/0.3.0 server:
 the memory cycle, existing-memory reconciliation and SQL Context lane tools are
 removed, and CURRENT promotion is gated on RAG health.
 
-Version 0.3.1 refreshes all CLI workflow skills for the slimmed two-service
-(PostgreSQL + Backend) runtime: `compact coverage`, `ops skill-contract`,
-`graph care` orphan/suggestion actions, `--mode diagnose|seal`, and Redis DLQ
-`dlq_reconcile`/`dlq_retire` are retired; `ops recover` directly rebuilds the
-Vault index and graph projection, and `ops queue` inspects the PostgreSQL
-`maintenance_jobs` queue (`queue_status`, `jobs`, `dlq_list`, `dlq_inspect`,
-`dlq_retry`).
+Version 0.3.2 retires `notes outcome` (`/obsidian/mutations/outcome`) and
+ordinary-write mutation receipts (keeping `idempotency_key` replay/conflict
+checkpoints on `alexandria_verified_upsert` and `alexandria_relate`) and slims
+`/operations/readiness` to the core database, Vault, graph projection, RAG, and
+projection-integrity checks.
 
 ## Build
 

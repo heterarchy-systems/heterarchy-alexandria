@@ -11,9 +11,6 @@ from app.obsidian.interface.routers.graph.status_router import (
     router as graph_status_router,
 )
 from app.obsidian.interface.routers.notes.lookup_router import router as lookup_router
-from app.obsidian.interface.routers.notes.obsidian_mutation_router import (
-    router as mutation_router,
-)
 from app.obsidian.interface.routers.notes.read_router import router as read_router
 from app.obsidian.interface.routers.notes.source_router import router as source_router
 from app.obsidian.interface.routers.notes.write_router import router as write_router
@@ -34,7 +31,6 @@ router = APIRouter(prefix="/obsidian", tags=["obsidian"])
 router.include_router(vault_index_router)
 router.include_router(relation_router)
 router.include_router(verified_upsert_router)
-router.include_router(mutation_router)
 router.include_router(lookup_router)
 router.include_router(source_router)
 router.include_router(read_router)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from app.shared.serialization.orjson_codec import loads_json
 from app.shared.type_validation.frontmatter_metadata_enums import (
     BooleanField,
     StringCollectionField,
@@ -41,33 +40,6 @@ def normalize_string_collection(value: JSONValue) -> list[str]:
             normalized.append(text)
             seen.add(text)
     return normalized
-
-
-def decode_frontmatter_objects(value: JSONValue | None) -> list[JSONValue]:
-    """Return the objects of a frontmatter list whose items may be JSON object text.
-
-    Frontmatter stores nested mappings as JSON object text, and the native
-    parser returns YAML mapping items in that same form.
-
-    Args:
-        value: Parsed frontmatter list value.
-
-    Returns:
-        Decoded items; non-list values yield an empty list and undecodable text
-        items are kept as text for the caller's schema validation to reject.
-    """
-    if not isinstance(value, list):
-        return []
-    decoded: list[JSONValue] = []
-    for item in value:
-        if isinstance(item, str) and item.lstrip().startswith("{"):
-            try:
-                decoded.append(loads_json(item))
-                continue
-            except ValueError:
-                pass
-        decoded.append(item)
-    return decoded
 
 
 def normalize_boolean_metadata(value: JSONValue) -> bool:

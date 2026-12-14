@@ -48,14 +48,6 @@ explicit missing identities. Do not submit a duplicate job because polling timed
 out or transport returned no response. Completion requires the job to succeed
 and `heterarchy-alexandria ops rag-status` to be current.
 
-## Compile receipt interpretation
-
-Read `compile_receipt` from operational readiness as a typed state.
-`NOT_APPLICABLE` means the path did not use the compiler. `OPTIONAL_PRESENT` is
-available evidence on an optional path. `REQUIRED_AND_PRESENT` means required
-evidence matches the expected compile plan/policy. `REQUIRED_MISSING`, `INVALID`,
-and `STALE` are explicit blockers on required paths.
-
 ## Completion boundary
 
 Finish only after the affected operation has durable success evidence and the

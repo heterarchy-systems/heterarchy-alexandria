@@ -18,12 +18,6 @@ from app.operations.domain.entities.operational_readiness import (
     OperationalRagSnapshot,
     OperationalVaultSnapshot,
 )
-from app.operations.domain.entities.operational_retrieval_canary import (
-    OperationalRetrievalCanarySnapshot,
-)
-from app.operations.domain.entities.operational_runtime_provenance import (
-    OperationalRuntimeProvenanceSnapshot,
-)
 from app.operations.domain.event_enum.operational_readiness_enums import (
     OperationalReadinessNextAction as _NextAction,
     OperationalReadinessStatus,
@@ -40,31 +34,6 @@ __all__ = (
     "vault_snapshot",
 )
 
-_UNVERIFIED_RUNTIME_WARNINGS = frozenset(
-    {
-        _WarnCode.RUNTIME_PROVENANCE_UNVERIFIED.value,
-        _WarnCode.RUNTIME_REVISION_UNVERIFIED.value,
-        _WarnCode.NATIVE_REVISION_UNVERIFIED.value,
-    }
-)
-_RUNTIME_DRIFT_WARNINGS = frozenset(
-    {
-        _WarnCode.RUNTIME_EXPECTED_REVISION_MISSING.value,
-        _WarnCode.RUNTIME_REVISION_MISSING.value,
-        _WarnCode.RUNTIME_REVISION_MISMATCH.value,
-        _WarnCode.NATIVE_PROVENANCE_UNAVAILABLE.value,
-        _WarnCode.NATIVE_REVISION_MISSING.value,
-        _WarnCode.NATIVE_REVISION_MISMATCH.value,
-        _WarnCode.NATIVE_FEATURE_AUTHORITY_SCHEMA_MISMATCH.value,
-    }
-)
-_RETRIEVAL_CANARY_WARNINGS = frozenset(
-    {
-        _WarnCode.RETRIEVAL_CANARY_FTS_ONLY_FAILED.value,
-        _WarnCode.RETRIEVAL_CANARY_VECTOR_ONLY_FAILED.value,
-        _WarnCode.RETRIEVAL_CANARY_HYBRID_FAILED.value,
-    }
-)
 _PROJECTION_INTEGRITY_WARNINGS = frozenset(
     {
         _WarnCode.PROJECTION_INTEGRITY_SNAPSHOT_MISSING.value,
@@ -76,9 +45,6 @@ _PROJECTION_INTEGRITY_WARNINGS = frozenset(
 _BLOCKING_WARNING_CODES = (
     frozenset(
         {
-            _WarnCode.COMPILE_RECEIPT_REQUIRED.value,
-            _WarnCode.COMPILE_RECEIPT_INVALID.value,
-            _WarnCode.COMPILE_RECEIPT_STALE.value,
             _WarnCode.DATABASE_UNREACHABLE.value,
             _WarnCode.DATABASE_INTEGRITY_NOT_HEALTHY.value,
             _WarnCode.VAULT_NOT_FOUND.value,
@@ -90,8 +56,6 @@ _BLOCKING_WARNING_CODES = (
             _WarnCode.RAG_STATUS_WARNINGS_PRESENT.value,
         }
     )
-    | _RUNTIME_DRIFT_WARNINGS
-    | _RETRIEVAL_CANARY_WARNINGS
     | _PROJECTION_INTEGRITY_WARNINGS
 )
 
@@ -100,8 +64,6 @@ def readiness_warnings(
     database: OperationalDatabaseSnapshot,
     vault: OperationalVaultSnapshot,
     rag: OperationalRagSnapshot,
-    runtime: OperationalRuntimeProvenanceSnapshot,
-    retrieval_canary: OperationalRetrievalCanarySnapshot,
     projection_integrity: ContextProjectionIntegritySnapshot,
 ) -> list[str]:
     """Collect readiness warning codes across subsystem snapshots.
@@ -110,8 +72,6 @@ def readiness_warnings(
         database: Database readiness snapshot.
         vault: Vault readiness snapshot.
         rag: RAG readiness snapshot.
-        runtime: Runtime build provenance snapshot.
-        retrieval_canary: Retrieval canary snapshot.
         projection_integrity: Persisted Obsidian-to-Context projection state.
 
     Returns:
@@ -152,19 +112,6 @@ def readiness_warnings(
         and rag.warnings
     ):
         warnings.append(_WarnCode.RAG_STATUS_WARNINGS_PRESENT.value)
-    if runtime.checked:
-        warnings.extend(
-            warning
-            for warning in runtime.warnings
-            if warning not in _UNVERIFIED_RUNTIME_WARNINGS
-        )
-    if retrieval_canary.checked:
-        if not retrieval_canary.fts.ok:
-            warnings.append(_WarnCode.RETRIEVAL_CANARY_FTS_ONLY_FAILED.value)
-        if not retrieval_canary.vector.ok:
-            warnings.append(_WarnCode.RETRIEVAL_CANARY_VECTOR_ONLY_FAILED.value)
-        if not retrieval_canary.hybrid.ok:
-            warnings.append(_WarnCode.RETRIEVAL_CANARY_HYBRID_FAILED.value)
     if projection_integrity.checked:
         if not projection_integrity.available:
             warnings.append(_WarnCode.PROJECTION_INTEGRITY_SNAPSHOT_MISSING.value)
@@ -214,10 +161,6 @@ def readiness_status(
     """
     del database, vault
     warning_set = set(warnings)
-    if warning_set & _RUNTIME_DRIFT_WARNINGS:
-        return OperationalReadinessStatus.DEGRADED_RUNTIME_DRIFT
-    if warning_set & _RETRIEVAL_CANARY_WARNINGS:
-        return OperationalReadinessStatus.DEGRADED_RETRIEVAL_CANARY
     if warning_set & _PROJECTION_INTEGRITY_WARNINGS:
         return OperationalReadinessStatus.DEGRADED_PROJECTION_INTEGRITY
     if readiness_blockers(warnings):
@@ -270,10 +213,6 @@ def next_actions(
         actions.append(_NextAction.REINDEX_EMBEDDINGS.value)
     if _WarnCode.DATABASE_UNREACHABLE.value in warning_set:
         actions.append(_NextAction.INSPECT_DATABASE.value)
-    if warning_set & _RUNTIME_DRIFT_WARNINGS:
-        actions.append(_NextAction.REBUILD_AND_REDEPLOY_RUNTIME.value)
-    if warning_set & _RETRIEVAL_CANARY_WARNINGS:
-        actions.append(_NextAction.INSPECT_RETRIEVAL_CANARY.value)
     if warning_set & _PROJECTION_INTEGRITY_WARNINGS:
         actions.append(_NextAction.REFRESH_PROJECTION_INTEGRITY.value)
     return actions

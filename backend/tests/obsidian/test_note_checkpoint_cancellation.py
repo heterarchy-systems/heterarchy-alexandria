@@ -15,12 +15,6 @@ import anyio
 import pytest
 from pydantic import TypeAdapter
 
-from app.obsidian.application.notes.mutations.receipt_identity import (
-    ReceiptIdentityPolicy,
-)
-from app.obsidian.application.notes.mutations.receipts import (
-    NoteMutationReceipts,
-)
 from app.obsidian.application.notes.relations.checkpoints import save_checkpoint
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_policy import (
     verified_upsert_request_hash,
@@ -36,9 +30,6 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertCheckpoint,
     ObsidianVerifiedUpsertRequest,
 )
-from app.obsidian.domain.entities.obsidian_mutation_outcome import (
-    NoteMutationReceipt,
-)
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianCanonicalIdentityResult,
     ObsidianNote,
@@ -53,9 +44,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
     ObsidianRelationType,
     ObsidianWriteOperation,
-)
-from app.obsidian.domain.event_enum.obsidian_mutation_enums import (
-    ObsidianMutationOutcomeStatus,
 )
 from app.obsidian.domain.event_enum.obsidian_relation_enums import (
     ObsidianRelateCompletionStatus,
@@ -74,8 +62,6 @@ from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIdempotencyConflictError,
     ObsidianNotFoundError,
 )
-
-type CheckpointRecord = ObsidianRelateCheckpoint | NoteMutationReceipt
 
 
 def _request(*, body: str, key: str) -> ObsidianVerifiedUpsertRequest:
@@ -311,87 +297,57 @@ def test_public_upsert_retains_writer_lease_through_cancelled_intent_save(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("kind", ("relate", "receipt"))
 def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
     tmp_path: Path,
-    kind: str,
 ) -> None:
     """Leaf-save contract only: durable typed records cannot be overwritten late."""
 
     async def scenario() -> None:
         coordinator = IndexMaintenanceCoordinator()
         store = ObsidianCheckpointRunStore(tmp_path)
-        if kind == "relate":
-            checkpoint_key = "relate:cancelled-leaf"
-            relation = ObsidianRelationType.DERIVED_FROM
-            result = ObsidianRelateResult(
-                completion_status=(
-                    ObsidianRelateCompletionStatus.STORED_WITH_PROJECTION_WARNINGS
-                ),
-                idempotency_key="cancelled-leaf",
-                replayed=False,
-                source_note_id="source",
-                target_note_id="target",
-                relation=relation,
-                source_path="source.md",
-                target_path="target.md",
-                operation=ObsidianWriteOperation.UPDATED,
-                content_hash="a" * 64,
-                storage_status="stored",
-                metadata_status="unknown",
-                fts_status="unknown",
-                graph_edge_index_status="unknown",
-                graph_projection_status="unknown",
-                source_link_verified=True,
-                target_backlink_verified=False,
-                related_notes_verified=False,
-            )
-            original = ObsidianRelateCheckpoint(
-                request_hash="a" * 64,
-                source_note_id="source",
-                target_note_id="target",
-                relation=relation,
-                source_content_hash="a" * 64,
-                result=result,
-            )
-            newer: CheckpointRecord = replace(
-                original,
-                result=replace(
-                    result,
-                    completion_status=ObsidianRelateCompletionStatus.COMPLETED,
-                    graph_projection_status="current",
-                    target_backlink_verified=True,
-                    related_notes_verified=True,
-                ),
-            )
-            adapter = TypeAdapter(ObsidianRelateCheckpoint)
-        else:
-            idempotency_key = "cancelled-leaf-receipt"
-            checkpoint_key = ReceiptIdentityPolicy.mutation_id(idempotency_key)
-            receipts = NoteMutationReceipts(
-                ObsidianVaultConfigStore(
-                    default_vault_path=str(tmp_path),
-                    default_alexandria_root="Alexandria",
-                    config_path=None,
-                )
-            )
-            original = NoteMutationReceipt(
-                idempotency_key=idempotency_key,
-                mutation_id=checkpoint_key,
-                operation_identity="a" * 64,
-                status=ObsidianMutationOutcomeStatus.NOT_COMMITTED,
-            )
-            newer = replace(
-                original,
-                status=ObsidianMutationOutcomeStatus.COMMITTED,
-                effect_started=True,
-                canonical_path="Alexandria/test.md",
-                note_id="test",
-                expected_source_hash="b" * 64,
-                content_hash="b" * 64,
-                committed_at=datetime(2026, 11, 7, tzinfo=UTC),
-            )
-            adapter = TypeAdapter(NoteMutationReceipt)
+        checkpoint_key = "relate:cancelled-leaf"
+        relation = ObsidianRelationType.DERIVED_FROM
+        result = ObsidianRelateResult(
+            completion_status=(
+                ObsidianRelateCompletionStatus.STORED_WITH_PROJECTION_WARNINGS
+            ),
+            idempotency_key="cancelled-leaf",
+            replayed=False,
+            source_note_id="source",
+            target_note_id="target",
+            relation=relation,
+            source_path="source.md",
+            target_path="target.md",
+            operation=ObsidianWriteOperation.UPDATED,
+            content_hash="a" * 64,
+            storage_status="stored",
+            metadata_status="unknown",
+            fts_status="unknown",
+            graph_edge_index_status="unknown",
+            graph_projection_status="unknown",
+            source_link_verified=True,
+            target_backlink_verified=False,
+            related_notes_verified=False,
+        )
+        original = ObsidianRelateCheckpoint(
+            request_hash="a" * 64,
+            source_note_id="source",
+            target_note_id="target",
+            relation=relation,
+            source_content_hash="a" * 64,
+            result=result,
+        )
+        newer = replace(
+            original,
+            result=replace(
+                result,
+                completion_status=ObsidianRelateCompletionStatus.COMPLETED,
+                graph_projection_status="current",
+                target_backlink_verified=True,
+                related_notes_verified=True,
+            ),
+        )
+        adapter = TypeAdapter(ObsidianRelateCheckpoint)
 
         newer_entered = asyncio.Event()
         entered, release, replaced, gated_replace = _replace_gate(
@@ -399,17 +355,13 @@ def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
         )
         tasks: list[asyncio.Task[object]] = []
 
-        async def save(record: CheckpointRecord) -> None:
-            if isinstance(record, ObsidianRelateCheckpoint):
-                await save_checkpoint(store, checkpoint_key, record)
-            else:
-                await receipts.save(record)
-
-        async def write(record: CheckpointRecord, *, is_newer: bool = False) -> None:
-            async with coordinator.operation(f"obsidian_{kind}", wait=True):
+        async def write(
+            record: ObsidianRelateCheckpoint, *, is_newer: bool = False
+        ) -> None:
+            async with coordinator.operation("obsidian_relate", wait=True):
                 if is_newer:
                     newer_entered.set()
-                await save(record)
+                await save_checkpoint(store, checkpoint_key, record)
 
         with patch(
             "app.obsidian.infrastructure.obsidian_checkpoint_run_store.os.replace",
@@ -423,16 +375,16 @@ def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
                 first_task.cancel()
                 await _next_loop_turn()
                 assert not first_task.done(), (
-                    f"{kind} checkpoint save returned before typed replacement completed"
+                    "relate checkpoint save returned before typed replacement completed"
                 )
-                assert coordinator.active_operation == f"obsidian_{kind}"
+                assert coordinator.active_operation == "obsidian_relate"
 
                 first_task.cancel()
                 await _next_loop_turn()
                 assert not first_task.done(), (
-                    f"repeated cancellation released {kind} writer ownership early"
+                    "repeated cancellation released relate writer ownership early"
                 )
-                assert coordinator.active_operation == f"obsidian_{kind}"
+                assert coordinator.active_operation == "obsidian_relate"
 
                 newer_task = asyncio.create_task(write(newer, is_newer=True))
                 tasks.append(newer_task)

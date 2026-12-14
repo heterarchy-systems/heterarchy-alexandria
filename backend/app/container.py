@@ -44,11 +44,7 @@ from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repo
 from app.operations.application.readiness.operational_readiness_cache import (
     InMemoryOperationalReadinessCache,
     NoopOperationalReadinessCache,
-    OperationalDataIntegrityCache,
     OperationalReadinessCache,
-)
-from app.operations.application.readiness.operational_runtime_provenance_service import (
-    OperationalRuntimeProvenanceService,
 )
 from app.operations.application.steward.memory_steward_compact_service import (
     MemoryStewardCompactService,
@@ -242,9 +238,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         create_operational_readiness_cache,
         config=status_cache_config,
     )
-    operational_data_integrity_cache = providers.Singleton(
-        OperationalDataIntegrityCache,
-    )
     maintenance_job_submitter = providers.Resource(
         create_maintenance_job_submitter,
         database=database,
@@ -325,20 +318,13 @@ class ApplicationContainer(containers.DeclarativeContainer):
         exact_selector_resolver=recall_exact_selector_resolver,
         session_rollback=db_session.provided.rollback,
     )
-    operational_runtime_provenance_service = providers.Singleton(
-        OperationalRuntimeProvenanceService,
-        config=app_config,
-    )
     operational_readiness_service = providers.Factory(
         create_operational_readiness_service,
-        config=app_config,
         database=database,
         context_retrieval_runtime=memory.context_retrieval_runtime,
         obsidian_runtime=obsidian.obsidian_runtime,
         readiness_cache=operational_readiness_cache,
-        data_integrity_cache=operational_data_integrity_cache,
         projection_integrity_service=obsidian.context_projection_integrity_service,
-        runtime_provenance_service=operational_runtime_provenance_service,
         graph_projection_service=obsidian.graph_projection_rebuild_service,
     )
     memory_steward_compact_service = providers.Factory(

@@ -30,28 +30,6 @@ class ContextReadinessPort(ABC):
         """
 
 
-class ContextRetrievalCanaryPort(ABC):
-    """Expose one bounded real search call for operational readiness canaries."""
-
-    @abstractmethod
-    async def readiness_canary(
-        self,
-        query: str,
-        strategy: RagStrategy,
-        limit: int,
-    ) -> ContextPack:
-        """Execute one real retrieval path through Context Pack construction.
-
-        Args:
-            query: Bounded readiness query text.
-            strategy: Retrieval lane that must execute without fallback.
-            limit: Maximum matches requested by the canary.
-
-        Returns:
-            Context pack produced by the normal search path.
-        """
-
-
 class ContextEmbeddingReindexPort(ABC):
     """Expose bounded Context embedding reindex capability."""
 

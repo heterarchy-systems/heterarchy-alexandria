@@ -46,12 +46,12 @@ that has been read and verified.
 | Budgeted context brief or exact note read | Core MCP: `alexandria_context_brief`, `alexandria_recall`, `alexandria_read_note` |
 | Logical project/report/date/entity output | Core MCP: `alexandria_verified_upsert` with a stable key and source CAS on replacement |
 | Typed relationship between existing notes | Core MCP: `alexandria_relate` (or CLI: `heterarchy-alexandria graph relate`) |
-| Generic exact-path note, anchor patch, repair, move-plan or outcome | [Safe Markdown Storage](../safe-markdown-storage/SKILL.md) (`heterarchy-alexandria notes ...`) |
+| Generic exact-path note, anchor patch, repair, or move-plan | [Safe Markdown Storage](../safe-markdown-storage/SKILL.md) (`heterarchy-alexandria notes ...`) |
 | Project-aware final CURRENT refresh | [CURRENT Refresh](../alexandria-current-refresh/SKILL.md) (`heterarchy-alexandria compact ...`) |
 | Graph projection health, link issues, or typed relations | [Graph Care](../alexandria-graph-care/SKILL.md) (`heterarchy-alexandria graph care ...`) |
 | Read-only note/identity/projection diagnosis | CLI: `heterarchy-alexandria ops verify` with exactly one selector |
 | Source/index/RAG recovery | [Operational Sync](../operational-sync/SKILL.md) (`heterarchy-alexandria ops ...`) |
-| Batch jobs, lost write response or DLQ | [Maintenance and DLQ](../alexandria-maintenance-dlq/SKILL.md) (`heterarchy-alexandria ops queue` / `notes outcome`) |
+| Batch jobs or dead-letter queue | [Maintenance and DLQ](../alexandria-maintenance-dlq/SKILL.md) (`heterarchy-alexandria ops queue`) |
 | MCP authorization/connection problem | [Connection Hub](../connection-hub/SKILL.md) |
 
 `alexandria_recall`, `alexandria_verified_upsert`, and `alexandria_relate` use
@@ -63,10 +63,10 @@ only when writing logical outputs, creating relations, or verifying notes.
 ## Evidence and availability
 
 Source COMMITTED and pending vector/graph projections are separate outcomes.
-After a lost response, keep the original request/key and inspect durable
-receipts (`heterarchy-alexandria notes outcome`) before retry. UNKNOWN or
-corrupt evidence cannot be cured by a fresh key or by calling a timeout a
-failure.
+After a lost write response, keep the original request/key and verify exact
+durable readback (`alexandria_read_note` or `heterarchy-alexandria ops verify`)
+before retry. Uncertain or corrupt evidence cannot be cured by a fresh key or
+by calling a timeout a failure.
 
 Repo edits do not reload a running deployment. A missing capability remains an
 explicit gap; use available exact reads for diagnosis and continue independent

@@ -337,78 +337,6 @@ def test_complete_snapshot_is_read_only_offline_hit_without_token_read(
     assert set(cache_root.rglob("*")) == before
 
 
-def test_cache_only_stream_reuses_complete_snapshot_without_cache_effects(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """The cache-only API streams complete data but never creates a lock or reads auth."""
-    cache_root = _cache_root(tmp_path)
-    _write_snapshot(cache_root, REVISION)
-    token_path = tmp_path / "token-is-a-directory"
-    token_path.mkdir()
-    before = _filesystem_state(cache_root)
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
-    config = _settings(cache_root, token_path=token_path)
-    sink = _CapturingSink()
-
-    revision = artifact_io.stream_cached_embedding_model_artifacts(
-        None,
-        config,
-        sink,
-    )
-
-    assert revision == REVISION
-    assert sink.content_by_name() == ASSET_BYTES
-    assert sink.verified_assets == list(ASSET_BYTES)
-    assert requests == []
-    assert _filesystem_state(cache_root) == before
-
-
-@pytest.mark.parametrize("cache_state", ("absent", "partial"))
-def test_cache_only_stream_stops_before_sink_or_effects_for_absent_or_partial_cache(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    cache_state: str,
-) -> None:
-    """Absent and incomplete caches return None without token, HTTP, or publication."""
-    cache_root = _cache_root(tmp_path)
-    if cache_state == "partial":
-        _write_snapshot(
-            cache_root,
-            REVISION,
-            missing=frozenset({"tokenizer_config.json"}),
-        )
-    before = _filesystem_state(cache_root)
-    token_path = tmp_path / "token-is-a-directory"
-    token_path.mkdir()
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
-    sink = _CapturingSink()
-
-    revision = artifact_io.stream_cached_embedding_model_artifacts(
-        None,
-        _settings(cache_root, token_path=token_path),
-        sink,
-    )
-
-    assert revision is None
-    assert sink.asset_sizes == {}
-    assert sink.verified_assets == []
-    assert requests == []
-    assert _filesystem_state(cache_root) == before
-
-
 @pytest.mark.parametrize("cache_state", ("complete", "partial", "absent"))
 def test_read_only_paths_do_not_import_http_acquisition_in_fresh_process(
     tmp_path: Path,
@@ -429,8 +357,10 @@ import socket
 import sys
 from pathlib import Path
 
+from app.memory.infrastructure.providers.artifact_cache.artifact_session import (
+    ArtifactCache,
+)
 from app.memory.infrastructure.providers.embedding_model_artifacts import (
-    stream_cached_embedding_model_artifacts,
     stream_embedding_model_artifacts,
 )
 from app.platform.config.memory_config import (
@@ -469,7 +399,8 @@ if cache_state == "complete":
     revision = stream_embedding_model_artifacts(None, config, Sink())
     assert revision == expected_revision
 else:
-    revision = stream_cached_embedding_model_artifacts(None, config, Sink())
+    with ArtifactCache(cache_root) as cache:
+        revision = cache.reader.stream_complete_snapshot(Sink())
     assert revision is None
 assert "httpx" not in sys.modules
 assert "app.memory.infrastructure.providers.embedding_model_artifact_acquisition" not in sys.modules
@@ -518,11 +449,8 @@ def test_complete_snapshot_rejects_corrupted_known_blob_offline(
 
     sink = _CapturingSink()
     with pytest.raises(ValueError, match="identity mismatch"):
-        artifact_io.stream_cached_embedding_model_artifacts(
-            None,
-            _settings(cache_root),
-            sink,
-        )
+        with ArtifactCache(cache_root) as cache:
+            cache.reader.stream_complete_snapshot(sink)
 
     assert sink.verified_assets == []
     assert sink.asset_sizes == {"onnx/model.onnx": len(b"tampered-onnx-bytes")}
@@ -547,11 +475,8 @@ def test_final_reference_fence_runs_after_each_verified_asset_notification(
 
     sink = _ReferenceDriftingSink()
     with pytest.raises(ValueError, match="cached reference changed during read"):
-        artifact_io.stream_cached_embedding_model_artifacts(
-            None,
-            _settings(cache_root),
-            sink,
-        )
+        with ArtifactCache(cache_root) as cache:
+            cache.reader.stream_complete_snapshot(sink)
 
     assert sink.verified_assets == list(ASSET_BYTES)
 

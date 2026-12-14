@@ -31,11 +31,3 @@ class MaintenanceQueueAction(StrEnum):
     DLQ_LIST = "dlq_list"
     DLQ_INSPECT = "dlq_inspect"
     DLQ_RETRY = "dlq_retry"
-
-
-class MutationOperationKindOption(StrEnum):
-    """Fenced mutation kinds supported by durable outcome queries."""
-
-    NOTE_WRITE = "note_write"
-    VERIFIED_UPSERT = "verified_upsert"
-    RELATE = "relate"

@@ -12,7 +12,6 @@ from app.memory.application.retrieval.context_retrieval_metadata import (
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
     ContextEmbeddingSourceStatus,
-    ContextPack,
     ContextRecord,
     ContextSearchMatch,
     RagDependencyHealth,
@@ -22,7 +21,6 @@ from app.memory.domain.types.context_payload_types import (
     ContextEmbeddingSourceStatusPayload,
     ContextGraphEvidencePayload,
     ContextLifecyclePayload,
-    ContextPackPayload,
     ContextPayload,
     ContextProvenancePayload,
     ContextSearchMatchPayload,
@@ -155,27 +153,6 @@ def match_payload(match: ContextSearchMatch) -> ContextSearchMatchPayload:
         source=metadata.retrieval_source,
         retrieval_strategy=metadata.retrieval_strategy,
         graph_evidence=graph_evidence or None,
-    )
-    return payload
-
-
-def pack_payload(pack: ContextPack) -> ContextPackPayload:
-    """Return an API payload for a RAG Context Pack.
-
-    Args:
-        pack: Context Pack read model.
-
-    Returns:
-        Typed response payload for the RAG Context Pack API boundary.
-    """
-    payload = ContextPackPayload(
-        query=pack.query,
-        strategy=pack.strategy,
-        effective_strategy=pack.effective_strategy,
-        warnings=list(pack.warnings),
-        recall_scopes=list(pack.recall_scopes),
-        matches=[match_payload(match) for match in pack.matches],
-        context_pack=pack.context_pack,
     )
     return payload
 

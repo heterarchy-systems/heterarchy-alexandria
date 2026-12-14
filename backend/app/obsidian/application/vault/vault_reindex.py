@@ -8,7 +8,6 @@ from functools import partial
 from pathlib import Path
 
 import anyio.to_thread
-from typing_extensions import TypedDict as ClosedTypedDict
 
 from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest import (
     ContextReindexCandidate,
@@ -28,9 +27,6 @@ from app.obsidian.domain.entities.obsidian_note import (
 from app.obsidian.domain.repositories.index import (
     ObsidianIndexRepositories,
 )
-from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
-    ObsidianCheckpointRunStore,
-)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfig,
     ObsidianVaultConfigStore,
@@ -39,24 +35,10 @@ from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
     ObsidianValidationError,
 )
-from app.shared.infrastructure.critical_task import run_critical_sync
 from app.shared.infrastructure.native_compute.native_compile_plan import (
     CompilePlanResult,
     create_native_compile_plan_provider,
 )
-from app.shared.types.types_convert_utils import now_utc
-
-
-class CompileReceiptPayload(ClosedTypedDict, closed=True):
-    """Durable evidence written after one successful compile-plan application."""
-
-    plan_fingerprint: str
-    policy_version: str
-    applied_at: str
-    changed_documents: int
-    removed_documents: int
-    embedding_invalidated_documents: int
-    diagnostic_count: int
 
 
 @dataclass(slots=True)
@@ -297,16 +279,6 @@ class VaultReindexExecutor:
                 if upsert["embedding"]["action"] == "REEMBED"
             )
             await self._context_reindex_hook(invalidated_note_ids or None)
-        receipt = CompileReceiptPayload(
-            plan_fingerprint=plan_fingerprint,
-            policy_version=policy_version,
-            applied_at=now_utc().isoformat(),
-            changed_documents=len(plan["upserts"]),
-            removed_documents=len(plan["removals"]),
-            embedding_invalidated_documents=embedding_invalidated_documents,
-            diagnostic_count=diagnostic_count,
-        )
-        await save_compile_receipt(vault_path=config.vault_path, receipt=receipt)
         return ObsidianReindexResult(
             files_seen=scan.files_seen,
             files_indexed=len(successfully_reconciled),
@@ -321,22 +293,6 @@ class VaultReindexExecutor:
             embedding_invalidated_documents=embedding_invalidated_documents,
             diagnostic_count=diagnostic_count,
         )
-
-
-async def save_compile_receipt(
-    vault_path: Path,
-    receipt: CompileReceiptPayload,
-) -> None:
-    """Persist one compile receipt through the owned blocking-work boundary.
-
-    Args:
-        vault_path: Active Obsidian vault root.
-        receipt: Typed native compile result summary.
-    """
-    store = ObsidianCheckpointRunStore(vault_path=vault_path)
-    await run_critical_sync(
-        partial(store.save, idempotency_key="compile-receipt:latest", record=receipt)
-    )
 
 
 def _resolve_existing_root(

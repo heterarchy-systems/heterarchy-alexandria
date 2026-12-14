@@ -32,7 +32,6 @@ def test_app_processes_extend_one_shared_env_compose_contract() -> None:
     assert "_settings.env" not in shared
     for provenance_key in (
         "SERVICE_RUNTIME_REVISION",
-        "SERVICE_RUNTIME_EXPECTED_REVISION",
         "SERVICE_RUNTIME_BUILD_TIMESTAMP",
     ):
         assert provenance_key not in shared
@@ -45,24 +44,27 @@ def test_app_processes_extend_one_shared_env_compose_contract() -> None:
 
 
 def test_runtime_image_build_requires_and_bakes_one_source_revision() -> None:
-    """Local images should fail closed without provenance and share one revision identity."""
+    """Local images should build Rust once, fail closed without provenance, and bake one revision."""
     dockerfile = _read(DOCKERFILE_PATH)
     makefile = _read(ROOT_MAKEFILE_PATH)
 
-    warm_build = dockerfile.index("RUN cargo build")
-    seal_arg = dockerfile.index("ARG ALEXANDRIA_BUILD_REVISION", warm_build)
-    seal_build = dockerfile.index('RUN case "${ALEXANDRIA_BUILD_REVISION}"', seal_arg)
+    runtime_stage = dockerfile.index("FROM python:3.14.7-slim-trixie AS runtime")
+    native_builder = dockerfile[:runtime_stage]
+    runtime = dockerfile[runtime_stage:]
 
-    assert warm_build < seal_arg < seal_build
-    assert "ALEXANDRIA_BUILD_REVISION must identify the built source tree" in dockerfile
-    assert "SERVICE_RUNTIME_REVISION=${ALEXANDRIA_BUILD_REVISION}" in dockerfile
-    assert (
-        "SERVICE_RUNTIME_EXPECTED_REVISION=${ALEXANDRIA_BUILD_REVISION}" in dockerfile
-    )
-    assert (
-        'ALEXANDRIA_BUILD_REVISION="${ALEXANDRIA_BUILD_REVISION}" cargo build'
-        in dockerfile
-    )
+    assert native_builder.count("RUN cargo build") == 1
+    assert dockerfile.count("cargo build") == 1
+    assert "ALEXANDRIA_BUILD_REVISION" not in native_builder
+
+    seal_arg = runtime.index("ARG ALEXANDRIA_BUILD_REVISION")
+    seal_check = runtime.index('RUN case "${ALEXANDRIA_BUILD_REVISION}"', seal_arg)
+
+    assert seal_arg < seal_check
+    assert "ALEXANDRIA_BUILD_REVISION must identify the built source tree" in runtime
+    assert "SERVICE_RUNTIME_REVISION=${ALEXANDRIA_BUILD_REVISION}" in runtime
+    assert "SERVICE_RUNTIME_BUILD_TIMESTAMP=${ALEXANDRIA_BUILD_TIMESTAMP}" in runtime
+    assert "SERVICE_RUNTIME_EXPECTED_REVISION" not in dockerfile
+    assert "SERVICE_SKILL_BUNDLE_ROOT" not in dockerfile
     assert "runtime_revision:" in makefile
     assert "runtime_rebuild:" in makefile
     assert "docker compose build alexandria-backend" in makefile

@@ -23,11 +23,12 @@ For every existing-note change, read the exact note first (`alexandria_read_note
 via MCP or `heterarchy-alexandria notes read`) and retain its returned
 `content_hash` (or raw hash from `alexandria_read_note(raw=true)` /
 `heterarchy-alexandria notes read --raw` for anchor patches and repairs). Send
-that value as `expected_content_hash` / `--expected-content-hash`. Keep the same
-idempotency key and immutable request for a retry. A `409` requires reread and
-merge. An unknown outcome requires `heterarchy-alexandria notes outcome` or
-exact durable readback before retrying; never create a fresh key to recreate an
-uncertain write.
+that value as `expected_content_hash` / `--expected-content-hash`. For
+`alexandria_verified_upsert` and `alexandria_relate`, keep the same idempotency
+key and immutable request for a retry. A `409` requires reread and merge. An
+unknown outcome requires exact durable readback (`alexandria_read_note`,
+`heterarchy-alexandria notes read`, or `heterarchy-alexandria ops verify`)
+before retrying; never create a fresh key to recreate an uncertain write.
 
 Source commit and projection completion are separate facts. Report canonical
 readback, source hash, and mutation evidence separately from pending FTS, vector,

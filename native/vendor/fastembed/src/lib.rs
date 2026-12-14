@@ -6,13 +6,6 @@
 //! # What's here
 //!
 //! - [`TextEmbedding`] - dense text embeddings (default: BGE small en v1.5)
-//! - [`SparseTextEmbedding`] - sparse (SPLADE) embeddings for lexical search
-//! - [`Bgem3Embedding`] - dense + sparse + ColBERT in a single pass (BGE-M3)
-//! - [`ImageEmbedding`] - image embeddings (CLIP, ResNet, ...)
-//! - [`TextRerank`] - cross-encoder reranking of candidates
-//!
-//! Qwen3 and Nomic v2 MoE embeddings are available behind the `qwen3` and
-//! `nomic-v2-moe` feature flags (candle backend).
 //!
 //! # Model cache
 //!
@@ -73,25 +66,17 @@
 )]
 
 mod common;
-
-mod bgem3_embedding;
-#[cfg(feature = "image-models")]
-mod image_embedding;
 mod init;
 mod models;
 pub mod output;
 mod pooling;
-mod reranking;
 pub mod similarity;
-mod sparse_text_embedding;
 mod text_embedding;
 
 pub use ort::execution_providers::ExecutionProviderDispatch;
 
-pub use crate::common::{Embedding, Error, SparseEmbedding, TokenizerFiles, get_cache_dir};
-pub use crate::models::{
-    model_info::ModelInfo, model_info::RerankerModelInfo, quantization::QuantizationMode,
-};
+pub use crate::common::{Embedding, Error, TokenizerFiles, get_cache_dir};
+pub use crate::models::{model_info::ModelInfo, quantization::QuantizationMode};
 pub use crate::output::{EmbeddingOutput, OutputKey, OutputPrecedence, SingleBatchOutput};
 pub use crate::pooling::Pooling;
 
@@ -107,39 +92,3 @@ pub use crate::text_embedding::{
     InitOptionsUserDefined, OwnedFloatTensorInitializer, PreparedTextEmbedding, TextEmbedding,
     TextInitOptions, UserDefinedEmbeddingModel,
 };
-
-// For Sparse Text Embedding
-pub use crate::models::sparse::SparseModel;
-pub use crate::sparse_text_embedding::{
-    SparseInitOptions, SparseTextEmbedding, UserDefinedSparseModel,
-};
-
-// For BGEM3 Joint Embedding
-pub use crate::bgem3_embedding::{
-    Bgem3Embedding, Bgem3EmbeddingOutput, Bgem3InitOptions, UserDefinedBgem3Model,
-};
-pub use crate::models::bgem3::Bgem3Model;
-
-// For Image Embedding
-#[cfg(feature = "image-models")]
-pub use crate::image_embedding::{
-    ImageEmbedding, ImageInitOptions, ImageInitOptionsUserDefined, UserDefinedImageEmbeddingModel,
-};
-pub use crate::models::image_embedding::ImageEmbeddingModel;
-
-// For Reranking
-pub use crate::models::reranking::RerankerModel;
-pub use crate::reranking::{
-    OnnxSource, RerankInitOptions, RerankInitOptionsUserDefined, RerankResult, TextRerank,
-    UserDefinedRerankingModel,
-};
-
-// For Qwen3 (candle backend)
-#[cfg(feature = "qwen3")]
-pub use crate::models::qwen3::{
-    Config as Qwen3Config, Qwen3Model, Qwen3TextEmbedding, Qwen3VLEmbedding,
-};
-
-// For Nomic Embed Text v2 MoE (candle backend)
-#[cfg(feature = "nomic-v2-moe")]
-pub use crate::models::nomic_v2_moe::{NomicConfig, NomicV2MoeTextEmbedding};

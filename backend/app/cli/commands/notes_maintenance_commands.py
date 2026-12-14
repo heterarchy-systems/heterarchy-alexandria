@@ -1,4 +1,4 @@
-"""Typer commands for managed note repair, safe move plans, and mutation outcomes."""
+"""Typer commands for managed note repair and safe move plans."""
 
 from __future__ import annotations
 
@@ -9,60 +9,10 @@ import typer
 import app.cli.maintenance_command_context as maintenance_command_context
 from app.cli.gateways.notes_http_gateway import NotesMaintenanceHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
-from app.cli.type_validate.command_option_enums import MutationOperationKindOption
-
-
-def _resolve_outcome_arguments(
-    *,
-    operation: MutationOperationKindOption,
-    idempotency_key: str | None,
-    mutation_id: str | None,
-    json_inline: str | None,
-    json_file: str | None,
-) -> tuple[MutationOperationKindOption, str | None, str | None]:
-    """Resolve mutation outcome query options from explicit flags or JSON input.
-
-    Args:
-        operation: Default or explicit mutation operation kind.
-        idempotency_key: Optional explicit idempotency key.
-        mutation_id: Optional explicit direct mutation identifier.
-        json_inline: Optional inline JSON object or ``@path``.
-        json_file: Optional JSON file path or ``-`` for stdin.
-
-    Returns:
-        Tuple of ``(operation, idempotency_key, mutation_id)``.
-
-    Raises:
-        ValueError: When JSON input conflicts with explicit selector flags or contains invalid types.
-    """
-    payload = InputPayloadReader.read_json_object(
-        json_inline,
-        json_file,
-        field_name="json",
-    )
-    if payload is None:
-        return operation, idempotency_key, mutation_id
-    if idempotency_key is not None or mutation_id is not None:
-        raise ValueError(
-            "Cannot combine --json/--json-file with --idempotency-key or --mutation-id"
-        )
-    raw_operation = payload.get(
-        "operation", MutationOperationKindOption.NOTE_WRITE.value
-    )
-    if not isinstance(raw_operation, str):
-        raise ValueError("operation must be a string")
-    resolved_operation = MutationOperationKindOption(raw_operation)
-    raw_key = payload.get("idempotency_key")
-    if raw_key is not None and not isinstance(raw_key, str):
-        raise ValueError("idempotency_key must be a string")
-    raw_mutation_id = payload.get("mutation_id")
-    if raw_mutation_id is not None and not isinstance(raw_mutation_id, str):
-        raise ValueError("mutation_id must be a string")
-    return resolved_operation, raw_key, raw_mutation_id
 
 
 class NotesMaintenanceCommands:
-    """Typer command handlers for note repair, vault move plans, and mutation outcomes."""
+    """Typer command handlers for note repair and vault move plans."""
 
     @staticmethod
     def repair(
@@ -215,74 +165,5 @@ class NotesMaintenanceCommands:
                 report_path=report_path,
                 reindex=reindex,
                 verification_query=verification_query,
-            )
-        )
-
-    @staticmethod
-    def outcome(
-        operation_kind: Annotated[
-            MutationOperationKindOption,
-            typer.Option(
-                "--operation",
-                case_sensitive=True,
-                help="Fenced mutation kind (note_write, verified_upsert, or relate).",
-            ),
-        ] = MutationOperationKindOption.NOTE_WRITE,
-        idempotency_key: Annotated[
-            str | None,
-            typer.Option(
-                "--idempotency-key",
-                help="Idempotency key supplied on the original mutation.",
-            ),
-        ] = None,
-        mutation_id: Annotated[
-            str | None,
-            typer.Option(
-                "--mutation-id",
-                help="Direct note-write receipt identifier (note_write only).",
-            ),
-        ] = None,
-        json_inline: Annotated[
-            str | None,
-            typer.Option(
-                "--json",
-                help="Inline JSON object (or @path) specifying mutation outcome selector.",
-            ),
-        ] = None,
-        json_file: Annotated[
-            str | None,
-            typer.Option(
-                "--json-file",
-                help="File path (or '-' for stdin) specifying mutation outcome selector JSON.",
-            ),
-        ] = None,
-    ) -> int:
-        """Resolve one fenced mutation outcome before deciding whether to retry.
-
-        Args:
-            operation_kind: Fenced mutation kind.
-            idempotency_key: Optional original mutation idempotency key.
-            mutation_id: Optional direct note-write receipt id.
-            json_inline: Optional inline JSON selector object or ``@path``.
-            json_file: Optional file path or ``-`` for JSON selector object.
-
-        Returns:
-            Process-style exit code.
-        """
-        resolved_operation, resolved_key, resolved_mutation_id = (
-            _resolve_outcome_arguments(
-                operation=operation_kind,
-                idempotency_key=idempotency_key,
-                mutation_id=mutation_id,
-                json_inline=json_inline,
-                json_file=json_file,
-            )
-        )
-
-        return maintenance_command_context.run_api_command(
-            lambda client: NotesMaintenanceHttpGateway(client).mutation_outcome(
-                operation=resolved_operation,
-                idempotency_key=resolved_key,
-                mutation_id=resolved_mutation_id,
             )
         )

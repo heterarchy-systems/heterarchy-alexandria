@@ -324,10 +324,10 @@ def test_auto_graph_lane_runs_only_for_explicit_graph_intent() -> None:
     assert graph_pack.effective_strategy is RagStrategy.HYBRID
 
 
-def test_brief_and_canary_dispatch_through_search_owner(
+def test_brief_dispatches_through_search_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Brief and readiness entry points must use the current search method."""
+    """Context brief entry point must use the current search method."""
     service = _service(kernel=_RecordingKernel())
     pack = ContextPack(
         query="dispatched query",
@@ -362,26 +362,18 @@ def test_brief_and_canary_dispatch_through_search_owner(
     monkeypatch.setattr(service, "search", search)
 
     async def scenario():
-        brief = await service.context_brief(
+        return await service.context_brief(
             query="brief query",
             strategy=RagStrategy.FTS_ONLY,
             limit=3,
             project="brief-project",
         )
-        canary = await service.readiness_canary(
-            query="canary query",
-            strategy=RagStrategy.HYBRID,
-            limit=2,
-        )
-        return brief, canary
 
-    _brief, canary = anyio.run(scenario)
+    anyio.run(scenario)
 
     assert calls == [
         ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project"),
-        ("canary query", RagStrategy.HYBRID, 2, None),
     ]
-    assert canary is pack
 
 
 class _RuntimeSearchSource(IContextSearchSource):

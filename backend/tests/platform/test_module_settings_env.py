@@ -149,10 +149,8 @@ def test_image_provenance_environment_wins_over_local_null_values(
         config_environment_values("SERVICE_", app_config_values()),
     )
     monkeypatch.setenv("SERVICE_RUNTIME_REVISION", "image-revision")
-    monkeypatch.setenv("SERVICE_RUNTIME_EXPECTED_REVISION", "image-revision")
     monkeypatch.setenv("SERVICE_RUNTIME_BUILD_TIMESTAMP", "image-timestamp")
 
     config = AppConfig()
     assert config.runtime_revision == "image-revision"
-    assert config.runtime_expected_revision == "image-revision"
     assert config.runtime_build_timestamp == "image-timestamp"

@@ -57,5 +57,5 @@ heterarchy-alexandria graph relate \
 
 For canonical parent ownership, the source is the existing parent/hub and the
 target is the child with relation `contains`. Keep source/edge/backlink/projection
-evidence separate; resolve uncertain outcomes through receipts
-(`heterarchy-alexandria notes outcome`) before retry.
+evidence separate; resolve uncertain outcomes through exact durable readback
+(`alexandria_read_note` or `heterarchy-alexandria notes read`) before retry.

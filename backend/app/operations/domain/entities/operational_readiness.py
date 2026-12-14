@@ -10,17 +10,7 @@ from app.memory.domain.entities.context_projection_integrity import (
 )
 from app.memory.domain.entities.context_read_models import ContextEmbeddingSourceStatus
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.operations.domain.entities.operational_data_integrity import (
-    OperationalDataIntegritySnapshot,
-)
-from app.operations.domain.entities.operational_retrieval_canary import (
-    OperationalRetrievalCanarySnapshot,
-)
-from app.operations.domain.entities.operational_runtime_provenance import (
-    OperationalRuntimeProvenanceSnapshot,
-)
 from app.operations.domain.event_enum.operational_readiness_enums import (
-    CompileReceiptStatus,
     OperationalReadinessStatus,
 )
 from app.shared.types.extra_types import JSONObject
@@ -82,24 +72,6 @@ class OperationalRagSnapshot:
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
 
-@dataclass(frozen=True, slots=True)
-class OperationalCompileReceiptSnapshot:
-    """Latest knowledge compile receipt surfaced as readiness evidence."""
-
-    available: bool = False
-    required: bool = False
-    status: CompileReceiptStatus = CompileReceiptStatus.NOT_APPLICABLE
-    blockers: tuple[str, ...] = ()
-    applied_at: datetime | None = None
-    plan_fingerprint: str | None = None
-    policy_version: str | None = None
-    changed_documents: int | None = None
-    removed_documents: int | None = None
-    embedding_invalidated_documents: int | None = None
-    diagnostic_count: int | None = None
-    warnings: tuple[str, ...] = ()
-
-
 @dataclass(slots=True)
 class OperationalReadinessSnapshot:
     """Read-only operational readiness snapshot."""
@@ -111,17 +83,11 @@ class OperationalReadinessSnapshot:
     vault: OperationalVaultSnapshot
     database: OperationalDatabaseSnapshot
     rag: OperationalRagSnapshot
-    active_recovery_run_id: str | None
-    last_successful_recovery_run_id: str | None
     warnings: tuple[str, ...]
     blockers: tuple[str, ...]
     next_actions: tuple[str, ...]
-    data_integrity: OperationalDataIntegritySnapshot
-    runtime: OperationalRuntimeProvenanceSnapshot
-    retrieval_canary: OperationalRetrievalCanarySnapshot
     projection_integrity: ContextProjectionIntegritySnapshot
     graph: OperationalGraphSnapshot
-    compile_receipt: OperationalCompileReceiptSnapshot
 
     def __post_init__(self) -> None:
         """Normalize readiness findings and actions to immutable values."""

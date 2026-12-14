@@ -14,7 +14,6 @@ from app.memory.application.retrieval.context_pack import (
 )
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
-    ContextPack,
     ContextRecord,
     ContextSearchMatch,
 )
@@ -36,7 +35,6 @@ from app.memory.interface.schemas.context.context_brief_schema import (
 )
 from app.memory.interface.schemas.context.context_mapping import (
     match_payload,
-    pack_payload,
 )
 from app.memory.interface.schemas.context.context_search_schema import (
     ContextSearchMatchResponse,
@@ -236,24 +234,6 @@ def test_context_pack_limits_rendered_contexts_and_total_characters() -> None:
     assert "- context_id: ctx-11\n" not in context_pack
     assert len(context_pack) <= MAX_CONTEXT_PACK_CHARACTERS
     assert "## Evidence References" in context_pack
-
-
-def test_pack_payload_preserves_raw_matches_when_context_pack_is_bounded() -> None:
-    matches = [_match(f"ctx-{index}", score=float(12 - index)) for index in range(12)]
-    pack = ContextPack(
-        query="raw recall",
-        strategy=RagStrategy.HYBRID,
-        effective_strategy=RagStrategy.HYBRID,
-        warnings=[],
-        recall_scopes=[ContextScope.PROJECT],
-        matches=matches,
-        context_pack=build_context_pack(query="raw recall", matches=matches),
-    )
-
-    payload = pack_payload(pack)
-
-    assert len(payload["matches"]) == 12
-    assert payload["context_pack"].count("- context_id:") == 10
 
 
 _BRIEF_CORE_CONTENT = (

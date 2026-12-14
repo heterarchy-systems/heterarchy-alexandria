@@ -241,7 +241,7 @@ def test_compact_cli_workflows_cover_readiness_refresh_get_and_draft_lifecycle(
     assert recorded[8].body == {"expected_review_hash": "c" * 64}
 
 
-def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outcome(
+def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
@@ -297,8 +297,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outc
                 "stage2",
                 "--frontmatter-file",
                 str(fm_file),
-                "--idempotency-key",
-                "idem-create-1",
             ]
         )
         == 0
@@ -436,14 +434,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outc
     )
     capsys.readouterr()
 
-    outcome_file = tmp_path / "outcome.json"
-    outcome_file.write_text(
-        '{"operation": "verified_upsert", "idempotency_key": "idem-vu-1"}',
-        encoding="utf-8",
-    )
-    assert cli.main(["notes", "outcome", "--json-file", str(outcome_file)]) == 0
-    capsys.readouterr()
-
     assert [(r.method, r.path) for r in recorded] == [
         ("GET", "/obsidian/notes/by-path"),
         ("GET", "/obsidian/notes/note%2F1"),
@@ -455,7 +445,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outc
         ("POST", "/obsidian/notes/repair"),
         ("POST", "/obsidian/vault/move-plan"),
         ("POST", "/obsidian/vault/apply-moves"),
-        ("POST", "/obsidian/mutations/outcome"),
     ]
     assert recorded[3].body == {
         "title": "Architecture Note",
@@ -468,7 +457,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outc
         "source": "cli",
         "frontmatter": {"owner": "steward"},
         "path": "Alexandria/arch.md",
-        "idempotency_key": "idem-create-1",
     }
     assert recorded[4].body == {
         "path": "Alexandria/arch.md",
@@ -491,10 +479,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_move_and_outc
         ],
         "reindex": False,
         "report_path": "reports/move.md",
-    }
-    assert recorded[10].body == {
-        "operation": "verified_upsert",
-        "idempotency_key": "idem-vu-1",
     }
 
 
@@ -741,9 +725,12 @@ def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choic
     assert cli.main(["ops", "queue", "--action", "dlq_retire"]) == 2
     assert capsys.readouterr().err != ""
 
+    assert cli.main(["notes", "outcome"]) == 2
+    assert capsys.readouterr().err != ""
+
 
 def test_notes_gateways_split_crud_and_maintenance_responsibilities() -> None:
-    """Notes HTTP gateway package should expose cohesive 3-method CRUD and maintenance classes."""
+    """Notes HTTP gateway package should expose cohesive CRUD and maintenance classes."""
     assert "NotesHttpGateway" not in cli_gateways.__all__
     assert {"NotesCrudHttpGateway", "NotesMaintenanceHttpGateway"} <= set(
         cli_gateways.__all__
@@ -755,4 +742,4 @@ def test_notes_gateways_split_crud_and_maintenance_responsibilities() -> None:
         name for name in vars(NotesMaintenanceHttpGateway) if not name.startswith("_")
     }
     assert crud_methods == {"read_note", "create_note", "update_note"}
-    assert maintenance_methods == {"repair_note", "move_plan", "mutation_outcome"}
+    assert maintenance_methods == {"repair_note", "move_plan"}

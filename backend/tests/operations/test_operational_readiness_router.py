@@ -16,11 +16,13 @@ from tests.operations.operational_readiness_fakes import HealthyGraphProjectionS
 from app.main import app as default_app, create_app
 from app.memory.domain.entities.context_read_models import (
     ContextEmbeddingSourceStatus,
-    ContextPack,
     RagDependencyHealth,
 )
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.obsidian.domain.entities.obsidian_note import ObsidianVaultStatus
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianVaultLocation,
+    ObsidianVaultStatus,
+)
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
 )
@@ -66,44 +68,14 @@ class _FakeContextMaintenanceService:
         )
 
 
-class _FakeContextSearchService:
-    async def readiness_canary(
-        self,
-        query: str,
-        strategy: RagStrategy,
-        limit: int,
-    ) -> ContextPack:
-        """Return one deterministic successful Context Pack canary result.
-
-        Args:
-            query: Canary query text.
-            strategy: Required retrieval strategy.
-            limit: Multi-result candidate limit.
-
-        Returns:
-            Deterministic Context Pack preserving the requested strategy.
-        """
-        if limit < 3:
-            raise AssertionError("readiness canary must exercise multiple candidates")
-        return ContextPack(
-            query=query,
-            strategy=strategy,
-            effective_strategy=strategy,
-            warnings=(),
-            recall_scopes=(),
-            matches=(),
-            context_pack="# Alexandria Context Pack\n",
-        )
-
-
 class _FakeObsidianService:
     def __init__(self, tmp_path: Path) -> None:
         self._tmp_path = tmp_path
 
-    def vault_location(self) -> SimpleNamespace:
+    def vault_location(self) -> ObsidianVaultLocation:
         vault = self._tmp_path / "vault"
         (vault / "Alexandria").mkdir(parents=True, exist_ok=True)
-        return SimpleNamespace(
+        return ObsidianVaultLocation(
             vault_path=str(vault),
             alexandria_root="Alexandria",
         )
@@ -124,7 +96,7 @@ class _FakeObsidianService:
 
 
 def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) -> None:
-    """GET handler should expose the read-only snapshot response contract."""
+    """GET handler should expose the core read-only snapshot response contract."""
 
     async def scenario() -> dict[str, object]:
         database = Database(
@@ -139,7 +111,6 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
                 obsidian_vault=_FakeObsidianService(tmp_path),
                 readiness_cache=NoopOperationalReadinessCache(),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
             response = await operational_readiness(service=service)
             return response.model_dump(mode="json")
@@ -149,6 +120,7 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
     payload = anyio.run(scenario)
 
     assert payload["status"] == "DEGRADED_FTS_ONLY"
+    assert payload["overall_status"] == "DEGRADED"
     assert payload["ready"] is False
     database_payload = payload["database"]
     assert isinstance(database_payload, dict)
@@ -156,9 +128,18 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
     assert database_payload["integrity"] == "HEALTHY"
     assert isinstance(database_payload["schema_version"], str)
     assert database_payload["corruption_detected"] is False
-    assert payload["vault"]["indexed_notes"] == 3
-    assert payload["rag"]["effective_strategy"] == "FTS_ONLY"
-    assert payload["rag"]["source_statuses"] == [
+    vault_payload = payload["vault"]
+    assert isinstance(vault_payload, dict)
+    assert vault_payload["exists"] is True
+    assert vault_payload["readable"] is True
+    assert vault_payload["indexed_notes"] == 3
+    rag_payload = payload["rag"]
+    assert isinstance(rag_payload, dict)
+    assert rag_payload["fts"] == "HEALTHY"
+    assert rag_payload["vector"] == "HEALTHY"
+    assert rag_payload["embedding"] == "REINDEX_REQUIRED"
+    assert rag_payload["effective_strategy"] == "FTS_ONLY"
+    assert rag_payload["source_statuses"] == [
         {
             "source_name": "obsidian_vault",
             "status": "REINDEX_REQUIRED",
@@ -170,10 +151,19 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
             "stored_fingerprints": [],
         }
     ]
-    assert payload["active_recovery_run_id"] is None
-    assert payload["last_successful_recovery_run_id"] is None
     assert payload["warnings"] == ["rag_embedding_reindex_required"]
     assert payload["next_actions"] == ["reindex_embeddings"]
+    assert "graph" in payload
+    assert "projection_integrity" in payload
+    for retired_field in (
+        "runtime",
+        "retrieval_canary",
+        "compile_receipt",
+        "data_integrity",
+        "active_recovery_run_id",
+        "last_successful_recovery_run_id",
+    ):
+        assert retired_field not in payload
 
 
 def test_fastapi_resolves_readiness_dependencies(
@@ -197,14 +187,12 @@ def test_fastapi_resolves_readiness_dependencies(
         )
     )
     root_container = app.state.container
-
     try:
         with (
             root_container.memory.context_retrieval_runtime.override(
                 providers.Object(
                     SimpleNamespace(
                         maintenance=_FakeContextMaintenanceService(),
-                        search=_FakeContextSearchService(),
                     )
                 )
             ),
@@ -212,7 +200,6 @@ def test_fastapi_resolves_readiness_dependencies(
                 providers.Object(
                     SimpleNamespace(
                         vault=_FakeObsidianService(tmp_path),
-                        inventory=None,
                     )
                 )
             ),

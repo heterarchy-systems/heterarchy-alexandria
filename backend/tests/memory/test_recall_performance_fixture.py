@@ -38,9 +38,9 @@ from app.memory.domain.event_enum.context_enums import (
     ContextScope,
     RagStrategy,
 )
-from app.memory.interface.schemas.context.context_mapping import pack_payload
+from app.memory.interface.schemas.context.context_mapping import match_payload
 from app.memory.interface.schemas.context.context_search_schema import (
-    ContextPackResponse,
+    ContextSearchMatchResponse,
 )
 from app.memory.interface.schemas.context.recall_response_schema import (
     RecallResponseSchema,
@@ -321,10 +321,26 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
                 }
 
                 def serialize_baseline(value: object) -> str:
-                    response = ContextPackResponse.model_validate(
-                        pack_payload(cast(ContextPack, value))
+                    assert isinstance(value, ContextPack)
+                    matches = [
+                        ContextSearchMatchResponse.model_validate(
+                            match_payload(match)
+                        ).model_dump(mode="json")
+                        for match in value.matches
+                    ]
+                    return json.dumps(
+                        {
+                            "query": value.query,
+                            "strategy": value.strategy.value,
+                            "effective_strategy": value.effective_strategy.value,
+                            "warnings": list(value.warnings),
+                            "recall_scopes": [
+                                scope.value for scope in value.recall_scopes
+                            ],
+                            "matches": matches,
+                            "context_pack": value.context_pack,
+                        }
                     )
-                    return response.model_dump_json()
 
                 def serialize_high_level(value: object) -> str:
                     return RecallResponseSchema.from_entity(

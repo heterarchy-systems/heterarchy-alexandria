@@ -27,18 +27,6 @@ class _FakeNativeModule:
     def compute_contract_version(self) -> int:
         return 1
 
-    def native_package_version(self) -> str:
-        return "0.1.0"
-
-    def native_git_revision(self) -> str:
-        return "test"
-
-    def native_build_profile(self) -> str:
-        return "test"
-
-    def feature_authority_schema_version(self) -> int:
-        return 1
-
     def select_graph_projection_candidates_json(self, payload: bytes) -> bytes:
         request = orjson.loads(payload)
         traversal = request["traversal_requests"][0]

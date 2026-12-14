@@ -1,4 +1,4 @@
 interface:
   display_name: "Alexandria Maintenance and DLQ"
-  short_description: "Inspect maintenance jobs, dead letters, and mutation outcomes"
-  default_prompt: "Use $alexandria-maintenance-dlq to inspect maintenance queue jobs, verify durable mutation outcomes, and preview or retry dead-letter jobs."
+  short_description: "Inspect maintenance jobs and dead letters"
+  default_prompt: "Use $alexandria-maintenance-dlq to inspect maintenance queue jobs and preview or retry dead-letter jobs."

@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
 import anyio
-import pytest
 from tests.operations.operational_readiness_fakes import HealthyGraphProjectionService
 
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
+    ObsidianVaultLocation,
     ObsidianVaultStatus,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
@@ -24,7 +25,11 @@ from app.operations.application.readiness.operational_database_probe import (
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
 )
+from app.operations.application.readiness.policy.operational_overall_readiness import (
+    overall_readiness_status,
+)
 from app.operations.domain.event_enum.operational_readiness_enums import (
+    OperationalOverallStatus,
     OperationalReadinessStatus,
 )
 from app.shared.infrastructure.database import Database
@@ -42,11 +47,14 @@ class _FakeObsidianService:
     def __init__(self, status: ObsidianVaultStatus) -> None:
         self._status = status
 
+    def vault_location(self) -> ObsidianVaultLocation:
+        return ObsidianVaultLocation(
+            vault_path=self._status.vault_path,
+            alexandria_root=self._status.alexandria_root,
+        )
+
     async def status(self) -> ObsidianVaultStatus:
         return self._status
-
-    async def latest_compile_receipt(self):
-        return None
 
 
 class _HealthyPostgresSession:
@@ -169,12 +177,16 @@ def test_operational_readiness_reports_ready_when_all_dependencies_are_healthy(
                 context_service=_FakeContextService(_healthy_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
+            warned_snapshot = replace(
+                snapshot, warnings=("projection_integrity_unavailable",)
+            )
             return (
                 snapshot.status,
+                overall_readiness_status(snapshot),
+                overall_readiness_status(warned_snapshot),
                 snapshot.ready,
                 snapshot.rag.effective_strategy,
                 snapshot.warnings,
@@ -182,9 +194,11 @@ def test_operational_readiness_reports_ready_when_all_dependencies_are_healthy(
         finally:
             await database.shutdown()
 
-    status, ready, strategy, warnings = anyio.run(scenario)
+    status, overall, warned_overall, ready, strategy, warnings = anyio.run(scenario)
 
     assert status == OperationalReadinessStatus.READY
+    assert overall == OperationalOverallStatus.READY
+    assert warned_overall == OperationalOverallStatus.READY_WITH_WARNINGS
     assert ready is True
     assert strategy == RagStrategy.HYBRID
     assert warnings == ()
@@ -228,7 +242,6 @@ def test_operational_readiness_blocks_when_rag_strategy_is_not_hybrid(
                 context_service=_FakeContextService(_healthy_components_fts_only_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -268,7 +281,6 @@ def test_operational_readiness_blocks_when_rag_health_reports_warnings(
                 context_service=_FakeContextService(_healthy_components_warning_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -301,7 +313,6 @@ def test_operational_readiness_degrades_to_fts_only_when_embedding_reindex_requi
                 context_service=_FakeContextService(_degraded_embedding_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -343,7 +354,6 @@ def test_operational_readiness_blocks_when_vault_has_index_errors(
                     _obsidian_status(tmp_path, stale=1, errors=1)
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
 
             snapshot = await service.snapshot()
@@ -394,7 +404,6 @@ def test_operational_readiness_routes_frontmatter_errors_to_repair_planning(
                     )
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
-                obsidian_data_integrity=None,
             )
             return (await service.snapshot()).next_actions
         finally:

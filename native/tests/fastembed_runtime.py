@@ -65,35 +65,30 @@ def bootstrap_cached_fastembed_runtime(
     *,
     threads: int,
 ) -> FastEmbedRuntimeBootstrap:
-    """Stream cached model assets through the Python owner into a Rust session."""
+    """Stream cached model assets through the Python owner into a Rust session.
+
+    Args:
+        native_module: Loaded native module exposing the FastEmbed runtime builder.
+        cache_directory: Local model cache directory containing a complete snapshot.
+        threads: Number of intra-op threads requested for the native session.
+
+    Returns:
+        Measured bootstrap timings, validated revision, and initialized session.
+    """
     bootstrap_started = perf_counter_ns()
     if native_module.embedding_runtime_contract_version() != 4:
         raise AssertionError("native embedding runtime contract version must be 4")
 
-    from app.memory.infrastructure.providers.embedding_model_artifacts import (
-        stream_cached_embedding_model_artifacts,
-    )
-    from app.platform.config.memory_config import (
-        EmbeddingModelArtifactConfig,
+    from app.memory.infrastructure.providers.artifact_cache.artifact_session import (
+        ArtifactCache,
     )
 
     resolved_cache = cache_directory.resolve()
-    config = EmbeddingModelArtifactConfig(
-        _env_file=None,
-        hf_home=None,
-        fallback_cache_dir=resolved_cache,
-        endpoint="https://huggingface.co",
-        ort_load_config_from_model=None,
-        token_path=resolved_cache / "unused-offline-token",
-    )
     builder = native_module.create_multilingual_e5_runtime_builder(threads)
     started = perf_counter_ns()
     try:
-        revision = stream_cached_embedding_model_artifacts(
-            cache_dir=str(resolved_cache),
-            config=config,
-            sink=builder,
-        )
+        with ArtifactCache(resolved_cache) as cache:
+            revision = cache.reader.stream_complete_snapshot(builder)
         if revision is None:
             raise FastEmbedCacheUnavailableError(
                 "complete model snapshot required for offline probe"

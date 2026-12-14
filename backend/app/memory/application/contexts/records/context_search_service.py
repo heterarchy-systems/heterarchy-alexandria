@@ -16,7 +16,6 @@ from app.memory.application.contexts.records.context_search_executor import (
     ContextSearchExecutor,
 )
 from app.memory.application.contexts.records.context_service_ports import (
-    ContextRetrievalCanaryPort,
     ContextTemporalSearchPort,
 )
 from app.memory.application.retrieval.context_brief import (
@@ -62,8 +61,8 @@ from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider
 from app.memory.domain.types.context_payload_types import ContextBriefPayload
 
 
-class ContextSearchService(ContextRetrievalCanaryPort, ContextTemporalSearchPort):
-    """Deliver Context packs, readiness probes and derived briefs."""
+class ContextSearchService(ContextTemporalSearchPort):
+    """Deliver Context packs and derived briefs."""
 
     def __init__(
         self,
@@ -322,21 +321,3 @@ class ContextSearchService(ContextRetrievalCanaryPort, ContextTemporalSearchPort
             previously_delivered=previously_delivered,
             suppression_hashes_by_context_id=suppression_hashes,
         )
-
-    async def readiness_canary(
-        self,
-        query: str,
-        strategy: RagStrategy,
-        limit: int,
-    ) -> ContextPack:
-        """Execute a bounded readiness probe through the normal search path.
-
-        Args:
-            query: Bounded readiness query text.
-            strategy: Retrieval lane that must execute without fallback.
-            limit: Maximum matches requested by the canary.
-
-        Returns:
-            Context pack produced by the normal search path.
-        """
-        return await self.search(query=query, strategy=strategy, limit=limit)

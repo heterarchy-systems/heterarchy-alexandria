@@ -1,12 +1,9 @@
-"""Overall readiness synthesis across service and canonical data integrity."""
+"""Overall readiness synthesis across core service subsystems."""
 
 from __future__ import annotations
 
 from app.operations.domain.entities.operational_readiness import (
     OperationalReadinessSnapshot,
-)
-from app.operations.domain.event_enum.operational_data_integrity_enums import (
-    OperationalDataIntegrityStatus,
 )
 from app.operations.domain.event_enum.operational_readiness_enums import (
     OperationalOverallStatus,
@@ -20,7 +17,7 @@ def overall_readiness_status(
     """Return one unambiguous status without replacing existing readiness fields.
 
     Args:
-        snapshot: Point-in-time operational readiness and data-integrity snapshot.
+        snapshot: Point-in-time operational readiness snapshot.
 
     Returns:
         Synthesized overall operational status enum value.
@@ -28,11 +25,7 @@ def overall_readiness_status(
     if snapshot.status is OperationalReadinessStatus.RECOVERING:
         return OperationalOverallStatus.RECOVERING
     if snapshot.ready:
-        if (
-            snapshot.warnings
-            or snapshot.data_integrity.status
-            is not OperationalDataIntegrityStatus.HEALTHY
-        ):
+        if snapshot.warnings:
             return OperationalOverallStatus.READY_WITH_WARNINGS
         return OperationalOverallStatus.READY
     if snapshot.status in {

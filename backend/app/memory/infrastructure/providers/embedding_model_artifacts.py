@@ -52,31 +52,6 @@ def stream_embedding_model_artifacts(
         _artifact_error("cache or remote operation failed")
 
 
-def stream_cached_embedding_model_artifacts(
-    cache_dir: str | None,
-    config: EmbeddingModelArtifactConfig,
-    sink: EmbeddingModelArtifactSink,
-) -> str | None:
-    """Stream only a complete cached snapshot without acquisition side effects.
-
-    Args:
-        cache_dir: Explicit cache root supplied by the caller.
-        config: Captured environment settings.
-        sink: Caller-owned receiver for bounded asset chunks.
-
-    Returns:
-        The validated pinned revision, or None when the cache is absent/incomplete.
-    """
-    try:
-        cache_root = _resolve_cache_root(cache_dir, config)
-        with ArtifactCache(cache_root) as cache:
-            return cache.reader.stream_complete_snapshot(sink)
-    except _EmbeddingModelArtifactError:
-        raise
-    except OSError, UnicodeError:
-        _artifact_error("cached model stream failed")
-
-
 def _artifact_error(reason: str) -> NoReturn:
     """Raise one stable sanitized artifact failure."""
     raise _EmbeddingModelArtifactError(

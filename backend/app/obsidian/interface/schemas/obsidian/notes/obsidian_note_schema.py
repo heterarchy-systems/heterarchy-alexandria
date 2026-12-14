@@ -22,9 +22,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianWriteMode,
     ObsidianWriteOperation,
 )
-from app.obsidian.interface.schemas.obsidian.obsidian_mutation_outcome_schema import (
-    ObsidianMutationOutcomeResponseSchema,
-)
 from app.shared.schemas.common_schemas import (
     StrictSchemaModel,
     schema_dict_default,
@@ -44,12 +41,6 @@ class ObsidianNoteResponse(StrictSchemaModel):
     id: Annotated[
         str, Field(description="Stable identifier for this Obsidian note response.")
     ]
-    mutation_receipt: Annotated[
-        ObsidianMutationOutcomeResponseSchema | None,
-        Field(
-            description="Write receipt for mutations; null for ordinary source reads."
-        ),
-    ] = None
     alexandria_type: Annotated[
         AlexandriaNoteType,
         Field(description="Alexandria type for this Obsidian note response."),
@@ -107,11 +98,6 @@ class ObsidianNoteResponse(StrictSchemaModel):
         """
         return cls(
             id=note.note_id,
-            mutation_receipt=None
-            if note.mutation_receipt is None
-            else ObsidianMutationOutcomeResponseSchema.from_entity(
-                note.mutation_receipt
-            ),
             alexandria_type=note.alexandria_type,
             path=note.relative_path,
             title=note.title,
@@ -182,13 +168,6 @@ class ObsidianWriteNoteRequest(StrictSchemaModel):
             description="Expected content hash for this Obsidian write note request."
         ),
     ] = None
-    idempotency_key: Annotated[
-        str | None,
-        StringConstraints(strict=True, min_length=1, max_length=512),
-        Field(
-            description="Retry-stable mutation identity; omitted keys derive from the exact request."
-        ),
-    ] = None
 
     @field_validator("tags", mode="before")
     @classmethod
@@ -236,7 +215,6 @@ class ObsidianWriteNoteRequest(StrictSchemaModel):
             source=self.source,
             frontmatter=self.frontmatter,
             expected_content_hash=self.expected_content_hash,
-            idempotency_key=self.idempotency_key,
         )
 
     def to_write_command(self, write_mode: ObsidianWriteMode) -> ObsidianWriteNote:

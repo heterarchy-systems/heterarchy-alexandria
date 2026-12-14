@@ -33,23 +33,17 @@ docker run --rm --pull=never --platform linux/arm64 \
   "$image_ref" - "$expected_version" "$expected_revision" <<'PY'
 import hashlib
 import importlib.metadata
+import os
 import sys
 
 import heterarchy_alexandria_native
 
 from app.shared.compute.native_text_hashing import hash_text
-from app.shared.infrastructure.native_compute.native_compute_extension import (
-    load_native_runtime_provenance_module,
-)
 
 expected_version, expected_revision = sys.argv[1:]
 assert importlib.metadata.version("heterarchy-alexandria") == expected_version
+assert os.environ.get("SERVICE_RUNTIME_REVISION") == expected_revision
 assert heterarchy_alexandria_native.compute_contract_version() == 1
-
-native = load_native_runtime_provenance_module()
-assert native.native_package_version() == expected_version
-assert native.native_git_revision() == expected_revision
-assert native.native_build_profile() == "release"
 
 sample = "heterarchy-alexandria-ghcr-release-smoke"
 expected_hash = hashlib.sha256(sample.encode("utf-8")).hexdigest()
