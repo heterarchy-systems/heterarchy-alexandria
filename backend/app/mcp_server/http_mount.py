@@ -15,6 +15,7 @@ from app.mcp_server.server_runtime import (
     build_mcp_server,
     mcp_transport_security,
 )
+from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
 from app.shared.schemas.http_schemas import ProtocolErrorResponse
 from app.shared.utils.http_helpers.response_headers import json_response
 
@@ -77,6 +78,7 @@ async def mcp_streamable_http_lifespan(
     client: AlexandriaApiClient | None = None,
     transport_host: str = DEFAULT_MCP_TRANSPORT_HOST,
     local_oauth_runtime: LocalMcpOAuthRuntime | None = None,
+    gateway: McpBackendGateway | None = None,
 ) -> AsyncGenerator[ASGIApp]:
     """Run one restart-safe FastMCP Streamable HTTP app lifespan.
 
@@ -84,6 +86,7 @@ async def mcp_streamable_http_lifespan(
         client: Optional backend API client for tests.
         transport_host: Host value used by FastMCP transport security.
         local_oauth_runtime: Optional self-hosted OAuth provider and settings.
+        gateway: Optional direct in-process or custom backend tool gateway.
 
     Yields:
         Active FastMCP Streamable HTTP app.
@@ -91,6 +94,7 @@ async def mcp_streamable_http_lifespan(
     server = build_mcp_server(
         client=client,
         local_oauth_runtime=local_oauth_runtime,
+        gateway=gateway,
     )
     mcp_app = server.streamable_http_app(
         streamable_http_path=MCP_PUBLIC_PATH,

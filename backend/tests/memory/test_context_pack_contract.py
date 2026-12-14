@@ -34,6 +34,7 @@ from app.memory.interface.schemas.context.context_brief_schema import (
     ContextBriefResponse,
 )
 from app.memory.interface.schemas.context.context_mapping import (
+    context_payload,
     match_payload,
 )
 from app.memory.interface.schemas.context.context_search_schema import (
@@ -445,3 +446,59 @@ def test_context_brief_handles_absent_matches_with_unspent_budget() -> None:
     assert payload["estimated_tokens"] == len(payload["context_brief"]) // 4
     assert payload["context_brief"].startswith("# Alexandria Context Brief")
     assert response.total_bytes == payload["total_bytes"]
+
+
+def test_context_payload_slims_promoted_and_none_metadata_and_excludes_none_fields() -> (
+    None
+):
+    match = _match(
+        "obsidian:ctx-slim",
+        lifecycle_status="current",
+        canonical_context_id="ctx-slim",
+    )
+    match.context.context_metadata["supersedes_context_id"] = None
+    match.context.context_metadata["superseded_by_context_id"] = None
+    match.context.context_metadata["lifecycle"] = {"status": "CURRENT"}
+    match.context.context_metadata["relative_path"] = "Alexandria/Contexts/slim.md"
+
+    payload = context_payload(match.context)
+    serialized = ContextSearchMatchResponse.model_validate(
+        match_payload(match)
+    ).model_dump(mode="json")
+
+    # Internal ContextRecord.context_metadata stays untouched.
+    assert "provenance" in match.context.context_metadata
+    assert "canonical_context_id" in match.context.context_metadata
+    assert "lifecycle_status" in match.context.context_metadata
+    assert match.context.context_metadata["supersedes_context_id"] is None
+
+    # Serialized metadata omits promoted keys and None entries.
+    assert payload["metadata"] == {"relative_path": "Alexandria/Contexts/slim.md"}
+    serialized_context = serialized["context"]
+    assert serialized_context["metadata"] == {
+        "relative_path": "Alexandria/Contexts/slim.md"
+    }
+    assert serialized_context["canonical_context_id"] == "ctx-slim"
+    assert serialized_context["lifecycle_status"] == "CURRENT"
+
+    # Nullable optional fields with None values are omitted on serialized schemas.
+    for omitted_key in (
+        "memory_function",
+        "agent_id",
+        "user_id",
+        "session_id",
+        "restore_prompt",
+        "last_accessed_at",
+        "expires_at",
+        "archived_at",
+    ):
+        assert omitted_key not in serialized_context
+    for omitted_prov_key in ("source_run_id", "external_run_id", "confidence"):
+        assert omitted_prov_key not in serialized_context["provenance"]
+    for omitted_life_key in (
+        "content_hash",
+        "version",
+        "supersedes_context_id",
+        "superseded_by_context_id",
+    ):
+        assert omitted_life_key not in serialized_context["lifecycle"]

@@ -22,8 +22,10 @@ from app.cli.gateways.ops_http_gateway import OpsMaintenanceHttpGateway
 from app.main import app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
+from app.mcp_server.tools.in_process_backend_gateway import InProcessMcpBackendGateway
 from app.memory.domain.event_enum.context_enums import ContextKind
 from app.platform.config.mcp_config import McpApiConfig
+from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.shared.infrastructure.database import Database
 
 
@@ -421,5 +423,117 @@ def test_registered_direct_vault_recovery_rebuilds_index_and_graph() -> None:
         graph = rebuilt.get("graph_projection")
         assert isinstance(graph, dict)
         assert graph["status"] == "completed"
+
+    anyio.run(_with_lifespan, scenario)
+
+
+def test_in_process_mcp_gateway_roundtrips_core_tools_with_http_error_parity() -> None:
+    """InProcessMcpBackendGateway executes Core-5 tools directly with identical error mapping."""
+
+    async def scenario() -> None:
+        database = await resolve_provider(app.state.container.database)
+        server = build_mcp_server(
+            gateway=InProcessMcpBackendGateway(
+                container=app.state.container,
+                database=database,
+            )
+        )
+        suffix = uuid4().hex[:8]
+        first_req = _upsert_request(
+            key=f"wp15:inproc-a:{suffix}", body="# In-process node A"
+        )
+        first_req["request"]["identity"]["entity"] = f"mcp-a-{suffix}"
+        first = _payload(
+            await _run_tool(
+                server,
+                "alexandria_verified_upsert",
+                first_req,
+            )
+        )
+        second_req = _upsert_request(
+            key=f"wp15:inproc-b:{suffix}", body="# In-process node B"
+        )
+        second_req["request"]["identity"]["entity"] = f"mcp-b-{suffix}"
+        second = _payload(
+            await _run_tool(
+                server,
+                "alexandria_verified_upsert",
+                second_req,
+            )
+        )
+        assert first["operation"] == "created"
+        assert second["operation"] == "created"
+
+        stale_req = _upsert_request(
+            key=f"wp15:inproc-stale:{suffix}",
+            body="# Stale",
+            expected_content_hash="0" * 64,
+        )
+        stale_req["request"]["identity"]["entity"] = f"mcp-a-{suffix}"
+        with pytest.raises(Exception, match="HTTP 409"):
+            await _run_tool(
+                server,
+                "alexandria_verified_upsert",
+                stale_req,
+            )
+
+        parsed = _payload(
+            await _run_tool(
+                server,
+                "alexandria_read_note",
+                {"path": first["canonical_path"]},
+            )
+        )
+        raw_read = _payload(
+            await _run_tool(
+                server,
+                "alexandria_read_note",
+                {"note_id": first["note_id"], "raw": True},
+            )
+        )
+        assert parsed["id"] == first["note_id"]
+        assert raw_read["parse_status"] == "OK"
+
+        related = _payload(
+            await _run_tool(
+                server,
+                "alexandria_relate",
+                {
+                    "request": {
+                        "source_note_id": first["note_id"],
+                        "target_note_id": second["note_id"],
+                        "relation": "related",
+                        "idempotency_key": "wp15:inproc-rel",
+                    }
+                },
+            )
+        )
+        assert related["source_note_id"] == first["note_id"]
+
+        brief = _payload(
+            await _run_tool(
+                server,
+                "alexandria_context_brief",
+                {
+                    "query": "In-process node A",
+                    "project": "wp15-public-roundtrip",
+                },
+            )
+        )
+        assert "entries" in brief
+
+        recalled = _payload(
+            await _run_tool(
+                server,
+                "alexandria_recall",
+                {
+                    "request": {
+                        "query": "In-process node A",
+                        "project": "wp15-public-roundtrip",
+                    }
+                },
+            )
+        )
+        assert "matches" in recalled
 
     anyio.run(_with_lifespan, scenario)

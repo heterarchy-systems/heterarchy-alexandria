@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_support import (
-    ObsidianGraphNoteRebuildReport,
+from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
+    ObsidianGraphProjectionRebuildReport,
 )
 from app.obsidian.application.notes.relations.graph_verification import (
     GraphVerificationDTO,
@@ -91,7 +91,7 @@ def build_final_relation_result(
     source_link_exists: bool,
     final_commit_failed: bool,
     verification: GraphVerificationDTO,
-    rebuild_report: ObsidianGraphNoteRebuildReport | None,
+    rebuild_report: ObsidianGraphProjectionRebuildReport | None,
     warnings: Sequence[ObsidianRelateIssue],
 ) -> ObsidianRelateResult:
     """Assemble the final relation DTO from explicit outcome evidence.
@@ -185,9 +185,7 @@ def build_final_relation_result(
             else (
                 verification.projection_run_id
                 if verification.projection_run_id is not None
-                else (
-                    None if rebuild_report is None else rebuild_report.projection.run_id
-                )
+                else (None if rebuild_report is None else rebuild_report.run_id)
             )
         ),
         warnings=tuple(warnings),

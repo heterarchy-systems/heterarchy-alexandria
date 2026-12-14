@@ -4,21 +4,19 @@ from __future__ import annotations
 
 from mcp.server import MCPServer
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.mcp_server.tools.obsidian.obsidian_backend_gateway import (
-    ObsidianNoteReadGateway,
-)
+from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
 from app.shared.types.extra_types import JSONValue
 
 
 def register_obsidian_note_tools(
-    server: MCPServer, api_client: AlexandriaApiClient
+    server: MCPServer,
+    gateway: McpBackendGateway,
 ) -> None:
     """Register the Obsidian single-note read MCP tool.
 
     Args:
         server: MCPServer server receiving tool registrations.
-        api_client: Backend HTTP API client used by tool callbacks.
+        gateway: Backend tool gateway used by tool callbacks.
     """
 
     @server.tool(name="alexandria_read_note")
@@ -37,8 +35,4 @@ def register_obsidian_note_tools(
         Returns:
             Parsed note payload, or raw Markdown bytes and hash when ``raw=True``.
         """
-        if raw:
-            return await ObsidianNoteReadGateway.read_note_raw(
-                api_client, note_id, path
-            )
-        return await ObsidianNoteReadGateway.read_note(api_client, note_id, path)
+        return await gateway.read_note(note_id=note_id, path=path, raw=raw)

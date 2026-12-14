@@ -147,21 +147,27 @@ class ObsidianGraphProjectionRebuildService:
         self,
         include_issue_details: bool = False,
         issue_limit: int = 100,
+        *,
+        trigger: str | None = None,
     ) -> ObsidianGraphProjectionRebuildReport:
         """Run one explicit PostgreSQL graph projection rebuild.
 
         Args:
             include_issue_details: Include a bounded sample of non-fatal issues.
             issue_limit: Maximum issue details to return when sampling is enabled.
+            trigger: Optional caller trigger label for maintenance diagnostics.
 
         Returns:
             Typed rebuild report with deterministic counts and diagnostics.
         """
         if issue_limit < 1:
             raise ValueError("issue_limit must be greater than zero")
-        async with self._index_maintenance_coordinator.operation(
+        operation_name = (
             "graph_projection_rebuild"
-        ):
+            if not trigger
+            else f"graph_projection_rebuild:{trigger}"
+        )
+        async with self._index_maintenance_coordinator.operation(operation_name):
             return await self._rebuild_enabled(
                 include_issue_details=include_issue_details,
                 issue_limit=issue_limit,
@@ -313,6 +319,15 @@ class ObsidianGraphProjectionRebuildService:
 
 
 def _duration(started_at: float, ended_at: float) -> float:
+    """Compute bounded non-negative monotonic duration rounded to microseconds.
+
+    Args:
+        started_at: Monotonic start timestamp in seconds.
+        ended_at: Monotonic end timestamp in seconds.
+
+    Returns:
+        Rounded non-negative duration in seconds.
+    """
     return round(max(0.0, ended_at - started_at), 6)
 
 
@@ -334,6 +349,14 @@ def _operation_failure(
 def _operation_issue(
     issue: ObsidianGraphProjectionIssue,
 ) -> ObsidianGraphProjectionOperationError:
+    """Map one non-fatal projection source issue to an operation diagnostic.
+
+    Args:
+        issue: Non-fatal projection source issue.
+
+    Returns:
+        Operation diagnostic carrying source issue coordinates.
+    """
     return ObsidianGraphProjectionOperationError(
         code=issue.code,
         relative_path=issue.relative_path,
@@ -346,6 +369,14 @@ def _operation_issue(
 def _issue_counts(
     issues: tuple[ObsidianGraphProjectionIssue, ...],
 ) -> tuple[ObsidianGraphProjectionIssueCount, ...]:
+    """Aggregate deterministic issue counts sorted by issue code.
+
+    Args:
+        issues: Non-fatal issues emitted during projection compute.
+
+    Returns:
+        Sorted per-code issue count summary.
+    """
     counts = Counter(issue.code for issue in issues)
     return tuple(
         ObsidianGraphProjectionIssueCount(code=code, count=counts[code])

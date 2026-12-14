@@ -16,6 +16,7 @@ from app.memory.application.retrieval.ranking.vector_scoring import (
 )
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextFtsRecall,
+    ContextRecallFilter,
     ContextVectorRecall,
 )
 from app.memory.domain.entities.context_read_models import (
@@ -43,6 +44,7 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
+    build_obsidian_fts_batch_query,
     build_obsidian_fts_query,
 )
 from app.shared.infrastructure.postgres_fts_relevance import (
@@ -77,25 +79,88 @@ class ObsidianContextQueryStore:
         recall_filter = recall.recall_filter
         scope_filter = recall_filter.scope_identity
         scope_predicate = obsidian_scope_recall_clause(scope_filter)
-        fts_query = build_obsidian_fts_query(
-            recall.query,
-            limit=_candidate_limit(recall_filter.limit),
-            included_statuses=list(
-                ContextRecallLifecycleStatus.obsidian_values(
-                    recall_filter.lifecycle_statuses
-                )
-            ),
-            excluded_path_prefixes=list(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES),
-            project=None,
-            extra_file_predicate=scope_predicate,
-            original_query_text=recall.original_query,
+        included_statuses = list(
+            ContextRecallLifecycleStatus.obsidian_values(
+                recall_filter.lifecycle_statuses
+            )
         )
-        if fts_query is None:
-            return []
-        parameters = dict(fts_query.parameters)
-        parameters.update(scope_filter.sql_parameters())
-        rows = await self._session.execute(fts_query.statement, parameters)
-        ranked = [(str(row[0]), str(row[1]), float(row[2])) for row in rows.all()]
+        excluded_prefixes = list(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES)
+        candidate_limit = _candidate_limit(recall_filter.limit)
+        active_queries = recall.queries if recall.queries else (recall.query,)
+        start_index = 0
+        while start_index < len(active_queries):
+            remaining_queries = active_queries[start_index:]
+            if len(remaining_queries) == 1:
+                matched_query = remaining_queries[0]
+                fts_query = build_obsidian_fts_query(
+                    matched_query,
+                    limit=candidate_limit,
+                    included_statuses=included_statuses,
+                    excluded_path_prefixes=excluded_prefixes,
+                    project=None,
+                    extra_file_predicate=scope_predicate,
+                    original_query_text=recall.original_query,
+                )
+                if fts_query is None:
+                    return []
+                parameters = dict(fts_query.parameters)
+                parameters.update(scope_filter.sql_parameters())
+                rows = await self._session.execute(fts_query.statement, parameters)
+                ranked = [
+                    (str(row[0]), str(row[1]), float(row[2])) for row in rows.all()
+                ]
+                rel_variant_order = 0
+            else:
+                batch_query = build_obsidian_fts_batch_query(
+                    remaining_queries,
+                    limit=candidate_limit,
+                    included_statuses=included_statuses,
+                    excluded_path_prefixes=excluded_prefixes,
+                    project=None,
+                    extra_file_predicate=scope_predicate,
+                    original_query_text=recall.original_query,
+                )
+                if batch_query is None:
+                    return []
+                parameters = dict(batch_query.parameters)
+                parameters.update(scope_filter.sql_parameters())
+                batch_rows = (
+                    await self._session.execute(batch_query.statement, parameters)
+                ).all()
+                if not batch_rows:
+                    return []
+                rel_variant_order = int(batch_rows[0][3])
+                matched_query = remaining_queries[rel_variant_order]
+                ranked = [
+                    (str(row[0]), str(row[1]), float(row[2])) for row in batch_rows
+                ]
+            matches = await self._hydrate_fts_matches(
+                ranked=ranked,
+                recall_filter=recall_filter,
+                provenance_query=recall.original_query or matched_query,
+            )
+            if matches:
+                return matches
+            start_index += rel_variant_order + 1
+        return []
+
+    async def _hydrate_fts_matches(
+        self,
+        ranked: Sequence[RankedObsidianCandidate],
+        recall_filter: ContextRecallFilter,
+        provenance_query: str,
+    ) -> list[ContextSearchMatch]:
+        """Hydrate and filter ranked FTS candidates up to the requested limit.
+
+        Args:
+            ranked: Ranked candidate `(chunk_id, note_id, rank)` tuples.
+            recall_filter: Validated Context recall filter.
+            provenance_query: Query text used for alias/chunk provenance explanation.
+
+        Returns:
+            Hydrated and filtered Context search matches.
+        """
+        scope_filter = recall_filter.scope_identity
         matches: list[ContextSearchMatch] = []
         contexts_by_note_id: dict[str, ContextRecord] = {}
         for ranked_batch in batched(ranked, recall_filter.limit, strict=False):
@@ -130,7 +195,7 @@ class ObsidianContextQueryStore:
                         vector_score=None,
                         why_retrieved=_fts_reason(
                             note.frontmatter_json,
-                            recall.original_query or recall.query,
+                            provenance_query,
                         ),
                     )
                 )

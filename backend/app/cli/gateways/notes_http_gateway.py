@@ -129,15 +129,15 @@ class NotesCrudHttpGateway:
         if path is None and note_id is None:
             raise ValueError("note_id or path is required")
         if raw:
-            params: JSONObject = {}
+            params: JSONObject = {"raw": True}
             if path is not None:
                 params["path"] = path
             if note_id is not None:
                 params["note_id"] = note_id
-            return await self._client.get("/obsidian/notes/raw", params=params)
+            return await self._client.get("/obsidian/notes", params=params)
         if path is not None:
             return await self._client.get(
-                "/obsidian/notes/by-path",
+                "/obsidian/notes",
                 params={"path": path},
             )
         if note_id is None:
@@ -288,8 +288,8 @@ class NotesCrudHttpGateway:
                     )
             if not spans:
                 raise ValueError("At least one replacement span is required")
-            response = await self._client.patch(
-                "/obsidian/notes/body-patch",
+            response = await self._client.post(
+                "/obsidian/notes/update",
                 {
                     "path": path,
                     "expected_content_hash": expected_content_hash,

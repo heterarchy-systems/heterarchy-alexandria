@@ -102,11 +102,11 @@ class RecallScopePolicy:
                 "related_projects must contain at most 4 projects"
             )
         identities = {
-            "project": cls._normalize_identity(request.project),
-            "workspace_id": cls._normalize_identity(request.workspace_id),
-            "agent_id": cls._normalize_identity(request.agent_id),
-            "session_id": cls._normalize_identity(request.session_id),
-            "user_id": cls._normalize_identity(request.user_id),
+            "project": _normalize_identity(request.project),
+            "workspace_id": _normalize_identity(request.workspace_id),
+            "agent_id": _normalize_identity(request.agent_id),
+            "session_id": _normalize_identity(request.session_id),
+            "user_id": _normalize_identity(request.user_id),
         }
         return RecallRequest(
             query=query,
@@ -254,6 +254,23 @@ class RecallScopePolicy:
         )
 
     @staticmethod
+    def canonical_lane_key(
+        project: str | None,
+        scopes: tuple[ContextScope, ...],
+    ) -> tuple[str | None, tuple[ContextScope, ...]]:
+        """Return a canonical stage lane key dropping unused project identity.
+
+        Args:
+            project: Optional stage project identifier.
+            scopes: Scope tuple executed by the stage.
+
+        Returns:
+            Tuple of effective project (None unless PROJECT scope is present) and scopes.
+        """
+        effective_project = project if ContextScope.PROJECT in scopes else None
+        return (effective_project, scopes)
+
+    @staticmethod
     def selector_kind(request: RecallRequest) -> str | None:
         """Return the exact selector kind represented by one request.
 
@@ -272,20 +289,56 @@ class RecallScopePolicy:
             return "path"
         return "logical_identity"
 
-    @staticmethod
-    def _normalize_identity(value: str | None) -> str | None:
-        """Normalize an optional identity without collapsing unrelated fields.
 
-        Args:
-            value: Optional raw identity string.
+def lane_scope_keys(
+    project: str | None,
+    scopes: tuple[ContextScope, ...],
+) -> frozenset[tuple[str | None, ContextScope]]:
+    """Return atomic (effective_project, scope) pairs covered by one stage query.
 
-        Returns:
-            Stripped non-empty identity string, or None.
-        """
-        if value is None:
-            return None
-        normalized = value.strip()
-        return normalized or None
+    Args:
+        project: Optional stage project identifier.
+        scopes: Scope tuple executed by the stage.
+
+    Returns:
+        Frozen set of canonical project-qualified scope pairs.
+    """
+    return frozenset(
+        (project if scope is ContextScope.PROJECT else None, scope) for scope in scopes
+    )
+
+
+def strip_covered_global_scope(
+    scopes: tuple[ContextScope, ...],
+    covered_scopes: set[ContextScope],
+) -> tuple[ContextScope, ...]:
+    """Remove GLOBAL from fallback stage scopes once an attempted stage covered it.
+
+    Args:
+        scopes: Candidate stage scope tuple.
+        covered_scopes: Scopes already covered by prior attempted stages.
+
+    Returns:
+        Scope tuple with GLOBAL removed if already covered.
+    """
+    if ContextScope.GLOBAL not in covered_scopes:
+        return scopes
+    return tuple(scope for scope in scopes if scope is not ContextScope.GLOBAL)
+
+
+def _normalize_identity(value: str | None) -> str | None:
+    """Normalize an optional identity without collapsing unrelated fields.
+
+    Args:
+        value: Optional raw identity string.
+
+    Returns:
+        Stripped non-empty identity string, or None.
+    """
+    if value is None:
+        return None
+    normalized = value.strip()
+    return normalized or None
 
 
 class RecallMatchPolicy:

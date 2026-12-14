@@ -147,10 +147,77 @@ def test_mcp_read_note_gateway_supports_parsed_and_raw_modes() -> None:
         (call.method, str(call.url).removeprefix("http://backend:8000"))
         for call in calls
     ] == [
-        ("GET", "/obsidian/notes/by-path?path=Alexandria%2FContexts%2FNote.md"),
+        ("GET", "/obsidian/notes?path=Alexandria%2FContexts%2FNote.md"),
         ("GET", "/obsidian/notes/note-1"),
-        ("GET", "/obsidian/notes/raw?path=Alexandria%2FContexts%2FNote.md"),
+        ("GET", "/obsidian/notes?raw=true&path=Alexandria%2FContexts%2FNote.md"),
     ]
+
+
+def test_alexandria_api_client_reuses_persistent_async_client_and_recreates_after_close() -> (
+    None
+):
+    """AlexandriaApiClient should reuse one httpx.AsyncClient per loop and recreate after aclose."""
+    client, calls = _client()
+
+    async def exercise_pool() -> None:
+        assert client._client is None
+        await client.get("/obsidian/notes", params={"path": "Alexandria/A.md"})
+        first_underlying = client._client
+        assert first_underlying is not None
+        assert not first_underlying.is_closed
+        await client.get("/obsidian/notes", params={"path": "Alexandria/B.md"})
+        assert client._client is first_underlying
+        await client.aclose()
+        assert first_underlying.is_closed
+        assert client._client is None
+        await client.get("/obsidian/notes", params={"path": "Alexandria/C.md"})
+        second_underlying = client._client
+        assert second_underlying is not None
+        assert second_underlying is not first_underlying
+        await client.aclose()
+
+    anyio.run(exercise_pool)
+    assert len(calls) == 3
+
+
+def test_startup_prewarms_graph_projection_reader_without_crashing_on_failure() -> None:
+    """Startup background task should pre-warm graph_projection_reader.state() safely."""
+    from dependency_injector import providers
+
+    from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
+        ObsidianGraphProjectionState,
+    )
+
+    class _RecordingGraphReader:
+        def __init__(self) -> None:
+            self.state_calls = 0
+
+        async def state(self) -> ObsidianGraphProjectionState:
+            self.state_calls += 1
+            return ObsidianGraphProjectionState(
+                initialized=True,
+                run_id="warmup-run",
+                projection_version=1,
+            )
+
+    reader = _RecordingGraphReader()
+    container = application_container(
+        mcp_auth_mode="none",
+        rag_vector_enabled=False,
+        rag_embedding_recovery_on_startup=False,
+    )
+    app = create_app(container)
+    try:
+        with (
+            container.graph_projection_reader.override(providers.Object(reader)),
+            TestClient(app) as http_client,
+        ):
+            response = http_client.get("/")
+            assert response.status_code == 200
+    finally:
+        default_app.state.container.wire(packages=_ROUTER_PACKAGES)
+
+    assert reader.state_calls == 1
 
 
 def test_fastapi_app_accepts_tunnel_host_for_streamable_http_mcp() -> None:

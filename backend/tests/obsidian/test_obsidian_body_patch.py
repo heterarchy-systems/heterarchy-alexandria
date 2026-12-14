@@ -393,10 +393,24 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
 
 
 def test_body_patch_http_schema_never_exposes_source_body() -> None:
-    """The HTTP contract accepts spans but its response contains no body field."""
+    """Unified POST /obsidian/notes/update accepts body-patch spans without exposing body."""
+    openapi_paths = set(app.openapi()["paths"])
+    assert "/obsidian/notes/update" in openapi_paths
+    assert "/obsidian/notes/body-patch" not in openapi_paths
+    assert "/obsidian/notes/by-path" not in openapi_paths
+    assert "/obsidian/notes/raw" not in openapi_paths
     assert any(
-        getattr(route, "path", None) == "/obsidian/notes/body-patch"
-        and "PATCH" in getattr(route, "methods", set())
+        getattr(route, "path", None) == "/obsidian/notes/update"
+        and "POST" in getattr(route, "methods", set())
+        for route in app.routes
+    )
+    assert not any(
+        getattr(route, "path", None)
+        in {
+            "/obsidian/notes/body-patch",
+            "/obsidian/notes/by-path",
+            "/obsidian/notes/raw",
+        }
         for route in app.routes
     )
     with pytest.raises(ValueError):
@@ -440,3 +454,74 @@ def test_body_patch_http_schema_never_exposes_source_body() -> None:
     assert "old span" not in payload
     assert "new span" not in payload
     assert "body" not in ObsidianBodyPatchResponse.model_fields
+
+
+def test_unified_update_route_dispatches_replacements_to_body_patcher(
+    tmp_path: Path,
+) -> None:
+    """POST /obsidian/notes/update dispatches body-patch payloads when replacements exist."""
+    from fastapi.testclient import TestClient
+    from tests.config_test_data import application_container
+
+    from app.main import create_app
+
+    vault_dir = tmp_path / "vault"
+    source_file = vault_dir / "Alexandria" / "RoutePatch.md"
+    source_file.parent.mkdir(parents=True, exist_ok=True)
+    initial_body = "before route body patch\n"
+    body_hash = context_content_hash(
+        parse_markdown_document("---\n---\n" + initial_body).body
+    )
+    source_file.write_text(
+        "---\nid: ctx_patch_route\nalexandria_type: context\n"
+        "title: Route Patch\nproject: Project\nscope: PROJECT\nstatus: active\n"
+        f"content_hash: {body_hash}\n---\n{initial_body}",
+        encoding="utf-8",
+    )
+    isolated_app = create_app(
+        application_container(
+            obsidian_vault_path=str(vault_dir),
+            alexandria_obsidian_root="Alexandria",
+            obsidian_vault_config_path=str(tmp_path / "vault-config.json"),
+            rag_embedding_recovery_on_startup=False,
+            mcp_auth_mode="none",
+        )
+    )
+    try:
+        with TestClient(isolated_app, raise_server_exceptions=False) as client:
+            raw_res = client.get(
+                "/obsidian/notes",
+                params={"path": "Alexandria/RoutePatch.md", "raw": "true"},
+            )
+            assert raw_res.status_code == 200, raw_res.text
+            raw_hash = raw_res.json()["content_hash"]
+            response = client.post(
+                "/obsidian/notes/update",
+                json={
+                    "path": "Alexandria/RoutePatch.md",
+                    "expected_content_hash": raw_hash,
+                    "replacements": [
+                        {
+                            "old_text": "before route body patch",
+                            "new_text": "after route body patch",
+                        }
+                    ],
+                },
+            )
+    finally:
+        app.state.container.wire(
+            packages=[
+                "app.connections.interface.routers",
+                "app.memory.interface.routers",
+                "app.obsidian.interface.routers",
+                "app.operations.interface.routers",
+            ]
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["note_id"] == "ctx_patch_route"
+    assert body["content_hash_before"] == raw_hash
+    assert body["content_hash_after"] != raw_hash
+    assert "body" not in body
+    assert "after route body patch" in source_file.read_text(encoding="utf-8")

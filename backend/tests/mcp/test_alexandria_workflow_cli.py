@@ -261,7 +261,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
             }
         if req.path in {
             "/obsidian/notes/create",
-            "/obsidian/notes/body-patch",
             "/obsidian/notes/update",
             "/obsidian/notes/repair",
         }:
@@ -447,17 +446,19 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
     capsys.readouterr()
 
     assert [(r.method, r.path) for r in recorded] == [
-        ("GET", "/obsidian/notes/by-path"),
+        ("GET", "/obsidian/notes"),
         ("GET", "/obsidian/notes/note%2F1"),
-        ("GET", "/obsidian/notes/raw"),
+        ("GET", "/obsidian/notes"),
         ("POST", "/obsidian/notes/create"),
-        ("PATCH", "/obsidian/notes/body-patch"),
+        ("POST", "/obsidian/notes/update"),
         ("POST", "/obsidian/notes/update"),
         ("POST", "/obsidian/notes/repair"),
         ("POST", "/obsidian/notes/repair"),
         ("POST", "/obsidian/vault/move-plan"),
         ("POST", "/obsidian/vault/apply-moves"),
     ]
+    assert recorded[0].params == {"path": "Alexandria/test.md"}
+    assert recorded[2].params == {"raw": "true", "path": "Alexandria/test.md"}
     assert recorded[3].body == {
         "title": "Architecture Note",
         "body": "# Note Body\nContent\n",
@@ -798,8 +799,23 @@ def test_unified_note_repair_xor_and_retired_http_routes() -> None:
             },
         )
         retired_single_job = client.get("/operations/maintenance/jobs/job-123")
+        retired_body_patch = client.patch(
+            "/obsidian/notes/body-patch",
+            json={
+                "path": "Alexandria/arch.md",
+                "expected_content_hash": "d" * 64,
+                "replacements": [{"old_text": "a", "new_text": "b"}],
+            },
+        )
 
+    openapi_paths = set(app.openapi()["paths"])
+    assert "/obsidian/notes" in openapi_paths
+    assert "/obsidian/notes/update" in openapi_paths
+    assert "/obsidian/notes/by-path" not in openapi_paths
+    assert "/obsidian/notes/raw" not in openapi_paths
+    assert "/obsidian/notes/body-patch" not in openapi_paths
     assert neither.status_code == 422
     assert both.status_code == 422
     assert retired_repair_fm.status_code == 404
     assert retired_single_job.status_code == 404
+    assert retired_body_patch.status_code == 404

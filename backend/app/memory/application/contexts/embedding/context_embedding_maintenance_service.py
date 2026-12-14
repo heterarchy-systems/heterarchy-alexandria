@@ -73,6 +73,8 @@ class ContextEmbeddingMaintenanceService(ContextRecoveryPort):
             Context embedding reindex result.
         """
         async with self._index_maintenance_coordinator.operation("embedding_reindex"):
-            return await self._embedding_service.reindex(
+            result = await self._embedding_service.reindex(
                 limit=limit, force=force, note_ids=note_ids
             )
+            self._embedding_service.health_service.invalidate_cache()
+            return result

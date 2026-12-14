@@ -1055,8 +1055,8 @@ def test_d5_recall_caches_query_embedding_and_index_health_once_across_stages() 
         exact_selector_resolver=_ExactEmpty(),
     )
 
-    async def scenario() -> RecallOutcome:
-        result = await recall_service.recall(
+    async def scenario() -> RecallResult:
+        return await recall_service.recall(
             RecallRequest(
                 query="semantic cascade cache check",
                 project="proj-primary",
@@ -1064,13 +1064,18 @@ def test_d5_recall_caches_query_embedding_and_index_health_once_across_stages() 
                 scope_mode=RecallScopeMode.AUTO,
             )
         )
-        return result.outcome
 
-    outcome = anyio.run(scenario)
-    assert outcome is RecallOutcome.SEARCH_EXHAUSTED
-    assert source.vector_calls == 3
+    result = anyio.run(scenario)
+    assert result.outcome is RecallOutcome.SEARCH_EXHAUSTED
+    assert source.vector_calls == 2
     assert provider.embed_query_calls == 1
     assert source.index_status_calls == 1
+    assert any(
+        stage.route is RecallRoute.GLOBAL_SEMANTIC
+        and stage.status is RecallStageStatus.SKIPPED
+        and stage.reason == "covered_by_prior_stage"
+        for stage in result.trace.stages
+    )
 
 
 def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
@@ -1078,7 +1083,9 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
     search = _SearchFake(lambda _strategy, _project: [])
     service = _service(search)
 
-    async def scenario() -> tuple[RecallResult, RecallResult]:
+    async def scenario() -> tuple[
+        RecallResult, RecallResult, RecallResult, RecallResult
+    ]:
         global_only = await service.recall(
             RecallRequest(
                 query="global only query",
@@ -1095,9 +1102,35 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
                 include_scopes=(ContextScope.PROJECT,),
             )
         )
-        return global_only, overlapping_related
+        strict_global_with_project = await service.recall(
+            RecallRequest(
+                query="strict global with project",
+                project="Heterarchy",
+                scope_mode=RecallScopeMode.STRICT,
+                include_scopes=(ContextScope.GLOBAL,),
+            )
+        )
+        auto_primary_and_related = await service.recall(
+            RecallRequest(
+                query="auto primary and related",
+                project="alexandria",
+                related_projects=("forge",),
+                scope_mode=RecallScopeMode.AUTO,
+            )
+        )
+        return (
+            global_only,
+            overlapping_related,
+            strict_global_with_project,
+            auto_primary_and_related,
+        )
 
-    global_only, overlapping_related = anyio.run(scenario)
+    (
+        global_only,
+        overlapping_related,
+        strict_global_with_project,
+        auto_primary_and_related,
+    ) = anyio.run(scenario)
 
     assert global_only.trace.search_call_count == 1
     assert any(
@@ -1114,9 +1147,32 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
         and stage.reason == "covered_by_prior_stage"
         for stage in overlapping_related.trace.stages
     )
+    assert strict_global_with_project.trace.search_call_count == 1
+    assert any(
+        stage.route is RecallRoute.GLOBAL_SEMANTIC
+        and stage.status is RecallStageStatus.SKIPPED
+        and stage.reason == "covered_by_prior_stage"
+        for stage in strict_global_with_project.trace.stages
+    )
+    assert auto_primary_and_related.trace.search_call_count == 2
+    assert any(
+        stage.route is RecallRoute.GLOBAL_SEMANTIC
+        and stage.status is RecallStageStatus.SKIPPED
+        and stage.project is None
+        and stage.effective_strategy is None
+        and stage.reason == "covered_by_prior_stage"
+        for stage in auto_primary_and_related.trace.stages
+    )
     assert search.calls == [
         (RagStrategy.HYBRID, None, (ContextScope.GLOBAL,)),
         (RagStrategy.HYBRID, "alexandria", (ContextScope.PROJECT,)),
+        (RagStrategy.HYBRID, "forge", (ContextScope.PROJECT,)),
+        (RagStrategy.HYBRID, "Heterarchy", (ContextScope.GLOBAL,)),
+        (
+            RagStrategy.HYBRID,
+            "alexandria",
+            (ContextScope.PROJECT, ContextScope.GLOBAL),
+        ),
         (RagStrategy.HYBRID, "forge", (ContextScope.PROJECT,)),
     ]
 
@@ -1179,7 +1235,9 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
     )
 
-    async def scenario() -> tuple[RecallResult, RecallResult]:
+    async def scenario() -> tuple[
+        RecallResult, RecallResult, RecallResult, RecallResult
+    ]:
         global_only = await historical.recall(
             request=RecallRequest(
                 query="historical global",
@@ -1202,13 +1260,51 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
             recall_scopes=(ContextScope.GLOBAL,),
             skipped_scopes=(),
         )
-        return global_only, strict_global
+        strict_global_with_project = await historical.recall(
+            request=RecallRequest(
+                query="historical strict global with project",
+                project="Heterarchy",
+                scope_mode=RecallScopeMode.STRICT,
+                include_scopes=(ContextScope.GLOBAL,),
+                as_of=NOW,
+            ),
+            recall_scopes=(ContextScope.GLOBAL,),
+            skipped_scopes=(),
+        )
+        auto_with_related = await historical.recall(
+            request=RecallRequest(
+                query="historical auto with related",
+                project="Heterarchy",
+                related_projects=("forge",),
+                scope_mode=RecallScopeMode.AUTO,
+                as_of=NOW,
+            ),
+            recall_scopes=(ContextScope.PROJECT, ContextScope.GLOBAL),
+            skipped_scopes=(),
+        )
+        return (
+            global_only,
+            strict_global,
+            strict_global_with_project,
+            auto_with_related,
+        )
 
-    global_only, strict_global = anyio.run(scenario)
+    (
+        global_only,
+        strict_global,
+        strict_global_with_project,
+        auto_with_related,
+    ) = anyio.run(scenario)
 
     assert global_only.trace.search_call_count == 1
     assert strict_global.trace.search_call_count == 1
-    assert len(temporal.requests) == 2
+    assert strict_global_with_project.trace.search_call_count == 1
+    assert auto_with_related.trace.search_call_count == 2
+    assert len(temporal.requests) == 5
+    assert [(req.project, req.include_scopes) for req in temporal.requests[-2:]] == [
+        ("Heterarchy", (ContextScope.PROJECT, ContextScope.GLOBAL)),
+        ("forge", (ContextScope.PROJECT,)),
+    ]
 
 
 def test_recall_stages_skip_intermediate_pack_rendering() -> None:

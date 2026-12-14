@@ -73,8 +73,10 @@ def _recall_visibility_conditions(
             ContextRecallLifecycleStatus.obsidian_values(include_lifecycle_statuses)
         ),
         ~ObsidianFileORM.relative_path.like("\\_Ops/%", escape="\\"),
+        ~ObsidianFileORM.relative_path.like("%/\\_Ops/%", escape="\\"),
     )
 
 
 def _default_recall_visibility_conditions() -> tuple[ColumnElement[bool], ...]:
+    """Return default SQL predicates restricting recall to active indexed notes."""
     return _recall_visibility_conditions(None)

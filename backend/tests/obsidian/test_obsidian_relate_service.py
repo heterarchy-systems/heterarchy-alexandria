@@ -14,9 +14,6 @@ from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import
     FakeObsidianGraphProjectionRepository,
 )
 
-from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_service import (
-    ObsidianGraphNoteDiagnosticsService,
-)
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
@@ -150,20 +147,13 @@ def _build_services(
         index_maintenance_coordinator=coordinator,
         run_id_factory=lambda: "relate-graph-run",
     )
-    diagnostics = ObsidianGraphNoteDiagnosticsService(
-        repository=repository,
-        source=source,
-        projection_service=projection,
-        vault_config_store=vault_config,
-        index_maintenance_coordinator=coordinator,
-    )
     graph_service = ObsidianGraphService(
         repository=repository.notes,
         graph_reader=graph_repositories.reader,
     )
     relate = ObsidianRelateService(
         note_service=obsidian.notes,
-        graph_note_diagnostics_service=diagnostics,
+        graph_projection_rebuild_service=projection,
         graph_service=graph_service,
         graph_reader=graph_repositories.reader,
         vault_config_store=vault_config,

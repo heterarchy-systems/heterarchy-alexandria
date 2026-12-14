@@ -13,7 +13,6 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionSourceMetrics,
     ObsidianGraphProjectionSourceSnapshot,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianEdge, ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
@@ -24,6 +23,10 @@ from app.obsidian.domain.event_enum.obsidian_graph_enums import (
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_compute_provider import (
     IObsidianGraphProjectionComputeProvider,
+)
+from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (
+    ObsidianGraphProjectionSourceEdge,
+    ObsidianGraphProjectionSourceNote,
 )
 from app.shared.infrastructure.native_compute.native_compute_extension import (
     NativeComputeContractModule,
@@ -41,38 +44,16 @@ from app.shared.types.extra_types import JSONValue
 _NATIVE_GRAPH_COMPUTE_VERSION = 1
 
 
-class _GraphSourceNoteWire(TypedDict):
-    note_id: str
-    relative_path: str
-    alexandria_type: str
-    title: str
-    status: str
-    project: str | None
-    aliases: list[str]
-    index_status: str
-
-
-class _GraphSourceEdgeWire(TypedDict):
-    edge_id: str
-    source_note_id: str
-    source_path: str
-    target_note_id: str | None
-    target_path: str
-    relation: str
-    confidence: float
-    source_kind: str
-
-
 class _GraphComputeWire(TypedDict):
     contract_version: int
     graph_compute_version: int
     batch_size: int
     include_batches: bool
     include_analysis: bool
-    source_notes: list[_GraphSourceNoteWire]
-    source_edges: list[_GraphSourceEdgeWire]
-    traversal_requests: list[JSONValue]
-    lineage_requests: list[JSONValue]
+    source_notes: tuple[ObsidianGraphProjectionSourceNote, ...]
+    source_edges: tuple[ObsidianGraphProjectionSourceEdge, ...]
+    traversal_requests: tuple[()]
+    lineage_requests: tuple[()]
     previous_projection: None
 
 
@@ -101,15 +82,15 @@ class NativeObsidianGraphProjectionComputeProvider(
 
     def compute(
         self,
-        notes: tuple[ObsidianNote, ...],
-        edges: tuple[ObsidianEdge, ...],
+        notes: tuple[ObsidianGraphProjectionSourceNote, ...],
+        edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
         batch_size: int,
     ) -> ObsidianGraphProjectionSourceSnapshot:
         """Return the native-computed projection in the existing source snapshot DTO.
 
         Args:
-            notes: Typed note rows loaded by the Python repository boundary.
-            edges: Typed edge rows loaded by the Python repository boundary.
+            notes: Lightweight note rows loaded by the Python repository boundary.
+            edges: Lightweight edge rows loaded by the Python repository boundary.
             batch_size: Maximum nodes and edges per projection write batch.
 
         Returns:
@@ -118,21 +99,19 @@ class NativeObsidianGraphProjectionComputeProvider(
         Raises:
             ValueError: If the native result violates the graph compute wire contract.
         """
-        request = _GraphComputeWire(
-            contract_version=1,
-            graph_compute_version=_NATIVE_GRAPH_COMPUTE_VERSION,
-            batch_size=batch_size,
-            include_batches=False,
-            include_analysis=False,
-            source_notes=[_note_wire(note) for note in notes],
-            source_edges=[_edge_wire(edge) for edge in edges],
-            traversal_requests=[],
-            lineage_requests=[],
-            previous_projection=None,
-        )
-        encoded = self.native_module.compute_graph_json(
-            dumps_json(cast(JSONValue, request))
-        )
+        request: _GraphComputeWire = {
+            "contract_version": 1,
+            "graph_compute_version": _NATIVE_GRAPH_COMPUTE_VERSION,
+            "batch_size": batch_size,
+            "include_batches": False,
+            "include_analysis": False,
+            "source_notes": notes,
+            "source_edges": edges,
+            "traversal_requests": (),
+            "lineage_requests": (),
+            "previous_projection": None,
+        }
+        encoded = self.native_module.compute_graph_json(dumps_json(request))
         return _decode_snapshot(loads_json(encoded))
 
 
@@ -146,44 +125,6 @@ def create_native_obsidian_graph_projection_compute_provider() -> (
     """
     module = cast(NativeGraphComputeModule, load_native_compute_module())
     return NativeObsidianGraphProjectionComputeProvider(module)
-
-
-def _note_wire(note: ObsidianNote) -> _GraphSourceNoteWire:
-    return _GraphSourceNoteWire(
-        note_id=note.note_id,
-        relative_path=note.relative_path,
-        alexandria_type=note.alexandria_type.value,
-        title=note.title,
-        status=note.status,
-        project=note.project,
-        aliases=_aliases(note),
-        index_status=note.index_status.value,
-    )
-
-
-def _aliases(note: ObsidianNote) -> list[str]:
-    value = note.frontmatter.get("aliases")
-    if isinstance(value, str):
-        normalized = value.strip()
-        return [normalized] if normalized else []
-    if isinstance(value, list):
-        return [
-            alias.strip() for alias in value if isinstance(alias, str) and alias.strip()
-        ]
-    return []
-
-
-def _edge_wire(edge: ObsidianEdge) -> _GraphSourceEdgeWire:
-    return _GraphSourceEdgeWire(
-        edge_id=edge.edge_id,
-        source_note_id=edge.source_note_id,
-        source_path=edge.source_path,
-        target_note_id=edge.target_note_id,
-        target_path=edge.target_path,
-        relation=edge.relation.value,
-        confidence=edge.confidence,
-        source_kind=edge.source_kind.value,
-    )
 
 
 def _decode_snapshot(value: JSONValue) -> ObsidianGraphProjectionSourceSnapshot:
@@ -206,12 +147,28 @@ def _decode_snapshot(value: JSONValue) -> ObsidianGraphProjectionSourceSnapshot:
 
 
 def _projection(value: dict[str, JSONValue]) -> ObsidianGraphProjection:
+    """Decode projected nodes and edges from the native wire object.
+
+    Args:
+        value: Raw ``projection`` wire object.
+
+    Returns:
+        Typed immutable graph projection.
+    """
     nodes = tuple(_node(item) for item in _array(value.get("nodes"), "nodes"))
     edges = tuple(_projected_edge(item) for item in _array(value.get("edges"), "edges"))
     return ObsidianGraphProjection(nodes=nodes, edges=edges)
 
 
 def _node(value: JSONValue) -> ObsidianGraphProjectionNode:
+    """Decode one projected node from the native wire payload.
+
+    Args:
+        value: Raw projected node JSON value.
+
+    Returns:
+        Typed projected graph node.
+    """
     node = _object(value, "node")
     project = node.get("project")
     if project is not None and not isinstance(project, str):
@@ -233,6 +190,14 @@ def _node(value: JSONValue) -> ObsidianGraphProjectionNode:
 
 
 def _projected_edge(value: JSONValue) -> ObsidianGraphProjectionEdge:
+    """Decode one projected edge from the native wire payload.
+
+    Args:
+        value: Raw projected edge JSON value.
+
+    Returns:
+        Typed projected graph edge.
+    """
     edge = _object(value, "edge")
     try:
         relation = ObsidianRelationType(_text(edge, "relation"))
@@ -255,6 +220,14 @@ def _projected_edge(value: JSONValue) -> ObsidianGraphProjectionEdge:
 
 
 def _issue(value: JSONValue) -> ObsidianGraphProjectionIssue:
+    """Decode one non-fatal projection source issue from the native wire payload.
+
+    Args:
+        value: Raw projection issue JSON value.
+
+    Returns:
+        Typed projection source issue.
+    """
     issue = _object(value, "issue")
     try:
         code = ObsidianGraphProjectionIssueCode(_text(issue, "code"))
@@ -275,6 +248,14 @@ def _issue(value: JSONValue) -> ObsidianGraphProjectionIssue:
 
 
 def _metrics(value: dict[str, JSONValue]) -> ObsidianGraphProjectionSourceMetrics:
+    """Decode projection source scan metrics from the native wire object.
+
+    Args:
+        value: Raw ``metrics`` wire object.
+
+    Returns:
+        Typed projection source metrics.
+    """
     return ObsidianGraphProjectionSourceMetrics(
         scanned=_int(value, "scanned"),
         indexed=_int(value, "indexed"),
@@ -289,6 +270,15 @@ def _text(value: dict[str, JSONValue], key: str) -> str:
 
 
 def _optional_text(value: dict[str, JSONValue], key: str) -> str | None:
+    """Read an optional nullable text field from the decoded wire object.
+
+    Args:
+        value: Decoded wire mapping.
+        key: Field name to inspect.
+
+    Returns:
+        String field value, or None when absent/null.
+    """
     raw = value.get(key)
     if raw is None:
         return None
@@ -303,6 +293,15 @@ def _int(value: dict[str, JSONValue], key: str) -> int:
 
 
 def _float(value: dict[str, JSONValue], key: str) -> float:
+    """Read one finite float field from the decoded wire object.
+
+    Args:
+        value: Decoded wire mapping.
+        key: Field name to inspect.
+
+    Returns:
+        Validated finite floating-point number.
+    """
     raw = value.get(key)
     if not isinstance(raw, float) or not (float("-inf") < raw < float("inf")):
         raise ValueError(f"NATIVE_GRAPH_COMPUTE_OUTPUT_ERROR: invalid {key}")

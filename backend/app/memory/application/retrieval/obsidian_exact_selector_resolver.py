@@ -5,7 +5,6 @@ from __future__ import annotations
 from app.memory.application.integration.obsidian_context_read_mapper import (
     context_record_from_obsidian_note,
 )
-from app.memory.application.retrieval.chunker import chunk_markdown
 from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelector,
@@ -15,6 +14,7 @@ from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
     ContextSearchMatch,
 )
+from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.obsidian.application.notes.lifecycle.obsidian_canonical_note_path import (
     canonical_managed_note_path,
 )
@@ -30,11 +30,14 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIdentityResolution,
     ObsidianIndexStatus,
 )
+from app.shared.compute.native_text_hashing import hash_text
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
     ObsidianValidationError,
 )
+from app.shared.search.markdown_text_chunking import split_markdown_text
+from app.shared.utils.text_metrics import count_word_tokens
 
 
 class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
@@ -136,7 +139,7 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
             Synthesized ContextSearchMatch for the exact note.
         """
         context = context_record_from_obsidian_note(note)
-        chunks = chunk_markdown(title=note.title, content=note.body)
+        chunks = split_markdown_text(title=note.title, content=note.body)
         if chunks:
             source_chunk = chunks[0]
             chunk = ContextChunkRecord(
@@ -145,9 +148,12 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
                 chunk_index=source_chunk.chunk_index,
                 heading=source_chunk.heading,
                 content=source_chunk.content,
-                token_count=source_chunk.token_count,
-                content_hash=source_chunk.content_hash,
-                chunk_metadata=source_chunk.metadata,
+                token_count=count_word_tokens(source_chunk.content),
+                content_hash=hash_text(source_chunk.content),
+                chunk_metadata=ContextMetadataPayload(
+                    title=note.title,
+                    heading=source_chunk.heading or note.title,
+                ),
                 created_at=context.updated_at,
             )
         else:

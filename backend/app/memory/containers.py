@@ -5,6 +5,9 @@ from __future__ import annotations
 from dependency_injector import containers, providers
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
+)
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
@@ -62,6 +65,23 @@ from app.platform.config.vault_config import VaultConfig
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
+
+
+def _bind_runtime_health_cache(
+    runtime: ContextRetrievalRuntime,
+    health_cache: RecallHealthTtlCache,
+) -> ContextRetrievalRuntime:
+    """Bind a container-scoped recall health TTL cache to a composed runtime.
+
+    Args:
+        runtime: Newly composed request-scoped retrieval runtime.
+        health_cache: Container-scoped monotonic recall health TTL cache.
+
+    Returns:
+        Retrieval runtime sharing the container recall health cache.
+    """
+    runtime.embedding.health_service.bind_cache(health_cache)
+    return runtime
 
 
 def _runtime_search_service(runtime: ContextRetrievalRuntime) -> ContextSearchService:
@@ -142,7 +162,8 @@ class MemoryContainer(containers.DeclarativeContainer):
         vault_path=vault_config.provided.obsidian_vault_path,
         relative_dir=vault_config.provided.memory_compact_note_dir,
     )
-    context_retrieval_runtime = providers.Factory(
+    recall_health_cache = providers.Singleton(RecallHealthTtlCache)
+    raw_context_retrieval_runtime = providers.Factory(
         create_context_retrieval_runtime,
         search_sources=providers.List(obsidian_context_search_source),
         retrieval_kernel_provider=retrieval_kernel_provider,
@@ -154,6 +175,11 @@ class MemoryContainer(containers.DeclarativeContainer):
         embedding_batch_transaction=context_embedding_batch_transaction,
         sibling_chunk_reader=obsidian_sibling_chunk_reader,
         session_rollback=db_session.provided.rollback,
+    )
+    context_retrieval_runtime = providers.Factory(
+        _bind_runtime_health_cache,
+        runtime=raw_context_retrieval_runtime,
+        health_cache=recall_health_cache,
     )
     context_search_service = providers.Factory(
         _runtime_search_service,

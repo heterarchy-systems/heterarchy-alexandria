@@ -32,16 +32,6 @@ class NativeCompilePlanModule(NativeComputeContractModule, Protocol):
             Strict native compile-plan result JSON.
         """
 
-    def resolve_note_targets_json(self, payload: bytes) -> bytes:
-        """Resolve cached edge targets through the graph resolution authority.
-
-        Args:
-            payload: Strict native target-resolution request JSON.
-
-        Returns:
-            Strict native resolution result JSON.
-        """
-
 
 class CompilePolicyWire(ClosedTypedDict, closed=True):
     chunk_max_chars: int
@@ -201,49 +191,6 @@ class CompilePlanResult(TypedDict):
 _PLAN_RESULT_ADAPTER: TypeAdapter[CompilePlanResult] = TypeAdapter(CompilePlanResult)
 
 
-class DiagnosticNoteWire(TypedDict):
-    """Strict diagnostic note payload for target resolution."""
-
-    note_id: str
-    relative_path: str
-    title: str
-    status: str
-    index_status: str
-    aliases: list[str]
-
-
-class DiagnosticEdgeWire(TypedDict):
-    """Strict diagnostic edge payload for target resolution."""
-
-    edge_id: str
-    source_note_id: str
-    target_note_id: str | None
-    target_path: str
-
-
-class DiagnosticTargetResolution(TypedDict):
-    """Strict structured resolution for one cached edge."""
-
-    edge_id: str
-    outcome: str
-    target_note_id: str | None
-    target_path: str | None
-    target_index_status: str | None
-    candidate_note_ids: list[str]
-    candidate_paths: list[str]
-
-
-class _ResolveTargetsRequestWire(TypedDict):
-    contract_version: int
-    notes: list[DiagnosticNoteWire]
-    edges: list[DiagnosticEdgeWire]
-
-
-_TARGET_RESOLUTION_ADAPTER: TypeAdapter[list[DiagnosticTargetResolution]] = TypeAdapter(
-    list[DiagnosticTargetResolution]
-)
-
-
 @dataclass(frozen=True, slots=True)
 class NativeCompilePlanProvider:
     """Compile deterministic knowledge plans through the Rust authority."""
@@ -292,35 +239,6 @@ class NativeCompilePlanProvider:
         result = _PLAN_RESULT_ADAPTER.validate_python(decoded)
         _validate_plan_invariants(result)
         return result
-
-    def resolve_note_targets(
-        self,
-        *,
-        notes: list[DiagnosticNoteWire],
-        edges: list[DiagnosticEdgeWire],
-    ) -> list[DiagnosticTargetResolution]:
-        """Resolve cached edge targets through the graph resolution authority.
-
-        Args:
-            notes: Strict diagnostic note payloads (id/path/title/status/aliases).
-            edges: Strict diagnostic edge payloads.
-
-        Returns:
-            One structured resolution per edge, in request order.
-
-        Raises:
-            ValueError: If the native output fails the strict wire contract.
-        """
-        request: _ResolveTargetsRequestWire = {
-            "contract_version": COMPILE_PLAN_CONTRACT_VERSION,
-            "notes": notes,
-            "edges": edges,
-        }
-        encoded = self.native_module.resolve_note_targets_json(
-            dumps_json(cast(JSONValue, request))
-        )
-        decoded = loads_json(encoded)
-        return _TARGET_RESOLUTION_ADAPTER.validate_python(decoded)
 
 
 def _validate_plan_invariants(result: CompilePlanResult) -> None:

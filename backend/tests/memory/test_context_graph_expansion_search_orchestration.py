@@ -60,6 +60,8 @@ class _FtsSource:
 
 
 class _EmbeddingService:
+    vector_recall = None
+
     def __init__(self, matches: list[ContextSearchMatch]) -> None:
         self.matches = matches
 

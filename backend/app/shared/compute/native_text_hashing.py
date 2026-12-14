@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypedDict, cast
 
@@ -76,6 +77,16 @@ class NativeHashComputeModule(NativeComputeContractModule, Protocol):
             Strict native hash/fingerprint result JSON.
         """
 
+    def sha256_texts(self, texts: Sequence[str]) -> list[str]:
+        """Return canonical SHA-256 digests directly without JSON serialization.
+
+        Args:
+            texts: Ordered UTF-8 text values.
+
+        Returns:
+            Lowercase canonical SHA-256 hexadecimal digests in input order.
+        """
+
 
 @dataclass(frozen=True, slots=True)
 class NativeTextHashBatcher:
@@ -127,7 +138,8 @@ def hash_text(text: str) -> str:
     Returns:
         Lowercase canonical SHA-256 hexadecimal digest.
     """
-    return hash_texts((text,))[0]
+    module = cast(NativeHashComputeModule, load_native_compute_module())
+    return module.sha256_texts((text,))[0]
 
 
 def hash_texts(texts: tuple[str, ...]) -> tuple[str, ...]:
@@ -141,18 +153,8 @@ def hash_texts(texts: tuple[str, ...]) -> tuple[str, ...]:
     """
     if not texts:
         return ()
-    items = tuple(
-        TextHashInput(
-            document_id=f"text-{index}",
-            relative_path=f"text/{index}",
-            text=text,
-        )
-        for index, text in enumerate(texts)
-    )
-    return tuple(
-        result.content_hash
-        for result in create_native_text_hash_batcher().hash_texts(items)
-    )
+    module = cast(NativeHashComputeModule, load_native_compute_module())
+    return tuple(module.sha256_texts(texts))
 
 
 def _document_wire(item: TextHashInput) -> _DocumentWire:

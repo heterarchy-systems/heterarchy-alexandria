@@ -10,7 +10,7 @@ mod graph_traversal_wire;
 mod retrieval_kernel_compact;
 
 use bulk_embedding_runtime_wire::EMBEDDING_RUNTIME_CONTRACT_VERSION;
-use compile_plan_wire::{compile_plan_payload, resolve_note_targets_payload};
+use compile_plan_wire::compile_plan_payload;
 use document_index_wire::compute_document_index_batch_payload;
 use fastembed_runtime::{
     MultilingualE5RuntimeBuilder, MultilingualE5Session,
@@ -30,7 +30,7 @@ use heterarchy_alexandria_core::graph_compute::{
 };
 use heterarchy_alexandria_core::hash_fingerprint::{
     CurrentComputeSnapshot, EmbeddingFingerprintInput, HASH_FINGERPRINT_VERSION, HashBatch,
-    HashDocumentInput, PreviousComputeSnapshot, compute_hash_batch,
+    HashDocumentInput, PreviousComputeSnapshot, compute_hash_batch, sha256_text,
 };
 use heterarchy_alexandria_core::markdown_chunking::{
     ChunkBatch, ChunkDocumentInput, ChunkPolicy, MARKDOWN_CHUNKING_VERSION, chunk_batch,
@@ -41,6 +41,7 @@ use heterarchy_alexandria_core::reference_extraction::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::PyBytes;
 use retrieval_kernel_compact::{
     retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
@@ -366,15 +367,8 @@ fn create_multilingual_e5_runtime_builder(
 }
 
 #[pyfunction]
-fn resolve_note_targets_json<'python>(
-    python: Python<'python>,
-    payload: &[u8],
-) -> PyResult<Bound<'python, PyBytes>> {
-    let owned_payload = payload.to_vec();
-    let encoded = python
-        .detach(move || resolve_note_targets_payload(&owned_payload))
-        .map_err(PyValueError::new_err)?;
-    Ok(PyBytes::new(python, &encoded))
+fn sha256_texts(python: Python<'_>, texts: Vec<PyBackedStr>) -> Vec<String> {
+    python.detach(move || texts.iter().map(|text| sha256_text(text)).collect())
 }
 
 #[pyfunction]
@@ -752,10 +746,10 @@ pub mod heterarchy_alexandria_native {
         chunk_markdown_batch_json, compile_plan_json, compute_contract_version,
         compute_document_index_batch_json, compute_graph_json, compute_hash_batch_json,
         create_multilingual_e5_runtime_builder, embedding_runtime_contract_version,
-        extract_reference_batch_json, read_graph_projection_json, resolve_note_targets_json,
-        retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
-        retrieval_merge_hybrid_indices_with_trace, retrieval_plan_stitched_chunks,
-        retrieval_rank_best_indices, select_graph_projection_candidates_json,
+        extract_reference_batch_json, read_graph_projection_json, retrieval_hybrid_candidate_limit,
+        retrieval_merge_hybrid_indices, retrieval_merge_hybrid_indices_with_trace,
+        retrieval_plan_stitched_chunks, retrieval_rank_best_indices,
+        select_graph_projection_candidates_json, sha256_texts,
     };
 }
 
@@ -806,6 +800,16 @@ mod tests {
                     .getattr("compute_context_reindex_manifest_json")
                     .is_err()
             );
+            assert!(module.getattr("resolve_note_targets_json").is_err());
+            let digests: Vec<String> = module
+                .getattr("sha256_texts")?
+                .call1((vec!["same", "Hermes 기억"],))?
+                .extract()?;
+            assert_eq!(
+                digests[0],
+                "0967115f2813a3541eaef77de9d9d5773f1c0c04314b0bbfe4ff3b3b1c55b5d5"
+            );
+            assert_eq!(digests.len(), 2);
             Ok(())
         })
     }

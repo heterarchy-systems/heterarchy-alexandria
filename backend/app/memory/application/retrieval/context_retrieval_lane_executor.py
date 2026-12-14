@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from dataclasses import replace
 
 from app.memory.application.contexts.embedding.context_embedding_service import (
@@ -120,12 +122,28 @@ class ContextRetrievalLaneExecutor:
         )
         fts_filter = replace(recall_filter, limit=fts_limit)
         vector_filter = replace(recall_filter, limit=vector_limit)
-        fts_matches = await self._search_fts_sources(
-            ContextFtsRecall(query=query, recall_filter=fts_filter),
-        )
+        fts_recall = ContextFtsRecall(query=query, recall_filter=fts_filter)
+        vector_recall = self._embedding_service.vector_recall
+        query_embedding: tuple[float, ...] | None = None
+        if (
+            vector_recall is not None
+            and vector_recall.should_precompute_query_embedding(query)
+        ):
+            embed_task = asyncio.create_task(vector_recall.embed_query(query))
+            try:
+                fts_matches = await self._search_fts_sources(fts_recall)
+            except BaseException:
+                embed_task.cancel()
+                with suppress(BaseException):
+                    await embed_task
+                raise
+            query_embedding = await embed_task
+        else:
+            fts_matches = await self._search_fts_sources(fts_recall)
         vector_matches = await self._embedding_service.search_vector(
             query=query,
             recall_filter=vector_filter,
+            query_embedding=query_embedding,
         )
         return self._retrieval_kernel_provider.merge(
             fts_matches=fts_matches,
@@ -137,7 +155,7 @@ class ContextRetrievalLaneExecutor:
         self,
         recall: ContextFtsRecall,
     ) -> list[ContextSearchMatch]:
-        """Search FTS sources using deterministic query variants.
+        """Search FTS sources using deterministic query variants in one batch per source.
 
         Args:
             recall: Validated FTS recall request.
@@ -146,27 +164,30 @@ class ContextRetrievalLaneExecutor:
             First non-empty variant ranked to the requested Context limit.
         """
         original_query = recall.original_query or recall.query
-        cache = current_recall_request_cache()
-        if cache is not None:
-            variants = cache.query_variants.get(recall.query)
-            if variants is None:
-                variants = context_query_variants(recall.query)
-                cache.query_variants[recall.query] = variants
+        if recall.queries:
+            variants = recall.queries
         else:
-            variants = context_query_variants(recall.query)
-        for query_variant in variants:
-            variant_matches: list[ContextSearchMatch] = []
-            variant_recall = ContextFtsRecall(
-                query=query_variant,
-                recall_filter=recall.recall_filter,
-                original_query=original_query,
-            )
-            for source in self._search_sources:
-                variant_matches.extend(await source.search_fts(variant_recall))
-            ranked_variant = self._retrieval_kernel_provider.rank_best(
-                variant_matches,
-                recall.recall_filter.limit,
-            )
-            if ranked_variant:
-                return ranked_variant
-        return []
+            cache = current_recall_request_cache()
+            if cache is not None:
+                cached_variants = cache.query_variants.get(recall.query)
+                if cached_variants is None:
+                    cached_variants = context_query_variants(recall.query)
+                    cache.query_variants[recall.query] = cached_variants
+                variants = cached_variants
+            else:
+                variants = context_query_variants(recall.query)
+        if not variants:
+            return []
+        batched_recall = ContextFtsRecall(
+            query=variants[0],
+            queries=variants,
+            recall_filter=recall.recall_filter,
+            original_query=original_query,
+        )
+        matches: list[ContextSearchMatch] = []
+        for source in self._search_sources:
+            matches.extend(await source.search_fts(batched_recall))
+        return self._retrieval_kernel_provider.rank_best(
+            matches,
+            recall.recall_filter.limit,
+        )

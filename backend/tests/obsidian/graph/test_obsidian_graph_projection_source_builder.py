@@ -20,7 +20,6 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionSourceMetrics,
     ObsidianGraphProjectionSourceSnapshot,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianEdge, ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
 )
@@ -29,6 +28,8 @@ from app.obsidian.domain.event_enum.obsidian_graph_enums import (
 )
 from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (
     IObsidianGraphProjectionSourceRepository,
+    ObsidianGraphProjectionSourceEdge,
+    ObsidianGraphProjectionSourceNote,
 )
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (
     create_native_obsidian_graph_projection_compute_provider,
@@ -43,10 +44,6 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianEdgeORM,
     ObsidianFileORM,
 )
-from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
-    edge_from_model,
-    note_from_model,
-)
 from app.shared.infrastructure.database import Database
 
 _OBSIDIAN_MODELS_LOADED = _obsidian_index_models
@@ -54,17 +51,14 @@ _NOW = datetime(2026, 8, 3, tzinfo=UTC)
 
 
 class _EmptyProjectionSource(IObsidianGraphProjectionSourceRepository):
-    async def list_projection_notes(self) -> tuple[ObsidianNote, ...]:
-        return ()
-
-    async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
-        return ()
-
-    async def list_projection_edges_for_source(
+    async def list_projection_notes(
         self,
-        source_note_id: str,
-    ) -> tuple[ObsidianEdge, ...]:
-        del source_note_id
+    ) -> tuple[ObsidianGraphProjectionSourceNote, ...]:
+        return ()
+
+    async def list_projection_edges(
+        self,
+    ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
         return ()
 
 
@@ -84,11 +78,15 @@ def test_builder_runs_native_compute_off_loop_after_source_reads() -> None:
         def __init__(self) -> None:
             self.threads: list[int] = []
 
-        async def list_projection_notes(self) -> tuple[ObsidianNote, ...]:
+        async def list_projection_notes(
+            self,
+        ) -> tuple[ObsidianGraphProjectionSourceNote, ...]:
             self.threads.append(threading.get_ident())
             return ()
 
-        async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
+        async def list_projection_edges(
+            self,
+        ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
             self.threads.append(threading.get_ident())
             return ()
 
@@ -101,8 +99,8 @@ def test_builder_runs_native_compute_off_loop_after_source_reads() -> None:
 
         def compute(
             self,
-            notes: tuple[ObsidianNote, ...],
-            edges: tuple[ObsidianEdge, ...],
+            notes: tuple[ObsidianGraphProjectionSourceNote, ...],
+            edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
             batch_size: int,
         ) -> ObsidianGraphProjectionSourceSnapshot:
             assert notes == ()
@@ -309,36 +307,46 @@ def test_builder_resolves_unique_obsidian_filename_targets() -> None:
 
     async def scenario():
         class _Source(IObsidianGraphProjectionSourceRepository):
-            async def list_projection_notes(self) -> tuple[ObsidianNote, ...]:
-                target = _note("target")
-                target.relative_path = "Alexandria/Skills/Active/Target.md"
-                target.title = "Target"
-                return (
-                    note_from_model(_note("source")),
-                    note_from_model(target),
-                )
-
-            async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
-                return (
-                    edge_from_model(
-                        _edge(
-                            "edge-bare",
-                            source_note_id="source",
-                            target_note_id=None,
-                            target_path="Alexandria/Contexts/Target.md",
-                        ),
-                        source_path="Alexandria/Contexts/source.md",
-                    ),
-                )
-
-            async def list_projection_edges_for_source(
+            async def list_projection_notes(
                 self,
-                source_note_id: str,
-            ) -> tuple[ObsidianEdge, ...]:
-                return tuple(
-                    edge
-                    for edge in await self.list_projection_edges()
-                    if edge.source_note_id == source_note_id
+            ) -> tuple[ObsidianGraphProjectionSourceNote, ...]:
+                return (
+                    {
+                        "note_id": "source",
+                        "relative_path": "Alexandria/Contexts/source.md",
+                        "alexandria_type": "context",
+                        "title": "source",
+                        "status": "active",
+                        "project": "heterarchy-alexandria",
+                        "aliases": [],
+                        "index_status": "indexed",
+                    },
+                    {
+                        "note_id": "target",
+                        "relative_path": "Alexandria/Skills/Active/Target.md",
+                        "alexandria_type": "context",
+                        "title": "Target",
+                        "status": "active",
+                        "project": "heterarchy-alexandria",
+                        "aliases": [],
+                        "index_status": "indexed",
+                    },
+                )
+
+            async def list_projection_edges(
+                self,
+            ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
+                return (
+                    {
+                        "edge_id": "edge-bare",
+                        "source_note_id": "source",
+                        "source_path": "Alexandria/Contexts/source.md",
+                        "target_note_id": None,
+                        "target_path": "Alexandria/Contexts/Target.md",
+                        "relation": "related",
+                        "confidence": 0.8,
+                        "source_kind": "frontmatter",
+                    },
                 )
 
         return await ObsidianGraphProjectionSourceBuilder(
@@ -365,14 +373,12 @@ def test_builder_rejects_non_positive_batch_size() -> None:
         )
 
 
-def test_sqlalchemy_source_projects_lightweight_aliases_and_targeted_source_edges() -> (
-    None
-):
-    """Projection source SQL extracts only aliases and filters outgoing edges by source."""
+def test_sqlalchemy_source_projects_lightweight_wire_ready_rows() -> None:
+    """Projection source SQL streams wire-ready note and edge dicts without ORM hydration."""
 
     async def scenario() -> tuple[
-        tuple[ObsidianNote, ...],
-        tuple[ObsidianEdge, ...],
+        tuple[ObsidianGraphProjectionSourceNote, ...],
+        tuple[ObsidianGraphProjectionSourceEdge, ...],
     ]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
@@ -383,7 +389,7 @@ def test_sqlalchemy_source_projects_lightweight_aliases_and_targeted_source_edge
         try:
             aliased = _note("note-aliased")
             aliased.frontmatter_json = {
-                "aliases": ["Alias One", "Alias Two"],
+                "aliases": [" Alias One ", "", "Alias Two"],
                 "heavy_unused_key": "x" * 1024,
             }
             plain = _note("note-plain")
@@ -409,19 +415,15 @@ def test_sqlalchemy_source_projects_lightweight_aliases_and_targeted_source_edge
             await session.commit()
             source = SqlAlchemyObsidianGraphProjectionSource(session=session)
             notes = await source.list_projection_notes()
-            targeted_edges = await source.list_projection_edges_for_source(
-                "note-aliased"
-            )
-            return notes, targeted_edges
+            edges = await source.list_projection_edges()
+            return notes, edges
         finally:
             await session.close()
             await database.shutdown()
 
-    notes, targeted_edges = anyio.run(scenario)
+    notes, edges = anyio.run(scenario)
 
-    by_id = {note.note_id: note for note in notes}
-    assert by_id["note-aliased"].frontmatter == {"aliases": ["Alias One", "Alias Two"]}
-    assert by_id["note-aliased"].body == ""
-    assert by_id["note-aliased"].tags == ()
-    assert by_id["note-plain"].frontmatter == {}
-    assert tuple(edge.edge_id for edge in targeted_edges) == ("edge-aliased",)
+    by_id = {note["note_id"]: note for note in notes}
+    assert by_id["note-aliased"]["aliases"] == ["Alias One", "Alias Two"]
+    assert by_id["note-plain"]["aliases"] == []
+    assert tuple(edge["edge_id"] for edge in edges) == ("edge-aliased", "edge-plain")

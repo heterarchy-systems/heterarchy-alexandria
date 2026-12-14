@@ -435,8 +435,8 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert _expected_head() == "202612141345_slim_idx"
-    assert version == "202612141345_slim_idx"
+    assert _expected_head() == "202612141700_ops_fp_idx"
+    assert version == "202612141700_ops_fp_idx"
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
@@ -472,6 +472,10 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
     assert "m='24'" in hnsw_def
     assert "ef_construction='128'" in hnsw_def
     assert "(note_id, id)" in chunk_indexes["ix_obsidian_chunks_note_id"].lower()
+    assert (
+        "where (token_count > 0)"
+        in chunk_indexes["ix_obsidian_chunks_active_fp_key"].lower()
+    )
     assert ext_stats == {
         "st_obsidian_files_recall_meta",
     }
@@ -1077,6 +1081,16 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
                         "'Slim Migration Note', 'active', '[]'::json, "
                         "'heterarchy-alexandria', 'test', repeat('a', 64), NULL, "
                         "'{\"scope\": \"PROJECT\"}'::json, 'Slim body.', 'indexed', "
+                        "NULL, 32, now(), now()), ("
+                        "'slim-ops-prefixed', 'Alexandria/_Ops/Reports/ops-report.md', 'execution_record', "
+                        "'Ops Report', 'active', '[]'::json, "
+                        "'heterarchy-alexandria', 'test', repeat('b', 64), NULL, "
+                        "'{}'::json, 'Ops body.', 'indexed', "
+                        "NULL, 32, now(), now()), ("
+                        "'slim-ops-root', '_Ops/Transcripts/root-ops.md', 'execution_record', "
+                        "'Root Ops', 'active', '[]'::json, "
+                        "'heterarchy-alexandria', 'test', repeat('c', 64), NULL, "
+                        "'{}'::json, 'Root ops body.', 'indexed', "
                         "NULL, 32, now(), now())"
                     )
                 )
@@ -1099,7 +1113,11 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
                         "repeat('3', 64), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now()), "
                         "('slim-nonjson', 'slim-note-1', 3, '# NonJson', 'Synthetic chunk.', 2, "
                         "repeat('4', 64), CAST(:embedding AS vector(384)), NULL, NULL, "
-                        "NULL, NULL, NULL, NULL, 'fp-non-json', now())"
+                        "NULL, NULL, NULL, NULL, 'fp-non-json', now()), "
+                        "('slim-ops-chunk-1', 'slim-ops-prefixed', 0, '# Ops', 'Ops chunk.', 2, "
+                        "repeat('5', 64), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now()), "
+                        "('slim-ops-chunk-2', 'slim-ops-root', 0, '# Root Ops', 'Root ops chunk.', 2, "
+                        "repeat('6', 64), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now())"
                     ),
                     {
                         "embedding": embedding_literal,
@@ -1256,6 +1274,9 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
         command.upgrade(config, "head")
         upgraded_state = anyio.run(inspect_slim_state)
 
+        command.downgrade(config, "202612141345_slim_idx")
+        ops_step_down_state = anyio.run(inspect_slim_state)
+
         command.downgrade(config, "202612141230_slim_chunks")
         step_down_state = anyio.run(inspect_slim_state)
 
@@ -1280,7 +1301,7 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
             ext_stats,
             fp_by_id,
         ) = head_state
-        assert version == "202612141345_slim_idx"
+        assert version == "202612141700_ops_fp_idx"
         assert not projection_table_present
         assert dropped_chunk_cols.isdisjoint(chunk_cols)
         assert {
@@ -1289,8 +1310,9 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
             "embedding_indexed_at",
         }.issubset(chunk_cols)
         assert "ix_obsidian_chunks_embedding_model_dimensions" not in chunk_indexes
+        assert "ix_obsidian_chunks_embedding_fingerprint_key" not in chunk_indexes
         assert {
-            "ix_obsidian_chunks_embedding_fingerprint_key",
+            "ix_obsidian_chunks_active_fp_key",
             "ix_obsidian_chunks_embedding_hnsw",
             "ix_obsidian_chunks_search_document",
             "ix_obsidian_chunks_note_id",
@@ -1308,11 +1330,27 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
             "ix_obsidian_edges_target_note_id",
         }.issubset(edge_indexes)
         assert ext_stats == {"st_obsidian_files_recall_meta"}
+        assert "slim-ops-chunk-1" not in fp_by_id
+        assert "slim-ops-chunk-2" not in fp_by_id
         assert fp_by_id["slim-legacy"] is not None
         assert '"legacy-model"' in fp_by_id["slim-legacy"]
         assert fp_by_id["slim-canonical"] == canonical_fp_key
         assert fp_by_id["slim-pending"] is None
         assert fp_by_id["slim-nonjson"] == "fp-non-json"
+
+    (
+        ops_step_version,
+        _ops_proj,
+        _ops_chunk_cols,
+        _ops_file_indexes,
+        ops_chunk_indexes,
+        _ops_edge_indexes,
+        _ops_ext_stats,
+        _ops_fp,
+    ) = ops_step_down_state
+    assert ops_step_version == "202612141345_slim_idx"
+    assert "ix_obsidian_chunks_active_fp_key" not in ops_chunk_indexes
+    assert "ix_obsidian_chunks_embedding_fingerprint_key" in ops_chunk_indexes
 
     (
         step_version,

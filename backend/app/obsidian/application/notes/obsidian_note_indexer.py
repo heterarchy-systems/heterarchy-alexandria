@@ -109,7 +109,10 @@ def _note_payload_from_path(
     computed = create_native_note_index_compute_provider().compute(
         text,
         relative_path,
-        include_chunks=alexandria_root is not None,
+        include_chunks=(
+            alexandria_root is not None
+            and not _is_ops_path(relative_path, alexandria_root)
+        ),
     )
     note_type = _note_type_from_frontmatter(computed.frontmatter)
     if note_type is None:
@@ -189,9 +192,39 @@ def read_source_text(path: Path, max_source_bytes: int | None) -> str:
     return content.decode("utf-8")
 
 
+def _is_ops_path(relative_path: str, alexandria_root: str | None) -> bool:
+    """Return whether a vault-relative path lives inside operational ``_Ops/``.
+
+    Args:
+        relative_path: Vault-relative Markdown path.
+        alexandria_root: Managed Alexandria root, or None for snapshots.
+
+    Returns:
+        True when the path resides under vault-root ``_Ops/`` or ``<alexandria_root>/_Ops/``.
+    """
+    normalized = relative_path.replace("\\", "/").strip("/")
+    if normalized == "_Ops" or normalized.startswith("_Ops/"):
+        return True
+    if alexandria_root is None:
+        return False
+    root = alexandria_root.replace("\\", "/").strip("/")
+    if not root or root == ".":
+        return False
+    ops_prefix = f"{root}/_Ops"
+    return normalized == ops_prefix or normalized.startswith(f"{ops_prefix}/")
+
+
 def _note_type_from_frontmatter(
     frontmatter: Mapping[str, FrontmatterValue],
 ) -> AlexandriaNoteType | None:
+    """Extract and validate ``alexandria_type`` from parsed frontmatter.
+
+    Args:
+        frontmatter: Parsed frontmatter mapping.
+
+    Returns:
+        Validated Alexandria note type, or None when unmanaged.
+    """
     explicit_value = frontmatter_text(frontmatter, "alexandria_type")
     if not explicit_value:
         return None

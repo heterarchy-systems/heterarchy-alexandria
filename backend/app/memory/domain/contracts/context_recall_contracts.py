@@ -67,6 +67,7 @@ class ContextFtsRecall:
     query: str
     recall_filter: ContextRecallFilter
     original_query: str | None = None
+    queries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -126,6 +127,7 @@ def validated_scope_identity(
 
 
 def _normalized_identity(value: str | None) -> str | None:
+    """Return a stripped non-empty identity string, or None."""
     if value is None:
         return None
     normalized = value.strip()

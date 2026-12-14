@@ -6,10 +6,7 @@ from typing import Annotated
 
 from mcp.server import MCPServer
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.mcp_server.tools.obsidian.verified_upsert.verified_upsert_backend_gateway import (
-    alexandria_verified_upsert,
-)
+from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
 from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema import (
     ObsidianVerifiedUpsertRequestSchema,
     ObsidianVerifiedUpsertResponse,
@@ -19,13 +16,13 @@ from app.shared.type_validation.strict_json_arg import json_mode_arg
 
 def register_verified_upsert_tools(
     server: MCPServer,
-    api_client: AlexandriaApiClient,
+    gateway: McpBackendGateway,
 ) -> None:
     """Register the high-level verified upsert MCP tool.
 
     Args:
         server: MCPServer server receiving tool registrations.
-        api_client: Backend HTTP API client used by tool callbacks.
+        gateway: Backend tool gateway used by tool callbacks.
     """
 
     @server.tool(name="alexandria_verified_upsert")
@@ -43,4 +40,4 @@ def register_verified_upsert_tools(
         Returns:
             Verified upsert receipt with readback and index proof.
         """
-        return await alexandria_verified_upsert(api_client, request)
+        return await gateway.verified_upsert(request)

@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
-from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_service import (
-    ObsidianGraphNoteDiagnosticsService,
-)
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
+from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
+    ObsidianGraphProjectionRebuildService,
+)
 from app.obsidian.application.notes.relations.checkpoints import (
     load_checkpoint,
     save_checkpoint,
@@ -77,7 +77,7 @@ class RelationApplyCoordinator:
         self,
         *,
         note_service: ObsidianNoteService,
-        graph_note_diagnostics_service: ObsidianGraphNoteDiagnosticsService,
+        graph_projection_rebuild_service: ObsidianGraphProjectionRebuildService,
         graph_service: ObsidianGraphService,
         graph_reader: IObsidianGraphProjectionReader,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
@@ -88,7 +88,7 @@ class RelationApplyCoordinator:
 
         Args:
             note_service: Canonical note mutation owner and source reader.
-            graph_note_diagnostics_service: Existing graph rebuild owner.
+            graph_projection_rebuild_service: Existing graph projection rebuild owner.
             graph_service: Existing directed relation read owner.
             graph_reader: Existing active projection read authority.
             index_maintenance_coordinator: Shared operation serialization owner.
@@ -96,7 +96,7 @@ class RelationApplyCoordinator:
             rollback_projection: Existing SQLAlchemy projection rollback callback.
         """
         self._note_service = note_service
-        self._graph_note_diagnostics_service = graph_note_diagnostics_service
+        self._graph_projection_rebuild_service = graph_projection_rebuild_service
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._commit_projection = commit_projection
         self._rollback_projection = rollback_projection
@@ -280,10 +280,8 @@ class RelationApplyCoordinator:
 
             rebuild_report = None
             try:
-                rebuild_report = (
-                    await self._graph_note_diagnostics_service.rebuild_note_graph(
-                        note_id=source.note_id,
-                    )
+                rebuild_report = await self._graph_projection_rebuild_service.rebuild(
+                    trigger="note_relate",
                 )
             except Exception as exc:
                 warnings.append(
@@ -333,10 +331,7 @@ class RelationApplyCoordinator:
                 relation=request.relation,
             )
             warnings.extend(verification.warnings)
-            if (
-                rebuild_report is not None
-                and rebuild_report.projection.status == "failed"
-            ):
+            if rebuild_report is not None and rebuild_report.status == "failed":
                 warnings.append(
                     issue(
                         code=RelationIssueCode.GRAPH_PROJECTION_REBUILD_FAILED,
@@ -344,21 +339,21 @@ class RelationApplyCoordinator:
                         affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
                         retryable=True,
                         safe_next_action="retry the same idempotency key after graph readiness recovers",
-                        recovery_run_id=rebuild_report.projection.run_id,
+                        recovery_run_id=rebuild_report.run_id,
                     )
                 )
-            if rebuild_report is not None and rebuild_report.projection.issue_total > 0:
+            if rebuild_report is not None and rebuild_report.issue_total > 0:
                 warnings.append(
                     issue(
                         code=RelationIssueCode.GRAPH_PROJECTION_SOURCE_ISSUES,
                         cause=(
-                            f"{rebuild_report.projection.issue_total} non-fatal source issue(s) "
+                            f"{rebuild_report.issue_total} non-fatal source issue(s) "
                             "were reported during graph projection rebuild"
                         ),
                         affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
                         retryable=True,
                         safe_next_action="inspect graph diagnostics; the requested edge remains independently verified",
-                        recovery_run_id=rebuild_report.projection.run_id,
+                        recovery_run_id=rebuild_report.run_id,
                     )
                 )
 

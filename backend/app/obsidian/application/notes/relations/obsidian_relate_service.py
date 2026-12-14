@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_service import (
-    ObsidianGraphNoteDiagnosticsService,
-)
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
+from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
+    ObsidianGraphProjectionRebuildService,
+)
 from app.obsidian.application.notes.relations.apply import RelationApplyCoordinator
 from app.obsidian.application.notes.relations.checkpoints import open_store
 from app.obsidian.application.notes.relations.contracts import (
@@ -40,7 +40,7 @@ class ObsidianRelateService:
         self,
         *,
         note_service: ObsidianNoteService,
-        graph_note_diagnostics_service: ObsidianGraphNoteDiagnosticsService,
+        graph_projection_rebuild_service: ObsidianGraphProjectionRebuildService,
         graph_service: ObsidianGraphService,
         graph_reader: IObsidianGraphProjectionReader,
         vault_config_store: ObsidianVaultConfigStore,
@@ -52,7 +52,7 @@ class ObsidianRelateService:
 
         Args:
             note_service: Canonical note mutation owner and source reader.
-            graph_note_diagnostics_service: Existing graph rebuild owner.
+            graph_projection_rebuild_service: Existing graph projection rebuild owner.
             graph_service: Existing directed relation read owner.
             graph_reader: Existing active projection read authority.
             vault_config_store: Existing current-vault configuration owner.
@@ -63,7 +63,7 @@ class ObsidianRelateService:
         self._vault_config_store = vault_config_store
         self._apply_coordinator = RelationApplyCoordinator(
             note_service=note_service,
-            graph_note_diagnostics_service=graph_note_diagnostics_service,
+            graph_projection_rebuild_service=graph_projection_rebuild_service,
             graph_service=graph_service,
             graph_reader=graph_reader,
             index_maintenance_coordinator=index_maintenance_coordinator,

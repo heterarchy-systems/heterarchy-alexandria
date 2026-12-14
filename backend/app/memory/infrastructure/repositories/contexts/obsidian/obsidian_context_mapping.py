@@ -106,7 +106,9 @@ def is_recall_visible(
     )
     if normalized_status not in allowed_statuses:
         return False
-    return not note.relative_path.startswith(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES)
+    if note.relative_path.startswith(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES):
+        return False
+    return "/_Ops/" not in note.relative_path
 
 
 def match_from_obsidian_rows(

@@ -13,9 +13,6 @@ from app.memory.application.contexts.embedding.context_embedding_maintenance_ser
 from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_service import (
     ObsidianGraphIssueListService,
 )
-from app.obsidian.application.graph.diagnostics.obsidian_graph_note_diagnostics_service import (
-    ObsidianGraphNoteDiagnosticsService,
-)
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildService,
@@ -156,14 +153,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
         default_alexandria_root=vault_config.provided.alexandria_obsidian_root,
         config_path=vault_config.provided.obsidian_vault_config_path,
     )
-    graph_note_diagnostics_service = providers.Factory(
-        ObsidianGraphNoteDiagnosticsService,
-        repository=index_repo,
-        source=graph_projection_source,
-        projection_service=graph_projection_rebuild_service,
-        vault_config_store=vault_config_store,
-        index_maintenance_coordinator=index_maintenance_coordinator,
-    )
     obsidian_runtime = providers.Factory(
         create_obsidian_runtime,
         repository=index_repo,
@@ -213,7 +202,7 @@ class ObsidianContainer(containers.DeclarativeContainer):
     relate_service = providers.Factory(
         ObsidianRelateService,
         note_service=note_service,
-        graph_note_diagnostics_service=graph_note_diagnostics_service,
+        graph_projection_rebuild_service=graph_projection_rebuild_service,
         graph_service=graph_service,
         graph_reader=graph_projection_reader,
         vault_config_store=vault_config_store,

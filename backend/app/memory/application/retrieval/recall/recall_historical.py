@@ -9,6 +9,8 @@ from app.memory.application.retrieval.recall.recall_policy import (
     RecallMatchPolicy,
     RecallScopePolicy,
     RecallStagePolicy,
+    lane_scope_keys,
+    strip_covered_global_scope,
 )
 from app.memory.application.retrieval.recall.recall_result import (
     build_recall_result,
@@ -108,19 +110,28 @@ class HistoricalRecallCascade:
         ):
             projects.append((None, RecallProjectAffinity.GLOBAL))
         seen_project_lanes: set[tuple[str | None, tuple[ContextScope, ...]]] = set()
+        covered_scopes: set[ContextScope] = set()
+        covered_scope_keys: set[tuple[str | None, ContextScope]] = set()
         effective_strategy = RagStrategy.AUTO
         for project, affinity in projects:
-            scopes = (
-                (ContextScope.GLOBAL,)
-                if affinity is RecallProjectAffinity.GLOBAL
-                else RecallScopePolicy.route_scopes(
-                    request=request,
-                    resolved_scopes=recall_scopes,
-                    project=project,
+            if affinity is RecallProjectAffinity.GLOBAL:
+                if ContextScope.GLOBAL in covered_scopes:
+                    continue
+                scopes = (ContextScope.GLOBAL,)
+            else:
+                scopes = strip_covered_global_scope(
+                    RecallScopePolicy.route_scopes(
+                        request=request,
+                        resolved_scopes=recall_scopes,
+                        project=project,
+                    ),
+                    covered_scopes,
                 )
-            )
-            lane_key = (project, scopes)
-            if lane_key in seen_project_lanes:
+                if not scopes:
+                    continue
+            lane_key = RecallScopePolicy.canonical_lane_key(project, scopes)
+            scope_keys = lane_scope_keys(project, scopes)
+            if lane_key in seen_project_lanes or scope_keys <= covered_scope_keys:
                 continue
             try:
                 pack = await self._temporal_recall_service.recall(
@@ -166,6 +177,8 @@ class HistoricalRecallCascade:
                 degraded_subsystems.append("temporal_recall")
                 continue
             seen_project_lanes.add(lane_key)
+            covered_scopes.update(scopes)
+            covered_scope_keys.update(scope_keys)
             effective_strategy = pack.effective_strategy
             warnings.extend(pack.warnings)
             stage_traces.append(

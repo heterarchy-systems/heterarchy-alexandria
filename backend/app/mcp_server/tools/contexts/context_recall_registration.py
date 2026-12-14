@@ -6,15 +6,12 @@ from collections.abc import Sequence
 
 from mcp.server import MCPServer
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.tools.backend_gateway_policy import (
     DEFAULT_CONTEXT_SEARCH_LIMIT,
     DEFAULT_CONTEXT_SEARCH_STRATEGY,
     bounded_search_limit,
 )
-from app.mcp_server.tools.contexts.context_backend_gateway import (
-    alexandria_context_brief,
-)
+from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextRecallLifecycleStatus,
@@ -33,13 +30,14 @@ from app.shared.types.extra_types import JSONValue
 
 
 def register_context_brief_tool(
-    server: MCPServer, api_client: AlexandriaApiClient
+    server: MCPServer,
+    gateway: McpBackendGateway,
 ) -> None:
     """Register the budgeted Context brief MCP tool.
 
     Args:
         server: MCPServer server receiving tool registrations.
-        api_client: Backend HTTP API client used by tool callbacks.
+        gateway: Backend tool gateway used by tool callbacks.
     """
 
     @server.tool(name="alexandria_context_brief")
@@ -92,8 +90,7 @@ def register_context_brief_tool(
             for pair in (previously_delivered or ())
             if len(pair) == 2
         ]
-        return await alexandria_context_brief(
-            api_client,
+        return await gateway.context_brief(
             ContextBriefRequest(
                 query=query,
                 byte_budget=byte_budget,

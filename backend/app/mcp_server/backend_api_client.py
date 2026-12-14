@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 
 from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
@@ -53,6 +55,20 @@ class AlexandriaApiClient:
         """
         self._settings = settings
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    async def aclose(self) -> None:
+        """Close the persistent async HTTP client if open.
+
+        Returns:
+            None.
+        """
+        client = self._client
+        self._client = None
+        self._client_loop = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
     async def get(self, path: str, params: JSONObject | None = None) -> JSONValue:
         """Send a GET request to the backend.
@@ -127,19 +143,24 @@ class AlexandriaApiClient:
         headers: HttpHeaders = {"Accept": "application/json"}
         if request_body is not None:
             headers["Content-Type"] = "application/json"
-        try:
-            async with httpx.AsyncClient(
+        current_loop = asyncio.get_running_loop()
+        client = self._client
+        if client is None or client.is_closed or self._client_loop is not current_loop:
+            client = httpx.AsyncClient(
                 base_url=self._settings.base_url,
                 timeout=httpx.Timeout(self._settings.timeout),
                 transport=self._transport,
-            ) as client:
-                response = await client.request(
-                    method,
-                    path,
-                    params=_query_params(params),
-                    content=request_body,
-                    headers=headers,
-                )
+            )
+            self._client = client
+            self._client_loop = current_loop
+        try:
+            response = await client.request(
+                method,
+                path,
+                params=_query_params(params),
+                content=request_body,
+                headers=headers,
+            )
         except httpx.RequestError as exc:
             message = str(exc)
             raise AlexandriaApiError(0, message) from exc
@@ -167,6 +188,9 @@ def _query_params(params: JSONObject | None) -> list[tuple[str, QueryParamValue]
             continue
         if isinstance(value, list):
             compact.extend((key, str(item)) for item in value)
+            continue
+        if isinstance(value, bool):
+            compact.append((key, "true" if value else "false"))
             continue
         compact.append((key, str(value)))
     return compact

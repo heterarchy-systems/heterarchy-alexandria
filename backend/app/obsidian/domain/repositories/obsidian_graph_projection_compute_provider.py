@@ -7,24 +7,27 @@ from abc import ABC, abstractmethod
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjectionSourceSnapshot,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianEdge, ObsidianNote
+from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (
+    ObsidianGraphProjectionSourceEdge,
+    ObsidianGraphProjectionSourceNote,
+)
 
 
 class IObsidianGraphProjectionComputeProvider(ABC):
-    """Compute one projection snapshot from already-loaded typed source rows."""
+    """Compute one projection snapshot from already-loaded lightweight source rows."""
 
     @abstractmethod
     def compute(
         self,
-        notes: tuple[ObsidianNote, ...],
-        edges: tuple[ObsidianEdge, ...],
+        notes: tuple[ObsidianGraphProjectionSourceNote, ...],
+        edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
         batch_size: int,
     ) -> ObsidianGraphProjectionSourceSnapshot:
         """Return a deterministic source snapshot without persistence effects.
 
         Args:
-            notes: Typed note rows loaded by the Python repository boundary.
-            edges: Typed edge rows loaded by the Python repository boundary.
+            notes: Lightweight note rows loaded by the Python repository boundary.
+            edges: Lightweight edge rows loaded by the Python repository boundary.
             batch_size: Maximum nodes and edges per projection write batch.
 
         Returns:

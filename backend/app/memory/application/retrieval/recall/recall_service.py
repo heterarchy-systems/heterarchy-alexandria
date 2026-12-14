@@ -14,6 +14,8 @@ from app.memory.application.retrieval.recall.recall_policy import (
     RecallMatchPolicy,
     RecallScopePolicy,
     RecallStagePolicy,
+    lane_scope_keys,
+    strip_covered_global_scope,
 )
 from app.memory.application.retrieval.recall.recall_request_cache import (
     recall_request_cache_scope,
@@ -156,6 +158,8 @@ class RecallService:
             raw_matches: list[RecallMatch] = []
             effective_strategies: list[RagStrategy] = []
             executed_lanes: set[tuple[str | None, tuple[ContextScope, ...]]] = set()
+            covered_scopes: set[ContextScope] = set()
+            covered_scope_keys: set[tuple[str | None, ContextScope]] = set()
             primary_project = normalized.project
             primary_scopes = RecallScopePolicy.route_scopes(
                 request=normalized,
@@ -176,7 +180,16 @@ class RecallService:
                 strategy=RagStrategy.HYBRID,
             )
             if primary_semantic.trace.status is RecallStageStatus.ATTEMPTED:
-                executed_lanes.add((primary_project, primary_scopes))
+                executed_lanes.add(
+                    RecallScopePolicy.canonical_lane_key(
+                        primary_project,
+                        primary_scopes,
+                    )
+                )
+                covered_scopes.update(primary_scopes)
+                covered_scope_keys.update(
+                    lane_scope_keys(primary_project, primary_scopes)
+                )
             stage_traces.append(primary_semantic.trace)
             raw_matches.extend(
                 with_provenance(
@@ -204,12 +217,24 @@ class RecallService:
                 related_projects = ()
             if not RecallMatchPolicy.has_confident(raw_matches):
                 for project in related_projects:
-                    related_scopes = RecallScopePolicy.route_scopes(
-                        request=normalized,
-                        resolved_scopes=recall_scopes,
-                        project=project,
+                    related_scopes = strip_covered_global_scope(
+                        RecallScopePolicy.route_scopes(
+                            request=normalized,
+                            resolved_scopes=recall_scopes,
+                            project=project,
+                        ),
+                        covered_scopes,
                     )
-                    if (project, related_scopes) in executed_lanes:
+                    related_lane = RecallScopePolicy.canonical_lane_key(
+                        project,
+                        related_scopes,
+                    )
+                    related_scope_keys = lane_scope_keys(project, related_scopes)
+                    if (
+                        not related_scopes
+                        or related_lane in executed_lanes
+                        or related_scope_keys <= covered_scope_keys
+                    ):
                         stage_traces.append(
                             RecallStageTrace(
                                 route=RecallRoute.RELATED_PROJECT_SEMANTIC,
@@ -230,7 +255,9 @@ class RecallService:
                         strategy=RagStrategy.HYBRID,
                     )
                     if related_semantic.trace.status is RecallStageStatus.ATTEMPTED:
-                        executed_lanes.add((project, related_scopes))
+                        executed_lanes.add(related_lane)
+                        covered_scopes.update(related_scopes)
+                        covered_scope_keys.update(related_scope_keys)
                     stage_traces.append(related_semantic.trace)
                     raw_matches.extend(
                         with_provenance(
@@ -259,7 +286,11 @@ class RecallService:
                 or ContextScope.GLOBAL in recall_scopes
             ):
                 global_scopes = (ContextScope.GLOBAL,)
-                if (None, global_scopes) in executed_lanes:
+                global_lane = RecallScopePolicy.canonical_lane_key(None, global_scopes)
+                if (
+                    ContextScope.GLOBAL in covered_scopes
+                    or global_lane in executed_lanes
+                ):
                     stage_traces.append(
                         RecallStageTrace(
                             route=RecallRoute.GLOBAL_SEMANTIC,

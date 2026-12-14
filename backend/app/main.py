@@ -7,7 +7,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio.to_thread
-import httpx
 from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,7 +14,6 @@ from app.connections.interface.routers.connection_hub_router import (
     router as connection_hub_router,
 )
 from app.container import ApplicationContainer
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.http_auth_factory import build_mcp_http_auth_gate
 from app.mcp_server.http_mount import (
     MCP_HTTP_MOUNT_PATH,
@@ -26,7 +24,7 @@ from app.mcp_server.interface.routers.protected_resource_metadata_router import 
     router as protected_resource_metadata_router,
 )
 from app.mcp_server.local_oauth.runtime import build_local_mcp_oauth_runtime
-from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
+from app.mcp_server.tools.in_process_backend_gateway import InProcessMcpBackendGateway
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
@@ -45,6 +43,9 @@ from app.memory.interface.routers.context_retrieval_router import (
 )
 from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
+)
+from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
+    IObsidianGraphProjectionReader,
 )
 from app.obsidian.interface.routers.obsidian_router import router as obsidian_router
 from app.operations.application.maintenance_job_queue import (
@@ -73,6 +74,7 @@ from app.platform.middleware.public_surface_access import (
 )
 from app.platform.middleware.request_logging import install_request_logging_middleware
 from app.platform.middleware.status_cache import install_status_cache_middleware
+from app.shared.exceptions.obsidian_exceptions import ObsidianGraphUnavailableError
 from app.shared.infrastructure.database import Database
 
 logger = logging.getLogger(__name__)
@@ -135,7 +137,7 @@ async def _startup_background_warmup_and_recovery(
     maintenance_queue: MaintenanceJobSubmitter | None,
     embedding_config: EmbeddingConfig,
 ) -> None:
-    """Pre-warm ONNX embeddings off-loop and enqueue durable startup recovery.
+    """Pre-warm graph projection, ONNX embeddings, and startup embedding recovery.
 
     Args:
         container: Root application container.
@@ -143,6 +145,39 @@ async def _startup_background_warmup_and_recovery(
         maintenance_queue: Shared PostgreSQL maintenance job submitter when enabled.
         embedding_config: Validated embedding configuration.
     """
+    try:
+        async with database.request_session() as session:
+            try:
+                graph_projection_reader: IObsidianGraphProjectionReader = (
+                    await resolve_provider(container.graph_projection_reader)
+                )
+                projection_state = await graph_projection_reader.state()
+            finally:
+                await session.rollback()
+        logger.info(
+            "startup graph projection warmup completed",
+            extra={
+                "event": "startup_graph_projection_warmup_completed",
+                "attributes": {
+                    "initialized": projection_state.initialized,
+                    "run_id": projection_state.run_id,
+                },
+            },
+        )
+    except (
+        ObsidianGraphUnavailableError,
+        OSError,
+        RuntimeError,
+        SQLAlchemyError,
+        TimeoutError,
+        ValueError,
+    ):
+        logger.warning(
+            "startup graph projection warmup failed",
+            extra={"event": "startup_graph_projection_warmup_failed"},
+            exc_info=True,
+        )
+
     if embedding_config.rag_vector_enabled:
         try:
             warmed = await anyio.to_thread.run_sync(
@@ -228,7 +263,7 @@ def create_app(container: ApplicationContainer) -> FastAPI:
     embedding_config = container.embedding_config()
     # Validate every service feature before serving, without opening resources.
     container.vault_config()
-    mcp_api_config = container.mcp_api_config()
+    container.mcp_api_config()
     container.memory.context_retrieval_runtime.enable_async_mode()
     container.memory.context_search_service.enable_async_mode()
     container.memory.context_maintenance_service.enable_async_mode()
@@ -284,35 +319,25 @@ def create_app(container: ApplicationContainer) -> FastAPI:
                     secret_cipher=secret_cipher,
                 )
             app.state.local_mcp_oauth_runtime = local_oauth_runtime
-            if (
-                embedding_config.rag_vector_enabled
-                or embedding_config.rag_embedding_recovery_on_startup
-            ):
-                embedding_recovery_task = asyncio.create_task(
-                    _startup_background_warmup_and_recovery(
-                        container=container,
-                        database=database,
-                        maintenance_queue=maintenance_queue,
-                        embedding_config=embedding_config,
-                    ),
-                    name="alexandria-startup-warmup-and-recovery",
-                )
+            embedding_recovery_task = asyncio.create_task(
+                _startup_background_warmup_and_recovery(
+                    container=container,
+                    database=database,
+                    maintenance_queue=maintenance_queue,
+                    embedding_config=embedding_config,
+                ),
+                name="alexandria-startup-warmup-and-recovery",
+            )
             lifecycle.dependencies.mark_starting(PlatformDependency.DATABASE)
             lifecycle.mark_running()
             await refresh_dependency_health()
-            mcp_api_client = AlexandriaApiClient(
-                McpApiConfig(
-                    base_url="http://127.0.0.1:8000",
-                    timeout=mcp_api_config.timeout,
-                ),
-                transport=httpx.ASGITransport(
-                    app=_app,
-                    raise_app_exceptions=False,
-                ),
+            mcp_gateway = InProcessMcpBackendGateway(
+                container=container,
+                database=database,
             )
             async with (
                 mcp_streamable_http_lifespan(
-                    client=mcp_api_client,
+                    gateway=mcp_gateway,
                     transport_host=mcp_config.mcp_transport_host,
                     local_oauth_runtime=local_oauth_runtime,
                 ) as mcp_app,

@@ -1971,3 +1971,104 @@ def test_obsidian_vault_apply_preflights_report_before_moves(
 
     assert source_exists is True
     assert destination_exists is False
+
+
+def test_obsidian_indexer_skips_ops_chunks_while_indexing_files_and_edges(
+    tmp_path: Path,
+) -> None:
+    """Operational _Ops notes must index file metadata and graph edges with zero chunks."""
+    from app.obsidian.infrastructure.models.obsidian_index_models import (
+        ObsidianEdgeORM,
+        ObsidianFileORM,
+    )
+
+    async def scenario() -> tuple[int, int, int, int]:
+        database, session, prefixed_service = await _service(
+            tmp_path / "prefixed",
+            alexandria_root="Alexandria",
+        )
+        try:
+            await prefixed_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Target Note",
+                    body="# Target Note\n\nRecallable target.",
+                    alexandria_type=AlexandriaNoteType.JOB_PLAN,
+                    note_id="ops_target_note",
+                    relative_path="Alexandria/Indexes/Target Note.md",
+                )
+            )
+            await prefixed_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Ops Report",
+                    body="# Ops Report\n\nLinks to [[Alexandria/Indexes/Target Note]].",
+                    alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
+                    note_id="ops_prefixed_report",
+                    relative_path="Alexandria/_Ops/Reports/ops-report.md",
+                )
+            )
+            prefixed_file = await session.get(ObsidianFileORM, "ops_prefixed_report")
+            prefixed_chunks = (
+                await session.scalars(
+                    select(ObsidianChunkORM).where(
+                        ObsidianChunkORM.note_id == "ops_prefixed_report"
+                    )
+                )
+            ).all()
+            prefixed_edges = (
+                await session.scalars(
+                    select(ObsidianEdgeORM).where(
+                        ObsidianEdgeORM.source_note_id == "ops_prefixed_report"
+                    )
+                )
+            ).all()
+            target_chunks = (
+                await session.scalars(
+                    select(ObsidianChunkORM).where(
+                        ObsidianChunkORM.note_id == "ops_target_note"
+                    )
+                )
+            ).all()
+            assert prefixed_file is not None
+        finally:
+            await session.close()
+            await database.shutdown()
+
+        root_db, root_session, root_service = await _service(
+            tmp_path / "root",
+            alexandria_root=".",
+        )
+        try:
+            await root_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Root Ops Report",
+                    body="# Root Ops Report\n\nVault-root operational transcript.",
+                    alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
+                    note_id="ops_root_report",
+                    relative_path="_Ops/Transcripts/root-report.md",
+                )
+            )
+            root_chunks = (
+                await root_session.scalars(
+                    select(ObsidianChunkORM).where(
+                        ObsidianChunkORM.note_id == "ops_root_report"
+                    )
+                )
+            ).all()
+        finally:
+            await root_session.close()
+            await root_db.shutdown()
+
+        return (
+            len(prefixed_chunks),
+            len(prefixed_edges),
+            len(target_chunks),
+            len(root_chunks),
+        )
+
+    prefixed_chunk_count, prefixed_edge_count, target_chunk_count, root_chunk_count = (
+        anyio.run(scenario)
+    )
+    assert prefixed_chunk_count == 0
+    assert prefixed_edge_count == 1
+    assert target_chunk_count >= 1
+    assert root_chunk_count == 0

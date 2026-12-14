@@ -1267,3 +1267,168 @@ def test_implementation_history_legacy_kind_does_not_break_context_search(
 
     assert context_ids == ["obsidian:implementation_history_recall_regression"]
     assert kinds == [ContextKind.MEMORY]
+
+
+def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
+    tmp_path: Path,
+) -> None:
+    """Batched FTS variants run in 1 SQL query and _Ops/ chunks never enter embedding status."""
+
+    async def scenario() -> None:
+        provider = KeywordEmbeddingProvider()
+        fingerprint_key = provider.fingerprint().key()
+        async with (
+            _temporary_database(tmp_path / "batch-fts-ops.db") as database,
+            database.session() as session,
+        ):
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
+                vault_path=str(tmp_path / "vault"),
+                alexandria_root="Alexandria",
+            )
+            await obsidian_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="검색 품질 아키텍처",
+                    body="# 검색 품질\n\n검색 품질 랭킹 계약 문서.",
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                    note_id="korean_fts_target",
+                    project="heterarchy-alexandria",
+                    status="active",
+                    frontmatter={"scope": "PROJECT"},
+                )
+            )
+            await obsidian_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Root Operational Log",
+                    body="# Operational\n\n비소환 운영 로그.",
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                    note_id="ops_root_noise",
+                    relative_path="_Ops/Logs/ops_root_noise.md",
+                    project="heterarchy-alexandria",
+                    status="active",
+                    frontmatter={"scope": "PROJECT"},
+                )
+            )
+            await obsidian_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Prefixed Operational Report",
+                    body="# Operational\n\n프리픽스 운영 리포트.",
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                    note_id="ops_prefixed_noise",
+                    relative_path="Alexandria/_Ops/Reports/ops_prefixed_noise.md",
+                    project="heterarchy-alexandria",
+                    status="active",
+                    frontmatter={"scope": "PROJECT"},
+                )
+            )
+            await session.commit()
+
+            service = create_context_services(
+                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                session=session,
+                embedding_provider=provider,
+                vector_retrieval_enabled=True,
+            )
+            fts_sql_statements: list[str] = []
+
+            def record_sql(
+                _conn: object,
+                _cursor: object,
+                statement: str,
+                _parameters: object,
+                _context: object,
+                _executemany: bool,
+            ) -> None:
+                lowered = statement.casefold()
+                if "to_tsquery" in lowered or "@@" in lowered:
+                    fts_sql_statements.append(lowered)
+
+            event.listen(
+                database.engine.sync_engine,
+                "before_cursor_execute",
+                record_sql,
+            )
+            try:
+                pack = await service.retrieval.search(
+                    query="검색 품질 개선을 위해서 뭐가 있을까요?",
+                    strategy=RagStrategy.FTS_ONLY,
+                    limit=5,
+                    project="heterarchy-alexandria",
+                )
+            finally:
+                event.remove(
+                    database.engine.sync_engine,
+                    "before_cursor_execute",
+                    record_sql,
+                )
+
+            assert [m.context.id for m in pack.matches] == [
+                "obsidian:korean_fts_target"
+            ]
+            assert len(fts_sql_statements) == 1
+
+            source = SqlAlchemyObsidianContextSearchSource(session=session)
+            missing_before = await source.chunks_missing_embeddings(
+                model_name=provider.model_name,
+                dimensions=provider.dimensions,
+                fingerprint_key=fingerprint_key,
+                limit=50,
+                force=True,
+            )
+            assert {chunk.context_id for chunk in missing_before} == {
+                "obsidian:korean_fts_target"
+            }
+
+            reindex_result = await service.maintenance.reindex_embeddings(
+                limit=50,
+                force=True,
+            )
+            assert reindex_result.updated == len(missing_before)
+
+            status_sql_statements: list[str] = []
+
+            def record_status_sql(
+                _conn: object,
+                _cursor: object,
+                statement: str,
+                _parameters: object,
+                _context: object,
+                _executemany: bool,
+            ) -> None:
+                status_sql_statements.append(statement.casefold())
+
+            event.listen(
+                database.engine.sync_engine,
+                "before_cursor_execute",
+                record_status_sql,
+            )
+            try:
+                index_state = await source.embedding_index_status(
+                    model_name=provider.model_name,
+                    dimensions=provider.dimensions,
+                    fingerprint_key=fingerprint_key,
+                )
+                source_status = await source.embedding_source_status(
+                    model_name=provider.model_name,
+                    dimensions=provider.dimensions,
+                    fingerprint_key=fingerprint_key,
+                    current_fingerprint=provider.fingerprint().identity_payload(),
+                )
+            finally:
+                event.remove(
+                    database.engine.sync_engine,
+                    "before_cursor_execute",
+                    record_status_sql,
+                )
+
+            assert index_state is RagHealthState.HEALTHY
+            assert source_status.status is RagHealthState.HEALTHY
+            assert source_status.total_rows == len(missing_before)
+            assert source_status.current_rows == len(missing_before)
+            assert source_status.missing_rows == 0
+            assert source_status.stale_rows == 0
+            assert any("group by" in stmt for stmt in status_sql_statements)
+            assert all("array_agg" not in stmt for stmt in status_sql_statements)
+            assert all("trim(" not in stmt for stmt in status_sql_statements)
+
+    anyio.run(scenario)

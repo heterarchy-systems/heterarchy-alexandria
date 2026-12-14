@@ -447,3 +447,68 @@ def test_exact_read_maps_malformed_source_to_typed_validation_error(
 
     with pytest.raises(ObsidianValidationError, match="FRONTMATTER_PARSE_ERROR"):
         anyio.run(service.read_note_by_path, relative_path)
+
+
+def test_unified_notes_http_route_supports_parsed_and_raw_selectors(
+    tmp_path: Path,
+) -> None:
+    """GET /obsidian/notes serves path, note_id, and raw reads while rejecting bad selectors."""
+    from fastapi.testclient import TestClient
+    from tests.config_test_data import application_container
+
+    from app.main import app as default_app, create_app
+
+    relative_path = "Alexandria/Notes/UnifiedRead.md"
+    _source_path(
+        tmp_path,
+        relative_path,
+        _markdown("unified-note-id", "Unified Read", "unified body"),
+    )
+    isolated_app = create_app(
+        application_container(
+            obsidian_vault_path=str(tmp_path / "vault"),
+            alexandria_obsidian_root="Alexandria",
+            obsidian_vault_config_path=str(tmp_path / "vault-config.json"),
+            rag_embedding_recovery_on_startup=False,
+            mcp_auth_mode="none",
+        )
+    )
+    openapi_paths = set(isolated_app.openapi()["paths"])
+    assert "/obsidian/notes" in openapi_paths
+    assert "/obsidian/notes/{note_id}" in openapi_paths
+    assert "/obsidian/notes/by-path" not in openapi_paths
+    assert "/obsidian/notes/raw" not in openapi_paths
+    assert "/obsidian/notes/body-patch" not in openapi_paths
+
+    try:
+        with TestClient(isolated_app, raise_server_exceptions=False) as client:
+            by_path = client.get("/obsidian/notes", params={"path": relative_path})
+            by_id = client.get("/obsidian/notes", params={"note_id": "unified-note-id"})
+            raw_read = client.get(
+                "/obsidian/notes",
+                params={"path": relative_path, "raw": "true"},
+            )
+            missing_selector = client.get("/obsidian/notes")
+            conflicting_selectors = client.get(
+                "/obsidian/notes",
+                params={"path": relative_path, "note_id": "unified-note-id"},
+            )
+    finally:
+        default_app.state.container.wire(
+            packages=[
+                "app.connections.interface.routers",
+                "app.memory.interface.routers",
+                "app.obsidian.interface.routers",
+                "app.operations.interface.routers",
+            ]
+        )
+
+    assert by_path.status_code == 200
+    assert by_path.json()["id"] == "unified-note-id"
+    assert by_id.status_code == 200
+    assert by_id.json()["path"] == relative_path
+    assert raw_read.status_code == 200
+    assert raw_read.json()["parse_status"] == "OK"
+    assert raw_read.json()["relative_path"] == relative_path
+    assert missing_selector.status_code == 400
+    assert conflicting_selectors.status_code == 400

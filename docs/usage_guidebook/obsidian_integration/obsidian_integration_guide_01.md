@@ -180,7 +180,7 @@ Read a canonical note by its vault-relative path:
 
 ```bash
 curl -fsS \
-  'http://127.0.0.1:8000/obsidian/notes/by-path?path=START_HERE.md' | jq
+  'http://127.0.0.1:8000/obsidian/notes?path=START_HERE.md' | jq
 ```
 
 Create or update notes through `alexandria_verified_upsert` or `heterarchy-alexandria notes {create,update}`, and rebuild the index after manual vault edits:

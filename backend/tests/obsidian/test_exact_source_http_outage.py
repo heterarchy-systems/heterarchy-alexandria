@@ -53,11 +53,14 @@ def test_exact_source_http_remains_readable_when_database_cannot_connect(
             TestClient(application, raise_server_exceptions=False) as client,
         ):
             by_path = client.get(
-                "/obsidian/notes/by-path", params={"path": "Alexandria/source.md"}
+                "/obsidian/notes", params={"path": "Alexandria/source.md"}
+            )
+            by_id_query = client.get(
+                "/obsidian/notes", params={"note_id": "cold-source"}
             )
             by_id = client.get("/obsidian/notes/cold-source")
             missing = client.get("/obsidian/notes/not-present")
-    for response in (by_path, by_id):
+    for response in (by_path, by_id_query, by_id):
         assert response.status_code == 200, response.text
         payload = response.json()
         assert payload["id"] == "cold-source"

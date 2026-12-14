@@ -16,7 +16,7 @@ from app.memory.domain.event_enum.context_enums import (
     ContextStorageStatus,
     MemoryFunction,
 )
-from app.shared.schemas.common_schemas import StrictSchemaModel
+from app.shared.schemas.common_schemas import StrictSchemaModel, exclude_none_field
 from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.types.extra_types import JSONObject
 
@@ -29,23 +29,27 @@ class ContextProvenanceResponse(StrictSchemaModel):
         Field(
             description="Source actor identifier for this context provenance response."
         ),
-    ]
+        exclude_none_field(),
+    ] = None
     source_actor_type: Annotated[
         ContextSourceType | None,
         Field(description="Source actor type for this context provenance response."),
-    ]
+        exclude_none_field(),
+    ] = None
     source_run_id: Annotated[
         str | None,
         Field(
             description="Source run identifier for this context provenance response."
         ),
-    ]
+        exclude_none_field(),
+    ] = None
     external_run_id: Annotated[
         str | None,
         Field(
             description="External run identifier for this context provenance response."
         ),
-    ]
+        exclude_none_field(),
+    ] = None
     artifact_refs: Annotated[
         list[str],
         Field(description="Artifact refs for this context provenance response."),
@@ -57,7 +61,8 @@ class ContextProvenanceResponse(StrictSchemaModel):
     confidence: Annotated[
         ContextImportance | None,
         Field(description="Confidence for this context provenance response."),
-    ]
+        exclude_none_field(),
+    ] = None
 
 
 class ContextLifecycleResponse(StrictSchemaModel):
@@ -70,22 +75,27 @@ class ContextLifecycleResponse(StrictSchemaModel):
     content_hash: Annotated[
         str | None,
         Field(description="Content hash for this context lifecycle response."),
-    ]
+        exclude_none_field(),
+    ] = None
     version: Annotated[
-        int | None, Field(description="Version for this context lifecycle response.")
-    ]
+        int | None,
+        Field(description="Version for this context lifecycle response."),
+        exclude_none_field(),
+    ] = None
     supersedes_context_id: Annotated[
         str | None,
         Field(
             description="Supersedes context identifier for this context lifecycle response."
         ),
-    ]
+        exclude_none_field(),
+    ] = None
     superseded_by_context_id: Annotated[
         str | None,
         Field(
             description="Superseded by context identifier for this context lifecycle response."
         ),
-    ]
+        exclude_none_field(),
+    ] = None
 
 
 class ContextResponse(StrictSchemaModel):
@@ -102,7 +112,8 @@ class ContextResponse(StrictSchemaModel):
     memory_function: Annotated[
         MemoryFunction | None,
         Field(description="Functional memory role for this context response."),
-    ]
+        exclude_none_field(),
+    ] = None
     title: Annotated[str, Field(description="Title for this context response.")]
     summary: Annotated[str, Field(description="Summary for this context response.")]
     content: Annotated[str, Field(description="Content for this context response.")]
@@ -111,23 +122,33 @@ class ContextResponse(StrictSchemaModel):
         Field(description="Content format for this context response."),
     ]
     project: Annotated[
-        str | None, Field(description="Project for this context response.")
-    ]
+        str | None,
+        Field(description="Project for this context response."),
+        exclude_none_field(),
+    ] = None
     scope: Annotated[
         ContextScope, Field(description="Scope for this context response.")
     ]
     workspace_id: Annotated[
-        str | None, Field(description="Workspace identifier for this context response.")
-    ]
+        str | None,
+        Field(description="Workspace identifier for this context response."),
+        exclude_none_field(),
+    ] = None
     agent_id: Annotated[
-        str | None, Field(description="Agent identifier for this context response.")
-    ]
+        str | None,
+        Field(description="Agent identifier for this context response."),
+        exclude_none_field(),
+    ] = None
     user_id: Annotated[
-        str | None, Field(description="User identifier for this context response.")
-    ]
+        str | None,
+        Field(description="User identifier for this context response."),
+        exclude_none_field(),
+    ] = None
     session_id: Annotated[
-        str | None, Field(description="Session identifier for this context response.")
-    ]
+        str | None,
+        Field(description="Session identifier for this context response."),
+        exclude_none_field(),
+    ] = None
     visibility: Annotated[
         ContextScope, Field(description="Visibility for this context response.")
     ]
@@ -163,8 +184,10 @@ class ContextResponse(StrictSchemaModel):
         list[str], Field(description="Warnings for this context response.")
     ]
     restore_prompt: Annotated[
-        str | None, Field(description="Restore prompt for this context response.")
-    ]
+        str | None,
+        Field(description="Restore prompt for this context response."),
+        exclude_none_field(),
+    ] = None
     metadata: Annotated[
         JSONObject, Field(description="Metadata for this context response.")
     ]
@@ -179,15 +202,18 @@ class ContextResponse(StrictSchemaModel):
     last_accessed_at: Annotated[
         AwareTimestamp | None,
         Field(description="Last accessed at for this context response."),
-    ]
+        exclude_none_field(),
+    ] = None
     expires_at: Annotated[
         AwareTimestamp | None,
         Field(description="Expires at for this context response."),
-    ]
+        exclude_none_field(),
+    ] = None
     archived_at: Annotated[
         AwareTimestamp | None,
         Field(description="Archived at for this context response."),
-    ]
+        exclude_none_field(),
+    ] = None
     access_count: Annotated[
         int, Field(description="Access count for this context response.")
     ]

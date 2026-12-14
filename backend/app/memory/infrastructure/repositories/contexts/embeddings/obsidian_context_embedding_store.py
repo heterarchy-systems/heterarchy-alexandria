@@ -98,7 +98,7 @@ def _fingerprint_branch(
         .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
         .where(*_default_recall_visibility_conditions())
         .where(condition)
-        .where(func.length(func.trim(ObsidianChunkORM.text)) > 0)
+        .where(ObsidianChunkORM.token_count > 0)
         .limit(1)
     )
 
@@ -141,7 +141,7 @@ class ObsidianContextEmbeddingStore:
             select(ObsidianChunkORM, ObsidianFileORM.title)
             .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
             .where(*_default_recall_visibility_conditions())
-            .where(func.length(func.trim(ObsidianChunkORM.text)) > 0)
+            .where(ObsidianChunkORM.token_count > 0)
         )
         if note_ids is not None:
             statement = statement.where(ObsidianChunkORM.note_id.in_(note_ids))
@@ -232,26 +232,11 @@ class ObsidianContextEmbeddingStore:
             Obsidian source embedding diagnostics without vector column detoasting.
         """
         del model_name, dimensions
-        row = (
+        grouped_rows = (
             await self._session.execute(
                 select(
+                    ObsidianChunkORM.embedding_fingerprint_key,
                     func.count(ObsidianChunkORM.id),
-                    func.count(ObsidianChunkORM.id).filter(
-                        ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key
-                    ),
-                    func.count(ObsidianChunkORM.id).filter(
-                        ObsidianChunkORM.embedding_fingerprint_key.is_(None)
-                    ),
-                    func.count(ObsidianChunkORM.id).filter(
-                        and_(
-                            ObsidianChunkORM.embedding_fingerprint_key.is_not(None),
-                            ObsidianChunkORM.embedding_fingerprint_key
-                            != fingerprint_key,
-                        )
-                    ),
-                    func.array_agg(
-                        func.distinct(ObsidianChunkORM.embedding_fingerprint_key)
-                    ).filter(ObsidianChunkORM.embedding_fingerprint_key.is_not(None)),
                 )
                 .join(
                     ObsidianFileORM,
@@ -259,19 +244,32 @@ class ObsidianContextEmbeddingStore:
                 )
                 .where(
                     *_default_recall_visibility_conditions(),
-                    func.length(func.trim(ObsidianChunkORM.text)) > 0,
+                    ObsidianChunkORM.token_count > 0,
                 )
+                .group_by(ObsidianChunkORM.embedding_fingerprint_key)
             )
-        ).one()
-        total = int(row[0] or 0)
-        current = int(row[1] or 0)
-        missing = int(row[2] or 0)
-        incompatible = int(row[3] or 0)
-        raw_keys: Sequence[str | None] = row[4] or ()
+        ).all()
+        total = 0
+        current = 0
+        missing = 0
+        incompatible = 0
+        raw_keys: list[str] = []
+        for raw_key, raw_count in grouped_rows:
+            count = int(raw_count or 0)
+            total += count
+            if raw_key is None:
+                missing += count
+            else:
+                key_text = str(raw_key)
+                raw_keys.append(key_text)
+                if key_text == fingerprint_key:
+                    current += count
+                else:
+                    incompatible += count
+        raw_keys.sort()
         stored_fingerprints = tuple(
             _decode_fingerprint_key(raw_key) or {"fingerprint_key": raw_key}
             for raw_key in raw_keys
-            if raw_key is not None
         )
         stale = max(total - current, 0)
         requires_reindex = incompatible > 0 or (total > 0 and current == 0)

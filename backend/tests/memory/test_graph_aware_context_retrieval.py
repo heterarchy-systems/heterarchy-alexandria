@@ -124,6 +124,8 @@ class _HybridSearchSource(IContextSearchSource):
 
 
 class _HybridEmbeddingService:
+    vector_recall = None
+
     def __init__(self, vector_matches: list[ContextSearchMatch]) -> None:
         self._vector_matches = vector_matches
 

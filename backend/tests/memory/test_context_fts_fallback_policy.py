@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import cast
 
@@ -19,9 +20,16 @@ from app.memory.application.contexts.records.context_search_service import (
 from app.memory.application.retrieval.context_retrieval_lane_executor import (
     ContextRetrievalLaneExecutor,
 )
+from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
+    FakeEmbeddingProvider,
+)
+from app.memory.application.retrieval.recall.recall_request_cache import (
+    recall_request_cache_scope,
+)
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextFtsRecall,
     ContextRecallFilter,
+    ContextVectorRecall,
     ScopeIdentity,
 )
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
@@ -37,22 +45,41 @@ class _FakeContext:
 
 
 @dataclass(frozen=True, slots=True)
+class _FakeChunk:
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
 class _FakeMatch:
     context: _FakeContext
+    chunk: _FakeChunk
     score: float
+    fts_score: float | None = 1.0
+    vector_score: float | None = None
+    graph_score: float | None = None
+    why_retrieved: str = "test"
 
 
 class _RecordingFtsSource:
     def __init__(self, responses: dict[str, list[ContextSearchMatch]]) -> None:
         self.queries: list[str] = []
+        self.batch_calls: list[tuple[str, ...]] = []
         self._responses = responses
 
     async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        self.queries.append(recall.query)
-        return self._responses.get(recall.query, [])
+        variants = recall.queries if recall.queries else (recall.query,)
+        self.batch_calls.append(variants)
+        for variant in variants:
+            self.queries.append(variant)
+            matches = self._responses.get(variant, [])
+            if matches:
+                return matches
+        return []
 
 
 class _FailingEmbeddingService:
+    vector_recall = None
+
     async def recall_health(self) -> None:
         raise AssertionError("FTS_ONLY must not probe vector dependency health")
 
@@ -60,7 +87,11 @@ class _FailingEmbeddingService:
 def _match(context_id: str, score: float = 1.0) -> ContextSearchMatch:
     return cast(
         ContextSearchMatch,
-        _FakeMatch(context=_FakeContext(id=context_id), score=score),
+        _FakeMatch(
+            context=_FakeContext(id=context_id),
+            chunk=_FakeChunk(id=f"chunk-{context_id}"),
+            score=score,
+        ),
     )
 
 
@@ -135,11 +166,12 @@ def test_fts_original_match_stops_before_broader_fallbacks() -> None:
     )
 
     assert [match.context.id for match in matches] == ["original"]
+    assert len(source.batch_calls) == 1
     assert source.queries == [query]
 
 
 def test_fts_empty_original_uses_first_nonempty_focused_fallback() -> None:
-    """Focused lexical variants should remain fallback lanes when the original is empty."""
+    """Focused lexical variants should execute in one batched source call."""
     query = "검색 품질 개선을 위해서 뭐가 있을까요?"
     focused = "검색 품질"
     source = _RecordingFtsSource({focused: [_match("focused")]})
@@ -154,4 +186,101 @@ def test_fts_empty_original_uses_first_nonempty_focused_fallback() -> None:
     )
 
     assert [match.context.id for match in matches] == ["focused"]
+    assert len(source.batch_calls) == 1
+    assert len(source.batch_calls[0]) > 1
     assert source.queries == [query, "검색 품질 개선을", focused]
+
+
+def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -> None:
+    """HYBRID must overlap off-thread embed_query with FTS and serialize SQL calls."""
+    embed_started = threading.Event()
+    fts_observed_embed = threading.Event()
+
+    class _SyncProofProvider(FakeEmbeddingProvider):
+        def __init__(self) -> None:
+            super().__init__(dimensions=4)
+            self.embed_calls = 0
+
+        def embed_query(self, text: str) -> list[float]:
+            self.embed_calls += 1
+            embed_started.set()
+            assert fts_observed_embed.wait(timeout=3.0)
+            return super().embed_query(text)
+
+    class _OverlapSource:
+        def __init__(self) -> None:
+            self.in_sql = False
+            self.concurrent_sql_detected = False
+            self.vector_calls = 0
+
+        async def search_fts(
+            self, recall: ContextFtsRecall
+        ) -> list[ContextSearchMatch]:
+            del recall
+            if self.in_sql:
+                self.concurrent_sql_detected = True
+            self.in_sql = True
+            try:
+                assert await anyio.to_thread.run_sync(
+                    lambda: embed_started.wait(timeout=3.0)
+                )
+                fts_observed_embed.set()
+                return [_match("fts-hit", score=0.9)]
+            finally:
+                self.in_sql = False
+
+        async def search_vector(
+            self, recall: ContextVectorRecall
+        ) -> list[ContextSearchMatch]:
+            del recall
+            if self.in_sql:
+                self.concurrent_sql_detected = True
+            self.in_sql = True
+            try:
+                self.vector_calls += 1
+                return [_match("vec-hit", score=0.8)]
+            finally:
+                self.in_sql = False
+
+    provider = _SyncProofProvider()
+    source = _OverlapSource()
+    kernel = TestContextRetrievalKernelProvider()
+    sources = [cast(IContextSearchSource, source)]
+    embedding = ContextEmbeddingService(
+        provider=provider,
+        vector_retrieval_enabled=True,
+        search_sources=sources,
+        retrieval_kernel_provider=kernel,
+    )
+    executor = ContextRetrievalLaneExecutor(
+        search_sources=sources,
+        embedding_service=embedding,
+        retrieval_kernel_provider=kernel,
+    )
+    recall_filter = _recall("hybrid overlap query").recall_filter
+
+    async def scenario() -> tuple[list[ContextSearchMatch], list[ContextSearchMatch]]:
+        with recall_request_cache_scope():
+            cold = await executor.retrieve(
+                "hybrid overlap query",
+                RagStrategy.HYBRID,
+                5,
+                recall_filter,
+                None,
+            )
+            warm = await executor.retrieve(
+                "hybrid overlap query",
+                RagStrategy.HYBRID,
+                5,
+                recall_filter,
+                None,
+            )
+            return cold, warm
+
+    cold_matches, warm_matches = anyio.run(scenario)
+
+    assert not source.concurrent_sql_detected
+    assert provider.embed_calls == 1
+    assert source.vector_calls == 2
+    assert {m.context.id for m in cold_matches} == {"fts-hit", "vec-hit"}
+    assert {m.context.id for m in warm_matches} == {"fts-hit", "vec-hit"}

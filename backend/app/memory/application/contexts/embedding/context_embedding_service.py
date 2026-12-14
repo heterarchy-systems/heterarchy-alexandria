@@ -77,6 +77,16 @@ class ContextEmbeddingService:
         """Return the embedding fingerprint captured at engine construction."""
         return self._embedding_fingerprint_key
 
+    @property
+    def health_service(self) -> ContextEmbeddingHealthService:
+        """Return the underlying embedding dependency health service."""
+        return self._health_service
+
+    @property
+    def vector_recall(self) -> ContextVectorRecallService:
+        """Return the underlying vector recall service."""
+        return self._vector_recall_service
+
     def health(self) -> RagDependencyHealth:
         """Return current embedding and vector dependency health.
 
@@ -134,12 +144,14 @@ class ContextEmbeddingService:
         self,
         query: str,
         recall_filter: ContextRecallFilter,
+        query_embedding: tuple[float, ...] | None = None,
     ) -> list[ContextSearchMatch]:
         """Search configured sources with one query embedding.
 
         Args:
             query: Search query text.
             recall_filter: Validated recall and scope filters.
+            query_embedding: Optional precomputed query vector tuple.
 
         Returns:
             Ranked vector matches across configured sources.
@@ -147,4 +159,5 @@ class ContextEmbeddingService:
         return await self._vector_recall_service.search(
             query=query,
             recall_filter=recall_filter,
+            query_embedding=query_embedding,
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -30,6 +31,9 @@ class RecallRequestCache:
 
     query_vectors: dict[tuple[str, str], tuple[float, ...]] = field(
         default_factory=dict
+    )
+    inflight_query_vectors: dict[tuple[str, str], asyncio.Future[tuple[float, ...]]] = (
+        field(default_factory=dict)
     )
     recall_health: RagDependencyHealth | None = None
     scope_identities: dict[ScopeIdentityCacheKey, ScopeIdentity] = field(

@@ -18,6 +18,10 @@ from app.mcp_server.tools.contexts.context_recall_registration import (
 from app.mcp_server.tools.contexts.recall_registration import (
     register_high_level_recall_tool,
 )
+from app.mcp_server.tools.mcp_backend_gateway import (
+    HttpMcpBackendGateway,
+    McpBackendGateway,
+)
 from app.mcp_server.tools.obsidian.obsidian_note_registration import (
     register_obsidian_note_tools,
 )
@@ -39,20 +43,26 @@ _LOCAL_TRANSPORT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 def build_mcp_server(
     client: AlexandriaApiClient | None = None,
     local_oauth_runtime: LocalMcpOAuthRuntime | None = None,
+    gateway: McpBackendGateway | None = None,
 ) -> MCPServer:
     """Build the heterarchy-alexandria MCPServer server.
 
     Args:
         client: Optional backend API client for tests.
         local_oauth_runtime: Optional self-hosted OAuth provider and settings.
+        gateway: Optional pre-configured MCP backend tool gateway.
 
     Returns:
         MCPServer server with async tool callbacks registered. Every tool's
         discovery ``_meta`` carries the observation-only tool-set revision
         under ``alexandria.toolset_revision``.
     """
-    api_client = (
-        AlexandriaApiClient(McpApiConfig.from_env()) if client is None else client
+    backend_gateway: McpBackendGateway = (
+        HttpMcpBackendGateway(
+            AlexandriaApiClient(McpApiConfig.from_env()) if client is None else client
+        )
+        if gateway is None
+        else gateway
     )
     instructions = (
         "Core MCP tools: use alexandria_context_brief for budgeted context delivery, "
@@ -82,11 +92,11 @@ def build_mcp_server(
             server=server,
             approval_service=local_oauth_runtime.approval_service,
         )
-    register_context_brief_tool(server, api_client)
-    register_high_level_recall_tool(server, api_client)
-    register_obsidian_note_tools(server, api_client)
-    register_verified_upsert_tools(server, api_client)
-    register_obsidian_relation_tools(server, api_client)
+    register_context_brief_tool(server, backend_gateway)
+    register_high_level_recall_tool(server, backend_gateway)
+    register_obsidian_note_tools(server, backend_gateway)
+    register_verified_upsert_tools(server, backend_gateway)
+    register_obsidian_relation_tools(server, backend_gateway)
     optimize_mcp_server_schemas(server)
     return server
 

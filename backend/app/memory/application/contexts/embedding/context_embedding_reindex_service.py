@@ -146,6 +146,7 @@ class ContextEmbeddingReindexService:
             updated += await source_batch.source.update_chunk_embeddings(updates)
             if self._batch_transaction is not None:
                 await self._batch_transaction.commit_embedding_updates()
+        self._health_service.invalidate_cache()
         return ContextReindexResult(
             scanned=scanned,
             updated=updated,

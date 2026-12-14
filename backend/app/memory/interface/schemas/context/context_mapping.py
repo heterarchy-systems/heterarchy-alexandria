@@ -21,11 +21,42 @@ from app.memory.domain.types.context_payload_types import (
     ContextEmbeddingSourceStatusPayload,
     ContextGraphEvidencePayload,
     ContextLifecyclePayload,
+    ContextMetadataPayload,
     ContextPayload,
     ContextProvenancePayload,
     ContextSearchMatchPayload,
     RagHealthPayload,
 )
+
+_PROMOTED_CONTEXT_METADATA_KEYS = frozenset(
+    {
+        "canonical_context_id",
+        "lifecycle",
+        "lifecycle_status",
+        "provenance",
+    }
+)
+
+
+def _serialized_context_metadata(
+    metadata: ContextMetadataPayload,
+) -> ContextMetadataPayload:
+    """Filter internal Context metadata for API payload serialization.
+
+    Omits keys already promoted to top-level structured fields and omits
+    None-valued entries without mutating ``ContextRecord.context_metadata``.
+
+    Args:
+        metadata: Internal Context metadata dictionary.
+
+    Returns:
+        Slimmed Context metadata payload for API responses.
+    """
+    filtered = ContextMetadataPayload(**metadata)
+    for key, value in metadata.items():
+        if key in _PROMOTED_CONTEXT_METADATA_KEYS or value is None:
+            filtered.pop(key, None)
+    return filtered
 
 
 def context_payload(context: ContextRecord) -> ContextPayload:
@@ -82,7 +113,7 @@ def context_payload(context: ContextRecord) -> ContextPayload:
         quality_score=context.quality_score,
         warnings=list(context.warnings),
         restore_prompt=context.restore_prompt,
-        metadata=context.context_metadata,
+        metadata=_serialized_context_metadata(context.context_metadata),
         created_at=context.created_at,
         updated_at=context.updated_at,
         last_accessed_at=context.last_accessed_at,

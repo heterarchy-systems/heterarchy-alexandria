@@ -30,7 +30,7 @@ class ObsidianNoteReadGateway:
             ValueError: If neither note_id nor path is provided.
         """
         if path is not None:
-            return await client.get("/obsidian/notes/by-path", params={"path": path})
+            return await client.get("/obsidian/notes", params={"path": path})
         if note_id is None:
             raise ValueError("note_id or path is required")
         return await client.get(f"/obsidian/notes/{path_segment(note_id)}")
@@ -56,9 +56,9 @@ class ObsidianNoteReadGateway:
         """
         if path is None and note_id is None:
             raise ValueError("note_id or path is required")
-        params: JSONObject = {}
+        params: JSONObject = {"raw": True}
         if path is not None:
             params["path"] = path
         if note_id is not None:
             params["note_id"] = note_id
-        return await client.get("/obsidian/notes/raw", params=params)
+        return await client.get("/obsidian/notes", params=params)

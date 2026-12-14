@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
+from typing import Final
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -22,6 +24,59 @@ from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
 )
 
+RECALL_HEALTH_CACHE_TTL_SECONDS: Final[float] = 5.0
+
+
+class RecallHealthTtlCache:
+    """Short-lived monotonic TTL cache for lightweight recall health probes."""
+
+    def __init__(
+        self,
+        ttl_seconds: float = RECALL_HEALTH_CACHE_TTL_SECONDS,
+    ) -> None:
+        """Initialize an empty monotonic TTL cache.
+
+        Args:
+            ttl_seconds: Cache lifetime in monotonic seconds.
+        """
+        self._ttl_seconds = ttl_seconds
+        self._entry: (
+            tuple[tuple[bool, str | None], float, RagDependencyHealth] | None
+        ) = None
+
+    def get(self, key: tuple[bool, str | None]) -> RagDependencyHealth | None:
+        """Return a cached health snapshot when unexpired for the active key.
+
+        Args:
+            key: Tuple of `(vector_retrieval_enabled, fingerprint_key)`.
+
+        Returns:
+            Cached `RagDependencyHealth` when fresh, otherwise None.
+        """
+        if self._entry is None:
+            return None
+        cached_key, expires_at, health = self._entry
+        if cached_key != key or time.monotonic() >= expires_at:
+            return None
+        return health
+
+    def set(
+        self,
+        key: tuple[bool, str | None],
+        health: RagDependencyHealth,
+    ) -> None:
+        """Store a fresh recall health snapshot for `ttl_seconds` monotonic seconds.
+
+        Args:
+            key: Tuple of `(vector_retrieval_enabled, fingerprint_key)`.
+            health: Computed recall health snapshot.
+        """
+        self._entry = (key, time.monotonic() + self._ttl_seconds, health)
+
+    def invalidate(self) -> None:
+        """Clear any cached recall health snapshot immediately."""
+        self._entry = None
+
 
 class ContextEmbeddingHealthService:
     """Evaluate embedding dependencies and source fingerprint consistency."""
@@ -31,6 +86,7 @@ class ContextEmbeddingHealthService:
         provider: EmbeddingProvider | None,
         vector_retrieval_enabled: bool,
         search_sources: list[IContextSearchSource],
+        health_cache: RecallHealthTtlCache | None = None,
     ) -> None:
         """Initialize health dependencies.
 
@@ -38,10 +94,29 @@ class ContextEmbeddingHealthService:
             provider: Optional embedding provider.
             vector_retrieval_enabled: Whether vector retrieval is configured.
             search_sources: Configured retrieval and index sources.
+            health_cache: Optional shared monotonic TTL cache for `recall_health()`.
         """
         self._provider = provider
         self._vector_retrieval_enabled = vector_retrieval_enabled
         self._search_sources = search_sources
+        self._health_cache = (
+            health_cache if health_cache is not None else RecallHealthTtlCache()
+        )
+
+    def bind_cache(self, health_cache: RecallHealthTtlCache) -> None:
+        """Attach a shared monotonic TTL cache instance.
+
+        Args:
+            health_cache: Shared monotonic TTL cache.
+        """
+        self._health_cache = health_cache
+
+    def invalidate_cache(self) -> None:
+        """Invalidate cached recall health snapshots after embedding updates."""
+        self._health_cache.invalidate()
+        cache = current_recall_request_cache()
+        if cache is not None:
+            cache.recall_health = None
 
     def health(self) -> RagDependencyHealth:
         """Return current embedding and vector dependency health.
@@ -64,12 +139,22 @@ class ContextEmbeddingHealthService:
         cache = current_recall_request_cache()
         if cache is not None and cache.recall_health is not None:
             return cache.recall_health
-        health = self.health()
         provider = self._provider
+        ttl_key = (
+            self._vector_retrieval_enabled,
+            provider.fingerprint().key() if provider is not None else None,
+        )
+        ttl_cached = self._health_cache.get(ttl_key)
+        if ttl_cached is not None:
+            if cache is not None:
+                cache.recall_health = ttl_cached
+            return ttl_cached
+        health = self.health()
         if provider is None or not _requires_embedding_index_probe(
             health=health,
             vector_retrieval_enabled=self._vector_retrieval_enabled,
         ):
+            self._health_cache.set(ttl_key, health)
             if cache is not None:
                 cache.recall_health = health
             return health
@@ -88,6 +173,7 @@ class ContextEmbeddingHealthService:
             index_status=index_status,
             source_statuses=(),
         )
+        self._health_cache.set(ttl_key, result)
         if cache is not None:
             cache.recall_health = result
         return result

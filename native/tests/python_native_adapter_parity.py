@@ -27,15 +27,15 @@ from app.obsidian.application.graph.relations.native_obsidian_graph_edge_builder
 from app.obsidian.application.notes import (  # noqa: E402
     obsidian_note_indexer as note_indexer_module,
 )
-from app.obsidian.domain.entities.obsidian_note import (  # noqa: E402
-    ObsidianEdge,
-    ObsidianNote,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import (  # noqa: E402
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
     ObsidianIndexStatus,
     ObsidianRelationType,
+)
+from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (  # noqa: E402
+    ObsidianGraphProjectionSourceEdge,
+    ObsidianGraphProjectionSourceNote,
 )
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (  # noqa: E402
     create_native_obsidian_graph_projection_compute_provider,
@@ -49,6 +49,8 @@ from app.obsidian.infrastructure.markdown.native_note_index_compute import (  # 
 from app.shared.compute.native_text_hashing import (  # noqa: E402
     TextHashInput,
     create_native_text_hash_batcher,
+    hash_text,
+    hash_texts,
 )
 from app.shared.search.native_markdown_text_chunking import (  # noqa: E402
     create_native_markdown_text_chunker,
@@ -90,14 +92,20 @@ def _document_parity() -> None:
         first = parser.parse(text)
         second = parser.parse(text)
         if first != second:
-            raise AssertionError(f"document native adapter is not deterministic for {text!r}")
+            raise AssertionError(
+                f"document native adapter is not deterministic for {text!r}"
+            )
 
     for invalid in (
         "---\ntitle: one\ntitle: two\n---\n",
         "---\ntitle: unterminated\n",
     ):
-        first_message = _value_error_message(lambda invalid=invalid: parser.parse(invalid))
-        second_message = _value_error_message(lambda invalid=invalid: parser.parse(invalid))
+        first_message = _value_error_message(
+            lambda invalid=invalid: parser.parse(invalid)
+        )
+        second_message = _value_error_message(
+            lambda invalid=invalid: parser.parse(invalid)
+        )
         if first_message != second_message:
             raise AssertionError("document native adapter error is not deterministic")
 
@@ -108,14 +116,31 @@ def _chunking_parity() -> None:
         ("Fallback", "", 1400, 160),
         ("Case", "# Case\n\n## Summary\nBody\n", 1400, 160),
         ("Unicode", "# 제목\n\n한국어 본문입니다.\n\n## 세부\n더 많은 내용\n", 20, 4),
-        ("Fence", "# Title\n\n```md\n## code heading\n```\n\n## Real\nbody\n", 1400, 160),
+        (
+            "Fence",
+            "# Title\n\n```md\n## code heading\n```\n\n## Real\nbody\n",
+            1400,
+            160,
+        ),
         ("Long", "# Long\n\n" + ("abcdefghij" * 80), 120, 20),
     ]
     for title, content, max_chars, overlap_chars in cases:
-        first = chunker.split(title=title, content=content, max_chars=max_chars, overlap_chars=overlap_chars)
-        second = chunker.split(title=title, content=content, max_chars=max_chars, overlap_chars=overlap_chars)
+        first = chunker.split(
+            title=title,
+            content=content,
+            max_chars=max_chars,
+            overlap_chars=overlap_chars,
+        )
+        second = chunker.split(
+            title=title,
+            content=content,
+            max_chars=max_chars,
+            overlap_chars=overlap_chars,
+        )
         if first != second or any(len(chunk.content) > max_chars for chunk in first):
-            raise AssertionError(f"chunk native adapter contract mismatch for {title!r}")
+            raise AssertionError(
+                f"chunk native adapter contract mismatch for {title!r}"
+            )
 
 
 def _hashing_parity() -> None:
@@ -133,23 +158,53 @@ def _hashing_parity() -> None:
         raise AssertionError("hash native adapter is not deterministic")
     if any(len(result.content_hash) != 64 for result in first):
         raise AssertionError("hash native adapter returned an invalid SHA-256 digest")
+    expected_digests = tuple(result.content_hash for result in first)
+    if hash_texts(()) != ():
+        raise AssertionError("hash_texts empty input must return empty tuple")
+    if hash_texts(tuple(item.text for item in cases)) != expected_digests:
+        raise AssertionError("direct sha256_texts adapter mismatched batcher digests")
+    if tuple(hash_text(item.text) for item in cases) != expected_digests:
+        raise AssertionError("direct hash_text adapter mismatched batcher digests")
 
 
 def _note_index_compute_parity() -> None:
     provider = create_native_note_index_compute_provider()
     cases = (
-        ("Projects/Canonical.md", "---\ntitle: Canonical Title\ntags: [one, two]\n---\n# Body Heading\nHello world\n\n"),
-        ("Projects/HeadingFallback.md", "---\nstatus: active\n---\n# Heading Fallback\nBody\n"),
+        (
+            "Projects/Canonical.md",
+            "---\ntitle: Canonical Title\ntags: [one, two]\n---\n# Body Heading\nHello world\n\n",
+        ),
+        (
+            "Projects/HeadingFallback.md",
+            "---\nstatus: active\n---\n# Heading Fallback\nBody\n",
+        ),
         ("Projects/Stem Fallback.md", "No level-one heading here.\nJust body text.\n"),
-        ("Projects/한글.md", "---\ntitle: 한국어 노트\ncount: 3\n---\n# 시작\n본문입니다.\n\n## 세부\n더 많은 내용\n"),
+        (
+            "Projects/한글.md",
+            "---\ntitle: 한국어 노트\ncount: 3\n---\n# 시작\n본문입니다.\n\n## 세부\n더 많은 내용\n",
+        ),
         ("Projects/Empty.md", "---\ntitle: Empty Note\n---\n"),
     )
-    expected_titles = ("Canonical Title", "Heading Fallback", "Stem Fallback", "한국어 노트", "Empty Note")
-    for (relative_path, text), expected_title in zip(cases, expected_titles, strict=True):
+    expected_titles = (
+        "Canonical Title",
+        "Heading Fallback",
+        "Stem Fallback",
+        "한국어 노트",
+        "Empty Note",
+    )
+    for (relative_path, text), expected_title in zip(
+        cases, expected_titles, strict=True
+    ):
         first = provider.compute(text, relative_path)
         second = provider.compute(text, relative_path)
-        if first != second or first.title != expected_title or len(first.content_hash) != 64:
-            raise AssertionError(f"note-index native adapter contract mismatch for {relative_path!r}")
+        if (
+            first != second
+            or first.title != expected_title
+            or len(first.content_hash) != 64
+        ):
+            raise AssertionError(
+                f"note-index native adapter contract mismatch for {relative_path!r}"
+            )
 
 
 def _full_note_index_cutover_rehearsal() -> None:
@@ -166,48 +221,121 @@ tags: [rust, cutover]
 
 This note links to [[Target Note]] and embeds ![[Evidence Note#Proof]].
 """
-    with tempfile.TemporaryDirectory(prefix="heterarchy-note-index-cutover-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix="heterarchy-note-index-cutover-"
+    ) as directory:
         path = Path(directory) / "Cutover Rehearsal Note.md"
         path.write_text(text, encoding="utf-8")
-        first = note_indexer_module.note_index_from_path(path, "Projects/Cutover Rehearsal Note.md", ".")
-        second = note_indexer_module.note_index_from_path(path, "Projects/Cutover Rehearsal Note.md", ".")
+        first = note_indexer_module.note_index_from_path(
+            path, "Projects/Cutover Rehearsal Note.md", "."
+        )
+        second = note_indexer_module.note_index_from_path(
+            path, "Projects/Cutover Rehearsal Note.md", "."
+        )
     if first is None or first != second:
         raise AssertionError("full note-index Rust cutover is not deterministic")
-    if first.note_id != "cutover-rehearsal-note" or first.title != "Cutover Rehearsal Note":
-        raise AssertionError("full note-index Rust cutover returned unexpected note identity")
+    if (
+        first.note_id != "cutover-rehearsal-note"
+        or first.title != "Cutover Rehearsal Note"
+    ):
+        raise AssertionError(
+            "full note-index Rust cutover returned unexpected note identity"
+        )
     if len(first.content_hash) != 64 or not first.edges:
-        raise AssertionError("full note-index Rust cutover returned incomplete compute data")
+        raise AssertionError(
+            "full note-index Rust cutover returned incomplete compute data"
+        )
 
 
 def _graph_edge_parity() -> None:
     builder = create_native_obsidian_graph_edge_builder()
     cases = [
-        ("ctx-current", "Alexandria/Contexts/Current.md", "Alexandria", {"source_refs": [{"id": "alexandria_start_here", "path": "START_HERE.md", "relation": "cites"}], "related": ["Skills/Active/Web Research.md"]}, "Read [[Prompts/System/Research|research prompt]] and [[START_HERE]]."),
-        ("ctx-code", "Alexandria/Contexts/Projects/Current.md", "Alexandria", {}, "Visible [[Contexts/Source]].\n`inline [[Inline Example]]`\n<!-- [[HTML Comment]] -->\n%% [[Obsidian Comment]] %%\n```md\n[[Fenced Example]]\n```\n"),
-        ("root-current", "Contexts/Current.md", ".", {"related": ["Skills/한국어 노트.md"]}, "Read [[START_HERE]] and [[Skills/한국어 노트|별칭]]."),
-        ("external", "Contexts/Projects/Trader/Journal.md", ".", {"source_refs": ["evidence:run-123:1", "artifact:report-456"]}, "Evidence [[evidence:run-123:1]] and [[artifact:report-456]].\nReal [[Contexts/Projects/Trader/Index]].\n"),
-        ("precedence", "Memory Compacts/Current.md", ".", {"source_refs": [{"source_id": "external", "detail_path": "Old.md"}], "source_ref_links": []}, "# Compact\n"),
+        (
+            "ctx-current",
+            "Alexandria/Contexts/Current.md",
+            "Alexandria",
+            {
+                "source_refs": [
+                    {
+                        "id": "alexandria_start_here",
+                        "path": "START_HERE.md",
+                        "relation": "cites",
+                    }
+                ],
+                "related": ["Skills/Active/Web Research.md"],
+            },
+            "Read [[Prompts/System/Research|research prompt]] and [[START_HERE]].",
+        ),
+        (
+            "ctx-code",
+            "Alexandria/Contexts/Projects/Current.md",
+            "Alexandria",
+            {},
+            "Visible [[Contexts/Source]].\n`inline [[Inline Example]]`\n<!-- [[HTML Comment]] -->\n%% [[Obsidian Comment]] %%\n```md\n[[Fenced Example]]\n```\n",
+        ),
+        (
+            "root-current",
+            "Contexts/Current.md",
+            ".",
+            {"related": ["Skills/한국어 노트.md"]},
+            "Read [[START_HERE]] and [[Skills/한국어 노트|별칭]].",
+        ),
+        (
+            "external",
+            "Contexts/Projects/Trader/Journal.md",
+            ".",
+            {"source_refs": ["evidence:run-123:1", "artifact:report-456"]},
+            "Evidence [[evidence:run-123:1]] and [[artifact:report-456]].\nReal [[Contexts/Projects/Trader/Index]].\n",
+        ),
+        (
+            "precedence",
+            "Memory Compacts/Current.md",
+            ".",
+            {
+                "source_refs": [{"source_id": "external", "detail_path": "Old.md"}],
+                "source_ref_links": [],
+            },
+            "# Compact\n",
+        ),
     ]
     for note_id, relative_path, root, frontmatter, body in cases:
-        first = builder.build(note_id=note_id, relative_path=relative_path, alexandria_root=root, frontmatter=frontmatter, body=body)
-        second = builder.build(note_id=note_id, relative_path=relative_path, alexandria_root=root, frontmatter=frontmatter, body=body)
+        first = builder.build(
+            note_id=note_id,
+            relative_path=relative_path,
+            alexandria_root=root,
+            frontmatter=frontmatter,
+            body=body,
+        )
+        second = builder.build(
+            note_id=note_id,
+            relative_path=relative_path,
+            alexandria_root=root,
+            frontmatter=frontmatter,
+            body=body,
+        )
         if first != second or any(len(edge.edge_id) != 64 for edge in first):
-            raise AssertionError(f"graph-edge native adapter contract mismatch for {relative_path!r}")
+            raise AssertionError(
+                f"graph-edge native adapter contract mismatch for {relative_path!r}"
+            )
 
 
 class _GraphSource:
     def __init__(
         self,
-        notes: tuple[ObsidianNote, ...],
-        edges: tuple[ObsidianEdge, ...],
+        notes: tuple[ObsidianGraphProjectionSourceNote, ...],
+        edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
     ) -> None:
         self._notes = notes
         self._edges = edges
 
-    async def list_projection_notes(self) -> tuple[ObsidianNote, ...]:
+    async def list_projection_notes(
+        self,
+    ) -> tuple[ObsidianGraphProjectionSourceNote, ...]:
         return self._notes
 
-    async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
+    async def list_projection_edges(
+        self,
+    ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
         return self._edges
 
 
@@ -274,24 +402,32 @@ async def _graph_projection_parity() -> None:
     if actual != repeated:
         raise AssertionError("graph projection native adapter is not deterministic")
     if tuple(node.note_id for node in actual.projection.nodes) != ("source", "target"):
-        raise AssertionError("graph projection native adapter returned unexpected nodes")
+        raise AssertionError(
+            "graph projection native adapter returned unexpected nodes"
+        )
     if {edge.edge_id for edge in actual.projection.edges} != {
         "edge-alias",
         "edge-resolved",
     }:
-        raise AssertionError("graph projection native adapter returned unexpected edges")
+        raise AssertionError(
+            "graph projection native adapter returned unexpected edges"
+        )
     if {issue.relative_path for issue in actual.issues} != {
         "Alexandria/Contexts/Error.md",
         "Missing.md",
     }:
-        raise AssertionError("graph projection native adapter returned unexpected issues")
+        raise AssertionError(
+            "graph projection native adapter returned unexpected issues"
+        )
     if (
         actual.metrics.scanned,
         actual.metrics.indexed,
         actual.metrics.skipped,
         actual.metrics.errors,
     ) != (7, 4, 3, 2):
-        raise AssertionError("graph projection native adapter returned unexpected metrics")
+        raise AssertionError(
+            "graph projection native adapter returned unexpected metrics"
+        )
 
 
 def _projection_note(
@@ -300,32 +436,18 @@ def _projection_note(
     now: datetime,
     aliases: tuple[str, ...] = (),
     index_status: ObsidianIndexStatus = ObsidianIndexStatus.INDEXED,
-) -> ObsidianNote:
-    frontmatter: dict[str, object] = {}
-    if aliases:
-        frontmatter["aliases"] = list(aliases)
-    return ObsidianNote(
-        note_id=note_id,
-        relative_path=relative_path,
-        alexandria_type=AlexandriaNoteType.CONTEXT,
-        title=note_id.title(),
-        status="active",
-        tags=(),
-        project="heterarchy-alexandria",
-        source="adapter-parity",
-        content_hash=f"hash-{note_id}",
-        frontmatter=frontmatter,
-        body=f"# {note_id}\n",
-        index_status=index_status,
-        error_message=(
-            "frontmatter validation failed"
-            if index_status is ObsidianIndexStatus.ERROR
-            else None
-        ),
-        size_bytes=10,
-        modified_at=now,
-        indexed_at=now,
-    )
+) -> ObsidianGraphProjectionSourceNote:
+    del now
+    return {
+        "note_id": note_id,
+        "relative_path": relative_path,
+        "alexandria_type": AlexandriaNoteType.CONTEXT.value,
+        "title": note_id.title(),
+        "status": "active",
+        "project": "heterarchy-alexandria",
+        "aliases": list(aliases),
+        "index_status": index_status.value,
+    }
 
 
 def _projection_edge(
@@ -335,19 +457,18 @@ def _projection_edge(
     target_note_id: str | None,
     target_path: str,
     now: datetime,
-) -> ObsidianEdge:
-    return ObsidianEdge(
-        edge_id=edge_id,
-        source_note_id=source_note_id,
-        source_path=source_path,
-        target_note_id=target_note_id,
-        target_path=target_path,
-        relation=ObsidianRelationType.RELATED,
-        confidence=0.8,
-        source_kind=ObsidianEdgeSourceKind.FRONTMATTER,
-        created_at=now,
-        indexed_at=now,
-    )
+) -> ObsidianGraphProjectionSourceEdge:
+    del now
+    return {
+        "edge_id": edge_id,
+        "source_note_id": source_note_id,
+        "source_path": source_path,
+        "target_note_id": target_note_id,
+        "target_path": target_path,
+        "relation": ObsidianRelationType.RELATED.value,
+        "confidence": 0.8,
+        "source_kind": ObsidianEdgeSourceKind.FRONTMATTER.value,
+    }
 
 
 def _value_error_message(operation: object) -> str:

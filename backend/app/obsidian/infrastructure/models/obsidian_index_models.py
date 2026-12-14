@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     func,
+    text as sql_text,
 )
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, deferred, mapped_column
@@ -232,7 +233,7 @@ class ObsidianChunkORM(Base):
         mapped_column(EmbeddingVectorType(), nullable=True)
     )
     embedding_fingerprint_key: Mapped[str | None] = mapped_column(
-        String(1024), nullable=True, index=True
+        String(1024), nullable=True
     )
     embedding_indexed_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
@@ -248,6 +249,11 @@ class ObsidianChunkORM(Base):
 
     __table_args__ = (
         Index("ix_obsidian_chunks_note_id", "note_id", "id"),
+        Index(
+            "ix_obsidian_chunks_active_fp_key",
+            "embedding_fingerprint_key",
+            postgresql_where=sql_text("token_count > 0"),
+        ),
         Index(
             "ix_obsidian_chunks_search_document",
             "search_document",
