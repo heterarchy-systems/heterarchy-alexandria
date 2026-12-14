@@ -97,9 +97,20 @@ class _ProjectionSource:
     def __init__(self, projection: ObsidianGraphProjection) -> None:
         self.projection = projection
         self.calls = 0
+        self.neighborhood_calls: list[tuple[tuple[str, ...], int, tuple[str, ...]]] = []
 
     async def snapshot(self) -> ObsidianGraphProjection:
         self.calls += 1
+        return self.projection
+
+    async def neighborhood_snapshot(
+        self,
+        seed_note_ids: tuple[str, ...],
+        max_depth: int,
+        extra_note_ids: tuple[str, ...] = (),
+    ) -> ObsidianGraphProjection:
+        self.calls += 1
+        self.neighborhood_calls.append((seed_note_ids, max_depth, extra_note_ids))
         return self.projection
 
 

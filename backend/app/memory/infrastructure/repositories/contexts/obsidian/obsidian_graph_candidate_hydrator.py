@@ -6,7 +6,6 @@ from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
 
 from app.memory.domain.contracts.context_recall_contracts import ContextRecallFilter
 from app.memory.domain.repositories.contexts.graph.context_graph_candidate_hydrator import (
@@ -17,6 +16,8 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     chunk_record_from_obsidian_row,
     context_record_from_obsidian_row,
     matches_context_filters,
+    obsidian_chunk_metadata_load_only,
+    obsidian_file_metadata_load_only,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     _recall_visibility_conditions,
@@ -69,6 +70,7 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
         scope_filter = recall_filter.scope_identity
         note_statement = (
             select(ObsidianFileORM)
+            .options(obsidian_file_metadata_load_only())
             .where(
                 ObsidianFileORM.note_id.in_(unique_ids),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
@@ -88,18 +90,7 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
             return ()
         chunk_statement = (
             select(ObsidianChunkORM)
-            .options(
-                load_only(
-                    ObsidianChunkORM.id,
-                    ObsidianChunkORM.note_id,
-                    ObsidianChunkORM.chunk_index,
-                    ObsidianChunkORM.heading_path,
-                    ObsidianChunkORM.text,
-                    ObsidianChunkORM.token_count,
-                    ObsidianChunkORM.content_hash,
-                    ObsidianChunkORM.created_at,
-                )
-            )
+            .options(obsidian_chunk_metadata_load_only())
             .where(ObsidianChunkORM.note_id.in_(tuple(notes)))
             .order_by(
                 ObsidianChunkORM.note_id.asc(), ObsidianChunkORM.chunk_index.asc()
@@ -115,7 +106,10 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
             chunk = first_chunks.get(note_id)
             if note is None or chunk is None:
                 continue
-            context = context_record_from_obsidian_row(note)
+            context = context_record_from_obsidian_row(
+                note,
+                fallback_summary=chunk.text,
+            )
             if not matches_context_filters(
                 note,
                 context,
@@ -162,6 +156,7 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
         scope_filter = recall_filter.scope_identity
         note_statement = (
             select(ObsidianFileORM)
+            .options(obsidian_file_metadata_load_only())
             .where(
                 ObsidianFileORM.note_id.in_(unique_ids),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),

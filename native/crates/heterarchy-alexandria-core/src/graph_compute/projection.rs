@@ -23,10 +23,20 @@ pub(super) fn build_projection(
     source_notes: Vec<GraphSourceNote>,
     source_edges: Vec<GraphSourceEdge>,
     batch_size: usize,
+    include_batches: bool,
+    include_analysis: bool,
 ) -> ProjectionBuildResult {
     let scanned = source_notes.len().saturating_add(source_edges.len());
-    let duplicate_note_ids = duplicate_note_ids(&source_notes);
-    let duplicate_edge_ids = duplicate_edge_ids(&source_edges);
+    let duplicate_note_ids = if include_analysis {
+        duplicate_note_ids(&source_notes)
+    } else {
+        Vec::new()
+    };
+    let duplicate_edge_ids = if include_analysis {
+        duplicate_edge_ids(&source_edges)
+    } else {
+        Vec::new()
+    };
     let mut issues = index_error_issues(&source_notes);
     let notes = canonical_notes(source_notes);
     let edges = canonical_edges(source_edges);
@@ -65,11 +75,19 @@ pub(super) fn build_projection(
         skipped: scanned.saturating_sub(indexed),
         errors: issues.len(),
     };
-    let batches = projection_batches(&projection, batch_size);
-    let structural_diagnostics = GraphStructuralDiagnostics {
-        duplicate_note_ids,
-        duplicate_edge_ids,
-        ambiguous_link_names: ambiguous_link_names(&indexed_notes, &notes_by_link_name),
+    let batches = if include_batches {
+        projection_batches(&projection, batch_size)
+    } else {
+        Vec::new()
+    };
+    let structural_diagnostics = if include_analysis {
+        GraphStructuralDiagnostics {
+            duplicate_note_ids,
+            duplicate_edge_ids,
+            ambiguous_link_names: ambiguous_link_names(&indexed_notes, &notes_by_link_name),
+        }
+    } else {
+        GraphStructuralDiagnostics::default()
     };
     ProjectionBuildResult {
         projection,

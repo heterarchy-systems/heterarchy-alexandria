@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 from importlib import import_module
 from importlib.machinery import ExtensionFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
@@ -28,6 +29,18 @@ class NativeComputeContractModule(Protocol):
         """
 
 
+@dataclass(frozen=True, slots=True)
+class _CachedNativeModule:
+    """Validated native module paired with its active loader environment."""
+
+    configured_library: str | None
+    module: NativeComputeContractModule
+    sys_module: object
+
+
+_cached_native_module: _CachedNativeModule | None = None
+
+
 def load_native_compute_module() -> NativeComputeContractModule:
     """Load and validate the required native compute extension.
 
@@ -37,7 +50,17 @@ def load_native_compute_module() -> NativeComputeContractModule:
     Raises:
         RuntimeError: If the extension is missing or contract-incompatible.
     """
+    global _cached_native_module
     configured_library = os.environ.get(_NATIVE_LIBRARY_ENV)
+    current_sys_module = sys.modules.get(_NATIVE_MODULE_NAME)
+    cached = _cached_native_module
+    if (
+        cached is not None
+        and cached.configured_library == configured_library
+        and current_sys_module is not None
+        and cached.sys_module is current_sys_module
+    ):
+        return cached.module
     try:
         module = (
             _load_native_compute_library(Path(configured_library))
@@ -53,6 +76,13 @@ def load_native_compute_module() -> NativeComputeContractModule:
         raise RuntimeError(
             "NATIVE_COMPUTE_CONTRACT_ERROR: expected compute contract "
             f"{_NATIVE_COMPUTE_CONTRACT_VERSION}, found {contract_version}"
+        )
+    loaded_sys_module = sys.modules.get(_NATIVE_MODULE_NAME)
+    if loaded_sys_module is not None:
+        _cached_native_module = _CachedNativeModule(
+            configured_library=configured_library,
+            module=module,
+            sys_module=loaded_sys_module,
         )
     return module
 

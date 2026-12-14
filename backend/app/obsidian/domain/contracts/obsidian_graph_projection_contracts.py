@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
@@ -76,14 +79,6 @@ class ObsidianGraphProjectionIssue:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianGraphProjectionBatch:
-    """One deterministic bounded write batch for a graph projection adapter."""
-
-    batch_index: int
-    projection: ObsidianGraphProjection
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianGraphProjectionSourceMetrics:
     """Exact source-row dispositions used by rebuild reporting.
 
@@ -100,11 +95,11 @@ class ObsidianGraphProjectionSourceMetrics:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianGraphProjectionSourceSnapshot:
-    """Typed projection snapshot plus bounded batches and source diagnostics."""
+    """Typed projection snapshot plus source diagnostics."""
 
     projection: ObsidianGraphProjection
-    batches: tuple[ObsidianGraphProjectionBatch, ...] = field(default_factory=tuple)
     issues: tuple[ObsidianGraphProjectionIssue, ...] = field(default_factory=tuple)
+    issue_details: tuple[ObsidianGraphIssueDetail, ...] = field(default_factory=tuple)
     metrics: ObsidianGraphProjectionSourceMetrics = field(
         default_factory=lambda: ObsidianGraphProjectionSourceMetrics(
             scanned=0,
@@ -116,8 +111,8 @@ class ObsidianGraphProjectionSourceSnapshot:
 
     def __post_init__(self) -> None:
         """Normalize source snapshot collections to immutable tuples."""
-        object.__setattr__(self, "batches", tuple(self.batches))
         object.__setattr__(self, "issues", tuple(self.issues))
+        object.__setattr__(self, "issue_details", tuple(self.issue_details))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

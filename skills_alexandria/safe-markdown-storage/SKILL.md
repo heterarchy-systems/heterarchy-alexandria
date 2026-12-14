@@ -38,8 +38,8 @@ or graph work.
 
 ## Repair frontmatter or malformed raw notes
 
-Use `heterarchy-alexandria notes repair` when frontmatter needs repair while
-preserving exact body bytes:
+Use `heterarchy-alexandria notes repair` (`POST /obsidian/notes/repair`) when
+frontmatter needs repair while preserving exact body bytes:
 
 ```bash
 heterarchy-alexandria notes repair \

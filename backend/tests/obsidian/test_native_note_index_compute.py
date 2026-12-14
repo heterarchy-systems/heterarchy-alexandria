@@ -17,6 +17,7 @@ class _FakeNativeModule:
     def __init__(self) -> None:
         self.request: JSONValue | None = None
         self.content_hash = "a" * 64
+        self.body_hash = "c" * 64
         self.chunks: list[JSONObject] = [
             {
                 "chunk_index": 0,
@@ -57,6 +58,7 @@ class _FakeNativeModule:
                     "body": "# Heading\nHello world",
                     "title": "Canonical Title",
                     "content_hash": self.content_hash,
+                    "body_hash": self.body_hash,
                     "chunks": self.chunks,
                 }
             ],
@@ -79,6 +81,7 @@ def test_compute_maps_one_coarse_native_call_into_existing_chunk_contract() -> N
     assert result.body == "# Heading\nHello world"
     assert result.title == "Canonical Title"
     assert result.content_hash == "a" * 64
+    assert result.body_hash == "c" * 64
     assert len(result.chunks) == 1
     assert result.chunks[0].heading_path == "Heading"
     assert result.chunks[0].text == "# Heading\nHello world"

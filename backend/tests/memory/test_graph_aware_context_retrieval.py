@@ -425,13 +425,11 @@ async def _replace_projection(
     repository: FakeObsidianGraphProjectionRepository,
     projection: ObsidianGraphProjection,
 ) -> None:
-    await repository.start_rebuild(run_id="g005-test", projection_version=1)
-    await repository.write_rebuild_batch(
+    await repository.publish_rebuild(
         run_id="g005-test",
         projection_version=1,
-        batch=projection,
+        projection=projection,
     )
-    await repository.complete_rebuild(run_id="g005-test", projection_version=1)
 
 
 def _match(

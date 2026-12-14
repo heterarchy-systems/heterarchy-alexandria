@@ -40,7 +40,7 @@ FastAPI + MCP      → Core 5 agent memory tools (/mcp/) + operator REST/CLI on 
 | Group | Primary Commands | Purpose |
 | :--- | :--- | :--- |
 | `mcp` | `smoke-tools` | Verify MCP endpoint and Core 5 tool registration |
-| `notes` | `read`, `create`, `update`, `repair`, `move-plan` | Raw note CRUD (`POST /obsidian/notes/update` with `upsert: true` for create-or-update), anchor patching, frontmatter/raw repair, and safe moves |
+| `notes` | `read`, `create`, `update`, `repair`, `move-plan` | Raw note CRUD (`POST /obsidian/notes/update` with `upsert: true` for create-or-update), anchor patching, frontmatter/raw repair (`POST /obsidian/notes/repair`), and safe moves |
 | `compact` | `readiness`, `refresh`, `get`, `edit`, `review`, `apply` | CURRENT Memory Compact lifecycle and 20-point quality review |
 | `graph` | `care`, `relate` | Graph projection status, rebuilds, broken-link issues, and edges |
 | `ops` | `readiness`, `rag-status`, `verify`, `recover`, `reindex`, `queue` | 4-subsystem readiness (`database`, `vault`, `graph`, `rag`), incremental vault rebuild, and embedding queue |

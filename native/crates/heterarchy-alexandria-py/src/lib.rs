@@ -158,11 +158,19 @@ struct GraphComputeWire {
     contract_version: u16,
     graph_compute_version: u16,
     batch_size: usize,
+    #[serde(default = "default_true")]
+    include_batches: bool,
+    #[serde(default = "default_true")]
+    include_analysis: bool,
     source_notes: Vec<GraphSourceNoteWire>,
     source_edges: Vec<GraphSourceEdgeWire>,
     previous_projection: Option<GraphProjectionWire>,
     traversal_requests: Vec<GraphTraversalRequestWire>,
     lineage_requests: Vec<GraphLineageRequestWire>,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -525,6 +533,7 @@ fn compute_graph_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
         traversals,
         lineages,
     )
+    .map(|request| request.with_output_options(wire.include_batches, wire.include_analysis))
     .map_err(|error| format!("NATIVE_GRAPH_COMPUTE_INPUT_ERROR: {error}"))?;
     let result = compute_graph(request)
         .map_err(|error| format!("NATIVE_GRAPH_COMPUTE_INVARIANT_ERROR: {error}"))?;
@@ -1024,6 +1033,48 @@ mod tests {
         assert_eq!(
             decoded["analysis"]["lineages"][0]["superseded_by"][0]["note_id"],
             "a"
+        );
+    }
+
+    #[test]
+    fn adapter_supports_projection_only_graph_compute_mode() {
+        let payload = br#"{
+            "contract_version": 1,
+            "graph_compute_version": 1,
+            "batch_size": 1,
+            "include_batches": false,
+            "include_analysis": false,
+            "source_notes": [
+                {"note_id":"a","relative_path":"Contexts/a.md","alexandria_type":"context","title":"A","status":"active","project":null,"aliases":[],"index_status":"indexed"},
+                {"note_id":"b","relative_path":"Contexts/b.md","alexandria_type":"context","title":"B","status":"active","project":null,"aliases":[],"index_status":"indexed"}
+            ],
+            "source_edges": [
+                {"edge_id":"e1","source_note_id":"a","source_path":"Contexts/a.md","target_note_id":"b","target_path":"Contexts/b.md","relation":"related","confidence":1.0,"source_kind":"frontmatter"}
+            ],
+            "previous_projection": null,
+            "traversal_requests": [],
+            "lineage_requests": []
+        }"#;
+        let encoded = match compute_graph_payload(payload) {
+            Ok(value) => value,
+            Err(error) => unreachable!("projection-only graph adapter payload failed: {error}"),
+        };
+        let decoded: Value = match serde_json::from_slice(&encoded) {
+            Ok(value) => value,
+            Err(error) => unreachable!("graph adapter emitted invalid JSON: {error}"),
+        };
+        assert_eq!(
+            decoded["projection"]["nodes"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            decoded["projection"]["edges"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(decoded["batches"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            decoded["analysis"]["adjacency"].as_array().map(Vec::len),
+            Some(0)
         );
     }
 

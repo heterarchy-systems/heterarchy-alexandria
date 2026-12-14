@@ -361,7 +361,7 @@ class NotesMaintenanceHttpGateway:
             )
         if replacement_frontmatter is not None:
             return await self._client.post(
-                "/obsidian/notes/repair-frontmatter",
+                "/obsidian/notes/repair",
                 {
                     "path": path,
                     "expected_content_hash": expected_content_hash,

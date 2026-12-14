@@ -25,3 +25,17 @@ class IObsidianGraphProjectionSourceRepository(ABC):
         Returns:
             Typed edge rows derived from canonical Markdown.
         """
+
+    @abstractmethod
+    async def list_projection_edges_for_source(
+        self,
+        source_note_id: str,
+    ) -> tuple[ObsidianEdge, ...]:
+        """Return cached outgoing graph-edge rows for one source note identity.
+
+        Args:
+            source_note_id: Stable source note identifier.
+
+        Returns:
+            Typed outgoing edge rows ordered by stable edge identity.
+        """

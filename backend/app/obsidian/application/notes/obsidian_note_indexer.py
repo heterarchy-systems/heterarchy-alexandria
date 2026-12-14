@@ -10,7 +10,6 @@ from app.obsidian.application.graph.relations.native_obsidian_graph_edge_builder
     create_native_obsidian_graph_edge_builder,
 )
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
-    context_content_hash,
     context_identity_from_frontmatter,
     normalized_context_frontmatter,
 )
@@ -130,7 +129,7 @@ def _note_payload_from_path(
             frontmatter,
             project=project,
             status=status,
-            generated_content_hash=context_content_hash(body),
+            generated_content_hash=computed.body_hash,
         )
         frontmatter.update(normalized_context_frontmatter(identity))
         frontmatter.pop("provenance", None)

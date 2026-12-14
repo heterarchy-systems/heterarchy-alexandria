@@ -26,7 +26,6 @@ from app.memory.interface.schemas.memory_compact.memory_compact_review_schema im
     MemoryCompactReviewResponse,
 )
 from app.memory.interface.schemas.memory_compact.memory_compact_schema import (
-    MemoryCompactCreateRequest,
     MemoryCompactListResponse,
     MemoryCompactRagGateResponse,
     MemoryCompactResponse,
@@ -154,48 +153,6 @@ async def get_memory_compact(
     """
     compact = await service.get(compact_id)
     return MemoryCompactResponse.from_entity(compact)
-
-
-@router.post(
-    "",
-    response_model=MemoryCompactResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Create Memory Compact",
-    description="Create a durable Memory Compact artifact and optional source references.",
-)
-@router_exception_status(MEMORY_COMPACT_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def create_memory_compact(
-    request: Annotated[
-        MemoryCompactCreateRequest,
-        Depends(model_validate_json_body(MemoryCompactCreateRequest)),
-    ],
-    service: Annotated[
-        MemoryCompactService,
-        Depends(Provide[ApplicationContainer.memory.memory_compact_service]),
-    ],
-    maintenance_service: Annotated[
-        ContextEmbeddingMaintenanceService,
-        Depends(Provide[ApplicationContainer.memory.context_maintenance_service]),
-    ],
-) -> MemoryCompactResponse:
-    """Create a Memory Compact artifact.
-
-    Args:
-        request: Public Memory Compact creation payload.
-        service: Memory Compact application service.
-        maintenance_service: Context/RAG service for the CURRENT healthy gate.
-
-    Returns:
-        Created Memory Compact response.
-    """
-    rag_gate = None
-    if request.status == MemoryCompactStatus.CURRENT:
-        rag_gate = _rag_gate_response(
-            await require_rag_healthy_for_current(maintenance_service)
-        )
-    compact = await service.create(request.to_create())
-    return MemoryCompactResponse.from_entity(compact, rag_gate=rag_gate)
 
 
 @router.post(

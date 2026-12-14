@@ -7,7 +7,6 @@ from datetime import datetime
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
 
 from app.memory.application.integration.obsidian_context_read_mapper import (
     OBSIDIAN_CONTEXT_ID_PREFIX,
@@ -27,6 +26,8 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     chunk_record_from_obsidian_row,
     context_record_from_obsidian_row,
     matches_context_filters,
+    obsidian_chunk_metadata_load_only,
+    obsidian_file_metadata_load_only,
     raw_obsidian_chunk_id,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
@@ -88,16 +89,8 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
             select(ObsidianChunkORM, ObsidianFileORM)
             .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
             .options(
-                load_only(
-                    ObsidianChunkORM.id,
-                    ObsidianChunkORM.note_id,
-                    ObsidianChunkORM.chunk_index,
-                    ObsidianChunkORM.heading_path,
-                    ObsidianChunkORM.text,
-                    ObsidianChunkORM.token_count,
-                    ObsidianChunkORM.content_hash,
-                    ObsidianChunkORM.created_at,
-                )
+                obsidian_chunk_metadata_load_only(),
+                obsidian_file_metadata_load_only(),
             )
             .where(
                 tuple_(ObsidianChunkORM.note_id, ObsidianChunkORM.chunk_index).in_(
@@ -137,7 +130,10 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
             seed_row, seed_note = seed_entry
             context = contexts_by_note_id.get(note_id)
             if context is None:
-                context = context_record_from_obsidian_row(seed_note)
+                context = context_record_from_obsidian_row(
+                    seed_note,
+                    fallback_summary=seed_row.text,
+                )
                 contexts_by_note_id[note_id] = context
             if not matches_context_filters(
                 seed_note,

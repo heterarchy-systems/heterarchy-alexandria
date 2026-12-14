@@ -167,6 +167,7 @@ class RecallStageExecutor:
                     session_id=request.session_id,
                     include_lifecycle_statuses=request.include_lifecycle_statuses,
                 ),
+                render_pack=False,
             )
         except MemoryContextValidationError:
             raise
@@ -247,6 +248,7 @@ class RecallStageExecutor:
                 session_id=request.session_id,
                 include_lifecycle_statuses=list(request.include_lifecycle_statuses)
                 or None,
+                render_pack=False,
             )
             temporal_view = await self._temporal_recall_service.apply_view(
                 pack,
@@ -264,6 +266,7 @@ class RecallStageExecutor:
                     session_id=request.session_id,
                     include_lifecycle_statuses=request.include_lifecycle_statuses,
                 ),
+                render_pack=False,
             )
         except MemoryContextValidationError:
             raise

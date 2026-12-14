@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
@@ -18,14 +20,19 @@ from app.memory.application.memory_compacts.lifecycle.memory_compact_service imp
     MemoryCompactService,
 )
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
+from app.memory.domain.entities.memory_compact import MemoryCompact
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.memory.domain.event_enum.memory_compact_enums import (
+    MemoryCompactStatus,
     MemoryStewardReadinessWarningCode,
+)
+from app.memory.domain.repositories.memory_compacts.memory_compact_repository_contracts import (
+    MemoryCompactCreate,
+    MemoryCompactSourceRefCreate,
 )
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
-from app.shared.types.extra_types import JSONObject
 
 
 def _open_service(
@@ -73,28 +80,36 @@ def _compact_body(covered_from: str, covered_to: str) -> str:
 """
 
 
-def _payload(
-    status: str = "CURRENT",
+def _parse_iso(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _seed_compact(
+    service: MemoryCompactService,
+    status: MemoryCompactStatus = MemoryCompactStatus.CURRENT,
     *,
     covered_from: str = "2026-05-01T00:00:00Z",
     covered_to: str = "2026-05-10T00:00:00Z",
     source_id: str = "ctx-1",
-) -> JSONObject:
-    return {
-        "project": "heterarchy-alexandria",
-        "covered_from": covered_from,
-        "covered_to": covered_to,
-        "markdown_body": _compact_body(covered_from, covered_to),
-        "status": status,
-        "source_refs": [
-            {
-                "source_type": "CONTEXT",
-                "source_id": source_id,
-                "title": "Context source",
-                "detail_path": f"/memory/contexts/{source_id}",
-            }
-        ],
-    }
+    source_hash: str | None = None,
+) -> MemoryCompact:
+    contract = MemoryCompactCreate(
+        project="heterarchy-alexandria",
+        covered_from=_parse_iso(covered_from),
+        covered_to=_parse_iso(covered_to),
+        markdown_body=_compact_body(covered_from, covered_to),
+        status=status,
+        source_refs=(
+            MemoryCompactSourceRefCreate(
+                source_type="CONTEXT",
+                source_id=source_id,
+                title="Context source",
+                detail_path=f"/memory/contexts/{source_id}",
+                source_hash=source_hash,
+            ),
+        ),
+    )
+    return anyio.run(service.create, contract)
 
 
 class _FakeContextService:
@@ -126,11 +141,16 @@ class _FailingContextService:
         raise RuntimeError("rag status failed")
 
 
-def test_memory_compact_api_exposes_current_lifecycle_and_dedupe_marker(
+def test_memory_compact_api_exposes_current_get_list_and_retires_direct_post(
     tmp_path: Path,
 ) -> None:
-    """Memory Compact API exposes create/current/get/list lifecycle and dedupe marker."""
+    """Memory Compact API exposes current/get/list routes and rejects retired POST /memory/compacts."""
     service = _open_service(tmp_path / "vault")
+    seeded = _seed_compact(service)
+    duplicate = _seed_compact(service)
+    assert duplicate.id == seeded.id
+    assert duplicate.deduplicated is True
+
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
@@ -138,28 +158,21 @@ def test_memory_compact_api_exposes_current_lifecycle_and_dedupe_marker(
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        create_response = client.post("/memory/compacts", json=_payload())
-        compact_id = create_response.json()["id"]
-        duplicate_response = client.post("/memory/compacts", json=_payload())
-        note_path = _compact_note_path(tmp_path / "vault", compact_id)
+        retired_post = client.post("/memory/compacts", json={})
+        note_path = _compact_note_path(tmp_path / "vault", seeded.id)
         current_response = client.get(
             "/memory/compacts/current", params={"project": "heterarchy-alexandria"}
         )
-        get_response = client.get(f"/memory/compacts/{compact_id}")
+        get_response = client.get(f"/memory/compacts/{seeded.id}")
         list_response = client.get(
             "/memory/compacts", params={"project": "heterarchy-alexandria"}
         )
 
-    assert create_response.status_code == 201
-    assert create_response.json()["status"] == "CURRENT"
-    assert create_response.json()["deduplicated"] is False
-    assert create_response.json()["rag_gate"]["gate_status"] == "passed"
-    assert duplicate_response.status_code == 201
-    assert duplicate_response.json()["id"] == compact_id
-    assert duplicate_response.json()["deduplicated"] is True
+    assert retired_post.status_code == 404
     assert current_response.status_code == 200
     current_payload = current_response.json()
-    assert current_payload["id"] == compact_id
+    assert current_payload["id"] == seeded.id
+    assert current_payload["status"] == "CURRENT"
     assert current_payload["review_verdict"] == "pass"
     assert current_payload["review_max_score"] == 20
     assert get_response.status_code == 200
@@ -184,6 +197,7 @@ def test_current_memory_compact_response_freshness_warnings(
 ) -> None:
     """Stale or timestamp-missing CURRENT notes remain readable with warning reasons."""
     service = _open_service(tmp_path / "vault")
+    seeded = _seed_compact(service)
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
@@ -191,16 +205,15 @@ def test_current_memory_compact_response_freshness_warnings(
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        create_response = client.post("/memory/compacts", json=_payload())
-        compact_id = create_response.json()["id"]
-        note_path = _compact_note_path(tmp_path / "vault", compact_id)
+        initial = client.get(f"/memory/compacts/{seeded.id}").json()
+        note_path = _compact_note_path(tmp_path / "vault", seeded.id)
         note = note_path.read_text(encoding="utf-8")
         if mutate_timestamp == "stale":
             note = note.replace(
-                create_response.json()["updated_at"],
+                initial["updated_at"],
                 "2000-01-01T00:00:00+00:00",
             ).replace(
-                create_response.json()["reviewed_at"],
+                initial["reviewed_at"],
                 "2000-01-01T00:00:00+00:00",
             )
         else:
@@ -224,28 +237,29 @@ def test_current_memory_compact_response_freshness_warnings(
     assert current_response.json()["warnings"] == [expected_warning]
 
 
-def test_memory_compact_api_reviews_quality_rubric_and_filters_by_dates(
+def test_memory_compact_api_edits_draft_reviews_quality_rubric_and_filters_by_dates(
     tmp_path: Path,
 ) -> None:
-    """Review endpoint exposes rubric output and list endpoint filters by coverage overlap."""
+    """Draft edit, review, and coverage-filtered list routes operate on seeded compacts."""
     service = _open_service(
         tmp_path / "vault",
         source_hashes={"ctx-hash": "hash-after"},
     )
-    payload = _payload(
-        "DRAFT",
+    may_draft = _seed_compact(
+        service,
+        MemoryCompactStatus.DRAFT,
         covered_from="2026-05-01T00:00:00Z",
         covered_to="2026-05-10T00:00:00Z",
+        source_id="ctx-hash",
+        source_hash="hash-before",
     )
-    payload["source_refs"] = [
-        {
-            "source_type": "CONTEXT",
-            "source_id": "ctx-hash",
-            "title": "Context source",
-            "detail_path": "/memory/contexts/ctx-hash",
-            "source_hash": "hash-before",
-        }
-    ]
+    _seed_compact(
+        service,
+        MemoryCompactStatus.DRAFT,
+        covered_from="2026-06-01T00:00:00Z",
+        covered_to="2026-06-10T00:00:00Z",
+        source_id="ctx-june",
+    )
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
@@ -253,18 +267,16 @@ def test_memory_compact_api_reviews_quality_rubric_and_filters_by_dates(
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        may_response = client.post("/memory/compacts", json=payload)
-        compact_id = may_response.json()["id"]
-        review_response = client.post(f"/memory/compacts/{compact_id}/review")
-        client.post(
-            "/memory/compacts",
-            json=_payload(
-                "DRAFT",
-                covered_from="2026-06-01T00:00:00Z",
-                covered_to="2026-06-10T00:00:00Z",
-                source_id="ctx-june",
-            ),
+        loaded_draft = client.get(f"/memory/compacts/{may_draft.id}").json()
+        edited_response = client.post(
+            f"/memory/compacts/{may_draft.id}/draft",
+            json={
+                "markdown_body": loaded_draft["markdown_body"]
+                + "\n- Refined draft body.\n",
+                "expected_draft_hash": loaded_draft["draft_hash"],
+            },
         )
+        review_response = client.post(f"/memory/compacts/{may_draft.id}/review")
         coverage_response = client.get(
             "/memory/compacts",
             params={
@@ -278,66 +290,53 @@ def test_memory_compact_api_reviews_quality_rubric_and_filters_by_dates(
             params={"covered_after": "2026-05-05T00:00:00"},
         )
 
+    assert edited_response.status_code == 200
+    assert edited_response.json()["markdown_body"].endswith("- Refined draft body.")
     review_body = review_response.json()
     assert review_response.status_code == 200
     assert review_body["verdict"] == "blocked"
     assert review_body["stale_reasons"] == ["source_hash_mismatch:ctx-hash"]
     assert coverage_response.status_code == 200
-    assert [item["id"] for item in coverage_response.json()["items"]] == [compact_id]
+    assert [item["id"] for item in coverage_response.json()["items"]] == [may_draft.id]
     assert naive_response.status_code == 422
 
 
 @pytest.mark.parametrize(
-    ("bad_field", "bad_value"),
+    "bad_payload",
     [
-        ("covered_from", 123),
-        (
-            "source_refs",
-            [
-                {
-                    "source_type": "   ",
-                    "source_id": "ctx-blank",
-                    "title": "Context source",
-                    "detail_path": "/memory/contexts/ctx-blank",
-                }
-            ],
-        ),
+        {"markdown_body": "", "expected_draft_hash": "a" * 64},
+        {"markdown_body": "valid body", "expected_draft_hash": "short"},
     ],
 )
-def test_memory_compact_api_rejects_invalid_http_payloads(
+def test_memory_compact_draft_route_rejects_invalid_http_payloads(
     tmp_path: Path,
-    bad_field: str,
-    bad_value: object,
+    bad_payload: dict[str, object],
 ) -> None:
-    """HTTP schema validation rejects non-ISO datetimes and blank source-ref fields."""
+    """Draft edit HTTP schema validation rejects empty bodies and malformed draft hashes."""
     service = _open_service(tmp_path / "vault")
-    payload = _payload("DRAFT")
-    payload[bad_field] = bad_value  # type: ignore[assignment]
+    draft = _seed_compact(service, MemoryCompactStatus.DRAFT)
     with (
         override_library_provider("memory_compact_service", service),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        response = client.post("/memory/compacts", json=payload)
+        response = client.post(f"/memory/compacts/{draft.id}/draft", json=bad_payload)
     assert response.status_code == 422
 
 
 @pytest.mark.parametrize(
-    ("operation", "context_service", "expected_component", "expected_tool"),
+    ("context_service", "expected_component", "expected_tool"),
     [
         (
-            "create",
             _FakeContextService(RagHealthState.REINDEX_REQUIRED),
             "rag_embedding_reindex_required",
             "heterarchy-alexandria ops reindex",
         ),
         (
-            "create",
             _FailingContextService(),
             "rag_status_unavailable",
             "heterarchy-alexandria ops rag-status",
         ),
         (
-            "create",
             _FakeContextService(
                 RagHealthState.HEALTHY,
                 warnings=["Vector retrieval degraded."],
@@ -345,39 +344,23 @@ def test_memory_compact_api_rejects_invalid_http_payloads(
             "rag_status_warnings_present",
             "heterarchy-alexandria ops rag-status",
         ),
-        (
-            "mark_current",
-            _FakeContextService(RagHealthState.REINDEX_REQUIRED),
-            "rag_embedding_reindex_required",
-            "heterarchy-alexandria ops reindex",
-        ),
-        (
-            "mark_current",
-            _FailingContextService(),
-            "rag_status_unavailable",
-            "heterarchy-alexandria ops rag-status",
-        ),
     ],
 )
-def test_current_compact_routes_fail_closed_on_unhealthy_rag_gate(
+def test_mark_current_route_fails_closed_on_unhealthy_rag_gate(
     tmp_path: Path,
-    operation: str,
     context_service: object,
     expected_component: str,
     expected_tool: str,
 ) -> None:
-    """CURRENT create and mark-current routes fail closed when the RAG gate is not green."""
+    """mark-current fails closed when the RAG gate is not green."""
     service = _open_service(tmp_path / "vault")
+    draft = _seed_compact(service, MemoryCompactStatus.DRAFT)
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider("context_maintenance_service", context_service),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        if operation == "create":
-            response = client.post("/memory/compacts", json=_payload("CURRENT"))
-        else:
-            draft = client.post("/memory/compacts", json=_payload("DRAFT")).json()
-            response = client.post(f"/memory/compacts/{draft['id']}/mark-current")
+        response = client.post(f"/memory/compacts/{draft.id}/mark-current")
 
     assert response.status_code == 400
     detail = response.json()["detail"]
@@ -390,6 +373,7 @@ def test_current_compact_routes_fail_closed_on_unhealthy_rag_gate(
 def test_mark_current_route_promotes_when_rag_healthy(tmp_path: Path) -> None:
     """mark-current promotes a reviewed draft and attaches passed RAG gate evidence."""
     service = _open_service(tmp_path / "vault")
+    draft = _seed_compact(service, MemoryCompactStatus.DRAFT)
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider(
@@ -397,8 +381,12 @@ def test_mark_current_route_promotes_when_rag_healthy(tmp_path: Path) -> None:
         ),
         TestClient(app, raise_server_exceptions=False) as client,
     ):
-        draft = client.post("/memory/compacts", json=_payload("DRAFT")).json()
-        promoted = client.post(f"/memory/compacts/{draft['id']}/mark-current")
+        review = client.post(f"/memory/compacts/{draft.id}/review")
+        assert review.status_code == 200
+        promoted = client.post(
+            f"/memory/compacts/{draft.id}/mark-current",
+            json={"expected_review_hash": review.json()["review_hash"]},
+        )
 
     assert promoted.status_code == 200
     assert promoted.json()["status"] == "CURRENT"

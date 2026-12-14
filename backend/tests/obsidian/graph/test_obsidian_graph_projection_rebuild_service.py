@@ -20,9 +20,11 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild
     ObsidianGraphProjectionOperationError,
     ObsidianGraphProjectionRebuildService,
 )
+from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
+)
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
-    ObsidianGraphProjectionBatch,
     ObsidianGraphProjectionEdge,
     ObsidianGraphProjectionIssue,
     ObsidianGraphProjectionIssueCount,
@@ -51,58 +53,30 @@ class _StaticSourceBuilder:
 
 
 class _RecordingProjectionRepository(FakeObsidianGraphProjectionRepository):
-    def __init__(self, *, fail_batch_index: int | None = None) -> None:
+    def __init__(self, *, fail_publish: bool = False) -> None:
         super().__init__()
         self.calls: list[tuple[str, str, object]] = []
-        self._staged_batch_counts: dict[str, int] = {}
-        self._fail_batch_index = fail_batch_index
-        self.fail_abort = False
+        self._fail_publish = fail_publish
 
-    async def start_rebuild(self, run_id: str, projection_version: int) -> None:
-        self.calls.append(("start", run_id, projection_version))
-        self._staged_batch_counts[run_id] = 0
-        await super().start_rebuild(
-            run_id=run_id,
-            projection_version=projection_version,
-        )
-
-    async def write_rebuild_batch(
+    async def publish_rebuild(
         self,
+        *,
         run_id: str,
         projection_version: int,
-        batch: ObsidianGraphProjection,
-    ) -> None:
-        batch_index = self._staged_batch_counts[run_id]
-        self._staged_batch_counts[run_id] = batch_index + 1
-        self.calls.append(("batch", run_id, batch))
-        if self._fail_batch_index == batch_index:
-            raise RuntimeError("graph adapter write failed")
-        await super().write_rebuild_batch(
-            run_id=run_id,
-            projection_version=projection_version,
-            batch=batch,
-        )
-
-    async def complete_rebuild(
-        self,
-        run_id: str,
-        projection_version: int,
+        projection: ObsidianGraphProjection,
         issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
+        issue_details: tuple[ObsidianGraphIssueDetail, ...] = (),
     ) -> None:
-        self.calls.append(("complete", run_id, projection_version))
-        await super().complete_rebuild(
+        self.calls.append(("publish", run_id, projection_version))
+        if self._fail_publish:
+            raise RuntimeError("graph adapter write failed")
+        await super().publish_rebuild(
             run_id=run_id,
             projection_version=projection_version,
+            projection=projection,
             issue_counts=issue_counts,
+            issue_details=issue_details,
         )
-        self._staged_batch_counts.pop(run_id, None)
-
-    async def abort_rebuild(self, run_id: str) -> None:
-        self.calls.append(("abort", run_id, 0))
-        if self.fail_abort:
-            raise OSError("password=do-not-report abort cleanup failed")
-        await super().abort_rebuild(run_id=run_id)
-        self._staged_batch_counts.pop(run_id, None)
 
 
 def _clock(values: tuple[float, ...]) -> Callable[[], float]:
@@ -147,19 +121,22 @@ def _projection_snapshot() -> ObsidianGraphProjectionSourceSnapshot:
         edge_id="edge-missing",
         detail="target note is not in the healthy index",
     )
+    issue_detail = ObsidianGraphIssueDetail(
+        issue_id="a" * 64,
+        code="missing_target_note",
+        edge_id="edge-missing",
+        source_note_id="note-a",
+        source_path="Alexandria/Contexts/note-a.md",
+        source_title="A",
+        target_path="Alexandria/Missing.md",
+        relation="related",
+        detail="target note is not in the healthy index",
+        projection_run_id=None,
+    )
     return ObsidianGraphProjectionSourceSnapshot(
         projection=ObsidianGraphProjection(nodes=(node_a, node_b), edges=(edge,)),
-        batches=(
-            ObsidianGraphProjectionBatch(
-                batch_index=0,
-                projection=ObsidianGraphProjection(nodes=(node_a,), edges=(edge,)),
-            ),
-            ObsidianGraphProjectionBatch(
-                batch_index=1,
-                projection=ObsidianGraphProjection(nodes=(node_b,), edges=()),
-            ),
-        ),
         issues=(issue,),
+        issue_details=(issue_detail,),
         metrics=ObsidianGraphProjectionSourceMetrics(
             scanned=5,
             indexed=3,
@@ -172,12 +149,16 @@ def _projection_snapshot() -> ObsidianGraphProjectionSourceSnapshot:
 def test_enabled_rebuild_uses_builder_snapshot_and_reports_counts(
     tmp_path: Path,
 ) -> None:
-    """Enabled rebuild should read only the index snapshot and write the adapter."""
+    """Enabled rebuild should read only the index snapshot and publish atomically."""
     snapshot = _projection_snapshot()
     builder = _StaticSourceBuilder(snapshot)
     repository = _RecordingProjectionRepository()
 
-    async def scenario() -> tuple[object, object]:
+    async def scenario() -> tuple[
+        object,
+        object,
+        tuple[str | None, tuple[ObsidianGraphIssueDetail, ...]],
+    ]:
         service = ObsidianGraphProjectionRebuildService(
             source_builder=builder,
             reader=repository,
@@ -185,18 +166,16 @@ def test_enabled_rebuild_uses_builder_snapshot_and_reports_counts(
             run_id_factory=lambda: "run-enabled",
             monotonic_seconds=_clock((10.0, 12.5)),
         )
-        return await service.rebuild(include_issue_details=True), await service.status()
+        return (
+            await service.rebuild(include_issue_details=True),
+            await service.status(),
+            await repository.issue_details(),
+        )
 
-    report, status = anyio.run(scenario)
+    report, status, cached_issues = anyio.run(scenario)
 
     assert builder.calls == 1
-    assert [call[0] for call in repository.calls] == [
-        "start",
-        "batch",
-        "batch",
-        "complete",
-    ]
-    assert {call[1] for call in repository.calls} == {"run-enabled"}
+    assert repository.calls == [("publish", "run-enabled", 1)]
     assert report.status == "completed"
     assert report.graph_read_model == "postgresql"
     assert report.run_id == "run-enabled"
@@ -222,15 +201,18 @@ def test_enabled_rebuild_uses_builder_snapshot_and_reports_counts(
     assert [(item.code, item.count) for item in status.last_run_issue_counts] == [
         (ObsidianGraphProjectionIssueCode.MISSING_TARGET_NOTE, 1)
     ]
+    assert cached_issues[0] == "run-enabled"
+    assert len(cached_issues[1]) == 1
+    assert cached_issues[1][0].projection_run_id == "run-enabled"
     assert not (tmp_path / "vault").exists()
 
 
 def test_enabled_rebuild_surfaces_adapter_failure_without_markdown_mutation(
     tmp_path: Path,
 ) -> None:
-    """Adapter failures should be reported as operation errors, not vault writes."""
+    """Adapter failures should be reported as operation errors without state mutation."""
     builder = _StaticSourceBuilder(_projection_snapshot())
-    repository = _RecordingProjectionRepository(fail_batch_index=1)
+    repository = _RecordingProjectionRepository(fail_publish=True)
 
     async def scenario() -> object:
         service = ObsidianGraphProjectionRebuildService(
@@ -252,7 +234,7 @@ def test_enabled_rebuild_surfaces_adapter_failure_without_markdown_mutation(
     assert tuple(error.code for error in report.errors) == ("adapter_write_failed",)
     assert "RuntimeError" in (report.errors[-1].detail or "")
     assert before == after
-    assert repository.calls[-1][0] == "abort"
+    assert repository.calls == [("publish", "run-failed", 1)]
     assert not (tmp_path / "vault").exists()
 
 
@@ -384,52 +366,32 @@ def test_source_failure_returns_redacted_typed_failed_report() -> None:
     assert "do-not-report" not in (report.errors[0].detail or "")
 
 
-def test_adapter_failure_preserves_primary_error_and_reports_abort_failure() -> None:
-    """Cleanup failure should add a redacted diagnostic without masking primary."""
-    repository = _RecordingProjectionRepository(fail_batch_index=0)
-    repository.fail_abort = True
+def test_cancelled_public_rebuild_does_not_publish_partial_projection() -> None:
+    """Cancellation before atomic publish leaves the active projection untouched."""
 
     async def scenario() -> object:
-        return await ObsidianGraphProjectionRebuildService(
-            source_builder=_StaticSourceBuilder(_projection_snapshot()),
-            reader=repository,
-            writer=repository,
-            run_id_factory=lambda: "run-dual-failure",
-        ).rebuild()
-
-    report = anyio.run(scenario)
-
-    assert report.status == "failed"
-    assert tuple(error.code for error in report.errors[-2:]) == (
-        "adapter_write_failed",
-        "adapter_abort_failed",
-    )
-    assert "RuntimeError" in (report.errors[-2].detail or "")
-    assert "OSError" in (report.errors[-1].detail or "")
-    assert "do-not-report" not in (report.errors[-1].detail or "")
-
-
-def test_cancelled_public_rebuild_leaves_writer_staging_until_completion() -> None:
-    """Cancellation propagates without implicitly aborting the staging run."""
-
-    async def scenario() -> object:
-        write_started = asyncio.Event()
-        release_write = asyncio.Event()
+        publish_started = asyncio.Event()
+        release_publish = asyncio.Event()
 
         class _BlockedWriter(_RecordingProjectionRepository):
-            async def write_rebuild_batch(
+            async def publish_rebuild(
                 self,
+                *,
                 run_id: str,
                 projection_version: int,
-                batch: ObsidianGraphProjection,
+                projection: ObsidianGraphProjection,
+                issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
+                issue_details: tuple[ObsidianGraphIssueDetail, ...] = (),
             ) -> None:
-                await super().write_rebuild_batch(
+                publish_started.set()
+                await release_publish.wait()
+                await super().publish_rebuild(
                     run_id=run_id,
                     projection_version=projection_version,
-                    batch=batch,
+                    projection=projection,
+                    issue_counts=issue_counts,
+                    issue_details=issue_details,
                 )
-                write_started.set()
-                await release_write.wait()
 
         writer = _BlockedWriter()
         service = ObsidianGraphProjectionRebuildService(
@@ -440,28 +402,20 @@ def test_cancelled_public_rebuild_leaves_writer_staging_until_completion() -> No
         )
         rebuild = asyncio.create_task(service.rebuild())
         try:
-            await asyncio.wait_for(write_started.wait(), timeout=5)
+            await asyncio.wait_for(publish_started.wait(), timeout=5)
             rebuild.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await rebuild
-
-            before_completion = await service.status()
-            await writer.complete_rebuild("run-cancelled", 1)
-            after_completion = await service.status()
-            return before_completion, after_completion
+            return await service.status()
         finally:
-            release_write.set()
+            release_publish.set()
             if not rebuild.done():
                 rebuild.cancel()
             await asyncio.gather(rebuild, return_exceptions=True)
 
-    before, after = anyio.run(scenario)
+    status = anyio.run(scenario)
 
-    assert before.status == "uninitialized"
-    assert after.status == "ready"
-    assert after.run_id == "run-cancelled"
-    assert after.node_count == 1
-    assert after.edge_count == 1
+    assert status.status == "uninitialized"
 
 
 def test_rebuild_defaults_to_counted_diagnostics_without_large_detail_payload() -> None:

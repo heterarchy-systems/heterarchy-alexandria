@@ -150,3 +150,155 @@ def test_related_mutations_invalidate_cached_status_only_on_success() -> None:
             client.get("/memory/contexts/rag/status").headers["X-Alexandria-Cache"]
             == "MISS"
         )
+
+
+def test_steward_readiness_caches_by_query_string_and_invalidates_all_variants() -> (
+    None
+):
+    """Steward readiness caches per canonical query string and evicts all variants on mutations."""
+    now = 50.0
+
+    def fake_clock() -> float:
+        return now
+
+    app = FastAPI()
+    app.add_middleware(
+        InMemoryStatusCacheMiddleware,
+        config=StatusCacheConfig(
+            _env_file=None,
+            cache_enabled=True,
+            operational_readiness_ttl_seconds=4,
+        ),
+        clock=fake_clock,
+    )
+    calls = {"readiness": 0}
+
+    @app.get("/operations/memory-steward/readiness")
+    async def steward_readiness(
+        project: str | None = None,
+        max_compact_age_days: int = 30,
+    ) -> dict[str, object]:
+        calls["readiness"] += 1
+        return {
+            "calls": calls["readiness"],
+            "project": project,
+            "max_compact_age_days": max_compact_age_days,
+        }
+
+    @app.get("/memory/compacts/current")
+    async def current_compact() -> dict[str, str]:
+        return {"id": "c-current"}
+
+    @app.post("/operations/memory-steward/refresh-current-compact")
+    async def refresh_current() -> dict[str, str]:
+        return {"status": "refreshed"}
+
+    @app.post("/memory/compacts/{compact_id}/mark-current")
+    async def mark_current(compact_id: str) -> dict[str, str]:
+        return {"id": compact_id}
+
+    @app.post("/obsidian/index/rebuild")
+    async def rebuild_index() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/operations/maintenance/embedding-reindex/jobs")
+    async def enqueue_reindex() -> dict[str, str]:
+        return {"job_id": "j-1"}
+
+    with TestClient(app) as client:
+        alpha_first = client.get(
+            "/operations/memory-steward/readiness?project=alpha&max_compact_age_days=14"
+        )
+        alpha_reordered = client.get(
+            "/operations/memory-steward/readiness?max_compact_age_days=14&project=alpha"
+        )
+        beta_first = client.get(
+            "/operations/memory-steward/readiness?project=beta&max_compact_age_days=14"
+        )
+        default_first = client.get("/operations/memory-steward/readiness")
+
+        assert alpha_first.headers["X-Alexandria-Cache"] == "MISS"
+        assert alpha_reordered.headers["X-Alexandria-Cache"] == "HIT"
+        assert alpha_reordered.json() == alpha_first.json()
+        assert beta_first.headers["X-Alexandria-Cache"] == "MISS"
+        assert beta_first.json()["project"] == "beta"
+        assert default_first.headers["X-Alexandria-Cache"] == "MISS"
+        assert calls["readiness"] == 3
+
+        # Read-only GET under /memory/compacts/ must not evict readiness entries.
+        assert client.get("/memory/compacts/current").status_code == 200
+        assert (
+            client.get(
+                "/operations/memory-steward/readiness?project=alpha&max_compact_age_days=14"
+            ).headers["X-Alexandria-Cache"]
+            == "HIT"
+        )
+
+        # Refreshing current compact evicts all cached query-string variants.
+        assert (
+            client.post(
+                "/operations/memory-steward/refresh-current-compact"
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/operations/memory-steward/readiness?project=alpha&max_compact_age_days=14"
+            ).headers["X-Alexandria-Cache"]
+            == "MISS"
+        )
+        assert (
+            client.get(
+                "/operations/memory-steward/readiness?project=beta&max_compact_age_days=14"
+            ).headers["X-Alexandria-Cache"]
+            == "MISS"
+        )
+        assert (
+            client.get("/operations/memory-steward/readiness").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )
+
+        # Any POST starting with /memory/compacts/ evicts readiness.
+        assert client.post("/memory/compacts/c-42/mark-current").status_code == 200
+        assert (
+            client.get("/operations/memory-steward/readiness").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )
+
+        # Index rebuild and maintenance embedding reindex POSTs also evict readiness.
+        assert (
+            client.get("/operations/memory-steward/readiness").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "HIT"
+        )
+        assert client.post("/obsidian/index/rebuild").status_code == 200
+        assert (
+            client.get("/operations/memory-steward/readiness").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )
+        assert (
+            client.post("/operations/maintenance/embedding-reindex/jobs").status_code
+            == 200
+        )
+        assert (
+            client.get("/operations/memory-steward/readiness").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )
+
+        # TTL expiration evicts after operational_readiness_ttl_seconds.
+        now = 55.0
+        assert (
+            client.get("/operations/memory-steward/readiness").headers[
+                "X-Alexandria-Cache"
+            ]
+            == "MISS"
+        )

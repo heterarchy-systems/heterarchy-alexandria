@@ -215,38 +215,14 @@ class ObsidianGraphProjectionRebuildService:
         )
         issues_truncated = len(issues) < issue_total
         try:
-            await self._writer.start_rebuild(
+            await self._writer.publish_rebuild(
                 run_id=run_id,
                 projection_version=PROJECTION_VERSION,
-            )
-            for batch in source_snapshot.batches:
-                await self._writer.write_rebuild_batch(
-                    run_id=run_id,
-                    projection_version=PROJECTION_VERSION,
-                    batch=batch.projection,
-                )
-            await self._writer.complete_rebuild(
-                run_id=run_id,
-                projection_version=PROJECTION_VERSION,
+                projection=source_snapshot.projection,
                 issue_counts=issue_counts,
+                issue_details=source_snapshot.issue_details,
             )
         except Exception as exc:
-            failure_errors = (
-                _operation_failure(
-                    code=GraphProjectionOperationFailureCode.ADAPTER_WRITE_FAILED,
-                    exc=exc,
-                ),
-            )
-            try:
-                await self._writer.abort_rebuild(run_id=run_id)
-            except Exception as abort_exc:
-                failure_errors = (
-                    *failure_errors,
-                    _operation_failure(
-                        code=GraphProjectionOperationFailureCode.ADAPTER_ABORT_FAILED,
-                        exc=abort_exc,
-                    ),
-                )
             return ObsidianGraphProjectionRebuildReport(
                 status=GraphProjectionRebuildStatus.FAILED,
                 graph_read_model="postgresql",
@@ -259,7 +235,12 @@ class ObsidianGraphProjectionRebuildService:
                 issue_counts=issue_counts,
                 issues=issues,
                 issues_truncated=issues_truncated,
-                errors=failure_errors,
+                errors=(
+                    _operation_failure(
+                        code=GraphProjectionOperationFailureCode.ADAPTER_WRITE_FAILED,
+                        exc=exc,
+                    ),
+                ),
                 duration_seconds=_duration(
                     started_at=started_at, ended_at=self._monotonic_seconds()
                 ),

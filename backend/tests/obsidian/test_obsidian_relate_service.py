@@ -28,7 +28,11 @@ from app.obsidian.application.notes.relations.obsidian_relate_service import (
     ObsidianRelateService,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
+from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
+)
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
+    ObsidianGraphProjection,
     ObsidianGraphProjectionIssueCount,
     ObsidianGraphProjectionState,
     ObsidianGraphRelatedNote,
@@ -96,19 +100,24 @@ class _FailingActivationGraphRepository(FakeObsidianGraphProjectionRepository):
         super().__init__()
         self.fail_next_activation = False
 
-    async def complete_rebuild(
+    async def publish_rebuild(
         self,
+        *,
         run_id: str,
         projection_version: int,
+        projection: ObsidianGraphProjection,
         issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
+        issue_details: tuple[ObsidianGraphIssueDetail, ...] = (),
     ) -> None:
         if self.fail_next_activation:
             self.fail_next_activation = False
             raise RuntimeError("forced graph activation failure")
-        await super().complete_rebuild(
+        await super().publish_rebuild(
             run_id=run_id,
             projection_version=projection_version,
+            projection=projection,
             issue_counts=issue_counts,
+            issue_details=issue_details,
         )
 
 

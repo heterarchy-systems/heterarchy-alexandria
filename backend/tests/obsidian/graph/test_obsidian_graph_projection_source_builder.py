@@ -60,6 +60,13 @@ class _EmptyProjectionSource(IObsidianGraphProjectionSourceRepository):
     async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
         return ()
 
+    async def list_projection_edges_for_source(
+        self,
+        source_note_id: str,
+    ) -> tuple[ObsidianEdge, ...]:
+        del source_note_id
+        return ()
+
 
 def test_builder_runs_native_compute_off_loop_after_source_reads() -> None:
     """The async source remains on-loop while synchronous compute uses a worker."""
@@ -279,9 +286,10 @@ def test_builder_returns_deterministic_typed_batches_from_postgresql_index(
     assert tuple(edge.edge_id for edge in first.projection.edges) == ("edge-z",)
     assert first.projection.edges[0].target_note_id == "note-a"
     assert first.projection.edges[0].target_path == ("Alexandria/Contexts/note-a.md")
-    assert tuple(batch.batch_index for batch in first.batches) == (0, 1)
-    assert all(len(batch.projection.nodes) <= 1 for batch in first.batches)
-    assert all(len(batch.projection.edges) <= 1 for batch in first.batches)
+    assert len(first.issue_details) == 1
+    assert first.issue_details[0].edge_id == "edge-a"
+    assert first.issue_details[0].source_note_id == "note-a"
+    assert first.issue_details[0].target_path == "Missing.md"
     assert tuple(issue.code for issue in first.issues) == (
         ObsidianGraphProjectionIssueCode.INDEX_ERROR,
         ObsidianGraphProjectionIssueCode.MISSING_TARGET_NOTE,
@@ -323,6 +331,16 @@ def test_builder_resolves_unique_obsidian_filename_targets() -> None:
                     ),
                 )
 
+            async def list_projection_edges_for_source(
+                self,
+                source_note_id: str,
+            ) -> tuple[ObsidianEdge, ...]:
+                return tuple(
+                    edge
+                    for edge in await self.list_projection_edges()
+                    if edge.source_note_id == source_note_id
+                )
+
         return await ObsidianGraphProjectionSourceBuilder(
             compute_provider=create_native_obsidian_graph_projection_compute_provider(),
             source=_Source(),
@@ -345,3 +363,65 @@ def test_builder_rejects_non_positive_batch_size() -> None:
             source=_EmptyProjectionSource(),
             batch_size=0,
         )
+
+
+def test_sqlalchemy_source_projects_lightweight_aliases_and_targeted_source_edges() -> (
+    None
+):
+    """Projection source SQL extracts only aliases and filters outgoing edges by source."""
+
+    async def scenario() -> tuple[
+        tuple[ObsidianNote, ...],
+        tuple[ObsidianEdge, ...],
+    ]:
+        database = Database(
+            database_url=os.environ["DATABASE_URL"],
+            create_schema=True,
+        )
+        await database.initialize()
+        session = database.session()
+        try:
+            aliased = _note("note-aliased")
+            aliased.frontmatter_json = {
+                "aliases": ["Alias One", "Alias Two"],
+                "heavy_unused_key": "x" * 1024,
+            }
+            plain = _note("note-plain")
+            plain.frontmatter_json = {"heavy_unused_key": "y" * 1024}
+            session.add_all([aliased, plain])
+            await session.flush()
+            session.add_all(
+                [
+                    _edge(
+                        "edge-aliased",
+                        source_note_id="note-aliased",
+                        target_note_id="note-plain",
+                        target_path="Alexandria/Contexts/note-plain.md",
+                    ),
+                    _edge(
+                        "edge-plain",
+                        source_note_id="note-plain",
+                        target_note_id=None,
+                        target_path="Missing.md",
+                    ),
+                ]
+            )
+            await session.commit()
+            source = SqlAlchemyObsidianGraphProjectionSource(session=session)
+            notes = await source.list_projection_notes()
+            targeted_edges = await source.list_projection_edges_for_source(
+                "note-aliased"
+            )
+            return notes, targeted_edges
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    notes, targeted_edges = anyio.run(scenario)
+
+    by_id = {note.note_id: note for note in notes}
+    assert by_id["note-aliased"].frontmatter == {"aliases": ["Alias One", "Alias Two"]}
+    assert by_id["note-aliased"].body == ""
+    assert by_id["note-aliased"].tags == ()
+    assert by_id["note-plain"].frontmatter == {}
+    assert tuple(edge.edge_id for edge in targeted_edges) == ("edge-aliased",)

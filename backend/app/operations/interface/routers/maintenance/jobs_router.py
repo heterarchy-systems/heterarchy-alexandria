@@ -133,40 +133,6 @@ async def enqueue_embedding_reindex_job(
 
 
 @router.get(
-    "/jobs/{job_id}",
-    response_model=MaintenanceJobResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Get a maintenance job",
-)
-@router_exception_status(MAINTENANCE_QUEUE_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def get_maintenance_job(
-    job_id: str,
-    submitter: Annotated[
-        MaintenanceJobSubmitter | None,
-        Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
-    ],
-) -> MaintenanceJobResponse:
-    """Return one maintenance job snapshot.
-
-    Args:
-        job_id: Maintenance job identifier from queue submission.
-        submitter: Injected maintenance queue query port.
-
-    Returns:
-        Operator-visible maintenance job lifecycle response.
-    """
-    queue = _required_submitter(submitter)
-    snapshot = await queue.get(job_id)
-    if snapshot is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Maintenance job was not found",
-        )
-    return MaintenanceJobResponse.from_entity(snapshot)
-
-
-@router.get(
     "/queue/status",
     response_model=MaintenanceQueueStatusResponse,
     status_code=status.HTTP_200_OK,

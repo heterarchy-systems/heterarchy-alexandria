@@ -249,6 +249,16 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
     """Notes subcommands should preserve HTTP routes, strip echoed bodies, and reject bad blends."""
 
     def responder(req: RecordedRequest) -> tuple[int, object]:
+        if (
+            req.path == "/obsidian/notes/repair"
+            and isinstance(req.body, dict)
+            and "replacement_frontmatter" in req.body
+        ):
+            return 200, {
+                "note_id": "note-1",
+                "relative_path": "Alexandria/arch.md",
+                "body_byte_exact_preserved": True,
+            }
         if req.path in {
             "/obsidian/notes/create",
             "/obsidian/notes/body-patch",
@@ -386,7 +396,10 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
         )
         == 0
     )
-    capsys.readouterr()
+    repair_fm_out = loads_json(capsys.readouterr().out)
+    assert isinstance(repair_fm_out, dict)
+    assert repair_fm_out["body_byte_exact_preserved"] is True
+    assert "body_omitted" not in repair_fm_out
 
     raw_file = tmp_path / "raw.md"
     raw_file.write_text("---\ntitle: Fixed\n---\nBody\n", encoding="utf-8")
@@ -440,7 +453,7 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
         ("POST", "/obsidian/notes/create"),
         ("PATCH", "/obsidian/notes/body-patch"),
         ("POST", "/obsidian/notes/update"),
-        ("POST", "/obsidian/notes/repair-frontmatter"),
+        ("POST", "/obsidian/notes/repair"),
         ("POST", "/obsidian/notes/repair"),
         ("POST", "/obsidian/vault/move-plan"),
         ("POST", "/obsidian/vault/apply-moves"),
@@ -751,3 +764,42 @@ def test_notes_gateways_split_crud_and_maintenance_responsibilities() -> None:
     }
     assert crud_methods == {"read_note", "create_note", "update_note"}
     assert maintenance_methods == {"repair_note", "move_plan"}
+
+
+def test_unified_note_repair_xor_and_retired_http_routes() -> None:
+    """Unified POST /obsidian/notes/repair enforces XOR and retired routes stay absent."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        neither = client.post(
+            "/obsidian/notes/repair",
+            json={
+                "path": "Alexandria/arch.md",
+                "expected_content_hash": "d" * 64,
+            },
+        )
+        both = client.post(
+            "/obsidian/notes/repair",
+            json={
+                "path": "Alexandria/arch.md",
+                "expected_content_hash": "d" * 64,
+                "raw_content": "---\ntitle: X\n---\nBody\n",
+                "replacement_frontmatter": {"title": "X"},
+            },
+        )
+        retired_repair_fm = client.post(
+            "/obsidian/notes/repair-frontmatter",
+            json={
+                "path": "Alexandria/arch.md",
+                "expected_content_hash": "d" * 64,
+                "replacement_frontmatter": {"title": "X"},
+            },
+        )
+        retired_single_job = client.get("/operations/maintenance/jobs/job-123")
+
+    assert neither.status_code == 422
+    assert both.status_code == 422
+    assert retired_repair_fm.status_code == 404
+    assert retired_single_job.status_code == 404

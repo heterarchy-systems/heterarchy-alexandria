@@ -92,3 +92,29 @@ def test_loader_has_no_python_fallback_when_extension_is_missing(
 
     with pytest.raises(RuntimeError, match="NATIVE_COMPUTE_UNAVAILABLE"):
         load_native_retrieval_kernel_module()
+
+
+def test_loader_caches_validated_module_until_sys_modules_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CountingModule(_CompatibleModule):
+        def __init__(self, name: str) -> None:
+            super().__init__(name)
+            self.version_checks = 0
+
+        def compute_contract_version(self) -> int:
+            self.version_checks += 1
+            return 1
+
+    monkeypatch.delenv("HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY", raising=False)
+    first = _CountingModule("heterarchy_alexandria_native")
+    monkeypatch.setitem(sys.modules, "heterarchy_alexandria_native", first)
+
+    assert load_native_retrieval_kernel_module() is first
+    assert load_native_retrieval_kernel_module() is first
+    assert first.version_checks == 1
+
+    second = _CountingModule("heterarchy_alexandria_native")
+    monkeypatch.setitem(sys.modules, "heterarchy_alexandria_native", second)
+    assert load_native_retrieval_kernel_module() is second
+    assert second.version_checks == 1

@@ -7,6 +7,9 @@ from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import
     FakeObsidianGraphProjectionRepository,
 )
 
+from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
+)
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
     ObsidianGraphProjectionEdge,
@@ -67,13 +70,11 @@ async def _activate(
     *,
     run_id: str,
 ) -> None:
-    await repository.start_rebuild(run_id=run_id, projection_version=1)
-    await repository.write_rebuild_batch(
+    await repository.publish_rebuild(
         run_id=run_id,
         projection_version=1,
-        batch=projection,
+        projection=projection,
     )
-    await repository.complete_rebuild(run_id=run_id, projection_version=1)
 
 
 def test_in_memory_repository_returns_stable_ranked_one_hop_traversal() -> None:
@@ -101,60 +102,94 @@ def test_in_memory_repository_returns_stable_ranked_one_hop_traversal() -> None:
     )
 
 
-def test_repeated_batches_are_idempotent_for_stable_projection_items() -> None:
-    """Repeating one staged batch should not duplicate nodes or edges."""
+def test_neighborhood_snapshot_bounds_undirected_hops_and_includes_extra_notes() -> (
+    None
+):
+    """Bounded k-hop expansion should drop distant nodes while keeping extra notes."""
 
     async def scenario() -> ObsidianGraphProjection:
         repository = FakeObsidianGraphProjectionRepository()
-        projection = _projection(
-            nodes=(_node("note-a"), _node("note-b")),
-            edges=(
-                _edge(
-                    "edge-a-b",
+        await _activate(
+            repository,
+            _projection(
+                nodes=(
+                    _node("n0"),
+                    _node("n1"),
+                    _node("n2"),
+                    _node("n3"),
+                    _node("primary-extra"),
+                ),
+                edges=(
+                    _edge("e0-1", source_note_id="n0", target_note_id="n1"),
+                    _edge("e2-1", source_note_id="n2", target_note_id="n1"),
+                    _edge("e2-3", source_note_id="n2", target_note_id="n3"),
+                ),
+            ),
+            run_id="run-neighborhood",
+        )
+        return await repository.neighborhood_snapshot(
+            ("n0",),
+            max_depth=2,
+            extra_note_ids=("primary-extra",),
+        )
+
+    subgraph = anyio.run(scenario)
+
+    assert tuple(node.note_id for node in subgraph.nodes) == (
+        "n0",
+        "n1",
+        "n2",
+        "primary-extra",
+    )
+    assert tuple(edge.edge_id for edge in subgraph.edges) == ("e0-1", "e2-1")
+
+
+def test_publish_rebuild_stamps_and_sorts_cached_issue_details() -> None:
+    """Published issue details should carry the active run id in edge-id order."""
+
+    async def scenario() -> tuple[str | None, tuple[ObsidianGraphIssueDetail, ...]]:
+        repository = FakeObsidianGraphProjectionRepository()
+        await repository.publish_rebuild(
+            run_id="run-issues",
+            projection_version=1,
+            projection=_projection(nodes=(_node("note-a"),)),
+            issue_details=(
+                ObsidianGraphIssueDetail(
+                    issue_id="id-z",
+                    code="missing_target_note",
+                    edge_id="edge-z",
                     source_note_id="note-a",
-                    target_note_id="note-b",
+                    source_path="Alexandria/Contexts/note-a.md",
+                    source_title="note-a",
+                    target_path="MissingZ.md",
+                    relation="related",
+                    detail="missing",
+                    projection_run_id=None,
+                ),
+                ObsidianGraphIssueDetail(
+                    issue_id="id-a",
+                    code="missing_target_note",
+                    edge_id="edge-a",
+                    source_note_id="note-a",
+                    source_path="Alexandria/Contexts/note-a.md",
+                    source_title="note-a",
+                    target_path="MissingA.md",
+                    relation="related",
+                    detail="missing",
+                    projection_run_id=None,
                 ),
             ),
         )
+        return await repository.issue_details()
 
-        await repository.start_rebuild(run_id="run-a", projection_version=1)
-        await repository.write_rebuild_batch(
-            run_id="run-a", projection_version=1, batch=projection
-        )
-        await repository.write_rebuild_batch(
-            run_id="run-a", projection_version=1, batch=projection
-        )
-        await repository.complete_rebuild(run_id="run-a", projection_version=1)
-        return await repository.snapshot()
+    run_id, details = anyio.run(scenario)
 
-    snapshot = anyio.run(scenario)
-
-    assert tuple(node.note_id for node in snapshot.nodes) == ("note-a", "note-b")
-    assert tuple(edge.edge_id for edge in snapshot.edges) == ("edge-a-b",)
-
-
-def test_staged_batches_replace_items_with_the_same_stable_identity() -> None:
-    """A later staged batch should replace an item with the same identity."""
-
-    async def scenario() -> ObsidianGraphProjection:
-        repository = FakeObsidianGraphProjectionRepository()
-        await repository.start_rebuild(run_id="run-a", projection_version=1)
-        await repository.write_rebuild_batch(
-            run_id="run-a",
-            projection_version=1,
-            batch=_projection(nodes=(_node("note-a", title="Old title"),)),
-        )
-        await repository.write_rebuild_batch(
-            run_id="run-a",
-            projection_version=1,
-            batch=_projection(nodes=(_node("note-a", title="Current title"),)),
-        )
-        await repository.complete_rebuild(run_id="run-a", projection_version=1)
-        return await repository.snapshot()
-
-    snapshot = anyio.run(scenario)
-
-    assert tuple(node.title for node in snapshot.nodes) == ("Current title",)
+    assert run_id == "run-issues"
+    assert tuple(item.edge_id for item in details) == ("edge-a", "edge-z")
+    assert tuple(item.projection_run_id for item in details) == (
+        "run-issues",
+        "run-issues",
+    )
 
 
 def test_rebuild_replaces_stale_projection_state() -> None:
@@ -248,27 +283,3 @@ def test_snapshot_is_isolated_from_later_repository_mutation() -> None:
 
     assert tuple(node.note_id for node in first.nodes) == ("note-a",)
     assert tuple(node.note_id for node in second.nodes) == ("note-b",)
-
-
-def test_aborted_staging_does_not_replace_active_projection() -> None:
-    """A failed run cleanup must leave the previous active run consistent."""
-
-    async def scenario() -> tuple[object, object]:
-        repository = FakeObsidianGraphProjectionRepository()
-        await _activate(
-            repository, _projection(nodes=(_node("active"),)), run_id="active-run"
-        )
-        before = await repository.state()
-        await repository.start_rebuild(run_id="failed-run", projection_version=1)
-        await repository.write_rebuild_batch(
-            run_id="failed-run",
-            projection_version=1,
-            batch=_projection(nodes=(_node("partial"),)),
-        )
-        await repository.abort_rebuild(run_id="failed-run")
-        return before, await repository.state()
-
-    before, after = anyio.run(scenario)
-
-    assert after == before
-    assert after.run_id == "active-run"

@@ -8,6 +8,9 @@ from pathlib import Path
 import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
+    FakeObsidianGraphProjectionRepository,
+)
 
 from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_service import (
     ObsidianGraphIssueListService,
@@ -20,10 +23,21 @@ from app.obsidian.application.graph.projection.obsidian_graph_projection_source_
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
     ObsidianGraphIssueListQuery,
     ObsidianGraphIssueListValidationError,
 )
+from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
+    ObsidianGraphProjection,
+)
+from app.obsidian.domain.entities.obsidian_note import ObsidianEdge, ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
+from app.obsidian.domain.repositories.obsidian_graph_projection_compute_provider import (
+    IObsidianGraphProjectionComputeProvider,
+)
+from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (
+    IObsidianGraphProjectionSourceRepository,
+)
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (
     create_native_obsidian_graph_projection_compute_provider,
 )
@@ -96,6 +110,7 @@ def _issue_services(
         source=source,
         compute_provider=compute,
         projection_status=rebuild.status,
+        reader=repositories.reader,
     )
     return service, rebuild
 
@@ -205,3 +220,85 @@ def test_graph_issue_query_rejects_invalid_limit() -> None:
         ObsidianGraphIssueListQuery(limit=0)
     with pytest.raises(ObsidianGraphIssueListValidationError):
         ObsidianGraphIssueListQuery(limit=201)
+
+
+def test_graph_issue_list_uses_cached_reader_without_sql_or_compute() -> None:
+    """When a projection reader is wired, listing serves cached details directly."""
+
+    class _FailingSource(IObsidianGraphProjectionSourceRepository):
+        async def list_projection_notes(self) -> tuple[ObsidianNote, ...]:
+            raise AssertionError("cached issue listing must not query source notes")
+
+        async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
+            raise AssertionError("cached issue listing must not query source edges")
+
+        async def list_projection_edges_for_source(
+            self,
+            source_note_id: str,
+        ) -> tuple[ObsidianEdge, ...]:
+            del source_note_id
+            raise AssertionError("cached issue listing must not query source edges")
+
+    class _FailingCompute(IObsidianGraphProjectionComputeProvider):
+        def compute(
+            self,
+            notes: tuple[ObsidianNote, ...],
+            edges: tuple[ObsidianEdge, ...],
+            batch_size: int,
+        ):  # type: ignore[override]
+            del notes, edges, batch_size
+            raise AssertionError("cached issue listing must not recompute projection")
+
+    async def scenario() -> tuple[list[str], str | None, str | None]:
+        repository = FakeObsidianGraphProjectionRepository()
+        await repository.publish_rebuild(
+            run_id="cached-run",
+            projection_version=1,
+            projection=ObsidianGraphProjection(),
+            issue_details=(
+                ObsidianGraphIssueDetail(
+                    issue_id="i-1",
+                    code="missing_target_note",
+                    edge_id="edge-1",
+                    source_note_id="src",
+                    source_path="Alexandria/Src.md",
+                    source_title="Src",
+                    target_path="Missing1.md",
+                    relation="related",
+                    detail="missing",
+                    projection_run_id=None,
+                ),
+                ObsidianGraphIssueDetail(
+                    issue_id="i-2",
+                    code="missing_target_note",
+                    edge_id="edge-2",
+                    source_note_id="src",
+                    source_path="Alexandria/Src.md",
+                    source_title="Src",
+                    target_path="Missing2.md",
+                    relation="related",
+                    detail="missing",
+                    projection_run_id=None,
+                ),
+            ),
+        )
+        service = ObsidianGraphIssueListService(
+            source=_FailingSource(),
+            compute_provider=_FailingCompute(),
+            projection_status=lambda: pytest.fail("projection_status should not run"),
+            reader=repository,
+        )
+        first_page = await service.list_issues(ObsidianGraphIssueListQuery(limit=1))
+        second_page = await service.list_issues(
+            ObsidianGraphIssueListQuery(limit=1, cursor=first_page.next_cursor)
+        )
+        return (
+            [first_page.issues[0].edge_id, second_page.issues[0].edge_id],
+            first_page.next_cursor,
+            second_page.run_id,
+        )
+
+    edge_ids, next_cursor, run_id = anyio.run(scenario)
+    assert edge_ids == ["edge-1", "edge-2"]
+    assert next_cursor == "edge-1"
+    assert run_id == "cached-run"

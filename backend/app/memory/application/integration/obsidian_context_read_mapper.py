@@ -34,16 +34,26 @@ OBSIDIAN_CONTEXT_ID_PREFIX = "obsidian:"
 OBSIDIAN_SOURCE_AGENT = "obsidian-vault"
 
 
-def context_record_from_obsidian_note(note: ObsidianNote) -> ContextRecord:
+def context_record_from_obsidian_note(
+    note: ObsidianNote,
+    *,
+    verify_body_hash: bool = True,
+    fallback_summary: str = "",
+) -> ContextRecord:
     """Restore one Context read model from a canonical indexed note.
 
     Args:
         note: Validated indexed Obsidian note.
+        verify_body_hash: Whether to recompute the body SHA-256 hash over FFI.
+            Disable only for persisted metadata-only SQL projections where
+            ``note.content_hash`` was already verified at index time.
+        fallback_summary: Optional chunk text excerpt fallback when ``note.body``
+            is empty and frontmatter defines no ``summary``.
 
     Returns:
         Memory Context read model with canonical identity metadata.
     """
-    identity = _identity_from_note(note)
+    identity = _identity_from_note(note, verify_body_hash=verify_body_hash)
     is_archived = (
         identity.status.value == ContextRecallLifecycleStatus.ARCHIVED.value.lower()
     )
@@ -57,7 +67,7 @@ def context_record_from_obsidian_note(note: ObsidianNote) -> ContextRecord:
         id=f"{OBSIDIAN_CONTEXT_ID_PREFIX}{note.note_id}",
         kind=identity.context_kind,
         title=note.title,
-        summary=_summary_from_note(note),
+        summary=_summary_from_note(note, fallback_summary=fallback_summary),
         content=note.body,
         content_format=ContextContentFormat.MARKDOWN,
         project=identity.project,
@@ -97,7 +107,11 @@ def context_record_from_obsidian_note(note: ObsidianNote) -> ContextRecord:
     )
 
 
-def _identity_from_note(note: ObsidianNote) -> ObsidianContextIdentity:
+def _identity_from_note(
+    note: ObsidianNote,
+    *,
+    verify_body_hash: bool = True,
+) -> ObsidianContextIdentity:
     """Return the Context identity used by one Obsidian recall projection.
 
     Canonical Context notes remain fail-closed against the complete Context
@@ -105,15 +119,23 @@ def _identity_from_note(note: ObsidianNote) -> ObsidianContextIdentity:
     kind, and content-hash semantics, so recall derives a minimal Context projection
     instead of reinterpreting foreign frontmatter as a Context contract.
 
+    Args:
+        note: Source Obsidian note being projected.
+        verify_body_hash: Whether to hash ``note.body`` via native FFI instead of
+            reusing the indexed ``note.content_hash`` digest.
+
     Returns:
         Validated canonical Context identity or a derived generalized projection.
     """
+    generated_content_hash = (
+        context_content_hash(note.body) if verify_body_hash else note.content_hash
+    )
     if note.alexandria_type is AlexandriaNoteType.CONTEXT:
         return context_identity_from_frontmatter(
             note.frontmatter,
             project=note.project,
             status=note.status,
-            generated_content_hash=context_content_hash(note.body),
+            generated_content_hash=generated_content_hash,
         )
 
     project = _normalized_project(note.project)
@@ -147,7 +169,7 @@ def _identity_from_note(note: ObsidianNote) -> ObsidianContextIdentity:
             evidence_refs=(),
             confidence=None,
         ),
-        content_hash=context_content_hash(note.body),
+        content_hash=generated_content_hash,
         version=1,
         supersedes_context_id=None,
         superseded_by_context_id=None,
@@ -243,6 +265,15 @@ def _context_metadata(
     note: ObsidianNote,
     identity: ObsidianContextIdentity,
 ) -> ContextMetadataPayload:
+    """Assemble Context metadata from an Obsidian note and resolved identity.
+
+    Args:
+        note: Source Obsidian note.
+        identity: Validated or projected Context identity.
+
+    Returns:
+        Context metadata payload carrying canonical provenance and temporal state.
+    """
     metadata = ContextMetadataPayload(
         source_surface="obsidian_vault",
         obsidian_note_id=note.note_id,
@@ -283,6 +314,14 @@ def _context_metadata(
 
 
 def _provenance_payload(identity: ObsidianContextIdentity) -> dict[str, JSONValue]:
+    """Serialize Context provenance metadata into JSON-compatible values.
+
+    Args:
+        identity: Validated or projected Context identity.
+
+    Returns:
+        JSON-serializable provenance dictionary.
+    """
     provenance = identity.provenance
     return {
         "source_actor_id": provenance.source_actor_id,
@@ -302,6 +341,14 @@ def _provenance_payload(identity: ObsidianContextIdentity) -> dict[str, JSONValu
 
 
 def _kind_from_note(note: ObsidianNote) -> ContextKind:
+    """Resolve the generalized Context kind for a non-Context Obsidian note.
+
+    Args:
+        note: Source Obsidian note.
+
+    Returns:
+        Explicit frontmatter kind when valid, or a note-type-derived default.
+    """
     frontmatter_kind = _context_kind_from_frontmatter(note.frontmatter)
     if frontmatter_kind is not None:
         return frontmatter_kind
@@ -319,6 +366,14 @@ def _kind_from_note(note: ObsidianNote) -> ContextKind:
 def _context_kind_from_frontmatter(
     frontmatter: dict[str, JSONValue],
 ) -> ContextKind | None:
+    """Parse an optional ``context_kind`` string from raw frontmatter.
+
+    Args:
+        frontmatter: Parsed frontmatter dictionary.
+
+    Returns:
+        Matching ``ContextKind`` enum value, or None if absent/unrecognized.
+    """
     value = frontmatter.get("context_kind")
     if not isinstance(value, str):
         return None
@@ -329,18 +384,31 @@ def _context_kind_from_frontmatter(
         return None
 
 
-def _summary_from_note(note: ObsidianNote) -> str:
+def _summary_from_note(note: ObsidianNote, fallback_summary: str = "") -> str:
+    """Resolve a bounded summary from frontmatter, note body, or chunk fallback.
+
+    Args:
+        note: Source Obsidian note.
+        fallback_summary: Fallback text used when ``note.body`` is empty.
+
+    Returns:
+        Trimmed frontmatter summary or a 240-character excerpt.
+    """
     value = note.frontmatter.get("summary")
     if isinstance(value, str) and value.strip():
         return value.strip()
-    return _excerpt(note.body)
+    return _excerpt(note.body if note.body else fallback_summary)
 
 
 def _excerpt(text: str, limit: int = 240) -> str:
-    """Execute excerpt.
+    """Normalize whitespace and truncate text to a character limit.
 
     Args:
-        limit: Maximum number of items to process or return.
+        text: Raw body or chunk text to summarize.
+        limit: Maximum character length of the returned excerpt.
+
+    Returns:
+        Normalized text truncated to at most ``limit`` characters.
     """
     normalized = " ".join(text.split())
     if len(normalized) <= limit:

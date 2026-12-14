@@ -8,9 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
-from app.memory.application.contexts.embedding.context_embedding_recovery_service import (
-    ContextEmbeddingRecoveryService,
-)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -68,18 +65,21 @@ from app.shared.application.index_maintenance_coordinator import (
 
 
 def _runtime_search_service(runtime: ContextRetrievalRuntime) -> ContextSearchService:
+    """Expose the search service bound to a composed retrieval runtime."""
     return runtime.search
 
 
 def _runtime_maintenance_service(
     runtime: ContextRetrievalRuntime,
 ) -> ContextEmbeddingMaintenanceService:
+    """Expose the maintenance service bound to a composed retrieval runtime."""
     return runtime.maintenance
 
 
 def _runtime_embedding_service(
     runtime: ContextRetrievalRuntime,
 ) -> ContextEmbeddingService:
+    """Expose the embedding service bound to a composed retrieval runtime."""
     return runtime.embedding
 
 
@@ -166,11 +166,6 @@ class MemoryContainer(containers.DeclarativeContainer):
     context_embedding_service = providers.Factory(
         _runtime_embedding_service,
         runtime=context_retrieval_runtime,
-    )
-    context_embedding_recovery_service = providers.Singleton(
-        ContextEmbeddingRecoveryService,
-        batch_size=embedding_config.provided.rag_embedding_recovery_batch_size,
-        max_batches=embedding_config.provided.rag_embedding_recovery_max_batches,
     )
     memory_compact_service = providers.Factory(
         MemoryCompactService,

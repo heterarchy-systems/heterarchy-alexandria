@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "heterarchy-alexandria",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Alexandria project memory, canonical Markdown storage, reviewed CURRENT handoffs, graph diagnosis and bounded operational recovery.",
   "extensions": {
     "com.openai": {

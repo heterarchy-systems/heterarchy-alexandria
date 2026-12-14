@@ -61,6 +61,7 @@ enum DocumentIndexOutcome {
         relative_path: String,
         analysis: DocumentIndexAnalysis,
         body: String,
+        body_hash: String,
         title: String,
         content_hash: String,
         chunks: Vec<DocumentIndexChunk>,
@@ -181,6 +182,7 @@ fn compute_document(
     while body.ends_with('\n') {
         body.pop();
     }
+    let body_hash = sha256_text(body.trim_matches('\n'));
     let title = title_from_parts(&frontmatter, &body, &input.relative_path);
     let chunks = if include_chunks {
         indexed_chunks(document_id, relative_path, &title, &body, policy)?
@@ -191,6 +193,7 @@ fn compute_document(
         document_id: input.document_id,
         relative_path: input.relative_path,
         body,
+        body_hash,
         title,
         content_hash,
         chunks,
@@ -342,6 +345,10 @@ mod tests {
         assert_eq!(result["analysis"]["analysis_version"], 1);
         assert_eq!(result["analysis"]["frontmatter"][0]["key"], "title");
         assert_eq!(result["body"], "# Body Heading\nHello world");
+        assert_eq!(
+            result["body_hash"],
+            super::sha256_text("# Body Heading\nHello world")
+        );
         assert_eq!(result["chunks"][0]["heading"], "Body Heading");
         assert_eq!(result["content_hash"].as_str().map(str::len), Some(64));
         assert_eq!(

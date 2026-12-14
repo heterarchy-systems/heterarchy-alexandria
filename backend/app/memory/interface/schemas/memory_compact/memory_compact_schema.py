@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import Field, StringConstraints
+from pydantic import Field
 
 from app.memory.application.memory_compacts.lifecycle.memory_compact_signature import (
     body_hash,
@@ -19,102 +19,9 @@ from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactStatus,
     MemoryStewardReadinessWarningCode,
 )
-from app.memory.domain.repositories.memory_compacts.memory_compact_repository_contracts import (
-    MemoryCompactCreate,
-    MemoryCompactSourceRefCreate,
-)
 from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
 from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.types.extra_types import JSONObject
-
-NonBlankString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
-class MemoryCompactSourceRefRequest(StrictSchemaModel):
-    """Request schema for a compact source reference."""
-
-    source_type: Annotated[
-        NonBlankString,
-        Field(description="Source type for this memory compact source ref request."),
-    ]
-    source_id: Annotated[
-        NonBlankString,
-        Field(
-            description="Source identifier for this memory compact source ref request."
-        ),
-    ]
-    title: Annotated[
-        NonBlankString,
-        Field(description="Title for this memory compact source ref request."),
-    ]
-    detail_path: Annotated[
-        NonBlankString,
-        Field(description="Detail path for this memory compact source ref request."),
-    ]
-    source_hash: Annotated[
-        str | None,
-        Field(description="Source hash for this memory compact source ref request."),
-    ] = None
-
-    def to_create(self) -> MemoryCompactSourceRefCreate:
-        """Convert request schema to service contract.
-
-        Returns:
-            Repository source-reference creation contract.
-        """
-        return MemoryCompactSourceRefCreate(
-            source_type=self.source_type,
-            source_id=self.source_id,
-            title=self.title,
-            detail_path=self.detail_path,
-            source_hash=self.source_hash,
-        )
-
-
-class MemoryCompactCreateRequest(StrictSchemaModel):
-    """Request schema for creating a Memory Compact."""
-
-    project: Annotated[
-        str | None, Field(description="Project for this memory compact create request.")
-    ] = None
-    covered_from: Annotated[
-        AwareTimestamp,
-        Field(description="Covered from for this memory compact create request."),
-    ]
-    covered_to: Annotated[
-        AwareTimestamp,
-        Field(description="Covered to for this memory compact create request."),
-    ]
-    markdown_body: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1),
-        Field(description="Markdown body for this memory compact create request."),
-    ]
-    status: Annotated[
-        MemoryCompactStatus,
-        Field(description="Status for this memory compact create request."),
-    ] = MemoryCompactStatus.DRAFT
-    source_refs: Annotated[
-        list[MemoryCompactSourceRefRequest],
-        Field(description="Source refs for this memory compact create request."),
-    ] = schema_list_default()
-
-    def to_create(self) -> MemoryCompactCreate:
-        """Convert request schema to service contract.
-
-        Returns:
-            Repository creation contract.
-        """
-        return MemoryCompactCreate(
-            project=self.project,
-            covered_from=self.covered_from,
-            covered_to=self.covered_to,
-            markdown_body=self.markdown_body,
-            status=MemoryCompactStatus(self.status),
-            source_refs=tuple(
-                source_ref.to_create() for source_ref in self.source_refs
-            ),
-        )
 
 
 class MemoryCompactSourceRefResponse(StrictSchemaModel):

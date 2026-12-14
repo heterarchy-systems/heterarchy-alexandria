@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
     ObsidianGraphProjectionSourceBuilder,
+)
+from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
 )
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphContextEvidence,
@@ -122,13 +125,56 @@ class _IndexedGraphProjection:
         edges = tuple(sorted(seen_edges.values(), key=lambda item: item.edge_id))
         return ObsidianGraphProjection(nodes=nodes, edges=edges)
 
+    def neighborhood_subgraph(
+        self,
+        seed_note_ids: tuple[str, ...],
+        max_depth: int,
+        extra_note_ids: tuple[str, ...] = (),
+    ) -> ObsidianGraphProjection:
+        """Return the bounded undirected k-hop subgraph around seed note ids.
+
+        Args:
+            seed_note_ids: Seed note identities starting at hop depth zero.
+            max_depth: Maximum undirected hop distance to expand.
+            extra_note_ids: Additional note identities always included in the node set.
+
+        Returns:
+            Induced subgraph over visited neighborhood and extra note identities.
+        """
+        bounded_depth = max(0, max_depth)
+        visited: set[str] = set()
+        queue: deque[tuple[str, int]] = deque()
+        for seed in dict.fromkeys(seed_note_ids):
+            if seed in self.nodes_by_id and seed not in visited:
+                visited.add(seed)
+                queue.append((seed, 0))
+        while queue:
+            current, depth = queue.popleft()
+            if depth >= bounded_depth:
+                continue
+            next_depth = depth + 1
+            for edge in self.incident_edges_by_id.get(current, ()):
+                for endpoint in (edge.source_note_id, edge.target_note_id):
+                    if (
+                        endpoint is not None
+                        and endpoint in self.nodes_by_id
+                        and endpoint not in visited
+                    ):
+                        visited.add(endpoint)
+                        queue.append((endpoint, next_depth))
+        for note_id in extra_note_ids:
+            if note_id in self.nodes_by_id:
+                visited.add(note_id)
+        return self.induced_subgraph(tuple(visited))
+
 
 @dataclass(frozen=True, slots=True)
 class _PublishedSnapshot:
-    """Published projection state atomically paired with its adjacency index."""
+    """Published projection state atomically paired with adjacency and issue cache."""
 
     state: ObsidianGraphProjectionState
     indexed: _IndexedGraphProjection
+    issue_details: tuple[ObsidianGraphIssueDetail, ...] = ()
 
 
 class _PublishedGraphProjectionState:
@@ -176,9 +222,10 @@ class _PublishedGraphProjectionState:
                     batch_size=self._batch_size,
                 )
                 built = await builder.build()
+            run_id = "postgresql-current"
             state = ObsidianGraphProjectionState(
                 initialized=True,
-                run_id="postgresql-current",
+                run_id=run_id,
                 projection_version=_PROJECTION_VERSION,
                 projection=built.projection,
                 issue_total=len(built.issues),
@@ -190,6 +237,7 @@ class _PublishedGraphProjectionState:
             loaded = _PublishedSnapshot(
                 state=state,
                 indexed=_IndexedGraphProjection.from_projection(state.projection),
+                issue_details=_stamp_issue_details(built.issue_details, run_id=run_id),
             )
             self._snapshot = loaded
             return loaded
@@ -198,15 +246,21 @@ class _PublishedGraphProjectionState:
         """Return the active published projection state."""
         return (await self.ensure_snapshot()).state
 
-    def publish(self, state: ObsidianGraphProjectionState) -> None:
-        """Replace the active state without yielding to another coroutine.
+    def publish(
+        self,
+        state: ObsidianGraphProjectionState,
+        issue_details: tuple[ObsidianGraphIssueDetail, ...] = (),
+    ) -> None:
+        """Replace the active state and cached diagnostics without yielding.
 
         Args:
-            state: Fully staged state ready for readers.
+            state: Complete state ready for readers.
+            issue_details: Edge-level diagnostic details for the published run.
         """
         self._snapshot = _PublishedSnapshot(
             state=state,
             indexed=_IndexedGraphProjection.from_projection(state.projection),
+            issue_details=_stamp_issue_details(issue_details, run_id=state.run_id),
         )
 
 
@@ -295,112 +349,87 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
 
         return await run_critical_sync(read_context_evidence)
 
+    async def neighborhood_snapshot(
+        self,
+        seed_note_ids: tuple[str, ...],
+        max_depth: int,
+        extra_note_ids: tuple[str, ...] = (),
+    ) -> ObsidianGraphProjection:
+        """Return the bounded undirected k-hop subgraph around seed note ids.
+
+        Args:
+            seed_note_ids: Starting note identities for bounded BFS expansion.
+            max_depth: Maximum undirected hop distance from seed notes.
+            extra_note_ids: Additional note identities always included in the subgraph.
+
+        Returns:
+            Induced active subgraph over visited neighborhood and extra notes.
+        """
+        snapshot = await self._published.ensure_snapshot()
+        return snapshot.indexed.neighborhood_subgraph(
+            seed_note_ids,
+            max_depth=max_depth,
+            extra_note_ids=extra_note_ids,
+        )
+
+    async def issue_details(
+        self,
+    ) -> tuple[str | None, tuple[ObsidianGraphIssueDetail, ...]]:
+        """Return the active projection run id and cached edge-level issue details.
+
+        Returns:
+            Pair of active projection run id and sorted cached issue details.
+        """
+        snapshot = await self._published.ensure_snapshot()
+        return snapshot.state.run_id, snapshot.issue_details
+
 
 class PostgreSqlObsidianGraphProjectionWriter(IObsidianGraphProjectionWriter):
-    """Stage one rebuild and publish its complete projection."""
+    """Atomically publish complete graph projection rebuilds."""
 
     def __init__(self, published: _PublishedGraphProjectionState) -> None:
-        """Own the single staging run for the paired reader.
+        """Bind publications to the paired reader's active-state owner.
 
         Args:
             published: Application-lifetime active-state owner.
         """
         self._published = published
-        self._staging_run_id: str | None = None
-        self._staging_version: int | None = None
-        self._staging_nodes: list[ObsidianGraphProjectionNode] = []
-        self._staging_edges: list[ObsidianGraphProjectionEdge] = []
 
-    async def start_rebuild(self, run_id: str, projection_version: int) -> None:
-        """Replace staging with the requested run and version.
+    async def publish_rebuild(
+        self,
+        *,
+        run_id: str,
+        projection_version: int,
+        projection: ObsidianGraphProjection,
+        issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
+        issue_details: tuple[ObsidianGraphIssueDetail, ...] = (),
+    ) -> None:
+        """Atomically publish a sorted projection snapshot and cached diagnostics.
 
         Args:
             run_id: Nonblank application-owned run identity.
-            projection_version: Positive contract version to stage.
+            projection_version: Positive contract version to publish.
+            projection: Complete healthy projection snapshot.
+            issue_counts: Diagnostic counts for the published run.
+            issue_details: Edge-level diagnostic details for the published run.
         """
         if not run_id.strip():
             raise ValueError("run_id must not be blank")
         if projection_version <= 0:
             raise ValueError("projection_version must be positive")
-        self._staging_run_id = run_id
-        self._staging_version = projection_version
-        self._staging_nodes = []
-        self._staging_edges = []
-
-    async def write_rebuild_batch(
-        self,
-        run_id: str,
-        projection_version: int,
-        batch: ObsidianGraphProjection,
-    ) -> None:
-        """Append a batch belonging to the active staging run.
-
-        Args:
-            run_id: Active staging identity.
-            projection_version: Active staging contract version.
-            batch: Bounded nodes and edges to append.
-        """
-        self._require_staging(run_id=run_id, projection_version=projection_version)
-        self._staging_nodes.extend(batch.nodes)
-        self._staging_edges.extend(batch.edges)
-
-    async def complete_rebuild(
-        self,
-        run_id: str,
-        projection_version: int,
-        issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = (),
-    ) -> None:
-        """Publish sorted staging and clear it without yielding.
-
-        Args:
-            run_id: Active staging identity.
-            projection_version: Active staging contract version.
-            issue_counts: Diagnostic counts for the published run.
-        """
-        self._require_staging(run_id=run_id, projection_version=projection_version)
         counts = tuple(issue_counts)
         state = ObsidianGraphProjectionState(
             initialized=True,
             run_id=run_id,
             projection_version=projection_version,
             projection=ObsidianGraphProjection(
-                nodes=tuple(sorted(self._staging_nodes, key=lambda item: item.note_id)),
-                edges=tuple(sorted(self._staging_edges, key=lambda item: item.edge_id)),
+                nodes=tuple(sorted(projection.nodes, key=lambda item: item.note_id)),
+                edges=tuple(sorted(projection.edges, key=lambda item: item.edge_id)),
             ),
             issue_total=sum(item.count for item in counts),
             issue_counts=counts,
         )
-        self._published.publish(state)
-        self._clear_staging()
-
-    async def abort_rebuild(self, run_id: str) -> None:
-        """Discard staging only when its run identity matches.
-
-        Args:
-            run_id: Staging identity to discard.
-        """
-        if self._staging_run_id == run_id:
-            self._clear_staging()
-
-    def _require_staging(self, run_id: str, projection_version: int) -> None:
-        """Require both the active staging identity and version.
-
-        Args:
-            run_id: Expected staging identity.
-            projection_version: Expected staging version.
-        """
-        if (
-            self._staging_run_id != run_id
-            or self._staging_version != projection_version
-        ):
-            raise RuntimeError("graph projection rebuild is not active for this run")
-
-    def _clear_staging(self) -> None:
-        """Release the staging identity, version, nodes and edges."""
-        self._staging_run_id = None
-        self._staging_version = None
-        self._staging_nodes = []
-        self._staging_edges = []
+        self._published.publish(state, issue_details=issue_details)
 
 
 def create_postgresql_obsidian_graph_projection_repositories(
@@ -445,3 +474,28 @@ def _issue_counts(
         ObsidianGraphProjectionIssueCount(code=code, count=count)
         for code, count in sorted(counts.items(), key=lambda item: item[0].value)
     )
+
+
+def _stamp_issue_details(
+    issue_details: tuple[ObsidianGraphIssueDetail, ...],
+    *,
+    run_id: str | None,
+) -> tuple[ObsidianGraphIssueDetail, ...]:
+    """Normalize cached issue details to edge-id order and active run id.
+
+    Args:
+        issue_details: Source issue details to sort and stamp.
+        run_id: Active projection run identifier.
+
+    Returns:
+        Sorted tuple of issue details carrying the active run identifier.
+    """
+    if not issue_details:
+        return ()
+    stamped = (
+        item
+        if item.projection_run_id == run_id
+        else replace(item, projection_run_id=run_id)
+        for item in issue_details
+    )
+    return tuple(sorted(stamped, key=lambda item: item.edge_id))

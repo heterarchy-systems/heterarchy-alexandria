@@ -32,12 +32,12 @@ If the preview says a refresh is needed, authorized draft creation uses the same
 inputs with `--apply --draft-only`. If no refresh is needed, retain the current
 result; use `--force` only for an intentionally requested refresh. Inspect
 returned blockers and created Compact identity rather than assuming `--apply`
-always creates a draft. A stale review of the old CURRENT can block this refresh
-surface. If the task has configured HTTP access, the existing
-`POST /memory/compacts` boundary can create a DRAFT with project, aware
-`covered_from`/`covered_to`, `markdown_body`, `status="DRAFT"` and exact
-`source_refs`. It does not promote CURRENT. If that boundary is unavailable,
-report the draft-creation capability gap; do not rewrite CURRENT directly.
+always creates a draft. A stale review of the old CURRENT can block this
+workflow. Passing `--apply --draft-only` creates a DRAFT without promoting
+CURRENT; supply optional `--covered-to`, `--body-file` / `--semantic-template-file`,
+and exact `--source-refs-file` inputs through the CLI. If the backend is
+unavailable, report the draft-creation capability gap; do not rewrite CURRENT
+directly.
 
 ```bash
 heterarchy-alexandria compact refresh \

@@ -118,7 +118,7 @@ class ObsidianFileORM(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(64), nullable=False)
     tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
-    project: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    project: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source: Mapped[str | None] = mapped_column(String(255), nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     source_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -128,7 +128,7 @@ class ObsidianFileORM(Base):
         default=dict,
     )
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    index_status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    index_status: Mapped[str] = mapped_column(String(32), nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     modified_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
@@ -228,8 +228,8 @@ class ObsidianChunkORM(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    embedding: Mapped[EmbeddingVector | None] = mapped_column(
-        EmbeddingVectorType(), nullable=True
+    embedding: Mapped[EmbeddingVector | None] = deferred(
+        mapped_column(EmbeddingVectorType(), nullable=True)
     )
     embedding_fingerprint_key: Mapped[str | None] = mapped_column(
         String(1024), nullable=True, index=True
@@ -278,7 +278,7 @@ class ObsidianEdgeORM(Base):
     target_note_id: Mapped[str | None] = mapped_column(
         String(255), nullable=True, index=True
     )
-    target_path: Mapped[str] = mapped_column(String(1024), nullable=False, index=True)
+    target_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     relation: Mapped[str] = mapped_column(String(64), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
     source_kind: Mapped[str] = mapped_column(String(64), nullable=False)

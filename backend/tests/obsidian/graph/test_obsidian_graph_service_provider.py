@@ -179,11 +179,10 @@ def _row(note: ObsidianNote) -> ObsidianFileORM:
 
 async def _active_graph() -> FakeObsidianGraphProjectionRepository:
     repository = FakeObsidianGraphProjectionRepository()
-    await repository.start_rebuild(run_id="active", projection_version=1)
-    await repository.write_rebuild_batch(
+    await repository.publish_rebuild(
         run_id="active",
         projection_version=1,
-        batch=ObsidianGraphProjection(
+        projection=ObsidianGraphProjection(
             nodes=tuple(
                 ObsidianGraphProjectionNode(
                     note_id=note_id,
@@ -209,7 +208,6 @@ async def _active_graph() -> FakeObsidianGraphProjectionRepository:
             ),
         ),
     )
-    await repository.complete_rebuild(run_id="active", projection_version=1)
     return repository
 
 

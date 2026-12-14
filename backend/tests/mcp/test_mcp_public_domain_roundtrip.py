@@ -290,6 +290,8 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real source/body journey; only independent RAG health admission is controlled."""
+    from datetime import UTC, datetime
+
     from tests.memory.interface.test_memory_compact_router import _FakeContextService
     from tests.memory.test_memory_compact_service import _compact_body
 
@@ -317,35 +319,39 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
         source = _payload(
             await _run_tool(server, "alexandria_verified_upsert", source_request)
         )
-        body = _compact_body(project="wp15-public-roundtrip").replace(
-            "Context source supports", "Project decision evidence supports"
+        covered_at = datetime(2026, 5, 10, tzinfo=UTC)
+        body = _compact_body(
+            covered_from=covered_at,
+            covered_to=covered_at,
+            project="wp15-public-roundtrip",
+        ).replace("Context source supports", "Project decision evidence supports")
+        monkeypatch.setattr(
+            ContextEmbeddingMaintenanceService,
+            "rag_health_with_index_status",
+            admitted_rag_health,
         )
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-        ) as http:
-            created = await http.post(
-                "/memory/compacts",
-                json={
-                    "project": "wp15-public-roundtrip",
-                    "covered_from": "2026-05-01T00:00:00Z",
-                    "covered_to": "2026-05-10T00:00:00Z",
-                    "markdown_body": body,
-                    "status": "DRAFT",
-                    "source_refs": [
-                        {
-                            "source_type": "obsidian",
-                            "source_id": source["note_id"],
-                            "title": "Project decision evidence",
-                            "detail_path": source["canonical_path"],
-                            "source_hash": source["content_hash"],
-                        }
-                    ],
-                },
-            )
-        assert created.status_code == 201, created.text
-        draft = created.json()
         compact_gateway = CompactHttpGateway(_client())
         draft_gateway = CompactDraftHttpGateway(_client())
+        refreshed = await compact_gateway.refresh_current(
+            project="wp15-public-roundtrip",
+            apply=True,
+            draft_only=True,
+            covered_to="2026-05-10T00:00:00Z",
+            source_refs=[
+                {
+                    "source_type": "obsidian",
+                    "source_id": source["note_id"],
+                    "title": "Project decision evidence",
+                    "detail_path": source["canonical_path"],
+                    "source_hash": source["content_hash"],
+                }
+            ],
+            final_markdown=body,
+        )
+        assert isinstance(refreshed, dict)
+        assert refreshed["status"] == "draft_created", refreshed
+        draft = refreshed["created"]
+        assert isinstance(draft, dict)
         old_review = await draft_gateway.review_draft(compact_id=draft["id"])
         assert isinstance(old_review, dict)
         edited = await draft_gateway.edit_draft(

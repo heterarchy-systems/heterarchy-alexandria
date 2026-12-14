@@ -4,7 +4,9 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+import anyio.to_thread
 import httpx
 from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
@@ -29,8 +31,11 @@ from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
-from app.memory.application.contexts.embedding.context_embedding_recovery_service import (
-    ContextEmbeddingRecoveryService,
+from app.memory.infrastructure.providers.artifact_cache.artifact_session import (
+    ArtifactCache,
+)
+from app.memory.infrastructure.providers.native_fastembed_embedding_provider import (
+    NativeFastEmbedEmbeddingProvider,
 )
 from app.memory.interface.routers.context_recall_router import (
     router as context_recall_router,
@@ -42,6 +47,10 @@ from app.memory.interface.routers.memory_compact_router import (
     router as memory_compact_router,
 )
 from app.obsidian.interface.routers.obsidian_router import router as obsidian_router
+from app.operations.application.maintenance_job_queue import (
+    MaintenanceJobSubmitter,
+    MaintenanceQueueUnavailableError,
+)
 from app.operations.interface.routers.maintenance.jobs_router import (
     router as maintenance_jobs_router,
 )
@@ -51,6 +60,7 @@ from app.operations.interface.routers.operational_readiness_router import (
 from app.operations.workers.postgres_maintenance_worker import (
     maintenance_worker_lifespan,
 )
+from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.health_router import install_health_routes
 from app.platform.lifecycle.dependency_health_enums import PlatformDependency
 from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
@@ -68,42 +78,125 @@ from app.shared.infrastructure.database import Database
 logger = logging.getLogger(__name__)
 
 
-async def _recover_embeddings_after_startup(
+def _has_cached_native_model(
+    container: ApplicationContainer,
+    embedding_config: EmbeddingConfig,
+) -> bool:
+    """Check whether the local artifact cache already holds a model snapshot.
+
+    Args:
+        container: Root application container.
+        embedding_config: Validated embedding configuration.
+
+    Returns:
+        True when a pinned model snapshot reference exists on disk.
+    """
+    artifact_config = container.memory.embedding_model_artifact_config()
+    if artifact_config.hf_home is not None:
+        selected = artifact_config.hf_home
+    elif embedding_config.rag_embedding_cache_dir is not None:
+        if not embedding_config.rag_embedding_cache_dir.strip():
+            return False
+        selected = Path(embedding_config.rag_embedding_cache_dir)
+    else:
+        selected = artifact_config.fallback_cache_dir
+    cache_root = selected.resolve(strict=False)
+    with ArtifactCache(cache_root) as cache:
+        return cache.references.read_reference() is not None
+
+
+def _warmup_embedding_provider_sync(
+    container: ApplicationContainer,
+    embedding_config: EmbeddingConfig,
+) -> bool:
+    """Pre-warm the configured embedding session off the asyncio event loop.
+
+    Args:
+        container: Root application container.
+        embedding_config: Validated embedding configuration.
+
+    Returns:
+        True when provider warmup ran; False when skipped.
+    """
+    provider = container.memory.embedding_provider()
+    if provider is None:
+        return False
+    if isinstance(
+        provider, NativeFastEmbedEmbeddingProvider
+    ) and not _has_cached_native_model(container, embedding_config):
+        return False
+    provider.embed_query("warmup")
+    return True
+
+
+async def _startup_background_warmup_and_recovery(
     container: ApplicationContainer,
     database: Database,
+    maintenance_queue: MaintenanceJobSubmitter | None,
+    embedding_config: EmbeddingConfig,
 ) -> None:
-    """Run bounded embedding recovery in an isolated database request scope.
+    """Pre-warm ONNX embeddings off-loop and enqueue durable startup recovery.
 
     Args:
         container: Root application container.
         database: Initialized PostgreSQL database coordinator.
+        maintenance_queue: Shared PostgreSQL maintenance job submitter when enabled.
+        embedding_config: Validated embedding configuration.
     """
-    try:
-        async with database.request_session():
-            context_maintenance_service: ContextEmbeddingMaintenanceService = (
-                await resolve_provider(container.memory.context_maintenance_service)
+    if embedding_config.rag_vector_enabled:
+        try:
+            warmed = await anyio.to_thread.run_sync(
+                _warmup_embedding_provider_sync,
+                container,
+                embedding_config,
+                abandon_on_cancel=True,
             )
-            recovery_service: ContextEmbeddingRecoveryService = (
-                container.memory.context_embedding_recovery_service()
+            if warmed:
+                logger.info(
+                    "startup embedding provider warmup completed",
+                    extra={"event": "startup_embedding_warmup_completed"},
+                )
+        except OSError, RuntimeError, ValueError:
+            logger.warning(
+                "startup embedding provider warmup failed",
+                extra={"event": "startup_embedding_warmup_failed"},
+                exc_info=True,
             )
-            result = await recovery_service.recover(context_maintenance_service)
-        logger.info(
-            "startup embedding recovery completed",
-            extra={
-                "event": "startup_embedding_recovery_completed",
-                "attributes": {
-                    "scanned": result.scanned,
-                    "updated": result.updated,
-                    "skipped": result.skipped,
-                    "warnings": list(result.warnings),
-                },
-            },
-        )
-    except OSError, RuntimeError, SQLAlchemyError:
-        logger.exception(
-            "startup embedding recovery failed",
-            extra={"event": "startup_embedding_recovery_failed"},
-        )
+
+    if embedding_config.rag_embedding_recovery_on_startup:
+        try:
+            async with database.request_session():
+                context_maintenance_service: ContextEmbeddingMaintenanceService = (
+                    await resolve_provider(container.memory.context_maintenance_service)
+                )
+                health = (
+                    await context_maintenance_service.rag_health_with_index_status()
+                )
+                needs_reindex = any(
+                    source.missing_rows > 0 or source.stale_rows > 0
+                    for source in health.source_statuses
+                )
+            if needs_reindex and maintenance_queue is not None:
+                snapshot = await maintenance_queue.enqueue_auto_embedding_reindex()
+                logger.info(
+                    "startup embedding recovery enqueued",
+                    extra={
+                        "event": "startup_embedding_recovery_enqueued",
+                        "attributes": {
+                            "job_id": (
+                                snapshot.job_id if snapshot is not None else None
+                            ),
+                            "deduplicated": (
+                                snapshot.deduplicated if snapshot is not None else False
+                            ),
+                        },
+                    },
+                )
+        except MaintenanceQueueUnavailableError, OSError, RuntimeError, SQLAlchemyError:
+            logger.exception(
+                "startup embedding recovery failed",
+                extra={"event": "startup_embedding_recovery_failed"},
+            )
 
 
 def _docs_urls(app_env: str) -> tuple[str | None, str | None, str | None]:
@@ -191,13 +284,18 @@ def create_app(container: ApplicationContainer) -> FastAPI:
                     secret_cipher=secret_cipher,
                 )
             app.state.local_mcp_oauth_runtime = local_oauth_runtime
-            if embedding_config.rag_embedding_recovery_on_startup:
+            if (
+                embedding_config.rag_vector_enabled
+                or embedding_config.rag_embedding_recovery_on_startup
+            ):
                 embedding_recovery_task = asyncio.create_task(
-                    _recover_embeddings_after_startup(
+                    _startup_background_warmup_and_recovery(
                         container=container,
                         database=database,
+                        maintenance_queue=maintenance_queue,
+                        embedding_config=embedding_config,
                     ),
-                    name="alexandria-startup-embedding-recovery",
+                    name="alexandria-startup-warmup-and-recovery",
                 )
             lifecycle.dependencies.mark_starting(PlatformDependency.DATABASE)
             lifecycle.mark_running()

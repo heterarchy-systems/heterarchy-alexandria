@@ -6,10 +6,15 @@ from datetime import UTC, datetime
 
 import pytest
 
+import app.memory.application.integration.obsidian_context_read_mapper as read_mapper_mod
 from app.memory.application.integration.obsidian_context_read_mapper import (
     context_record_from_obsidian_note,
 )
 from app.memory.domain.event_enum.context_enums import ContextScope
+from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_mapping import (
+    context_record_from_obsidian_row,
+    metadata_note_from_model,
+)
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
     context_content_hash,
 )
@@ -18,6 +23,7 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianIndexStatus,
 )
+from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 
 
 def test_non_context_note_derives_context_projection_content_hash() -> None:
@@ -245,3 +251,105 @@ def test_context_read_projection_preserves_canonical_temporal_metadata() -> None
     assert context.context_metadata["observed_at"] == observed_at.isoformat()
     assert context.context_metadata["valid_from"] == valid_from.isoformat()
     assert context.context_metadata["valid_to"] == valid_to.isoformat()
+
+
+def test_metadata_only_projection_skips_ffi_rehash_and_uses_fallback_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Metadata-only search rows must not invoke FFI hashing or keep full body."""
+    indexed_at = datetime(2026, 8, 26, tzinfo=UTC)
+    persisted_hash = "c" * 64
+
+    def forbid_ffi_hash(_body: str) -> str:
+        raise AssertionError("context_content_hash FFI must not be called")
+
+    monkeypatch.setattr(read_mapper_mod, "context_content_hash", forbid_ffi_hash)
+
+    context_row = ObsidianFileORM(
+        note_id="ctx_fast_search",
+        relative_path="Contexts/Fast Search.md",
+        alexandria_type=AlexandriaNoteType.CONTEXT.value,
+        title="Fast Search Context",
+        status="active",
+        tags=["perf"],
+        project="heterarchy-alexandria",
+        source="test",
+        content_hash=persisted_hash,
+        source_hash="d" * 64,
+        frontmatter_json={
+            "scope": "PROJECT",
+            "project": "heterarchy-alexandria",
+            "status": "active",
+            "content_hash": persisted_hash,
+        },
+        body="MUST_NOT_BE_LOADED",
+        index_status=ObsidianIndexStatus.INDEXED.value,
+        error_message=None,
+        size_bytes=128,
+        modified_at=indexed_at,
+        indexed_at=indexed_at,
+    )
+    meta_note = metadata_note_from_model(context_row)
+    assert meta_note.body == ""
+
+    mapped = context_record_from_obsidian_row(
+        context_row,
+        fallback_summary="   Chunk   fallback   excerpt   for   search   hit.   ",
+    )
+    assert mapped.content == ""
+    assert mapped.summary == "Chunk fallback excerpt for search hit."
+    assert mapped.context_metadata["content_hash"] == persisted_hash
+
+    non_context_note = ObsidianNote(
+        note_id="plan_fast_search",
+        relative_path="Plans/Fast Plan.md",
+        alexandria_type=AlexandriaNoteType.JOB_PLAN,
+        title="Fast Plan",
+        status="active",
+        tags=(),
+        project="heterarchy-alexandria",
+        source=None,
+        content_hash="e" * 64,
+        frontmatter={"summary": "  Explicit frontmatter summary.  "},
+        body="",
+        index_status=ObsidianIndexStatus.INDEXED,
+        error_message=None,
+        size_bytes=64,
+        modified_at=indexed_at,
+        indexed_at=indexed_at,
+    )
+    mapped_plan = context_record_from_obsidian_note(
+        non_context_note,
+        verify_body_hash=False,
+        fallback_summary="Ignored chunk fallback",
+    )
+    assert mapped_plan.content == ""
+    assert mapped_plan.summary == "Explicit frontmatter summary."
+    assert mapped_plan.context_metadata["content_hash"] == "e" * 64
+
+    mismatched_context_note = ObsidianNote(
+        note_id="ctx_mismatch_no_ffi",
+        relative_path="Contexts/Mismatch.md",
+        alexandria_type=AlexandriaNoteType.CONTEXT,
+        title="Mismatch Context",
+        status="active",
+        tags=(),
+        project="heterarchy-alexandria",
+        source=None,
+        content_hash="a" * 64,
+        frontmatter={
+            "scope": "GLOBAL",
+            "content_hash": "b" * 64,
+        },
+        body="",
+        index_status=ObsidianIndexStatus.INDEXED,
+        error_message=None,
+        size_bytes=32,
+        modified_at=indexed_at,
+        indexed_at=indexed_at,
+    )
+    with pytest.raises(ValueError, match="^INVALID_CONTENT_HASH:"):
+        context_record_from_obsidian_note(
+            mismatched_context_note,
+            verify_body_hash=False,
+        )

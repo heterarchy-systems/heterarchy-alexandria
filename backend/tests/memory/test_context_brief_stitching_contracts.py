@@ -1359,9 +1359,11 @@ def test_phase1c_graph_projection_induced_and_ego_subgraph_parity(
             database=cast(Database, object()),
             compute_provider=cast(IObsidianGraphProjectionComputeProvider, object()),
         )
-        await repositories.writer.start_rebuild("parity-run", 1)
-        await repositories.writer.write_rebuild_batch("parity-run", 1, full_projection)
-        await repositories.writer.complete_rebuild("parity-run", 1)
+        await repositories.writer.publish_rebuild(
+            run_id="parity-run",
+            projection_version=1,
+            projection=full_projection,
+        )
 
         evidence = await repositories.reader.context_evidence(("n1", "n2"))
         related = await repositories.reader.related_notes("n1", limit=10)

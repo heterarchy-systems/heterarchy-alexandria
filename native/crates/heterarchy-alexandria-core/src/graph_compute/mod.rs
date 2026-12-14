@@ -120,14 +120,26 @@ pub fn compute_graph(
         batch_size,
         traversal_requests,
         lineage_requests,
+        include_batches,
+        include_analysis,
     } = request;
-    let projection_result = projection::build_projection(source_notes, source_edges, batch_size);
-    let analysis = algorithms::analyze_projection(
-        &projection_result.projection,
-        previous_projection.as_ref(),
-        &traversal_requests,
-        &lineage_requests,
-    )?;
+    let projection_result = projection::build_projection(
+        source_notes,
+        source_edges,
+        batch_size,
+        include_batches,
+        include_analysis,
+    );
+    let analysis = if include_analysis {
+        algorithms::analyze_projection(
+            &projection_result.projection,
+            previous_projection.as_ref(),
+            &traversal_requests,
+            &lineage_requests,
+        )?
+    } else {
+        GraphAnalysis::default()
+    };
     Ok(GraphComputeResult {
         contract_version: ComputeContractVersion::CURRENT.value(),
         graph_compute_version: GRAPH_COMPUTE_VERSION,
@@ -462,5 +474,52 @@ mod tests {
             result.issues[0].code,
             GraphProjectionIssueCode::AmbiguousTargetNote
         );
+    }
+
+    #[test]
+    fn fast_projection_only_mode_skips_batches_and_analysis_preserving_projection() {
+        let notes = vec![
+            note("a", "Contexts/a.md", GraphIndexStatus::Indexed),
+            note("b", "Contexts/b.md", GraphIndexStatus::Indexed),
+            note("err", "Contexts/err.md", GraphIndexStatus::Error),
+        ];
+        let edges = vec![
+            edge("e1", "a", "b", "related"),
+            unresolved_edge("e2", "a", "Contexts/missing.md", "related"),
+        ];
+        let full_request = match GraphComputeRequest::new(
+            notes.clone(),
+            edges.clone(),
+            None,
+            1,
+            Vec::new(),
+            Vec::new(),
+        ) {
+            Ok(value) => value,
+            Err(error) => unreachable!("valid full request rejected: {error}"),
+        };
+        let fast_request =
+            match GraphComputeRequest::new(notes, edges, None, 1, Vec::new(), Vec::new()) {
+                Ok(value) => value.with_output_options(false, false),
+                Err(error) => unreachable!("valid fast request rejected: {error}"),
+            };
+        let full = match compute_graph(full_request) {
+            Ok(value) => value,
+            Err(error) => unreachable!("full graph compute failed: {error}"),
+        };
+        let fast = match compute_graph(fast_request) {
+            Ok(value) => value,
+            Err(error) => unreachable!("fast graph compute failed: {error}"),
+        };
+
+        assert_eq!(fast.projection, full.projection);
+        assert_eq!(fast.issues, full.issues);
+        assert_eq!(fast.metrics, full.metrics);
+        assert!(!full.batches.is_empty());
+        assert!(fast.batches.is_empty());
+        assert!(!full.analysis.adjacency.is_empty());
+        assert!(fast.analysis.adjacency.is_empty());
+        assert!(fast.analysis.cycles.is_empty());
+        assert!(fast.analysis.orphan_note_ids.is_empty());
     }
 }

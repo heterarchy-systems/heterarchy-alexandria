@@ -9,7 +9,6 @@ from typing import cast
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import Float, bindparam, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.memory.application.retrieval.ranking.vector_scoring import (
@@ -31,6 +30,8 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     context_record_from_obsidian_row,
     match_from_obsidian_rows,
     matches_context_filters,
+    obsidian_chunk_metadata_load_only,
+    obsidian_file_metadata_load_only,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     _candidate_limit,
@@ -104,7 +105,10 @@ class ObsidianContextQueryStore:
                     continue
                 context = contexts_by_note_id.get(note.note_id)
                 if context is None:
-                    context = context_record_from_obsidian_row(note)
+                    context = context_record_from_obsidian_row(
+                        note,
+                        fallback_summary=chunk.text,
+                    )
                     contexts_by_note_id[note.note_id] = context
                 if not matches_context_filters(
                     note,
@@ -190,7 +194,10 @@ class ObsidianContextQueryStore:
                     continue
                 context = contexts_by_note_id.get(note.note_id)
                 if context is None:
-                    context = context_record_from_obsidian_row(note)
+                    context = context_record_from_obsidian_row(
+                        note,
+                        fallback_summary=chunk.text,
+                    )
                     contexts_by_note_id[note.note_id] = context
                 if not matches_context_filters(
                     note,
@@ -239,7 +246,9 @@ class ObsidianContextQueryStore:
             note.note_id: note
             for note in (
                 await self._session.scalars(
-                    select(ObsidianFileORM).where(ObsidianFileORM.note_id.in_(note_ids))
+                    select(ObsidianFileORM)
+                    .options(obsidian_file_metadata_load_only())
+                    .where(ObsidianFileORM.note_id.in_(note_ids))
                 )
             ).all()
         }
@@ -248,18 +257,7 @@ class ObsidianContextQueryStore:
             for chunk in (
                 await self._session.scalars(
                     select(ObsidianChunkORM)
-                    .options(
-                        load_only(
-                            ObsidianChunkORM.id,
-                            ObsidianChunkORM.note_id,
-                            ObsidianChunkORM.chunk_index,
-                            ObsidianChunkORM.heading_path,
-                            ObsidianChunkORM.text,
-                            ObsidianChunkORM.token_count,
-                            ObsidianChunkORM.content_hash,
-                            ObsidianChunkORM.created_at,
-                        )
-                    )
+                    .options(obsidian_chunk_metadata_load_only())
                     .where(ObsidianChunkORM.id.in_(chunk_ids))
                 )
             ).all()

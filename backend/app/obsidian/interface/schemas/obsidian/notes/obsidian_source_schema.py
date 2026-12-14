@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, StringConstraints
+from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianFrontmatterRepairResult,
@@ -20,8 +20,11 @@ if TYPE_CHECKING:
     )
 
 
+NonEmptyStrictStr = Annotated[str, StringConstraints(strict=True, min_length=1)]
+
+
 class ObsidianNoteRepairRequest(StrictSchemaModel):
-    """Bounded raw-source repair for one malformed or damaged note."""
+    """Bounded raw-source or frontmatter-only repair for one managed note."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -40,10 +43,39 @@ class ObsidianNoteRepairRequest(StrictSchemaModel):
         Field(description="Expected content hash for this note repair request."),
     ]
     raw_content: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1),
-        Field(description="Full replacement Markdown source for this repair."),
-    ]
+        NonEmptyStrictStr | None,
+        Field(description="Full replacement Markdown source for raw repair."),
+    ] = None
+    replacement_frontmatter: Annotated[
+        JSONObject | None,
+        Field(
+            description="Complete replacement frontmatter mapping; server-owned fields "
+            "are rejected when supplied by callers."
+        ),
+    ] = None
+    preserve_body_bytes: Annotated[
+        Literal[True],
+        Field(
+            description="The body is preserved byte-exact when repairing frontmatter. "
+            "Only True is accepted."
+        ),
+    ] = True
+
+    @model_validator(mode="after")
+    def _validate_repair_mode(self) -> Self:
+        """Require exactly one of raw_content or replacement_frontmatter.
+
+        Returns:
+            Validated repair request instance.
+
+        Raises:
+            ValueError: When both or neither of raw_content and replacement_frontmatter are set.
+        """
+        if (self.raw_content is None) == (self.replacement_frontmatter is None):
+            raise ValueError(
+                "Provide exactly one of raw_content or replacement_frontmatter"
+            )
+        return self
 
 
 class ObsidianBodyPatchReplacementRequest(StrictSchemaModel):
@@ -170,35 +202,6 @@ class ObsidianNoteRawReadResponse(StrictSchemaModel):
             index_status=read.index_status,
             byte_exact=read.byte_exact,
         )
-
-
-class ObsidianFrontmatterRepairRequest(StrictSchemaModel):
-    """Byte-preserving frontmatter-only repair for one managed note."""
-
-    path: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=1, max_length=400),
-        Field(description="Vault-relative path for this frontmatter repair."),
-    ]
-    expected_content_hash: Annotated[
-        str,
-        StringConstraints(strict=True, min_length=64, max_length=128),
-        Field(description="Current content hash compare-and-swap token."),
-    ]
-    replacement_frontmatter: Annotated[
-        JSONObject,
-        Field(
-            description="Complete replacement frontmatter mapping; server-owned fields "
-            "are rejected when supplied by callers."
-        ),
-    ]
-    preserve_body_bytes: Annotated[
-        Literal[True],
-        Field(
-            description="The body is preserved byte-exact; only the frontmatter block "
-            "is replaced. Only True is accepted."
-        ),
-    ] = True
 
 
 class ObsidianFrontmatterRepairResponse(StrictSchemaModel):

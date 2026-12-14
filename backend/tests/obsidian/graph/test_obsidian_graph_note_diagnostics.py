@@ -222,7 +222,17 @@ class _Source:
         return self._notes
 
     async def list_projection_edges(self) -> tuple[ObsidianEdge, ...]:
-        return self._edges
+        raise AssertionError(
+            "note link validation must use targeted source-edge lookup"
+        )
+
+    async def list_projection_edges_for_source(
+        self,
+        source_note_id: str,
+    ) -> tuple[ObsidianEdge, ...]:
+        return tuple(
+            edge for edge in self._edges if edge.source_note_id == source_note_id
+        )
 
 
 class _ProjectionStatusService:

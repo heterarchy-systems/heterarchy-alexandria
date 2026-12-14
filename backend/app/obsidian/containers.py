@@ -10,9 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
-from app.memory.application.contexts.embedding.context_embedding_recovery_service import (
-    ContextEmbeddingRecoveryService,
-)
 from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_service import (
     ObsidianGraphIssueListService,
 )
@@ -66,31 +63,28 @@ from app.shared.infrastructure.database import Database
 
 def _build_context_reindex_hook(
     enabled: bool,
-    context_maintenance_service: ContextEmbeddingMaintenanceService | None,
-    recovery_service: ContextEmbeddingRecoveryService | None,
+    on_chunks_mutated: Callable[[], Awaitable[None]] | None,
 ) -> Callable[[Sequence[str] | None], Awaitable[None]] | None:
-    """Build an async hook that backfills context embeddings after vault reindex.
+    """Build an async hook that enqueues durable embedding work after vault reindex.
 
     Args:
-        enabled: Whether the capability is enabled.
-        context_maintenance_service: Context embedding maintenance owner.
-        recovery_service: Recovery service dependency.
+        enabled: Whether automatic embedding recovery on vault reindex is enabled.
+        on_chunks_mutated: Best-effort background maintenance queue callback.
 
     Returns:
         Constructed context reindex hook, or None when disabled.
     """
-    if not enabled or context_maintenance_service is None or recovery_service is None:
+    if not enabled or on_chunks_mutated is None:
         return None
 
     async def _hook(note_ids: Sequence[str] | None = None) -> None:
-        """Execute hook for one compile outcome.
+        """Schedule a deduplicated PostgreSQL embedding job after vault reindex.
 
         Args:
-            note_ids: Compile-invalidated note identities to re-embed first.
+            note_ids: Optional compile-invalidated note identities.
         """
-        if note_ids:
-            recovery_service.record_invalidations(note_ids)
-        await recovery_service.recover(context_maintenance_service)
+        del note_ids
+        await on_chunks_mutated()
 
     return _hook
 
@@ -114,10 +108,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
     vault_config = providers.Dependency(instance_of=VaultConfig)
     memory_context_service = providers.Dependency(
         instance_of=ContextEmbeddingMaintenanceService,
-        default=None,
-    )
-    memory_embedding_recovery_service = providers.Dependency(
-        instance_of=ContextEmbeddingRecoveryService,
         default=None,
     )
     graph_projection_reader = providers.Dependency(
@@ -158,6 +148,7 @@ class ObsidianContainer(containers.DeclarativeContainer):
         source=graph_projection_source,
         compute_provider=graph_projection_compute_provider,
         projection_status=graph_projection_rebuild_service.provided.status,
+        reader=graph_projection_reader,
     )
     vault_config_store = providers.Singleton(
         ObsidianVaultConfigStore,
@@ -180,8 +171,7 @@ class ObsidianContainer(containers.DeclarativeContainer):
         context_reindex_hook=providers.Factory(
             _build_context_reindex_hook,
             enabled=embedding_config.provided.rag_embedding_recovery_on_vault_reindex,
-            context_maintenance_service=memory_context_service,
-            recovery_service=memory_embedding_recovery_service,
+            on_chunks_mutated=on_chunks_mutated,
         ),
         embedding_fingerprint_key=providers.Callable(
             _context_embedding_fingerprint_key,

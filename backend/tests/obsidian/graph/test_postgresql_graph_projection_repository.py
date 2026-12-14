@@ -11,6 +11,9 @@ import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
+    ObsidianGraphIssueDetail,
+)
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
     ObsidianGraphProjectionEdge,
@@ -135,9 +138,11 @@ def test_rebuild_activates_stable_projection_state() -> None:
         repositories = _repositories()
         projection = _projection()
 
-        await repositories.writer.start_rebuild("run-1", 1)
-        await repositories.writer.write_rebuild_batch("run-1", 1, projection)
-        await repositories.writer.complete_rebuild("run-1", 1)
+        await repositories.writer.publish_rebuild(
+            run_id="run-1",
+            projection_version=1,
+            projection=projection,
+        )
 
         state = await repositories.reader.state()
         assert state.initialized is True
@@ -160,9 +165,11 @@ def test_rebuild_activates_stable_projection_state() -> None:
 def test_related_notes_preserve_weighting_direction_and_best_edge() -> None:
     async def scenario() -> None:
         repositories = _repositories()
-        await repositories.writer.start_rebuild("run-1", 1)
-        await repositories.writer.write_rebuild_batch("run-1", 1, _projection())
-        await repositories.writer.complete_rebuild("run-1", 1)
+        await repositories.writer.publish_rebuild(
+            run_id="run-1",
+            projection_version=1,
+            projection=_projection(),
+        )
 
         related = await repositories.reader.related_notes("a", 10)
 
@@ -179,9 +186,11 @@ def test_related_notes_preserve_weighting_direction_and_best_edge() -> None:
 def test_context_evidence_preserves_signal_mapping_and_edge_order() -> None:
     async def scenario() -> None:
         repositories = _repositories()
-        await repositories.writer.start_rebuild("run-1", 1)
-        await repositories.writer.write_rebuild_batch("run-1", 1, _projection())
-        await repositories.writer.complete_rebuild("run-1", 1)
+        await repositories.writer.publish_rebuild(
+            run_id="run-1",
+            projection_version=1,
+            projection=_projection(),
+        )
 
         evidence = await repositories.reader.context_evidence(("a", "b"))
 
@@ -246,9 +255,11 @@ def test_cold_load_is_singleflight_and_cannot_overwrite_rebuild_or_leak_session(
             asyncio.get_running_loop().call_soon(second_dispatched.set)
             await asyncio.wait_for(second_dispatched.wait(), timeout=5)
 
-            await repositories.writer.start_rebuild("fresh-run", 1)
-            await repositories.writer.write_rebuild_batch("fresh-run", 1, _projection())
-            await repositories.writer.complete_rebuild("fresh-run", 1)
+            await repositories.writer.publish_rebuild(
+                run_id="fresh-run",
+                projection_version=1,
+                projection=_projection(),
+            )
             release_session.set()
 
             first, second = await asyncio.gather(first_load, second_load)
@@ -290,11 +301,11 @@ def test_native_graph_reads_capture_published_state_and_drain_cancellation(
         try:
             await database.initialize()
             await repositories.reader.state()
-            await repositories.writer.start_rebuild("captured-run", 1)
-            await repositories.writer.write_rebuild_batch(
-                "captured-run", 1, _projection()
+            await repositories.writer.publish_rebuild(
+                run_id="captured-run",
+                projection_version=1,
+                projection=_projection(),
             )
-            await repositories.writer.complete_rebuild("captured-run", 1)
 
             native_module = cast(NativeGraphReadModule, load_native_compute_module())
             loop = asyncio.get_running_loop()
@@ -344,11 +355,11 @@ def test_native_graph_reads_capture_published_state_and_drain_cancellation(
             if cancel_caller:
                 operation.cancel()
 
-            await repositories.writer.start_rebuild("new-empty-run", 1)
-            await repositories.writer.write_rebuild_batch(
-                "new-empty-run", 1, ObsidianGraphProjection()
+            await repositories.writer.publish_rebuild(
+                run_id="new-empty-run",
+                projection_version=1,
+                projection=ObsidianGraphProjection(),
             )
-            await repositories.writer.complete_rebuild("new-empty-run", 1)
             if cancel_caller:
                 cancellation_dispatched = asyncio.Event()
                 asyncio.get_running_loop().call_soon(cancellation_dispatched.set)
@@ -380,52 +391,68 @@ def test_native_graph_reads_capture_published_state_and_drain_cancellation(
     anyio.run(scenario)
 
 
-def test_public_rebuild_adapter_fences_runs_versions_and_abort_state() -> None:
-    """The public adapter preserves its single staging slot and abort semantics."""
+def test_publish_rebuild_validates_inputs_caches_issues_and_extracts_neighborhood() -> (
+    None
+):
+    """Atomic publication validates parameters and serves cached issues and neighborhoods."""
 
     async def scenario() -> None:
         database, repositories = _postgres_repositories()
         await database.initialize()
         try:
             await repositories.reader.state()
-            await repositories.writer.start_rebuild("valid-run", 1)
-            with pytest.raises(RuntimeError, match="not active"):
-                await repositories.writer.write_rebuild_batch(
-                    "other-run", 1, _projection()
+            with pytest.raises(ValueError, match="run_id"):
+                await repositories.writer.publish_rebuild(
+                    run_id="   ",
+                    projection_version=1,
+                    projection=_projection(),
                 )
-            with pytest.raises(RuntimeError, match="not active"):
-                await repositories.writer.write_rebuild_batch(
-                    "valid-run", 2, _projection()
+            with pytest.raises(ValueError, match="projection_version"):
+                await repositories.writer.publish_rebuild(
+                    run_id="valid-run",
+                    projection_version=0,
+                    projection=_projection(),
                 )
-            await repositories.writer.write_rebuild_batch("valid-run", 1, _projection())
-            with pytest.raises(RuntimeError, match="not active"):
-                await repositories.writer.complete_rebuild("valid-run", 2)
-            with pytest.raises(RuntimeError, match="not active"):
-                await repositories.writer.complete_rebuild("other-run", 1)
-            await repositories.writer.abort_rebuild("unrelated-run")
-            await repositories.writer.complete_rebuild("valid-run", 1)
+            await repositories.writer.publish_rebuild(
+                run_id="valid-run",
+                projection_version=1,
+                projection=_projection(),
+                issue_details=(
+                    ObsidianGraphIssueDetail(
+                        issue_id="issue-1",
+                        code="missing_target_note",
+                        edge_id="e-broken",
+                        source_note_id="a",
+                        source_path="Contexts/A.md",
+                        source_title="A",
+                        target_path="Contexts/Missing.md",
+                        relation="related",
+                        detail="missing",
+                        projection_run_id=None,
+                    ),
+                ),
+            )
             active = await repositories.reader.state()
+            assert active.run_id == "valid-run"
 
-            await repositories.writer.start_rebuild("waiting-run", 2)
-            await repositories.writer.write_rebuild_batch(
-                "waiting-run", 2, _projection()
-            )
-            await repositories.writer.start_rebuild("replacement-run", 3)
-            with pytest.raises(RuntimeError, match="not active"):
-                await repositories.writer.write_rebuild_batch(
-                    "waiting-run", 2, _projection()
-                )
-            await repositories.writer.write_rebuild_batch(
-                "replacement-run", 3, _projection()
-            )
-            await repositories.writer.abort_rebuild("unrelated-run")
-            await repositories.writer.abort_rebuild("replacement-run")
-            with pytest.raises(RuntimeError, match="not active"):
-                await repositories.writer.complete_rebuild("replacement-run", 3)
+            run_id, details = await repositories.reader.issue_details()
+            assert run_id == "valid-run"
+            assert len(details) == 1
+            assert details[0].projection_run_id == "valid-run"
 
-            after_abort = await repositories.reader.state()
-            assert after_abort == active
-            assert after_abort.run_id == "valid-run"
+            one_hop = await repositories.reader.neighborhood_snapshot(
+                ("b",), max_depth=1
+            )
+            assert tuple(node.note_id for node in one_hop.nodes) == ("a", "b")
+            assert tuple(edge.edge_id for edge in one_hop.edges) == ("e-01", "e-02")
+
+            with_extra = await repositories.reader.neighborhood_snapshot(
+                ("b",),
+                max_depth=0,
+                extra_note_ids=("c",),
+            )
+            assert tuple(node.note_id for node in with_extra.nodes) == ("b", "c")
+            assert with_extra.edges == ()
         finally:
             await database.shutdown()
 

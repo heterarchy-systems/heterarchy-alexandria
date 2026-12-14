@@ -10,6 +10,7 @@ from pathlib import Path
 import anyio
 import pytest
 from sqlalchemy import event, select, update
+from sqlalchemy.orm import undefer
 
 from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.infrastructure.repositories.contexts.embeddings.obsidian_context_embedding_store import (
@@ -369,6 +370,7 @@ def test_upsert_note_chunk_diff_preserves_unchanged_uuids_and_embeddings() -> No
                 (
                     await session.scalars(
                         select(ObsidianChunkORM)
+                        .options(undefer(ObsidianChunkORM.embedding))
                         .where(ObsidianChunkORM.note_id == "chunk-diff-note")
                         .order_by(ObsidianChunkORM.chunk_index)
                     )
@@ -421,6 +423,7 @@ def test_upsert_note_chunk_diff_preserves_unchanged_uuids_and_embeddings() -> No
                 (
                     await session.scalars(
                         select(ObsidianChunkORM)
+                        .options(undefer(ObsidianChunkORM.embedding))
                         .where(ObsidianChunkORM.note_id == "chunk-diff-note")
                         .order_by(ObsidianChunkORM.chunk_index)
                     )
@@ -532,6 +535,7 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
                 (
                     await session.scalars(
                         select(ObsidianChunkORM)
+                        .options(undefer(ObsidianChunkORM.embedding))
                         .where(ObsidianChunkORM.note_id == "batch-embed-note")
                         .order_by(ObsidianChunkORM.chunk_index)
                     )
@@ -603,6 +607,7 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
                 (
                     await session.scalars(
                         select(ObsidianChunkORM)
+                        .options(undefer(ObsidianChunkORM.embedding))
                         .where(ObsidianChunkORM.note_id == "batch-embed-note")
                         .order_by(ObsidianChunkORM.chunk_index)
                     )

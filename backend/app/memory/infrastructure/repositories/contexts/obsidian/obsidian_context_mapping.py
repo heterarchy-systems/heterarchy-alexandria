@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from sqlalchemy.orm import load_only
+from sqlalchemy.orm.interfaces import ORMOption
+
 from app.memory.application.integration.obsidian_context_read_mapper import (
     OBSIDIAN_CONTEXT_ID_PREFIX,
     context_record_from_obsidian_note,
@@ -22,15 +25,14 @@ from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
+from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
+    AlexandriaNoteType,
     ObsidianIndexStatus,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
-)
-from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
-    note_from_model,
 )
 from app.shared.types.types_convert_utils import aware_utc_datetime
 
@@ -141,16 +143,99 @@ def match_from_obsidian_rows(
     )
 
 
-def context_record_from_obsidian_row(note: ObsidianFileORM) -> ContextRecord:
-    """Build a context record from an Obsidian row.
-
-    Args:
-        note: Obsidian note or note record being mapped or evaluated.
+def obsidian_file_metadata_load_only() -> ORMOption:
+    """Return a SQLAlchemy ``load_only`` option excluding ``body`` and TOAST vectors.
 
     Returns:
-        Context record mapped from the Obsidian note row.
+        ORM loader option selecting only metadata columns on ``ObsidianFileORM``.
     """
-    return context_record_from_obsidian_note(note_from_model(note))
+    return load_only(
+        ObsidianFileORM.note_id,
+        ObsidianFileORM.relative_path,
+        ObsidianFileORM.alexandria_type,
+        ObsidianFileORM.title,
+        ObsidianFileORM.status,
+        ObsidianFileORM.tags,
+        ObsidianFileORM.project,
+        ObsidianFileORM.source,
+        ObsidianFileORM.content_hash,
+        ObsidianFileORM.source_hash,
+        ObsidianFileORM.frontmatter_json,
+        ObsidianFileORM.index_status,
+        ObsidianFileORM.error_message,
+        ObsidianFileORM.size_bytes,
+        ObsidianFileORM.modified_at,
+        ObsidianFileORM.indexed_at,
+    )
+
+
+def obsidian_chunk_metadata_load_only() -> ORMOption:
+    """Return a SQLAlchemy ``load_only`` option excluding ``embedding`` and tsvector.
+
+    Returns:
+        ORM loader option selecting only non-vector chunk columns on ``ObsidianChunkORM``.
+    """
+    return load_only(
+        ObsidianChunkORM.id,
+        ObsidianChunkORM.note_id,
+        ObsidianChunkORM.chunk_index,
+        ObsidianChunkORM.heading_path,
+        ObsidianChunkORM.text,
+        ObsidianChunkORM.token_count,
+        ObsidianChunkORM.content_hash,
+        ObsidianChunkORM.created_at,
+    )
+
+
+def metadata_note_from_model(model: ObsidianFileORM) -> ObsidianNote:
+    """Map loaded metadata columns of an Obsidian row without accessing ``body``.
+
+    Args:
+        model: Persistence model loaded via ``obsidian_file_metadata_load_only()``.
+
+    Returns:
+        Obsidian note with ``body=""`` populated exclusively from metadata columns.
+    """
+    return ObsidianNote(
+        note_id=model.note_id,
+        relative_path=model.relative_path,
+        alexandria_type=AlexandriaNoteType(model.alexandria_type),
+        title=model.title,
+        status=model.status,
+        tags=tuple(model.tags),
+        project=model.project,
+        source=model.source,
+        content_hash=model.content_hash,
+        frontmatter=model.frontmatter_json,
+        body="",
+        index_status=ObsidianIndexStatus(model.index_status),
+        error_message=model.error_message,
+        size_bytes=model.size_bytes,
+        modified_at=model.modified_at,
+        indexed_at=model.indexed_at,
+        source_hash=model.source_hash,
+    )
+
+
+def context_record_from_obsidian_row(
+    note: ObsidianFileORM,
+    *,
+    fallback_summary: str = "",
+) -> ContextRecord:
+    """Build a metadata-only context record from an Obsidian row.
+
+    Args:
+        note: Obsidian note metadata row loaded without ``body``.
+        fallback_summary: Optional chunk text used when frontmatter has no summary.
+
+    Returns:
+        Context record mapped without detoasting ``body`` or re-hashing over FFI.
+    """
+    return context_record_from_obsidian_note(
+        metadata_note_from_model(note),
+        verify_body_hash=False,
+        fallback_summary=fallback_summary,
+    )
 
 
 def chunk_record_from_obsidian_row(

@@ -160,6 +160,7 @@ def _decode_result(value: JSONValue, *, include_chunks: bool) -> NoteIndexComput
     if analysis.get("analysis_version") != _DOCUMENT_ANALYSIS_VERSION:
         raise ValueError("NATIVE_DOCUMENT_INDEX_OUTPUT_ERROR: invalid analysis version")
     body = _required_text_allow_empty(result, "body")
+    body_hash = _sha256_hex(result, "body_hash")
     title = _required_text(result, "title")
     content_hash = _sha256_hex(result, "content_hash")
     frontmatter = decode_native_frontmatter_entries(analysis.get("frontmatter"))
@@ -175,6 +176,7 @@ def _decode_result(value: JSONValue, *, include_chunks: bool) -> NoteIndexComput
     return NoteIndexComputeResult(
         frontmatter=frontmatter,
         body=body,
+        body_hash=body_hash,
         title=title,
         content_hash=content_hash,
         chunks=chunks,

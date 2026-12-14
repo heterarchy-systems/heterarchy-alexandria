@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from asyncer import asyncify
+import anyio.to_thread
 
 from app.memory.application.memory_compacts.lifecycle.memory_compact_provenance import (
     MEMORY_COMPACT_GENERATION_REVISION,
@@ -129,10 +129,9 @@ class MemoryCompactQueryRepositoryDelegate:
     """Read and page Memory Compact notes over a shared Obsidian note store."""
 
     _store: MemoryCompactNoteStore
-    _creation_lock: MemoryCompactCreationLock
 
     async def get(self, compact_id: str) -> MemoryCompact | None:
-        """Read one compact by id.
+        """Read one compact by id off the event loop without holding write locks.
 
         Args:
             compact_id: Memory Compact identifier.
@@ -140,8 +139,11 @@ class MemoryCompactQueryRepositoryDelegate:
         Returns:
             Matching compact, or None when absent.
         """
-        async with self._creation_lock.hold():
-            return self._store.get(compact_id)
+        return await anyio.to_thread.run_sync(
+            self._store.get,
+            compact_id,
+            abandon_on_cancel=True,
+        )
 
     async def list_compacts(
         self,
@@ -152,7 +154,7 @@ class MemoryCompactQueryRepositoryDelegate:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[MemoryCompact], int]:
-        """List compacts and total count.
+        """List compacts and total count off the event loop without write locks.
 
         Args:
             project: Project filter.
@@ -165,11 +167,10 @@ class MemoryCompactQueryRepositoryDelegate:
         Returns:
             Page of compacts and total matching count.
         """
-        async with self._creation_lock.hold():
-            stored_compacts = await asyncify(
-                self._store.read_all,
-                abandon_on_cancel=True,
-            )()
+        stored_compacts = await anyio.to_thread.run_sync(
+            self._store.read_all,
+            abandon_on_cancel=True,
+        )
         compacts = _filter_compacts(
             stored_compacts,
             project=project,
@@ -182,7 +183,7 @@ class MemoryCompactQueryRepositoryDelegate:
         return compacts[offset : offset + limit], total
 
     async def current(self, project: str | None = None) -> MemoryCompact | None:
-        """Read current compact for a project.
+        """Read current compact for a project off the event loop without write locks.
 
         Args:
             project: Optional project filter; None addresses the default project.
@@ -190,13 +191,15 @@ class MemoryCompactQueryRepositoryDelegate:
         Returns:
             Current compact, or None when absent.
         """
-        async with self._creation_lock.hold():
-            compacts = [
-                item
-                for item in self._store.read_all()
-                if item.status is MemoryCompactStatus.CURRENT
-                and item.project == project
-            ]
+        stored_compacts = await anyio.to_thread.run_sync(
+            self._store.read_all,
+            abandon_on_cancel=True,
+        )
+        compacts = [
+            item
+            for item in stored_compacts
+            if item.status is MemoryCompactStatus.CURRENT and item.project == project
+        ]
         compacts.sort(key=lambda item: item.updated_at, reverse=True)
         return compacts[0] if compacts else None
 
@@ -348,6 +351,12 @@ def _persist_created_compact(
     store: MemoryCompactNoteStore,
     compact: MemoryCompact,
 ) -> None:
+    """Persist a newly created compact and enforce single-CURRENT project state.
+
+    Args:
+        store: Underlying Memory Compact note store.
+        compact: Newly constructed Memory Compact entity.
+    """
     snapshot = tuple(
         item for item in store.read_all() if item.project == compact.project
     )
@@ -444,6 +453,18 @@ def _filter_compacts(
     covered_after: datetime | None,
     covered_before: datetime | None,
 ) -> list[MemoryCompact]:
+    """Filter compacts by project, status, and coverage window overlap.
+
+    Args:
+        compacts: Candidate compacts from the note store.
+        project: Optional project scope filter.
+        status: Optional lifecycle status filter.
+        covered_after: Optional inclusive coverage lower bound.
+        covered_before: Optional inclusive coverage upper bound.
+
+    Returns:
+        Filtered list of matching Memory Compact entities.
+    """
     if project is not None:
         compacts = [item for item in compacts if item.project == project]
     if status is not None:

@@ -292,6 +292,8 @@ pub struct GraphComputeRequest {
     pub(super) batch_size: usize,
     pub(super) traversal_requests: Vec<GraphTraversalRequest>,
     pub(super) lineage_requests: Vec<GraphLineageRequest>,
+    pub(super) include_batches: bool,
+    pub(super) include_analysis: bool,
 }
 
 impl GraphComputeRequest {
@@ -346,7 +348,21 @@ impl GraphComputeRequest {
             batch_size,
             traversal_requests,
             lineage_requests,
+            include_batches: true,
+            include_analysis: true,
         })
+    }
+
+    /// Configure whether batch slices and full structural graph analysis are computed.
+    #[must_use]
+    pub const fn with_output_options(
+        mut self,
+        include_batches: bool,
+        include_analysis: bool,
+    ) -> Self {
+        self.include_batches = include_batches;
+        self.include_analysis = include_analysis;
+        self
     }
 }
 

@@ -435,8 +435,8 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert _expected_head() == "202612141230_slim_chunks"
-    assert version == "202612141230_slim_chunks"
+    assert _expected_head() == "202612141345_slim_idx"
+    assert version == "202612141345_slim_idx"
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
@@ -1029,10 +1029,13 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
         "ix_obsidian_files_alexandria_type",
         "ix_obsidian_files_status",
         "ix_obsidian_files_content_hash",
+        "ix_obsidian_files_project",
+        "ix_obsidian_files_index_status",
     }
     dropped_edge_indexes = {
         "ix_obsidian_edges_relation",
         "ix_obsidian_edges_source_kind",
+        "ix_obsidian_edges_target_path",
     }
 
     async def create_temp_db() -> None:
@@ -1253,6 +1256,9 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
         command.upgrade(config, "head")
         upgraded_state = anyio.run(inspect_slim_state)
 
+        command.downgrade(config, "202612141230_slim_chunks")
+        step_down_state = anyio.run(inspect_slim_state)
+
         command.downgrade(config, "202612140030_pg_maint_jobs")
         downgraded_state = anyio.run(inspect_slim_state)
         downgraded_rows = anyio.run(inspect_downgraded_rows)
@@ -1274,7 +1280,7 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
             ext_stats,
             fp_by_id,
         ) = head_state
-        assert version == "202612141230_slim_chunks"
+        assert version == "202612141345_slim_idx"
         assert not projection_table_present
         assert dropped_chunk_cols.isdisjoint(chunk_cols)
         assert {
@@ -1292,8 +1298,6 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
         assert dropped_file_indexes.isdisjoint(file_indexes)
         assert {
             "uq_obsidian_files_path",
-            "ix_obsidian_files_project",
-            "ix_obsidian_files_index_status",
             "ix_obsidian_files_search_document",
             "ix_obsidian_files_normalized_aliases",
             "ix_obsidian_files_recall_scope",
@@ -1302,7 +1306,6 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
         assert {
             "ix_obsidian_edges_source_note_id",
             "ix_obsidian_edges_target_note_id",
-            "ix_obsidian_edges_target_path",
         }.issubset(edge_indexes)
         assert ext_stats == {"st_obsidian_files_recall_meta"}
         assert fp_by_id["slim-legacy"] is not None
@@ -1310,6 +1313,22 @@ def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downg
         assert fp_by_id["slim-canonical"] == canonical_fp_key
         assert fp_by_id["slim-pending"] is None
         assert fp_by_id["slim-nonjson"] == "fp-non-json"
+
+    (
+        step_version,
+        _step_proj,
+        _step_chunk_cols,
+        step_file_indexes,
+        _step_chunk_indexes,
+        step_edge_indexes,
+        _step_ext_stats,
+        _step_fp,
+    ) = step_down_state
+    assert step_version == "202612141230_slim_chunks"
+    assert {"ix_obsidian_files_project", "ix_obsidian_files_index_status"}.issubset(
+        step_file_indexes
+    )
+    assert "ix_obsidian_edges_target_path" in step_edge_indexes
 
     (
         down_version,

@@ -306,7 +306,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         embedding_config=embedding_config,
         vault_config=vault_config,
         memory_context_service=memory.context_maintenance_service,
-        memory_embedding_recovery_service=memory.context_embedding_recovery_service,
         graph_projection_reader=graph_projection_reader,
         graph_projection_writer=graph_projection_writer,
         index_maintenance_coordinator=index_maintenance_coordinator,

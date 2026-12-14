@@ -241,6 +241,7 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
                 exact_selector_resolver=_ExactEmpty(),
             )
             counters = _Counters()
+            executed_statements: list[str] = []
 
             def count_sql(
                 _connection: object,
@@ -252,6 +253,7 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
             ) -> None:
                 counters.sql_statements += 1
                 lowered = statement.casefold()
+                executed_statements.append(lowered)
                 if "context_temporal_states" in lowered:
                     counters.temporal_batch_queries += 1
                 if "ts_rank" in lowered or "@@" in lowered:
@@ -361,10 +363,27 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
                     ] = await _measure(
                         operation, serialize_high_level, counters, provider
                     )
+                verified_recall = await recall_service.recall(
+                    RecallRequest(
+                        query="Current architecture decision",
+                        project="alexandria",
+                    )
+                )
+                assert verified_recall.matches
+                for item in verified_recall.matches:
+                    assert item.match.context.content == ""
+                    assert item.match.context.summary
+                    assert item.match.chunk.content
+                assert verified_recall.context_pack
             finally:
                 event.remove(
                     database.engine.sync_engine, "before_cursor_execute", count_sql
                 )
+
+            assert executed_statements
+            assert all(
+                "obsidian_files.body" not in stmt for stmt in executed_statements
+            )
 
         for value in measurements.values():
             item = cast(dict[str, object], value)

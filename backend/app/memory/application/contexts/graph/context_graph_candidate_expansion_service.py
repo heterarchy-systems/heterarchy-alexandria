@@ -109,7 +109,11 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
         seeds = tuple(dict.fromkeys(note_ids))[:_GRAPH_SEED_LIMIT]
         if not seeds:
             return ContextGraphCandidateExpansionResult(matches=tuple(matches[:limit]))
-        projection = await self._projection_reader.snapshot()
+        projection = await self._projection_reader.neighborhood_snapshot(
+            seeds,
+            max_depth=graph_depth,
+            extra_note_ids=note_ids,
+        )
         requests = tuple(
             ObsidianGraphTraversalRequest(
                 request_id=f"auto-graph:{index}:{seed}",

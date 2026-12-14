@@ -14,6 +14,7 @@ class NoteIndexComputeResult:
 
     frontmatter: dict[str, FrontmatterValue]
     body: str
+    body_hash: str
     title: str
     content_hash: str
     chunks: tuple[ObsidianChunkIndex, ...]

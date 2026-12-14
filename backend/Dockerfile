@@ -58,14 +58,13 @@ COPY backend/alembic.ini ./alembic.ini
 COPY backend/app ./app
 COPY backend/migrations ./migrations
 COPY skills_alexandria ./skills_alexandria
-COPY --chmod=755 backend/swarm-entrypoint.sh /usr/local/bin/alexandria-swarm-app
 COPY --from=native-builder \
     /src/native/target/release/libheterarchy_alexandria_native.so \
     /tmp/heterarchy_alexandria_native.so
 
-RUN uv sync --locked \
+RUN uv sync --locked --no-dev \
     && native_site="$('/app/.venv/bin/python' -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" \
-    && cp /tmp/heterarchy_alexandria_native.so "${native_site}/heterarchy_alexandria_native.so" \
+    && mv /tmp/heterarchy_alexandria_native.so "${native_site}/heterarchy_alexandria_native.so" \
     && /app/.venv/bin/python -c "import heterarchy_alexandria_native as native; assert native.compute_contract_version() == 1"
 
 CMD ["sh", "-c", "/app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000"]

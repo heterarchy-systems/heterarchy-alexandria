@@ -105,11 +105,7 @@ class ObsidianGraphNoteDiagnosticsService:
                 projection_status=projection_status,
             )
         notes = await self._source.list_projection_notes()
-        edges = tuple(
-            edge
-            for edge in await self._source.list_projection_edges()
-            if edge.source_note_id == note.note_id
-        )
+        edges = await self._source.list_projection_edges_for_source(note.note_id)
         outgoing = _outgoing_diagnostics(
             edges,
             notes=notes,

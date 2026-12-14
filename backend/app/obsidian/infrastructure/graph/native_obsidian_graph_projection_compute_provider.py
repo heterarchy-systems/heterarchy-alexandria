@@ -7,7 +7,6 @@ from typing import Protocol, TypedDict, cast
 
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
-    ObsidianGraphProjectionBatch,
     ObsidianGraphProjectionEdge,
     ObsidianGraphProjectionIssue,
     ObsidianGraphProjectionNode,
@@ -68,6 +67,8 @@ class _GraphComputeWire(TypedDict):
     contract_version: int
     graph_compute_version: int
     batch_size: int
+    include_batches: bool
+    include_analysis: bool
     source_notes: list[_GraphSourceNoteWire]
     source_edges: list[_GraphSourceEdgeWire]
     traversal_requests: list[JSONValue]
@@ -121,6 +122,8 @@ class NativeObsidianGraphProjectionComputeProvider(
             contract_version=1,
             graph_compute_version=_NATIVE_GRAPH_COMPUTE_VERSION,
             batch_size=batch_size,
+            include_batches=False,
+            include_analysis=False,
             source_notes=[_note_wire(note) for note in notes],
             source_edges=[_edge_wire(edge) for edge in edges],
             traversal_requests=[],
@@ -191,16 +194,12 @@ def _decode_snapshot(value: JSONValue) -> ObsidianGraphProjectionSourceSnapshot:
     """
     root = _object(value, "root")
     projection = _projection(_object(root.get("projection"), "projection"))
-    batches = tuple(
-        _batch(raw_batch) for raw_batch in _array(root.get("batches"), "batches")
-    )
     issues = tuple(
         _issue(raw_issue) for raw_issue in _array(root.get("issues"), "issues")
     )
     metrics = _metrics(_object(root.get("metrics"), "metrics"))
     return ObsidianGraphProjectionSourceSnapshot(
         projection=projection,
-        batches=batches,
         issues=issues,
         metrics=metrics,
     )
@@ -252,15 +251,6 @@ def _projected_edge(value: JSONValue) -> ObsidianGraphProjectionEdge:
         relation=relation,
         confidence=confidence,
         source_kind=source_kind,
-    )
-
-
-def _batch(value: JSONValue) -> ObsidianGraphProjectionBatch:
-    batch = _object(value, "batch")
-    batch_index = _int(batch, "batch_index")
-    return ObsidianGraphProjectionBatch(
-        batch_index=batch_index,
-        projection=_projection(_object(batch.get("projection"), "batch projection")),
     )
 
 

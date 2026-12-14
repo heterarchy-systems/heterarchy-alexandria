@@ -30,7 +30,6 @@ from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_source_schema import (
     ObsidianBodyPatchRequest,
     ObsidianBodyPatchResponse,
-    ObsidianFrontmatterRepairRequest,
     ObsidianFrontmatterRepairResponse,
     ObsidianNoteRawReadResponse,
     ObsidianNoteRepairRequest,
@@ -84,17 +83,18 @@ async def read_obsidian_note_raw(
 
 @router.post(
     "/notes/repair",
-    response_model=ObsidianNoteResponse,
+    response_model=ObsidianNoteResponse | ObsidianFrontmatterRepairResponse,
     status_code=status.HTTP_200_OK,
-    summary="Repair raw Obsidian note source",
+    summary="Repair Obsidian note raw source or frontmatter",
     description=(
-        "Replace one note's raw Markdown after a byte-hash CAS check and "
-        "parse validation, so a malformed note is recovered in place."
+        "Replace one note's raw Markdown or frontmatter block after a byte-hash "
+        "CAS check and parse validation, preserving durable body bytes when "
+        "repairing frontmatter only."
     ),
 )
 @router_exception_status(OBSIDIAN_ROUTE_EXCEPTION_MAPPING)
 @inject
-async def repair_obsidian_note_raw(
+async def repair_obsidian_note(
     request: Annotated[
         ObsidianNoteRepairRequest,
         Depends(model_validate_json_body(ObsidianNoteRepairRequest)),
@@ -103,54 +103,34 @@ async def repair_obsidian_note_raw(
         ObsidianNoteRepair,
         Depends(Provide[ApplicationContainer.obsidian.note_repair_service]),
     ],
-) -> ObsidianNoteResponse:
-    """Repair one note's raw source with CAS and parse guards.
+) -> ObsidianNoteResponse | ObsidianFrontmatterRepairResponse:
+    """Repair one note's raw source or frontmatter with CAS and parse guards.
 
     Args:
-        request: Repair request body with current hash and replacement source.
+        request: Repair request body with current hash and raw or frontmatter replacement.
         service: Obsidian application service.
 
     Returns:
-        The repaired note response.
+        Repaired note response for raw repairs or frontmatter repair hash evidence.
+
+    Raises:
+        ValueError: When neither raw_content nor replacement_frontmatter is present.
     """
+    if request.replacement_frontmatter is not None:
+        result = await service.repair_note_frontmatter(
+            path=request.path,
+            expected_content_hash=request.expected_content_hash,
+            replacement_frontmatter=request.replacement_frontmatter,
+        )
+        return ObsidianFrontmatterRepairResponse.from_entity(result)
+    if request.raw_content is None:
+        raise ValueError("raw_content is required when replacement_frontmatter is None")
     note = await service.repair_note_raw(
         path=request.path,
         expected_content_hash=request.expected_content_hash,
         raw_content=request.raw_content,
     )
     return ObsidianNoteResponse.from_entity(note)
-
-
-@router.post(
-    "/notes/repair-frontmatter",
-    response_model=ObsidianFrontmatterRepairResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Repair Obsidian frontmatter only",
-    description=(
-        "Replace one note's frontmatter block after a byte-hash CAS check while "
-        "preserving the durable body bytes exactly; server-owned frontmatter "
-        "fields are stripped and reported."
-    ),
-)
-@router_exception_status(OBSIDIAN_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def repair_obsidian_note_frontmatter(
-    request: Annotated[
-        ObsidianFrontmatterRepairRequest,
-        Depends(model_validate_json_body(ObsidianFrontmatterRepairRequest)),
-    ],
-    service: Annotated[
-        ObsidianNoteRepair,
-        Depends(Provide[ApplicationContainer.obsidian.note_repair_service]),
-    ],
-) -> ObsidianFrontmatterRepairResponse:
-    """Repair one note's frontmatter without touching durable body bytes."""
-    result = await service.repair_note_frontmatter(
-        path=request.path,
-        expected_content_hash=request.expected_content_hash,
-        replacement_frontmatter=request.replacement_frontmatter,
-    )
-    return ObsidianFrontmatterRepairResponse.from_entity(result)
 
 
 @router.patch(

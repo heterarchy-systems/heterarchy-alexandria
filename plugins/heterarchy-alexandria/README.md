@@ -26,6 +26,15 @@ automatically enqueues deduplicated background incremental embedding jobs on
 note mutations while keeping existing vector embeddings active for `HYBRID`
 recall.
 
+Version 0.3.4 unifies frontmatter-only and raw-source note repairs onto
+`POST /obsidian/notes/repair` (`replacement_frontmatter` XOR `raw_content`),
+retires 0-caller `POST /memory/compacts` (use
+`POST /operations/memory-steward/refresh-current-compact` for DRAFT creation)
+and `GET /operations/maintenance/jobs/{job_id}` (use
+`POST /operations/maintenance/jobs/batch-status`), defers ORM loading of
+`obsidian_chunks.embedding`, and slims runtime container dependencies and
+unused PostgreSQL B-tree indexes.
+
 ## Build
 
 From the repository root, run:
