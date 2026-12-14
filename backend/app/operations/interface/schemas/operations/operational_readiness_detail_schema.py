@@ -16,9 +16,6 @@ from app.operations.domain.event_enum.operational_readiness_enums import (
     OperationalOverallStatus,
     OperationalReadinessStatus,
 )
-from app.operations.interface.schemas.operations.operational_memory_path_schema import (
-    ContextProjectionIntegritySnapshotResponse,
-)
 from app.operations.interface.schemas.operations.operational_readiness_schema import (
     OperationalDatabaseSnapshotResponse,
     OperationalGraphSnapshotResponse,
@@ -70,12 +67,6 @@ class OperationalReadinessSnapshotResponse(StrictSchemaModel):
         OperationalRagSnapshotResponse,
         Field(description="RAG for this operational readiness snapshot response."),
     ]
-    projection_integrity: Annotated[
-        ContextProjectionIntegritySnapshotResponse,
-        Field(
-            description="Persisted full Obsidian-to-Context projection integrity state."
-        ),
-    ]
     graph: Annotated[
         OperationalGraphSnapshotResponse,
         Field(description="Graph projection evidence for this readiness snapshot."),
@@ -117,9 +108,6 @@ class OperationalReadinessSnapshotResponse(StrictSchemaModel):
             vault=OperationalVaultSnapshotResponse.from_entity(snapshot.vault),
             database=OperationalDatabaseSnapshotResponse.from_entity(snapshot.database),
             rag=OperationalRagSnapshotResponse.from_entity(snapshot.rag),
-            projection_integrity=ContextProjectionIntegritySnapshotResponse.from_entity(
-                snapshot.projection_integrity
-            ),
             graph=OperationalGraphSnapshotResponse.from_entity(snapshot.graph),
             warnings=list(snapshot.warnings),
             blockers=list(snapshot.blockers),

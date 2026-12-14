@@ -65,6 +65,7 @@ class ObsidianVaultMoveService:
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
         search: ObsidianVaultSearchHook,
         index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
+        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Create the move service.
 
@@ -73,6 +74,7 @@ class ObsidianVaultMoveService:
             reindex: Callback that rebuilds the Obsidian index.
             search: Callback that verifies indexed search after moves.
             index_maintenance_coordinator: Shared source mutation ownership.
+            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
         """
         self._vault_config_store = vault_config_store
         self._reindex = reindex
@@ -80,6 +82,7 @@ class ObsidianVaultMoveService:
         self._index_maintenance_coordinator = (
             index_maintenance_coordinator or IndexMaintenanceCoordinator()
         )
+        self._on_chunks_mutated = on_chunks_mutated
 
     async def plan(
         self,
@@ -169,6 +172,8 @@ class ObsidianVaultMoveService:
                     refresh=False,
                 )
                 verification_hits = len(hits)
+        if moved and self._on_chunks_mutated is not None:
+            await self._on_chunks_mutated()
         verification = ObsidianVaultMoveVerification(
             source_root_loose_notes_remaining=_loose_note_count(source_roots),
             reindex_status=reindex_status,

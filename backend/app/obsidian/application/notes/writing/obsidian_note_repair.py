@@ -81,6 +81,7 @@ class ObsidianNoteRepair:
         vault_config_store: ObsidianVaultConfigStore,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         record_index_error: Callable[[ObsidianIndexError], Awaitable[None]],
+        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Bind the repair operations to the shared source and write lane.
 
@@ -89,11 +90,13 @@ class ObsidianNoteRepair:
             vault_config_store: Authoritative runtime Vault location.
             index_maintenance_coordinator: Existing source mutation lock owner.
             record_index_error: Best-effort owner for reindex diagnostics.
+            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._record_index_error = record_index_error
+        self._on_chunks_mutated = on_chunks_mutated
 
     async def repair_note_raw(
         self,
@@ -197,7 +200,7 @@ class ObsidianNoteRepair:
                     "repaired note is missing Alexandria frontmatter"
                 )
             try:
-                return await self._repository.upsert_note(index_payload)
+                note = await self._repository.upsert_note(index_payload)
             except ObsidianIndexWriteError as exc:
                 index_error = ObsidianIndexError(
                     note_path=safe_path,
@@ -210,6 +213,9 @@ class ObsidianNoteRepair:
                 raise ObsidianValidationError(
                     "INDEX_WRITE_FAILED: canonical Markdown was preserved for reindex"
                 ) from exc
+        if self._on_chunks_mutated is not None:
+            await self._on_chunks_mutated()
+        return note
 
     async def repair_note_frontmatter(
         self,
@@ -350,7 +356,7 @@ class ObsidianNoteRepair:
                 raise ObsidianValidationError(
                     "INDEX_WRITE_FAILED: canonical Markdown was preserved for reindex"
                 ) from exc
-            return ObsidianFrontmatterRepairResult(
+            result = ObsidianFrontmatterRepairResult(
                 content_hash_before=content_hash_before,
                 content_hash_after=hash_text(verified_text),
                 body_hash_before=body_hash_before,
@@ -362,3 +368,6 @@ class ObsidianNoteRepair:
                 note_id=note.note_id,
                 relative_path=note.relative_path,
             )
+        if self._on_chunks_mutated is not None:
+            await self._on_chunks_mutated()
+        return result

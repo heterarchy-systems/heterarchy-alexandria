@@ -10,13 +10,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.memory.application.contexts.records.context_service_ports import (
     ContextReadinessPort,
 )
-from app.memory.application.integration.context_projection_integrity_service import (
-    ContextProjectionIntegrityService,
-)
-from app.memory.domain.entities.context_projection_integrity import (
-    ContextProjectionIntegritySnapshot,
-    unchecked_context_projection_integrity_snapshot,
-)
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionStatusReport,
 )
@@ -72,7 +65,6 @@ type _VaultProbeResult = tuple[
 ]
 type _DatabaseDependentsProbeResult = tuple[
     OperationalRagSnapshot,
-    ContextProjectionIntegritySnapshot,
     OperationalGraphSnapshot,
     tuple[str | None, ...],
 ]
@@ -98,7 +90,6 @@ class OperationalReadinessService:
         context_service: ContextReadinessPort,
         obsidian_vault: ObsidianReadinessPort,
         readiness_cache: OperationalReadinessCache | None = None,
-        projection_integrity_service: ContextProjectionIntegrityService | None = None,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
     ) -> None:
@@ -109,21 +100,19 @@ class OperationalReadinessService:
             context_service: Context/RAG readiness port.
             obsidian_vault: Obsidian vault readiness owner.
             readiness_cache: Optional fail-open short-lived snapshot cache.
-            projection_integrity_service: Optional persisted full projection integrity reader.
             graph_projection_service: Canonical PostgreSQL graph status reader.
         """
         self._database_probe = OperationalDatabaseProbe(database)
         self._context_service = context_service
         self._obsidian_vault = obsidian_vault
         self._readiness_cache = readiness_cache
-        self._projection_integrity_service = projection_integrity_service
         self._graph_projection_service = graph_projection_service
 
     async def snapshot(self) -> OperationalReadinessSnapshot:
         """Return current read-only operational readiness.
 
         Returns:
-            Snapshot composed from database, vault, RAG, projection, and graph diagnostics.
+            Snapshot composed from database, vault, RAG, and graph diagnostics.
         """
         cache = self._readiness_cache
         if cache is not None:
@@ -146,7 +135,6 @@ class OperationalReadinessService:
         vault, index_errors, vault_warnings = await self._probe_vault(database)
         (
             rag,
-            projection_integrity,
             graph,
             dep_warnings,
         ) = await self._probe_database_dependents(database)
@@ -154,7 +142,6 @@ class OperationalReadinessService:
             database=database,
             vault=vault,
             rag=rag,
-            projection_integrity=projection_integrity,
         )
         warnings.extend(w for w in (*vault_warnings, *dep_warnings) if w is not None)
         blockers = readiness_blockers(warnings)
@@ -176,7 +163,6 @@ class OperationalReadinessService:
             warnings=tuple(warnings),
             blockers=tuple(blockers),
             next_actions=tuple(next_actions(warnings, index_errors=index_errors)),
-            projection_integrity=projection_integrity,
             graph=graph,
         )
 
@@ -217,24 +203,21 @@ class OperationalReadinessService:
         self,
         database: OperationalDatabaseSnapshot,
     ) -> _DatabaseDependentsProbeResult:
-        """Probe RAG health, projection integrity, and graph projection status.
+        """Probe RAG health and graph projection status.
 
         Args:
             database: Current database reachability snapshot.
 
         Returns:
-            Tuple of RAG, projection integrity, and graph snapshots plus collected
-            warning codes.
+            Tuple of RAG and graph snapshots plus collected warning codes.
         """
         if not database.reachable:
             skipped = (
                 _WarnCode.RAG_HEALTH_SKIPPED_DATABASE_UNAVAILABLE.value,
-                _WarnCode.PROJECTION_INTEGRITY_SKIPPED_DATABASE_UNAVAILABLE.value,
                 _WarnCode.GRAPH_PROJECTION_SKIPPED_DATABASE_UNAVAILABLE.value,
             )
             return (
                 rag_snapshot(unknown_rag_health()),
-                unchecked_context_projection_integrity_snapshot(),
                 graph_snapshot_from_status(None),
                 skipped,
             )
@@ -246,15 +229,6 @@ class OperationalReadinessService:
             warnings.append(_WarnCode.RAG_HEALTH_UNAVAILABLE.value)
         rag = rag_snapshot(rag_health)
         try:
-            projection_integrity = (
-                await self._projection_integrity_service.snapshot()
-                if self._projection_integrity_service is not None
-                else unchecked_context_projection_integrity_snapshot()
-            )
-        except SQLAlchemyError, MemoryContextDomainError, OSError, ValueError:
-            projection_integrity = unchecked_context_projection_integrity_snapshot()
-            warnings.append(_WarnCode.PROJECTION_INTEGRITY_UNAVAILABLE.value)
-        try:
             graph = graph_snapshot_from_status(
                 await self._graph_projection_service.status()
             )
@@ -263,7 +237,6 @@ class OperationalReadinessService:
             warnings.append(_WarnCode.GRAPH_PROJECTION_UNAVAILABLE.value)
         return (
             rag,
-            projection_integrity,
             graph,
             tuple(warnings),
         )

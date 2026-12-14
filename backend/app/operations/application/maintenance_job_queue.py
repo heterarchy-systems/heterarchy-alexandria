@@ -37,19 +37,8 @@ class MaintenanceDeadLetterLifecycleConflictError(RuntimeError):
     """Raised when a retry targets a job that is not in DEAD_LETTER state."""
 
 
-class MaintenanceJobSubmitter(ABC):
-    """Submit jobs, inspect bounded status, and manage dead-letter retries."""
-
-    @abstractmethod
-    async def enqueue(self, request: MaintenanceJobRequest) -> MaintenanceJobSnapshot:
-        """Submit one rate-limited and deduplicated maintenance job.
-
-        Args:
-            request: Validated immutable maintenance job submission.
-
-        Returns:
-            Immutable queued or deduplicated maintenance job snapshot.
-        """
+class MaintenanceJobReader(ABC):
+    """Inspect bounded maintenance job status, aggregate backlog, and dead letters."""
 
     @abstractmethod
     async def get(self, job_id: str) -> MaintenanceJobSnapshot | None:
@@ -95,6 +84,36 @@ class MaintenanceJobSubmitter(ABC):
         Returns:
             Newest-first dead-letter job snapshots.
         """
+
+
+class MaintenanceJobSubmitter(MaintenanceJobReader):
+    """Submit jobs, inspect bounded status, and manage dead-letter retries."""
+
+    @abstractmethod
+    async def enqueue(self, request: MaintenanceJobRequest) -> MaintenanceJobSnapshot:
+        """Submit one rate-limited and deduplicated maintenance job.
+
+        Args:
+            request: Validated immutable maintenance job submission.
+
+        Returns:
+            Immutable queued or deduplicated maintenance job snapshot.
+        """
+
+    async def enqueue_auto_embedding_reindex(
+        self,
+        source_id: str = "obsidian_vault",
+    ) -> MaintenanceJobSnapshot | None:
+        """Enqueue one coalesced background embedding job after a note mutation.
+
+        Args:
+            source_id: Canonical source identifier whose chunks changed.
+
+        Returns:
+            Queued or coalesced maintenance job snapshot, or None when unsupported.
+        """
+        del source_id
+        return None
 
     @abstractmethod
     async def retry_dead_letter(

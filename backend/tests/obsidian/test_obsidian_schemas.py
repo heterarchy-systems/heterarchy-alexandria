@@ -36,8 +36,22 @@ def test_obsidian_write_schema_restores_enum_contracts() -> None:
     )
 
     command = write.to_write_command(ObsidianWriteMode.CREATE)
+    assert write.upsert is False
     assert command.note.alexandria_type is AlexandriaNoteType.JOB_PLAN
     assert command.write_mode is ObsidianWriteMode.CREATE
+
+    upsert_write = ObsidianWriteNoteRequest.model_validate_json(
+        dumps_json(
+            {
+                "title": "Smoke",
+                "body": "body",
+                "alexandria_type": "job_plan",
+                "match_by": "path",
+                "upsert": True,
+            }
+        )
+    )
+    assert upsert_write.upsert is True
 
     with pytest.raises(ValidationError):
         ObsidianWriteNoteRequest.model_validate_json(

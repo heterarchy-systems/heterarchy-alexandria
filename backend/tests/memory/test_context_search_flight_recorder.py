@@ -338,7 +338,7 @@ def test_brief_dispatches_through_search_owner(
         matches=(),
         context_pack="",
     )
-    calls: list[tuple[str, RagStrategy, int, str | None]] = []
+    calls: list[tuple[str, RagStrategy, int, str | None, bool]] = []
 
     async def search(
         query: str,
@@ -353,10 +353,11 @@ def test_brief_dispatches_through_search_owner(
         session_id: str | None = None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
+        render_pack: bool = True,
     ) -> ContextPack:
         del kind, include_scopes, workspace_id, agent_id, user_id, session_id
         del include_lifecycle_statuses, prefer_memory_functions
-        calls.append((query, strategy, limit, project))
+        calls.append((query, strategy, limit, project, render_pack))
         return pack
 
     monkeypatch.setattr(service, "search", search)
@@ -372,7 +373,7 @@ def test_brief_dispatches_through_search_owner(
     anyio.run(scenario)
 
     assert calls == [
-        ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project"),
+        ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project", False),
     ]
 
 

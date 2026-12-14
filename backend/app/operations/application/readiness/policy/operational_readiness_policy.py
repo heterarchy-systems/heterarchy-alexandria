@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from app.memory.domain.entities.context_projection_integrity import (
-    ContextProjectionIntegritySnapshot,
-)
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
@@ -34,29 +31,18 @@ __all__ = (
     "vault_snapshot",
 )
 
-_PROJECTION_INTEGRITY_WARNINGS = frozenset(
+_BLOCKING_WARNING_CODES = frozenset(
     {
-        _WarnCode.PROJECTION_INTEGRITY_SNAPSHOT_MISSING.value,
-        _WarnCode.PROJECTION_INTEGRITY_SNAPSHOT_STALE.value,
-        _WarnCode.PROJECTION_INTEGRITY_SOURCE_REVISION_MISMATCH.value,
-        _WarnCode.PROJECTION_INTEGRITY_INVALID_NOTES.value,
+        _WarnCode.DATABASE_UNREACHABLE.value,
+        _WarnCode.DATABASE_INTEGRITY_NOT_HEALTHY.value,
+        _WarnCode.VAULT_NOT_FOUND.value,
+        _WarnCode.ALEXANDRIA_ROOT_NOT_FOUND.value,
+        _WarnCode.OBSIDIAN_STALE_NOTES_PRESENT.value,
+        _WarnCode.OBSIDIAN_ERROR_NOTES_PRESENT.value,
+        _WarnCode.RAG_FTS_NOT_HEALTHY.value,
+        _WarnCode.RAG_DEFAULT_STRATEGY_NOT_HYBRID.value,
+        _WarnCode.RAG_STATUS_WARNINGS_PRESENT.value,
     }
-)
-_BLOCKING_WARNING_CODES = (
-    frozenset(
-        {
-            _WarnCode.DATABASE_UNREACHABLE.value,
-            _WarnCode.DATABASE_INTEGRITY_NOT_HEALTHY.value,
-            _WarnCode.VAULT_NOT_FOUND.value,
-            _WarnCode.ALEXANDRIA_ROOT_NOT_FOUND.value,
-            _WarnCode.OBSIDIAN_STALE_NOTES_PRESENT.value,
-            _WarnCode.OBSIDIAN_ERROR_NOTES_PRESENT.value,
-            _WarnCode.RAG_FTS_NOT_HEALTHY.value,
-            _WarnCode.RAG_DEFAULT_STRATEGY_NOT_HYBRID.value,
-            _WarnCode.RAG_STATUS_WARNINGS_PRESENT.value,
-        }
-    )
-    | _PROJECTION_INTEGRITY_WARNINGS
 )
 
 
@@ -64,7 +50,6 @@ def readiness_warnings(
     database: OperationalDatabaseSnapshot,
     vault: OperationalVaultSnapshot,
     rag: OperationalRagSnapshot,
-    projection_integrity: ContextProjectionIntegritySnapshot,
 ) -> list[str]:
     """Collect readiness warning codes across subsystem snapshots.
 
@@ -72,7 +57,6 @@ def readiness_warnings(
         database: Database readiness snapshot.
         vault: Vault readiness snapshot.
         rag: RAG readiness snapshot.
-        projection_integrity: Persisted Obsidian-to-Context projection state.
 
     Returns:
         Ordered list of warning code strings.
@@ -112,21 +96,6 @@ def readiness_warnings(
         and rag.warnings
     ):
         warnings.append(_WarnCode.RAG_STATUS_WARNINGS_PRESENT.value)
-    if projection_integrity.checked:
-        if not projection_integrity.available:
-            warnings.append(_WarnCode.PROJECTION_INTEGRITY_SNAPSHOT_MISSING.value)
-        elif projection_integrity.invalid_count > 0:
-            warnings.append(_WarnCode.PROJECTION_INTEGRITY_INVALID_NOTES.value)
-        if (
-            projection_integrity.available
-            and projection_integrity.source_revision
-            != projection_integrity.current_source_revision
-        ):
-            warnings.append(
-                _WarnCode.PROJECTION_INTEGRITY_SOURCE_REVISION_MISMATCH.value
-            )
-        elif projection_integrity.available and projection_integrity.stale:
-            warnings.append(_WarnCode.PROJECTION_INTEGRITY_SNAPSHOT_STALE.value)
     return warnings
 
 
@@ -160,9 +129,6 @@ def readiness_status(
         Classified operational readiness status.
     """
     del database, vault
-    warning_set = set(warnings)
-    if warning_set & _PROJECTION_INTEGRITY_WARNINGS:
-        return OperationalReadinessStatus.DEGRADED_PROJECTION_INTEGRITY
     if readiness_blockers(warnings):
         return OperationalReadinessStatus.BLOCKED
     if (
@@ -213,8 +179,6 @@ def next_actions(
         actions.append(_NextAction.REINDEX_EMBEDDINGS.value)
     if _WarnCode.DATABASE_UNREACHABLE.value in warning_set:
         actions.append(_NextAction.INSPECT_DATABASE.value)
-    if warning_set & _PROJECTION_INTEGRITY_WARNINGS:
-        actions.append(_NextAction.REFRESH_PROJECTION_INTEGRITY.value)
     return actions
 
 

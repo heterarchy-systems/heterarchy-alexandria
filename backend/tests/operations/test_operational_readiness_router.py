@@ -153,17 +153,20 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
     ]
     assert payload["warnings"] == ["rag_embedding_reindex_required"]
     assert payload["next_actions"] == ["reindex_embeddings"]
-    assert "graph" in payload
-    assert "projection_integrity" in payload
-    for retired_field in (
-        "runtime",
-        "retrieval_canary",
-        "compile_receipt",
-        "data_integrity",
-        "active_recovery_run_id",
-        "last_successful_recovery_run_id",
-    ):
-        assert retired_field not in payload
+    assert set(payload) == {
+        "status",
+        "overall_status",
+        "ready",
+        "checked_at",
+        "duration_ms",
+        "vault",
+        "database",
+        "rag",
+        "graph",
+        "warnings",
+        "blockers",
+        "next_actions",
+    }
 
 
 def test_fastapi_resolves_readiness_dependencies(

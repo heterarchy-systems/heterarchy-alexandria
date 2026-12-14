@@ -12,8 +12,11 @@ to replay blindly.
 
 ## Submit or poll bounded maintenance jobs
 
-Queue an embedding reindex job with bounded chunk count and a stable duplicate-suppression
-source identifier:
+Note mutations automatically enqueue deduplicated background incremental
+embedding jobs while keeping existing vector embeddings active for `HYBRID`
+recall. Queue an explicit embedding reindex job with bounded chunk count and a
+stable duplicate-suppression source identifier when manual backfill or rebuild
+is needed:
 
 ```bash
 heterarchy-alexandria ops reindex \

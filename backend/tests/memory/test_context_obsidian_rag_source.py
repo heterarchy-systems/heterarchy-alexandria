@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -1101,14 +1102,21 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
                 limit=1,
                 project="omx-agent-adapter",
             )
-            chunks = await session.scalars(select(ObsidianChunkORM))
+            chunks = (await session.scalars(select(ObsidianChunkORM))).all()
+            pooling_modes: list[str | None] = []
+            for chunk in chunks:
+                if chunk.embedding_fingerprint_key is None:
+                    pooling_modes.append(None)
+                else:
+                    payload = json.loads(chunk.embedding_fingerprint_key)
+                    pooling_modes.append(payload.get("pooling_mode"))
 
         return (
             health.embedding.value,
             before.effective_strategy.value,
             rebuilt.updated,
             [match.context.id for match in after.matches],
-            [chunk.embedding_pooling_mode for chunk in chunks.all()],
+            pooling_modes,
         )
 
     health_status, before_strategy, updated, context_ids, pooling_modes = anyio.run(
@@ -1120,6 +1128,91 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
     assert updated >= 1
     assert context_ids == ["obsidian:semantic_target_note"]
     assert "mean-v2" in pooling_modes
+
+
+def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
+    tmp_path: Path,
+) -> None:
+    """Saving a new unembedded note alongside embedded notes must keep HYBRID/VECTOR_ONLY active."""
+
+    async def scenario() -> None:
+        async with (
+            _temporary_database(
+                tmp_path / "obsidian-pending-hybrid-rag.db"
+            ) as database,
+            database.session() as session,
+        ):
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
+                vault_path=str(tmp_path / "vault"),
+                alexandria_root="Alexandria",
+            )
+            await obsidian_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Semantic Target Note",
+                    body="# Semantic Target\n\nsemantic-target belongs to the vault.",
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                    note_id="semantic_target_note",
+                    project="omx-agent-adapter",
+                    frontmatter={"scope": "PROJECT"},
+                )
+            )
+            service = create_context_services(
+                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                session=session,
+                embedding_provider=KeywordEmbeddingProvider(),
+                vector_retrieval_enabled=True,
+            )
+            reindexed = await service.maintenance.reindex_embeddings(limit=10)
+            assert reindexed.updated >= 1
+
+            await obsidian_service.notes.save_note(
+                ObsidianSaveNote(
+                    title="Newly Written Pending Note",
+                    body="# Pending\n\nNewly saved note awaiting background embedding.",
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                    note_id="newly_written_pending_note",
+                    project="omx-agent-adapter",
+                    frontmatter={"scope": "PROJECT"},
+                )
+            )
+
+            health = await service.maintenance.rag_health_with_index_status()
+            assert health.embedding is RagHealthState.HEALTHY
+            assert health.default_strategy is RagStrategy.HYBRID
+            assert health.warnings == ()
+            assert len(health.source_statuses) == 1
+            source_status = health.source_statuses[0]
+            assert source_status.status is RagHealthState.HEALTHY
+            assert source_status.current_rows >= 1
+            assert source_status.missing_rows >= 1
+            assert source_status.stale_rows == source_status.missing_rows
+
+            hybrid_pack = await service.retrieval.search(
+                query="query-alias",
+                strategy=RagStrategy.HYBRID,
+                limit=5,
+                project="omx-agent-adapter",
+            )
+            assert hybrid_pack.effective_strategy is RagStrategy.HYBRID
+            assert hybrid_pack.warnings == ()
+            assert "obsidian:semantic_target_note" in [
+                match.context.id for match in hybrid_pack.matches
+            ]
+
+            vector_pack = await service.retrieval.search(
+                query="query-alias",
+                strategy=RagStrategy.VECTOR_ONLY,
+                limit=5,
+                project="omx-agent-adapter",
+            )
+            assert vector_pack.effective_strategy is RagStrategy.VECTOR_ONLY
+            assert vector_pack.warnings == ()
+            assert [match.context.id for match in vector_pack.matches] == [
+                "obsidian:semantic_target_note"
+            ]
+
+    anyio.run(scenario)
 
 
 def test_implementation_history_legacy_kind_does_not_break_context_search(

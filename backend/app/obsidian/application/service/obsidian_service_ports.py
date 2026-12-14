@@ -78,6 +78,20 @@ class ObsidianReadPort(ABC):
             Authoritative managed note.
         """
 
+    async def list_identity_candidates(
+        self, project: str
+    ) -> tuple[ObsidianNote, ...] | None:
+        """Return indexed logical-identity candidates when the projection is complete.
+
+        Args:
+            project: Project name or slug to match case-insensitively.
+
+        Returns:
+            Indexed notes without body text, or None when source fallback is required.
+        """
+        del project
+        return None
+
 
 class ObsidianRecoveryPort(ObsidianReadinessPort, ABC):
     """Expose vault readiness and index rebuild admission for recovery."""

@@ -51,6 +51,7 @@ from app.operations.application.steward.memory_steward_compact_service import (
 )
 from app.platform.composition.obsidian import create_obsidian_exact_selector_resolver
 from app.platform.composition.operations import (
+    create_auto_embedding_mutation_hook,
     create_maintenance_job_submitter,
     create_operational_readiness_service,
 )
@@ -243,6 +244,10 @@ class ApplicationContainer(containers.DeclarativeContainer):
         database=database,
         config=maintenance_queue_config,
     )
+    auto_embedding_mutation_hook = providers.Factory(
+        create_auto_embedding_mutation_hook,
+        submitter=maintenance_job_submitter,
+    )
     db_session = providers.Factory(create_session, database=database)
     index_maintenance_coordinator = providers.Resource(
         create_index_maintenance_coordinator,
@@ -305,6 +310,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         graph_projection_reader=graph_projection_reader,
         graph_projection_writer=graph_projection_writer,
         index_maintenance_coordinator=index_maintenance_coordinator,
+        on_chunks_mutated=auto_embedding_mutation_hook,
     )
     recall_exact_selector_resolver = providers.Factory(
         create_obsidian_exact_selector_resolver,
@@ -324,7 +330,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
         context_retrieval_runtime=memory.context_retrieval_runtime,
         obsidian_runtime=obsidian.obsidian_runtime,
         readiness_cache=operational_readiness_cache,
-        projection_integrity_service=obsidian.context_projection_integrity_service,
         graph_projection_service=obsidian.graph_projection_rebuild_service,
     )
     memory_steward_compact_service = providers.Factory(

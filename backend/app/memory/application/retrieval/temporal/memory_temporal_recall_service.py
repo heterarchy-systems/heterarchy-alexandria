@@ -91,6 +91,7 @@ class MemoryTemporalRecallService:
         self,
         pack: ContextPack,
         request: MemoryTemporalRecallRequest,
+        render_pack: bool = True,
     ) -> MemoryTemporalRecallPack:
         """Apply current, historical, or all-state policy to an existing pack.
 
@@ -100,6 +101,7 @@ class MemoryTemporalRecallService:
         Args:
             pack: Ranked candidate Context pack.
             request: Temporal filter parameters.
+            render_pack: Whether to render markdown ``context_pack`` text.
 
         Returns:
             Temporal recall pack with filtered matches and rendered pack text.
@@ -150,7 +152,9 @@ class MemoryTemporalRecallService:
             warnings=tuple(warnings),
             recall_scopes=tuple(pack.recall_scopes),
             matches=tuple(matches),
-            context_pack=build_context_pack(query, underlying_matches),
+            context_pack=(
+                build_context_pack(query, underlying_matches) if render_pack else ""
+            ),
         )
 
 

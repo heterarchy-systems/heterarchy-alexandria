@@ -168,6 +168,10 @@ class ObsidianWriteNoteRequest(StrictSchemaModel):
             description="Expected content hash for this Obsidian write note request."
         ),
     ] = None
+    upsert: Annotated[
+        bool,
+        Field(description="Create the note when the exact selector does not exist."),
+    ] = False
 
     @field_validator("tags", mode="before")
     @classmethod

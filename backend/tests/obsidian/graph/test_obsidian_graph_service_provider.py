@@ -18,9 +18,6 @@ from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import
     FakeObsidianGraphProjectionRepository,
 )
 
-from app.memory.domain.entities.context_projection_integrity import (
-    ContextProjectionIntegritySnapshot,
-)
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
 from app.obsidian.containers import ObsidianContainer
 from app.obsidian.domain.contracts.obsidian_contracts import (
@@ -384,11 +381,9 @@ def test_empty_graph_results_skip_bulk_read_and_empty_query_skips_database() -> 
 def test_container_binds_narrow_index_capabilities_to_services(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> tuple[
-        list[str],
-        ContextProjectionIntegritySnapshot,
-        ContextProjectionIntegritySnapshot,
-    ]:
+    del tmp_path
+
+    async def scenario() -> tuple[list[str], tuple[int, int, int]]:
         database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
         await database.initialize()
         session = database.session()
@@ -412,23 +407,16 @@ def test_container_binds_narrow_index_capabilities_to_services(
                 note_id="source",
                 limit=4,
             )
-            integrity_service = container.context_projection_integrity_service()
-            refreshed = await integrity_service.refresh()
-            persisted = await integrity_service.snapshot()
-            return [item.note.note_id for item in related], refreshed, persisted
+            counts = await container.index_repo().state.count_by_status()
+            return [item.note.note_id for item in related], counts
         finally:
             await session.close()
             await database.shutdown()
 
-    related_note_ids, refreshed, persisted = anyio.run(scenario)
+    related_note_ids, counts = anyio.run(scenario)
 
     assert related_note_ids == ["target"]
-    assert refreshed.checked is True
-    assert refreshed.available is True
-    assert refreshed.scanned_count == 2
-    assert persisted.checked is True
-    assert persisted.available is True
-    assert persisted.scanned_count == 2
+    assert counts == (2, 0, 0)
 
 
 def test_root_container_projection_capabilities_share_rebuild_publication() -> None:

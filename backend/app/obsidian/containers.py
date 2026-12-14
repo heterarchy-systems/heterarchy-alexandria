@@ -13,12 +13,6 @@ from app.memory.application.contexts.embedding.context_embedding_maintenance_ser
 from app.memory.application.contexts.embedding.context_embedding_recovery_service import (
     ContextEmbeddingRecoveryService,
 )
-from app.memory.application.integration.context_projection_integrity_service import (
-    ContextProjectionIntegrityService,
-)
-from app.memory.infrastructure.repositories.projection_integrity.projection_integrity_store import (
-    ContextProjectionIntegrityStore,
-)
 from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_service import (
     ObsidianGraphIssueListService,
 )
@@ -74,19 +68,19 @@ def _build_context_reindex_hook(
     enabled: bool,
     context_maintenance_service: ContextEmbeddingMaintenanceService | None,
     recovery_service: ContextEmbeddingRecoveryService | None,
-    projection_integrity_service: ContextProjectionIntegrityService,
-) -> Callable[[], Awaitable[None]] | None:
+) -> Callable[[Sequence[str] | None], Awaitable[None]] | None:
     """Build an async hook that backfills context embeddings after vault reindex.
 
     Args:
         enabled: Whether the capability is enabled.
         context_maintenance_service: Context embedding maintenance owner.
         recovery_service: Recovery service dependency.
-        projection_integrity_service: Full indexed-note Context projection scanner.
 
     Returns:
-        Constructed context reindex hook.
+        Constructed context reindex hook, or None when disabled.
     """
+    if not enabled or context_maintenance_service is None or recovery_service is None:
+        return None
 
     async def _hook(note_ids: Sequence[str] | None = None) -> None:
         """Execute hook for one compile outcome.
@@ -94,15 +88,9 @@ def _build_context_reindex_hook(
         Args:
             note_ids: Compile-invalidated note identities to re-embed first.
         """
-        await projection_integrity_service.refresh()
-        if (
-            enabled
-            and context_maintenance_service is not None
-            and recovery_service is not None
-        ):
-            if note_ids:
-                recovery_service.record_invalidations(note_ids)
-            await recovery_service.recover(context_maintenance_service)
+        if note_ids:
+            recovery_service.record_invalidations(note_ids)
+        await recovery_service.recover(context_maintenance_service)
 
     return _hook
 
@@ -141,19 +129,10 @@ class ObsidianContainer(containers.DeclarativeContainer):
     index_maintenance_coordinator = providers.Dependency(
         instance_of=IndexMaintenanceCoordinator
     )
+    on_chunks_mutated = providers.Dependency(default=None)
     index_repo = providers.Factory(
         create_obsidian_index_repositories,
         session=db_session,
-    )
-    context_projection_integrity_store = providers.Factory(
-        ContextProjectionIntegrityStore,
-        session=db_session,
-    )
-    context_projection_integrity_service = providers.Factory(
-        ContextProjectionIntegrityService,
-        source=index_repo.provided.state,
-        repository=context_projection_integrity_store,
-        max_age_seconds=vault_config.provided.projection_integrity_max_age_seconds,
     )
     graph_projection_source = providers.Factory(
         SqlAlchemyObsidianGraphProjectionSource,
@@ -203,13 +182,13 @@ class ObsidianContainer(containers.DeclarativeContainer):
             enabled=embedding_config.provided.rag_embedding_recovery_on_vault_reindex,
             context_maintenance_service=memory_context_service,
             recovery_service=memory_embedding_recovery_service,
-            projection_integrity_service=context_projection_integrity_service,
         ),
         embedding_fingerprint_key=providers.Callable(
             _context_embedding_fingerprint_key,
             context_maintenance_service=memory_context_service,
         ),
         index_maintenance_coordinator=index_maintenance_coordinator,
+        on_chunks_mutated=on_chunks_mutated,
     )
     note_service = obsidian_runtime.provided.notes
     note_reader = note_service.provided.reader

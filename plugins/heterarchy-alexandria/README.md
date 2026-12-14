@@ -16,9 +16,15 @@ removed, and CURRENT promotion is gated on RAG health.
 
 Version 0.3.2 retires `notes outcome` (`/obsidian/mutations/outcome`) and
 ordinary-write mutation receipts (keeping `idempotency_key` replay/conflict
-checkpoints on `alexandria_verified_upsert` and `alexandria_relate`) and slims
-`/operations/readiness` to the core database, Vault, graph projection, RAG, and
-projection-integrity checks.
+checkpoints on `alexandria_verified_upsert` and `alexandria_relate`).
+
+Version 0.3.3 slims `/operations/readiness` (`ops readiness`) to the 4 core
+subsystems (`database`, `vault`, `graph`, `rag` — retiring
+`projection_integrity`), unifies note updates and upserts onto
+`POST /obsidian/notes/update` (`upsert: true` for create-or-update), and
+automatically enqueues deduplicated background incremental embedding jobs on
+note mutations while keeping existing vector embeddings active for `HYBRID`
+recall.
 
 ## Build
 

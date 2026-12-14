@@ -127,6 +127,7 @@ class ContextSearchService(ContextTemporalSearchPort):
         session_id: str | None = None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
+        render_pack: bool = True,
     ) -> ContextPack:
         """Return a Context pack for one query.
 
@@ -143,6 +144,7 @@ class ContextSearchService(ContextTemporalSearchPort):
             session_id: Optional session filter.
             include_lifecycle_statuses: Optional administrative lifecycle filter.
             prefer_memory_functions: Optional soft functional-memory preference.
+            render_pack: Whether to render markdown ``context_pack`` text.
 
         Returns:
             Context pack containing retrieved matches and warnings.
@@ -160,6 +162,7 @@ class ContextSearchService(ContextTemporalSearchPort):
             session_id=session_id,
             include_lifecycle_statuses=include_lifecycle_statuses,
             prefer_memory_functions=prefer_memory_functions,
+            render_pack=render_pack,
         )
 
     async def context_brief(
@@ -227,6 +230,7 @@ class ContextSearchService(ContextTemporalSearchPort):
                 session_id=session_id,
                 include_lifecycle_statuses=include_lifecycle_statuses,
                 prefer_memory_functions=prefer_memory_functions,
+                render_pack=False,
             )
             if use_current_filter:
                 temporal_service = MemoryTemporalRecallService(self)
@@ -244,7 +248,9 @@ class ContextSearchService(ContextTemporalSearchPort):
                     session_id=session_id,
                 )
                 temporal_pack = await temporal_service.apply_view(
-                    pack, temporal_request
+                    pack,
+                    temporal_request,
+                    render_pack=False,
                 )
                 backfill_limit = min(max(limit, 1) * 3, 100)
                 if (
@@ -264,10 +270,12 @@ class ContextSearchService(ContextTemporalSearchPort):
                         session_id=session_id,
                         include_lifecycle_statuses=include_lifecycle_statuses,
                         prefer_memory_functions=prefer_memory_functions,
+                        render_pack=False,
                     )
                     temporal_pack = await temporal_service.apply_view(
                         backfill_pack,
                         temporal_request,
+                        render_pack=False,
                     )
                 matches = [item.match for item in temporal_pack.matches]
             else:

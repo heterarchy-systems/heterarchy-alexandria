@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from datetime import date as calendar_date
+from functools import partial
+from pathlib import Path
+
+import anyio.to_thread
 
 from app.obsidian.application.notes.lifecycle.obsidian_canonical_note_path import (
     canonical_managed_note_path,
@@ -23,7 +27,10 @@ from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolu
 from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     DEFAULT_SOURCE_SCAN_LIMIT,
 )
-from app.obsidian.infrastructure.markdown.paths import safe_filename
+from app.obsidian.infrastructure.markdown.paths import (
+    resolve_note_path,
+    safe_filename,
+)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -92,6 +99,29 @@ class ObsidianCanonicalIdentityService:
             raise ObsidianValidationError(
                 "date must be a valid ISO calendar date"
             ) from exc
+        indexed_candidates = await self._reader.list_identity_candidates(project)
+        if indexed_candidates is not None:
+            result = self._resolve_candidates(
+                project=project,
+                report=report,
+                date=date,
+                entity=entity,
+                edition=edition,
+                parsed_date=parsed_date,
+                candidates=list(indexed_candidates),
+                active_only=active_only,
+            )
+            config = self._vault_config_store.current()
+            consistent = await anyio.to_thread.run_sync(
+                partial(
+                    _indexed_resolution_matches_disk,
+                    config.vault_path,
+                    result,
+                ),
+                limiter=anyio.to_thread.current_default_thread_limiter(),
+            )
+            if consistent:
+                return result
         snapshot = await self._inventory.source_snapshot(
             max_notes=DEFAULT_SOURCE_SCAN_LIMIT
         )
@@ -229,6 +259,45 @@ class ObsidianCanonicalIdentityService:
             path=relative,
             alexandria_root=self._vault_config_store.current().alexandria_root,
         )
+
+
+def _indexed_resolution_matches_disk(
+    vault_path: Path,
+    result: ObsidianCanonicalIdentityResult,
+) -> bool:
+    """Verify O(1) disk presence for an index-derived identity resolution.
+
+    Args:
+        vault_path: Configured Obsidian vault root directory.
+        result: Candidate resolution produced from PostgreSQL metadata rows.
+
+    Returns:
+        True when on-disk file presence matches the index resolution.
+    """
+    try:
+        canonical_target = resolve_note_path(
+            vault_path=vault_path,
+            relative_path=result.canonical_path,
+        )
+    except OSError, ObsidianValidationError:
+        return False
+    if result.resolution is ObsidianIdentityResolution.EXISTING:
+        return canonical_target.is_file()
+    if result.resolution is ObsidianIdentityResolution.NEW:
+        return not canonical_target.exists()
+    if result.resolution is ObsidianIdentityResolution.AMBIGUOUS:
+        for candidate_path in result.candidate_paths:
+            try:
+                target = resolve_note_path(
+                    vault_path=vault_path,
+                    relative_path=candidate_path,
+                )
+            except OSError, ObsidianValidationError:
+                return False
+            if not target.is_file():
+                return False
+        return True
+    return False
 
 
 def _family_matches(

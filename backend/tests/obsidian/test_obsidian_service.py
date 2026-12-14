@@ -1238,11 +1238,31 @@ def test_explicit_note_routes_return_outcome_and_structured_conflict(
                 "match_by": "note_id",
             },
         )
+        upserted_via_update = client.post(
+            "/obsidian/notes/update",
+            json={
+                "title": "Route Upserted",
+                "body": "# Route Upserted\n\ncreated via update upsert=true",
+                "alexandria_type": "skill",
+                "id": "skill_route_upserted",
+                "path": "Alexandria/Skills/Drafts/route-upserted.md",
+                "match_by": "path",
+                "upsert": True,
+            },
+        )
+        retired_upsert_route = client.post(
+            "/obsidian/notes/upsert",
+            json=first_request,
+        )
 
     assert created.status_code == 201
     assert second.status_code == 201
     assert updated_by_id.status_code == 200
     assert updated_by_id.json()["operation"] == "updated"
+    assert upserted_via_update.status_code == 200
+    assert upserted_via_update.json()["operation"] == "created"
+    assert upserted_via_update.json()["write_mode"] == "upsert"
+    assert retired_upsert_route.status_code in {404, 405}
     assert created.json()["operation"] == "created"
     assert created.json()["pipeline"]["metadata_status"] == "indexed"
     assert created.json()["pipeline"]["graph_projection_status"] == "stale"

@@ -5,9 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from app.memory.domain.entities.context_projection_integrity import (
-    ContextProjectionIntegritySnapshot,
-)
 from app.memory.domain.entities.context_read_models import ContextEmbeddingSourceStatus
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.operations.domain.event_enum.operational_readiness_enums import (
@@ -86,7 +83,6 @@ class OperationalReadinessSnapshot:
     warnings: tuple[str, ...]
     blockers: tuple[str, ...]
     next_actions: tuple[str, ...]
-    projection_integrity: ContextProjectionIntegritySnapshot
     graph: OperationalGraphSnapshot
 
     def __post_init__(self) -> None:

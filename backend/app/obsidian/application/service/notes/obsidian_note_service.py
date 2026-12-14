@@ -72,6 +72,7 @@ class ObsidianNoteService(ObsidianSearchPort):
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
+        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Create the canonical note service.
 
@@ -83,12 +84,14 @@ class ObsidianNoteService(ObsidianSearchPort):
             index_maintenance_coordinator: Process-wide rebuildable-index write lane.
             source_snapshot: Source-owned bounded Markdown snapshot callback.
             source_scan_limit: Maximum source files to scan for ID fallback reads.
+            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
         self._reindex = reindex
         self._mark_context_superseded = mark_context_superseded
         self._index_maintenance_coordinator = index_maintenance_coordinator
+        self._on_chunks_mutated = on_chunks_mutated
         self._reader = ObsidianNoteReader(
             repository=repository.notes,
             vault_config_store=vault_config_store,
@@ -119,12 +122,14 @@ class ObsidianNoteService(ObsidianSearchPort):
             vault_config_store=vault_config_store,
             index_maintenance_coordinator=index_maintenance_coordinator,
             record_index_error=self._record_index_error,
+            on_chunks_mutated=on_chunks_mutated,
         )
         self._body_patcher = ObsidianNoteBodyPatcher(
             repository=repository.writes,
             vault_config_store=vault_config_store,
             index_maintenance_coordinator=index_maintenance_coordinator,
             record_index_error=self._record_index_error,
+            on_chunks_mutated=on_chunks_mutated,
         )
         self._revalidation = ObsidianNoteRevalidation(
             repository=repository.writes,
@@ -218,7 +223,9 @@ class ObsidianNoteService(ObsidianSearchPort):
             name="obsidian_note_mutation", wait=True
         ):
             commit = await self._writer.save_note_serialized(payload=payload)
-            return commit.note
+        if commit.mutated and self._on_chunks_mutated is not None:
+            await self._on_chunks_mutated()
+        return commit.note
 
     async def write_note(
         self,
@@ -250,6 +257,8 @@ class ObsidianNoteService(ObsidianSearchPort):
                 commit.mutated,
                 commit.source_hash,
             )
+        if mutated and self._on_chunks_mutated is not None:
+            await self._on_chunks_mutated()
         operation = expected_operation if mutated else ObsidianWriteOperation.UNCHANGED
         return ObsidianNoteWriteResult(
             operation=operation,

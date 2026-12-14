@@ -6,8 +6,6 @@ from collections.abc import Sequence
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import (
-    Boolean,
-    Integer,
     Select,
     String,
     and_,
@@ -17,7 +15,6 @@ from sqlalchemy import (
     func,
     or_,
     select,
-    union_all,
     update,
     values,
 )
@@ -51,38 +48,51 @@ _EMBEDDING_UPDATE_BATCH_SIZE = 200
 
 
 def _current_embedding_condition(
-    model_name: str,
-    dimensions: int,
     fingerprint_key: str,
 ) -> ColumnElement[bool]:
-    """Return the single current-embedding predicate for indexed Obsidian chunks."""
+    """Return the single current-embedding predicate for indexed Obsidian chunks.
+
+    Args:
+        fingerprint_key: Current embedding generation fingerprint key.
+
+    Returns:
+        SQL predicate matching chunks embedded with the active fingerprint.
+    """
     return and_(
         ObsidianChunkORM.embedding.is_not(None),
-        ObsidianChunkORM.embedding_model == model_name,
-        ObsidianChunkORM.embedding_dimensions == dimensions,
         ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
     )
 
 
 def _stale_embedding_condition(
-    model_name: str,
-    dimensions: int,
     fingerprint_key: str,
 ) -> ColumnElement[bool]:
-    """Return the single stale-embedding predicate for indexed Obsidian chunks."""
+    """Return the single stale-embedding predicate for indexed Obsidian chunks.
+
+    Args:
+        fingerprint_key: Current embedding generation fingerprint key.
+
+    Returns:
+        SQL predicate matching chunks missing or mismatched with the active fingerprint.
+    """
     return or_(
         ObsidianChunkORM.embedding.is_(None),
-        ObsidianChunkORM.embedding_model != model_name,
-        ObsidianChunkORM.embedding_dimensions != dimensions,
         ObsidianChunkORM.embedding_fingerprint_key.is_(None),
         ObsidianChunkORM.embedding_fingerprint_key != fingerprint_key,
     )
 
 
-def _stale_embedding_branch(
+def _fingerprint_branch(
     condition: ColumnElement[bool],
 ) -> Select[tuple[str]]:
-    """Build one B-tree indexable stale-embedding existence branch."""
+    """Build one B-tree indexable embedding-fingerprint existence branch.
+
+    Args:
+        condition: Indexable SQL predicate on ``embedding_fingerprint_key``.
+
+    Returns:
+        Bounded ``LIMIT 1`` chunk id query filtered by default recall visibility.
+    """
     return (
         select(ObsidianChunkORM.id)
         .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
@@ -126,6 +136,7 @@ class ObsidianContextEmbeddingStore:
         Returns:
             Obsidian chunks mapped into Context RAG chunk read models.
         """
+        del model_name, dimensions
         statement = (
             select(ObsidianChunkORM, ObsidianFileORM.title)
             .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
@@ -136,28 +147,20 @@ class ObsidianContextEmbeddingStore:
             statement = statement.where(ObsidianChunkORM.note_id.in_(note_ids))
         statement = statement.limit(limit)
         if not force:
-            statement = statement.where(
-                _stale_embedding_condition(model_name, dimensions, fingerprint_key)
-            )
+            statement = statement.where(_stale_embedding_condition(fingerprint_key))
         statement = statement.order_by(
             case(
-                (
-                    _current_embedding_condition(
-                        model_name, dimensions, fingerprint_key
-                    ),
-                    1,
-                ),
+                (_current_embedding_condition(fingerprint_key), 1),
                 else_=0,
             ).asc(),
             ObsidianChunkORM.embedding_indexed_at.asc().nulls_first(),
             ObsidianChunkORM.created_at.asc(),
         )
         rows = await self._session.execute(statement)
-        chunks = [
+        return [
             chunk_record_from_obsidian_row(chunk, title=title)
             for chunk, title in rows.all()
         ]
-        return chunks
 
     async def embedding_index_status(
         self,
@@ -165,7 +168,13 @@ class ObsidianContextEmbeddingStore:
         dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
-        """Return whether indexed Obsidian chunks match the current fingerprint.
+        """Return whether indexed Obsidian chunks allow active vector recall.
+
+        Vector recall requires ``REINDEX_REQUIRED`` when any visible non-empty chunk
+        carries an incompatible non-null fingerprint, or when visible chunks exist
+        with zero chunks matching ``fingerprint_key``. Newly written pending chunks
+        (``embedding_fingerprint_key IS NULL``) alongside existing matching chunks
+        keep the active vector index ``HEALTHY`` while background embedding runs.
 
         Args:
             model_name: Current embedding model name.
@@ -173,62 +182,36 @@ class ObsidianContextEmbeddingStore:
             fingerprint_key: Current embedding generation fingerprint key.
 
         Returns:
-            HEALTHY when chunks match, otherwise REINDEX_REQUIRED.
+            ``HEALTHY`` when active vector recall is safe, otherwise ``REINDEX_REQUIRED``.
         """
-        unioned = union_all(
-            _stale_embedding_branch(
-                ObsidianChunkORM.embedding_fingerprint_key.is_(None)
-            ),
-            _stale_embedding_branch(
+        del model_name, dimensions
+        has_incompatible = or_(
+            _fingerprint_branch(
                 ObsidianChunkORM.embedding_fingerprint_key < fingerprint_key
-            ),
-            _stale_embedding_branch(
+            ).exists(),
+            _fingerprint_branch(
                 ObsidianChunkORM.embedding_fingerprint_key > fingerprint_key
-            ),
-            _stale_embedding_branch(
-                and_(
-                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
-                    ObsidianChunkORM.embedding_model.is_(None),
+            ).exists(),
+        )
+        has_current = _fingerprint_branch(
+            ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key
+        ).exists()
+        has_missing = _fingerprint_branch(
+            ObsidianChunkORM.embedding_fingerprint_key.is_(None)
+        ).exists()
+        status_value = await self._session.scalar(
+            select(
+                case(
+                    (has_incompatible, RagHealthState.REINDEX_REQUIRED.value),
+                    (has_current, RagHealthState.HEALTHY.value),
+                    (has_missing, RagHealthState.REINDEX_REQUIRED.value),
+                    else_=RagHealthState.HEALTHY.value,
                 )
-            ),
-            _stale_embedding_branch(
-                and_(
-                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
-                    ObsidianChunkORM.embedding_model < model_name,
-                )
-            ),
-            _stale_embedding_branch(
-                and_(
-                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
-                    ObsidianChunkORM.embedding_model > model_name,
-                )
-            ),
-            _stale_embedding_branch(
-                and_(
-                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
-                    ObsidianChunkORM.embedding_model == model_name,
-                    ObsidianChunkORM.embedding_dimensions.is_(None),
-                )
-            ),
-            _stale_embedding_branch(
-                and_(
-                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
-                    ObsidianChunkORM.embedding_model == model_name,
-                    ObsidianChunkORM.embedding_dimensions < dimensions,
-                )
-            ),
-            _stale_embedding_branch(
-                and_(
-                    ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
-                    ObsidianChunkORM.embedding_model == model_name,
-                    ObsidianChunkORM.embedding_dimensions > dimensions,
-                )
-            ),
-        ).subquery()
-        stale_chunk_id = await self._session.scalar(select(unioned.c.id).limit(1))
-        if stale_chunk_id is None:
-            return RagHealthState.HEALTHY
-        return RagHealthState.REINDEX_REQUIRED
+            )
+        )
+        if status_value == RagHealthState.REINDEX_REQUIRED.value:
+            return RagHealthState.REINDEX_REQUIRED
+        return RagHealthState.HEALTHY
 
     async def embedding_source_status(
         self,
@@ -237,7 +220,7 @@ class ObsidianContextEmbeddingStore:
         fingerprint_key: str,
         current_fingerprint: JSONObject,
     ) -> ContextEmbeddingSourceStatus:
-        """Return source-level Obsidian embedding fingerprint diagnostics.
+        """Return single-pass source-level Obsidian embedding fingerprint diagnostics.
 
         Args:
             model_name: Current embedding model name.
@@ -246,112 +229,65 @@ class ObsidianContextEmbeddingStore:
             current_fingerprint: Current timestamp-free fingerprint payload.
 
         Returns:
-            Obsidian source embedding diagnostics.
+            Obsidian source embedding diagnostics without vector column detoasting.
         """
-        total_rows = await self._session.scalar(
-            select(func.count(ObsidianChunkORM.id))
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(*_default_recall_visibility_conditions())
-            .where(func.length(func.trim(ObsidianChunkORM.text)) > 0)
-        )
-        current_rows = await self._session.scalar(
-            select(func.count(ObsidianChunkORM.id))
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(
-                *_default_recall_visibility_conditions(),
-                func.length(func.trim(ObsidianChunkORM.text)) > 0,
-                _current_embedding_condition(model_name, dimensions, fingerprint_key),
-            )
-        )
-        missing_rows = await self._session.scalar(
-            select(func.count(ObsidianChunkORM.id))
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(
-                *_default_recall_visibility_conditions(),
-                func.length(func.trim(ObsidianChunkORM.text)) > 0,
-                or_(
-                    ObsidianChunkORM.embedding.is_(None),
-                    ObsidianChunkORM.embedding_fingerprint_key.is_(None),
-                ),
-            )
-        )
-        fingerprint_keys = (
-            await self._session.scalars(
-                select(ObsidianChunkORM.embedding_fingerprint_key)
-                .join(
-                    ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id
-                )
-                .where(
-                    *_default_recall_visibility_conditions(),
-                    func.length(func.trim(ObsidianChunkORM.text)) > 0,
-                    ObsidianChunkORM.embedding_fingerprint_key.is_not(None),
-                )
-                .distinct()
-            )
-        ).all()
-        stored_fingerprints: list[JSONObject] = []
-        non_json_keys: list[str] = []
-        for raw_key in fingerprint_keys:
-            if raw_key is None:
-                continue
-            decoded_fingerprint = _decode_fingerprint_key(raw_key)
-            if decoded_fingerprint is not None:
-                stored_fingerprints.append(decoded_fingerprint)
-            else:
-                non_json_keys.append(raw_key)
-        if non_json_keys:
-            fallback_rows = await self._session.execute(
+        del model_name, dimensions
+        row = (
+            await self._session.execute(
                 select(
-                    ObsidianChunkORM.embedding_provider,
-                    ObsidianChunkORM.embedding_model,
-                    ObsidianChunkORM.embedding_provider_version,
-                    ObsidianChunkORM.embedding_pooling_mode,
-                    ObsidianChunkORM.embedding_normalize,
-                    ObsidianChunkORM.embedding_dimensions,
+                    func.count(ObsidianChunkORM.id),
+                    func.count(ObsidianChunkORM.id).filter(
+                        ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key
+                    ),
+                    func.count(ObsidianChunkORM.id).filter(
+                        ObsidianChunkORM.embedding_fingerprint_key.is_(None)
+                    ),
+                    func.count(ObsidianChunkORM.id).filter(
+                        and_(
+                            ObsidianChunkORM.embedding_fingerprint_key.is_not(None),
+                            ObsidianChunkORM.embedding_fingerprint_key
+                            != fingerprint_key,
+                        )
+                    ),
+                    func.array_agg(
+                        func.distinct(ObsidianChunkORM.embedding_fingerprint_key)
+                    ).filter(ObsidianChunkORM.embedding_fingerprint_key.is_not(None)),
                 )
                 .join(
-                    ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id
+                    ObsidianFileORM,
+                    ObsidianFileORM.note_id == ObsidianChunkORM.note_id,
                 )
                 .where(
                     *_default_recall_visibility_conditions(),
                     func.length(func.trim(ObsidianChunkORM.text)) > 0,
-                    ObsidianChunkORM.embedding_fingerprint_key.in_(non_json_keys),
                 )
-                .distinct()
             )
-            stored_fingerprints.extend(
-                _fingerprint_payload(
-                    provider=provider,
-                    model=model,
-                    provider_version=provider_version,
-                    pooling_mode=pooling_mode,
-                    normalize=normalize,
-                    dimensions=stored_dimensions,
-                )
-                for (
-                    provider,
-                    model,
-                    provider_version,
-                    pooling_mode,
-                    normalize,
-                    stored_dimensions,
-                ) in fallback_rows.all()
-            )
-        total = total_rows or 0
-        current = current_rows or 0
+        ).one()
+        total = int(row[0] or 0)
+        current = int(row[1] or 0)
+        missing = int(row[2] or 0)
+        incompatible = int(row[3] or 0)
+        raw_keys: Sequence[str | None] = row[4] or ()
+        stored_fingerprints = tuple(
+            _decode_fingerprint_key(raw_key) or {"fingerprint_key": raw_key}
+            for raw_key in raw_keys
+            if raw_key is not None
+        )
         stale = max(total - current, 0)
-        missing = missing_rows or 0
+        requires_reindex = incompatible > 0 or (total > 0 and current == 0)
         return ContextEmbeddingSourceStatus(
             source_name="obsidian_vault",
-            status=RagHealthState.HEALTHY
-            if stale == 0
-            else RagHealthState.REINDEX_REQUIRED,
+            status=(
+                RagHealthState.REINDEX_REQUIRED
+                if requires_reindex
+                else RagHealthState.HEALTHY
+            ),
             total_rows=total,
             current_rows=current,
             stale_rows=stale,
             missing_rows=missing,
             current_fingerprint=current_fingerprint,
-            stored_fingerprints=tuple(stored_fingerprints),
+            stored_fingerprints=stored_fingerprints,
         )
 
     async def update_chunk_embeddings(
@@ -380,12 +316,6 @@ class ObsidianContextEmbeddingStore:
                 (
                     raw_id,
                     item.embedding,
-                    item.embedding_model,
-                    item.embedding_dimensions,
-                    item.embedding_provider,
-                    item.embedding_provider_version,
-                    item.embedding_pooling_mode,
-                    item.embedding_normalize,
                     item.embedding_fingerprint_key,
                     item.embedding_indexed_at,
                 )
@@ -394,12 +324,6 @@ class ObsidianContextEmbeddingStore:
             payload_values = values(
                 column("chunk_id", String(255)),
                 column("embedding", ObsidianChunkORM.embedding.type),
-                column("embedding_model", String(255)),
-                column("embedding_dimensions", Integer),
-                column("embedding_provider", String(64)),
-                column("embedding_provider_version", String(128)),
-                column("embedding_pooling_mode", String(128)),
-                column("embedding_normalize", Boolean),
                 column("embedding_fingerprint_key", String(1024)),
                 column(
                     "embedding_indexed_at",
@@ -413,16 +337,6 @@ class ObsidianContextEmbeddingStore:
                 .values(
                     embedding=sql_cast(
                         payload_values.c.embedding, ObsidianChunkORM.embedding.type
-                    ),
-                    embedding_model=payload_values.c.embedding_model,
-                    embedding_dimensions=sql_cast(
-                        payload_values.c.embedding_dimensions, Integer
-                    ),
-                    embedding_provider=payload_values.c.embedding_provider,
-                    embedding_provider_version=payload_values.c.embedding_provider_version,
-                    embedding_pooling_mode=payload_values.c.embedding_pooling_mode,
-                    embedding_normalize=sql_cast(
-                        payload_values.c.embedding_normalize, Boolean
                     ),
                     embedding_fingerprint_key=payload_values.c.embedding_fingerprint_key,
                     embedding_indexed_at=sql_cast(
@@ -457,34 +371,3 @@ def _decode_fingerprint_key(raw_key: str) -> JSONObject | None:
         return _JSON_OBJECT_ADAPTER.validate_python(decoded)
     except ValidationError, ValueError:
         return None
-
-
-def _fingerprint_payload(
-    provider: str | None,
-    model: str | None,
-    provider_version: str | None,
-    pooling_mode: str | None,
-    normalize: bool | None,
-    dimensions: int | None,
-) -> JSONObject:
-    """Build a fallback 6-key fingerprint payload from legacy column metadata.
-
-    Args:
-        provider: Stored embedding provider identifier.
-        model: Stored embedding model identifier.
-        provider_version: Stored provider implementation version.
-        pooling_mode: Stored vector pooling mode identifier.
-        normalize: Whether stored vectors were L2-normalized.
-        dimensions: Stored embedding vector dimension count.
-
-    Returns:
-        JSON-compatible fallback fingerprint metadata object.
-    """
-    return {
-        "provider": provider,
-        "model": model,
-        "provider_version": provider_version,
-        "pooling_mode": pooling_mode,
-        "normalize": normalize,
-        "dimensions": dimensions,
-    }

@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from app.memory.application.integration.context_projection_integrity_service import (
-    ContextProjectionIntegrityService,
+import logging
+from collections.abc import Awaitable, Callable
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.operations.application.maintenance_job_queue import (
+    MaintenanceJobSubmitter,
+    MaintenanceQueueUnavailableError,
 )
 from app.operations.application.readiness.operational_readiness_cache import (
     OperationalReadinessCache,
@@ -19,6 +25,8 @@ from app.platform.composition.memory import ContextRetrievalRuntime
 from app.platform.composition.obsidian import ObsidianRuntime
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
 from app.shared.infrastructure.database import Database
+
+logger = logging.getLogger(__name__)
 
 
 def create_maintenance_job_submitter(
@@ -39,12 +47,38 @@ def create_maintenance_job_submitter(
     return PostgresMaintenanceJobQueue(database=database, config=config)
 
 
+def create_auto_embedding_mutation_hook(
+    submitter: MaintenanceJobSubmitter | None,
+) -> Callable[[], Awaitable[None]] | None:
+    """Build a best-effort callback that enqueues background embedding work.
+
+    Args:
+        submitter: Shared PostgreSQL maintenance job submitter when enabled.
+
+    Returns:
+        Best-effort async callback, or None when background queuing is disabled.
+    """
+    if submitter is None:
+        return None
+
+    async def _on_chunks_mutated() -> None:
+        """Schedule one coalesced background embedding reindex without failing writes."""
+        try:
+            await submitter.enqueue_auto_embedding_reindex()
+        except MaintenanceQueueUnavailableError, OSError, SQLAlchemyError:
+            logger.warning(
+                "auto embedding reindex enqueue failed after note mutation",
+                exc_info=True,
+            )
+
+    return _on_chunks_mutated
+
+
 def create_operational_readiness_service(
     database: Database,
     context_retrieval_runtime: ContextRetrievalRuntime,
     obsidian_runtime: ObsidianRuntime,
     readiness_cache: OperationalReadinessCache,
-    projection_integrity_service: ContextProjectionIntegrityService,
     graph_projection_service: GraphProjectionReadinessPort,
 ) -> OperationalReadinessService:
     """Assemble one request-scoped operational readiness object graph.
@@ -54,7 +88,6 @@ def create_operational_readiness_service(
         context_retrieval_runtime: Request-scoped Context retrieval graph.
         obsidian_runtime: Request-scoped canonical source graph.
         readiness_cache: Bounded in-memory readiness TTL cache.
-        projection_integrity_service: Persisted projection-integrity reader.
         graph_projection_service: Canonical PostgreSQL graph status reader.
 
     Returns:
@@ -65,6 +98,5 @@ def create_operational_readiness_service(
         context_service=context_retrieval_runtime.maintenance,
         obsidian_vault=obsidian_runtime.vault,
         readiness_cache=readiness_cache,
-        projection_integrity_service=projection_integrity_service,
         graph_projection_service=graph_projection_service,
     )

@@ -269,12 +269,6 @@ async def _embedding_updates(
             ContextChunkEmbeddingUpdate(
                 chunk_id=chunk.id,
                 embedding=normalized,
-                embedding_model=provider.model_name,
-                embedding_dimensions=provider.dimensions,
-                embedding_provider=fingerprint.provider,
-                embedding_provider_version=fingerprint.provider_version,
-                embedding_pooling_mode=fingerprint.pooling_mode,
-                embedding_normalize=fingerprint.normalize,
                 embedding_fingerprint_key=fingerprint.key(),
                 embedding_indexed_at=indexed_at,
             )

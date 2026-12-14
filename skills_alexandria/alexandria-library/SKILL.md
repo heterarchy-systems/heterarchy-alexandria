@@ -62,7 +62,10 @@ only when writing logical outputs, creating relations, or verifying notes.
 
 ## Evidence and availability
 
-Source COMMITTED and pending vector/graph projections are separate outcomes.
+Source COMMITTED and pending vector/graph projections are separate outcomes;
+note mutations automatically enqueue deduplicated background incremental
+embedding jobs while keeping existing vector embeddings active for `HYBRID`
+recall.
 After a lost write response, keep the original request/key and verify exact
 durable readback (`alexandria_read_note` or `heterarchy-alexandria ops verify`)
 before retry. Uncertain or corrupt evidence cannot be cured by a fresh key or
@@ -74,5 +77,6 @@ work.
 
 Markdown owns note source/relationships; PostgreSQL owns indexed/runtime
 persistence; Rust owns deterministic retrieval/graph compute. Runtime status
-comes from current MCP/CLI readiness surfaces (`heterarchy-alexandria ops readiness`).
+comes from current MCP/CLI readiness surfaces (`heterarchy-alexandria ops readiness`,
+checking the 4 core subsystems `database`, `vault`, `graph`, and `rag`).
 Use only CLI groups shown by `heterarchy-alexandria --help`.

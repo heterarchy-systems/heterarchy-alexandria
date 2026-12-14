@@ -20,7 +20,6 @@ class OperationalReadinessStatus(StrEnum):
     UNKNOWN = "UNKNOWN"
     READY = "READY"
     DEGRADED_FTS_ONLY = "DEGRADED_FTS_ONLY"
-    DEGRADED_PROJECTION_INTEGRITY = "DEGRADED_PROJECTION_INTEGRITY"
     RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
     RECOVERING = "RECOVERING"
     VERIFYING = "VERIFYING"
@@ -45,7 +44,6 @@ class OperationalReadinessNextAction(StrEnum):
     REINDEX_VAULT = "reindex_vault"
     REINDEX_EMBEDDINGS = "reindex_embeddings"
     INSPECT_DATABASE = "inspect_database"
-    REFRESH_PROJECTION_INTEGRITY = "refresh_projection_integrity"
     INSPECT_OBSIDIAN_INDEX_ERRORS = "inspect_obsidian_index_errors"
     REVIEW_OBSIDIAN_FRONTMATTER_SECURITY_ERRORS = (
         "review_obsidian_frontmatter_security_errors"
@@ -72,10 +70,6 @@ class OperationalReadinessWarningCode(StrEnum):
     SOURCE_UNREADABLE = "source_unreadable"
     RAG_HEALTH_UNAVAILABLE = "rag_health_unavailable"
     RAG_HEALTH_SKIPPED_DATABASE_UNAVAILABLE = "rag_health_skipped_database_unavailable"
-    PROJECTION_INTEGRITY_UNAVAILABLE = "projection_integrity_unavailable"
-    PROJECTION_INTEGRITY_SKIPPED_DATABASE_UNAVAILABLE = (
-        "projection_integrity_skipped_database_unavailable"
-    )
     GRAPH_PROJECTION_UNAVAILABLE = "graph_projection_unavailable"
     GRAPH_PROJECTION_SKIPPED_DATABASE_UNAVAILABLE = (
         "graph_projection_skipped_database_unavailable"
@@ -94,9 +88,3 @@ class OperationalReadinessWarningCode(StrEnum):
     RAG_EMBEDDING_NOT_HEALTHY = "rag_embedding_not_healthy"
     RAG_DEFAULT_STRATEGY_NOT_HYBRID = "rag_default_strategy_not_hybrid"
     RAG_STATUS_WARNINGS_PRESENT = "rag_status_warnings_present"
-    PROJECTION_INTEGRITY_SNAPSHOT_MISSING = "projection_integrity_snapshot_missing"
-    PROJECTION_INTEGRITY_SNAPSHOT_STALE = "projection_integrity_snapshot_stale"
-    PROJECTION_INTEGRITY_SOURCE_REVISION_MISMATCH = (
-        "projection_integrity_source_revision_mismatch"
-    )
-    PROJECTION_INTEGRITY_INVALID_NOTES = "projection_integrity_invalid_notes"

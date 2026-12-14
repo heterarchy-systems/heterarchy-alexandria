@@ -275,6 +275,26 @@ class ObsidianNoteReader(ObsidianReadPort):
             ),
         )
 
+    async def list_identity_candidates(
+        self, project: str
+    ) -> tuple[ObsidianNote, ...] | None:
+        """Return indexed project notes when PostgreSQL metadata is complete.
+
+        Args:
+            project: Project name or slug to match case-insensitively.
+
+        Returns:
+            Indexed notes without body text, or None when fallback is required.
+        """
+        try:
+            async with asyncio.timeout(SOURCE_METADATA_LOOKUP_TIMEOUT_SECONDS):
+                return await self._repository.list_identity_candidates(project)
+        except SQLAlchemyError, OSError, TimeoutError:
+            logger.warning(
+                "Obsidian index metadata is unavailable during identity resolution"
+            )
+            return None
+
     async def _read_note_from_source_snapshot(
         self,
         *,

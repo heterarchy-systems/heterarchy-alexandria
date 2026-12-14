@@ -38,12 +38,3 @@ class VaultConfig(BaseSettings):
         StringConstraints(strict=True, min_length=1),
         Field(description="Memory compact note directory."),
     ]
-
-    projection_integrity_max_age_seconds: Annotated[
-        int,
-        Field(
-            description="Maximum accepted age of the persisted full projection integrity scan.",
-            ge=60,
-            le=604800,
-        ),
-    ]

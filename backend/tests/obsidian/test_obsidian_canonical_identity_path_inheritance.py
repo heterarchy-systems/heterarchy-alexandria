@@ -42,6 +42,10 @@ class _FakeReader:
     async def read_note_by_path(self, path: str) -> _FakeNote:
         return self._notes[path]
 
+    async def list_identity_candidates(self, project: str) -> None:
+        del project
+        return None
+
 
 class _FakeInventory:
     """Narrow source snapshot used by canonical identity tests."""

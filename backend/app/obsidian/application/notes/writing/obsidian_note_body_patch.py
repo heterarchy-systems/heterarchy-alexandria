@@ -114,6 +114,7 @@ class ObsidianNoteBodyPatcher:
         vault_config_store: ObsidianVaultConfigStore,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         record_index_error: Callable[[ObsidianIndexError], Awaitable[None]],
+        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Bind byte patches to the existing source write lifecycle.
 
@@ -122,11 +123,13 @@ class ObsidianNoteBodyPatcher:
             vault_config_store: Authoritative runtime Vault location.
             index_maintenance_coordinator: Existing source mutation lock owner.
             record_index_error: Best-effort owner for reindex diagnostics.
+            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
         self._index_maintenance_coordinator = index_maintenance_coordinator
         self._record_index_error = record_index_error
+        self._on_chunks_mutated = on_chunks_mutated
 
     async def patch_note_body(
         self,
@@ -308,7 +311,7 @@ class ObsidianNoteBodyPatcher:
                     prepared=prepared,
                 )
 
-            return body_patch_result(
+            result = body_patch_result(
                 relative_path=canonical_path,
                 note_id=note.note_id,
                 content_hash_before=content_hash_before,
@@ -316,6 +319,9 @@ class ObsidianNoteBodyPatcher:
                 index_status=note.index_status,
                 prepared=prepared,
             )
+        if self._on_chunks_mutated is not None:
+            await self._on_chunks_mutated()
+        return result
 
     async def _after_index_failure(
         self,

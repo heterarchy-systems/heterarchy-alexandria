@@ -127,7 +127,7 @@ class MaintenanceQueueConfig(BaseSettings):
             gt=0.0,
             le=60.0,
         ),
-    ] = 2.0
+    ] = 20.0
     dedup_cooldown_seconds: Annotated[
         int,
         Field(

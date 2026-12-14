@@ -62,6 +62,7 @@ def create_obsidian_runtime(
     | None = None,
     embedding_fingerprint_key: str | None = None,
     index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
+    on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
 ) -> ObsidianRuntime:
     """Assemble source owners before publishing any cyclic lifecycle callbacks.
 
@@ -73,6 +74,7 @@ def create_obsidian_runtime(
         context_reindex_hook: Optional follow-up Context embedding recovery hook.
         embedding_fingerprint_key: Active compile embedding identity.
         index_maintenance_coordinator: Shared task-owned mutation admission lane.
+        on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
 
     Returns:
         Fully bound source owners with live configuration and late lifecycle hooks.
@@ -121,6 +123,7 @@ def create_obsidian_runtime(
         index_maintenance_coordinator=coordinator,
         source_snapshot=inventory.source_snapshot,
         source_scan_limit=DEFAULT_SOURCE_SCAN_LIMIT,
+        on_chunks_mutated=on_chunks_mutated,
     )
     context_lifecycle = ObsidianContextLifecycleService(
         repository=repository,
@@ -145,6 +148,7 @@ def create_obsidian_runtime(
             reindex=vault.reindex,
             search=notes.search,
             index_maintenance_coordinator=coordinator,
+            on_chunks_mutated=on_chunks_mutated,
         ),
     )
 

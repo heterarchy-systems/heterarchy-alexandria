@@ -181,7 +181,7 @@ def test_operational_readiness_reports_ready_when_all_dependencies_are_healthy(
 
             snapshot = await service.snapshot()
             warned_snapshot = replace(
-                snapshot, warnings=("projection_integrity_unavailable",)
+                snapshot, warnings=("graph_projection_unavailable",)
             )
             return (
                 snapshot.status,

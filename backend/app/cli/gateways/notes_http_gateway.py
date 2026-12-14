@@ -49,7 +49,7 @@ def _build_note_write_payload(
     frontmatter_mode: ObsidianFrontmatterMode,
     expected_content_hash: str | None = None,
 ) -> JSONObject:
-    """Construct the JSON request payload for note create, update, or upsert endpoints.
+    """Construct the JSON request payload for note create and update endpoints.
 
     Args:
         title: Human-readable note title.
@@ -236,7 +236,7 @@ class NotesCrudHttpGateway:
             source: Optional source label for full-note writes.
             frontmatter: Optional custom frontmatter mapping for full-note writes.
             frontmatter_mode: Frontmatter merge strategy for full-note writes.
-            upsert: Call ``/obsidian/notes/upsert`` when True, else ``/obsidian/notes/update``.
+            upsert: Set ``upsert=True`` on ``/obsidian/notes/update`` to create when missing.
 
         Returns:
             Backend JSON mutation receipt with ``body`` omitted when echoed.
@@ -302,7 +302,6 @@ class NotesCrudHttpGateway:
             raise ValueError(
                 "Full note update/upsert requires title, body, and alexandria_type"
             )
-        endpoint = "/obsidian/notes/upsert" if upsert else "/obsidian/notes/update"
         payload = _build_note_write_payload(
             title=title,
             body=body,
@@ -318,7 +317,8 @@ class NotesCrudHttpGateway:
             frontmatter_mode=frontmatter_mode,
             expected_content_hash=expected_content_hash,
         )
-        response = await self._client.post(endpoint, payload)
+        payload["upsert"] = upsert
+        response = await self._client.post("/obsidian/notes/update", payload)
         return _strip_write_body_echo(response)
 
 

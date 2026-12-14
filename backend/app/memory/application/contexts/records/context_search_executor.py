@@ -105,6 +105,7 @@ class ContextSearchExecutor:
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
         prefer_memory_functions: list[MemoryFunction] | None,
+        render_pack: bool = True,
     ) -> ContextPack:
         """Execute the shared Context retrieval pipeline.
 
@@ -121,6 +122,7 @@ class ContextSearchExecutor:
             session_id: Optional session identity.
             include_lifecycle_statuses: Optional administrative lifecycle filters.
             prefer_memory_functions: Optional soft functional-memory preference.
+            render_pack: Whether to render markdown ``context_pack`` text.
 
         Returns:
             Retrieved and ranked Context pack with warnings and rendered pack text.
@@ -271,7 +273,9 @@ class ContextSearchExecutor:
         matches = prefer_memory_function_matches(
             matches=matches, preferred=prefer_memory_functions
         )
-        rendered_pack = build_context_pack(query=query, matches=matches)
+        rendered_pack = (
+            build_context_pack(query=query, matches=matches) if render_pack else ""
+        )
         return ContextPack(
             query=query,
             strategy=strategy,

@@ -86,8 +86,11 @@ async def create_obsidian_note(
     "/notes/update",
     response_model=ObsidianNoteWriteResponse,
     status_code=status.HTTP_200_OK,
-    summary="Update an Obsidian note",
-    description="Update only by exact id or path; never move a note implicitly.",
+    summary="Update or upsert an Obsidian note",
+    description=(
+        "Update by exact id or path (or create when upsert=true); never move a note "
+        "implicitly."
+    ),
 )
 @router_exception_status(OBSIDIAN_SAVE_ROUTE_EXCEPTION_MAPPING)
 @inject
@@ -101,7 +104,7 @@ async def update_obsidian_note(
         Depends(Provide[ApplicationContainer.obsidian.note_service]),
     ],
 ) -> ObsidianNoteWriteResponse:
-    """Update one existing canonical note with exact identity semantics.
+    """Update or upsert one canonical note with exact identity semantics.
 
     Args:
         request: Value supplied to update_obsidian_note.
@@ -113,40 +116,7 @@ async def update_obsidian_note(
     return await _write_obsidian_note(
         request=request,
         note_service=service,
-        write_mode=ObsidianWriteMode.UPDATE,
-    )
-
-
-@router.post(
-    "/notes/upsert",
-    response_model=ObsidianNoteWriteResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Upsert an Obsidian note",
-    description="Create or update by one exact selector; reject selector conflicts.",
-)
-@router_exception_status(OBSIDIAN_SAVE_ROUTE_EXCEPTION_MAPPING)
-@inject
-async def upsert_obsidian_note(
-    request: Annotated[
-        ObsidianWriteNoteRequest,
-        Depends(model_validate_json_body(ObsidianWriteNoteRequest)),
-    ],
-    service: Annotated[
-        ObsidianNoteService,
-        Depends(Provide[ApplicationContainer.obsidian.note_service]),
-    ],
-) -> ObsidianNoteWriteResponse:
-    """Create or update one canonical note without ambiguous identity fallback.
-
-    Args:
-        request: Value supplied to upsert_obsidian_note.
-        service: Value supplied to upsert_obsidian_note.
-
-    Returns:
-        Result produced by upsert_obsidian_note.
-    """
-    return await _write_obsidian_note(
-        request=request,
-        note_service=service,
-        write_mode=ObsidianWriteMode.UPSERT,
+        write_mode=(
+            ObsidianWriteMode.UPSERT if request.upsert else ObsidianWriteMode.UPDATE
+        ),
     )

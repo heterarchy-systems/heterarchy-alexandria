@@ -61,3 +61,17 @@ class IObsidianIndexNoteRepository(ABC):
         Returns:
             Existing duplicate Context when found.
         """
+
+    async def list_identity_candidates(
+        self, project: str
+    ) -> tuple[ObsidianNote, ...] | None:
+        """Return body-less indexed notes for a project when all rows are INDEXED.
+
+        Args:
+            project: Project name or slug to match case-insensitively.
+
+        Returns:
+            Indexed notes without body text, or None when non-INDEXED rows exist.
+        """
+        del project
+        return None

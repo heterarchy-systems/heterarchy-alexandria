@@ -184,6 +184,7 @@ def test_alembic_head_applies_index_changelog_and_oauth_schema_cleanup() -> None
 
     assert "context_change_log" not in tables
     assert "context_change_log_meta" not in tables
+    assert "context_projection_integrity_snapshot" not in tables
     assert "mcp_oauth_authorization_requests" not in tables
     assert "mcp_oauth_authorization_codes" not in tables
     assert "mcp_oauth_authorizations" in tables
@@ -434,8 +435,8 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert _expected_head() == "202612140030_pg_maint_jobs"
-    assert version == "202612140030_pg_maint_jobs"
+    assert _expected_head() == "202612141230_slim_chunks"
+    assert version == "202612141230_slim_chunks"
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
@@ -473,7 +474,6 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
     assert "(note_id, id)" in chunk_indexes["ix_obsidian_chunks_note_id"].lower()
     assert ext_stats == {
         "st_obsidian_files_recall_meta",
-        "st_obsidian_chunks_embedding_meta",
     }
 
 
@@ -950,7 +950,7 @@ def test_alembic_pg_maintenance_jobs_migration_upgrades_and_downgrades_reversibl
         command.downgrade(config, "202612081200_drop_changelog")
         downgraded_state = anyio.run(inspect_state)
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "202612140030_pg_maint_jobs")
         reupgraded_state = anyio.run(inspect_state)
     finally:
         os.environ["DATABASE_URL"] = previous_url
@@ -1001,3 +1001,351 @@ def test_alembic_pg_maintenance_jobs_migration_upgrades_and_downgrades_reversibl
             "(dedup_key, created_at)"
             in indexes["ix_maintenance_jobs_dedup_key_created_at"]
         )
+
+
+def test_alembic_slim_chunks_and_indexes_migration_round_trips_upgrade_and_downgrade() -> (
+    None
+):
+    """202612141230_slim_chunks backfills legacy fingerprints, slims columns/indexes, and downgrades cleanly."""
+    base_url = os.environ["DATABASE_URL"].rsplit("/", maxsplit=1)[0]
+    admin_url = f"{base_url}/postgres"
+    temp_db_name = f"alexandria_slim_mig_{uuid4().hex[:12]}"
+    temp_db_url = f"{base_url}/{temp_db_name}"
+    canonical_fp_key = (
+        '{"dimensions":384,"document_input_format":"v1","model":"e5-small",'
+        '"normalize":true,"pooling_mode":"mean","provider":"fastembed",'
+        '"provider_version":"1.2"}'
+    )
+    dropped_chunk_cols = {
+        "embedding_model",
+        "embedding_dimensions",
+        "embedding_provider",
+        "embedding_provider_version",
+        "embedding_pooling_mode",
+        "embedding_normalize",
+    }
+    dropped_file_indexes = {
+        "ix_obsidian_files_relative_path",
+        "ix_obsidian_files_alexandria_type",
+        "ix_obsidian_files_status",
+        "ix_obsidian_files_content_hash",
+    }
+    dropped_edge_indexes = {
+        "ix_obsidian_edges_relation",
+        "ix_obsidian_edges_source_kind",
+    }
+
+    async def create_temp_db() -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text(f'CREATE DATABASE "{temp_db_name}"'))
+        finally:
+            await engine.dispose()
+
+    async def drop_temp_db() -> None:
+        engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(
+                    text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = :name AND pid <> pg_backend_pid()"
+                    ),
+                    {"name": temp_db_name},
+                )
+                await conn.execute(text(f'DROP DATABASE IF EXISTS "{temp_db_name}"'))
+        finally:
+            await engine.dispose()
+
+    async def seed_pre_upgrade_rows() -> None:
+        engine = create_async_engine(temp_db_url)
+        try:
+            embedding_literal = "[" + ",".join(["1.0"] + ["0.0"] * 383) + "]"
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "INSERT INTO obsidian_files "
+                        "(note_id, relative_path, alexandria_type, title, status, tags, "
+                        "project, source, content_hash, source_hash, frontmatter_json, "
+                        "body, index_status, error_message, size_bytes, modified_at, indexed_at) "
+                        "VALUES ("
+                        "'slim-note-1', 'Alexandria/SlimNote.md', 'context', "
+                        "'Slim Migration Note', 'active', '[]'::json, "
+                        "'heterarchy-alexandria', 'test', repeat('a', 64), NULL, "
+                        "'{\"scope\": \"PROJECT\"}'::json, 'Slim body.', 'indexed', "
+                        "NULL, 32, now(), now())"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO obsidian_chunks "
+                        "(id, note_id, chunk_index, heading_path, text, token_count, "
+                        "content_hash, embedding, embedding_model, embedding_dimensions, "
+                        "embedding_provider, embedding_provider_version, "
+                        "embedding_pooling_mode, embedding_normalize, "
+                        "embedding_fingerprint_key, created_at) "
+                        "VALUES "
+                        "('slim-legacy', 'slim-note-1', 0, '# Legacy', 'Legacy chunk.', 2, "
+                        "repeat('1', 64), CAST(:embedding AS vector(384)), 'legacy-model', 384, "
+                        "'legacy-prov', '0.9', 'cls', false, NULL, now()), "
+                        "('slim-canonical', 'slim-note-1', 1, '# Canonical', 'Canonical chunk.', 2, "
+                        "repeat('2', 64), CAST(:embedding AS vector(384)), 'e5-small', 384, "
+                        "'fastembed', '1.2', 'mean', true, :canonical_fp, now()), "
+                        "('slim-pending', 'slim-note-1', 2, '# Pending', 'Pending chunk.', 2, "
+                        "repeat('3', 64), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now()), "
+                        "('slim-nonjson', 'slim-note-1', 3, '# NonJson', 'Synthetic chunk.', 2, "
+                        "repeat('4', 64), CAST(:embedding AS vector(384)), NULL, NULL, "
+                        "NULL, NULL, NULL, NULL, 'fp-non-json', now())"
+                    ),
+                    {
+                        "embedding": embedding_literal,
+                        "canonical_fp": canonical_fp_key,
+                    },
+                )
+        finally:
+            await engine.dispose()
+
+    async def inspect_slim_state() -> tuple[
+        str | None,
+        bool,
+        set[str],
+        set[str],
+        set[str],
+        set[str],
+        set[str],
+        dict[str, str | None],
+    ]:
+        engine = create_async_engine(temp_db_url)
+        try:
+            async with engine.connect() as conn:
+                version = await conn.scalar(
+                    text("SELECT version_num FROM alembic_version")
+                )
+                projection_table_present = bool(
+                    await conn.scalar(
+                        text(
+                            "SELECT to_regclass('public.context_projection_integrity_snapshot') IS NOT NULL"
+                        )
+                    )
+                )
+                chunk_cols = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'obsidian_chunks'"
+                            )
+                        )
+                    ).all()
+                )
+                file_indexes = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT indexname FROM pg_indexes "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename = 'obsidian_files'"
+                            )
+                        )
+                    ).all()
+                )
+                chunk_indexes = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT indexname FROM pg_indexes "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename = 'obsidian_chunks'"
+                            )
+                        )
+                    ).all()
+                )
+                edge_indexes = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT indexname FROM pg_indexes "
+                                "WHERE schemaname = 'public' "
+                                "AND tablename = 'obsidian_edges'"
+                            )
+                        )
+                    ).all()
+                )
+                ext_stats = set(
+                    (
+                        await conn.scalars(
+                            text(
+                                "SELECT stxname FROM pg_statistic_ext "
+                                "WHERE stxname IN ("
+                                "'st_obsidian_files_recall_meta', "
+                                "'st_obsidian_chunks_embedding_meta')"
+                            )
+                        )
+                    ).all()
+                )
+                fp_rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT id, embedding_fingerprint_key "
+                            "FROM obsidian_chunks ORDER BY id"
+                        )
+                    )
+                ).all()
+                return (
+                    None if version is None else str(version),
+                    projection_table_present,
+                    chunk_cols,
+                    file_indexes,
+                    chunk_indexes,
+                    edge_indexes,
+                    ext_stats,
+                    {
+                        str(row[0]): (None if row[1] is None else str(row[1]))
+                        for row in fp_rows
+                    },
+                )
+        finally:
+            await engine.dispose()
+
+    async def inspect_downgraded_rows() -> dict[
+        str,
+        tuple[str | None, int | None, str | None, str | None, str | None, bool | None],
+    ]:
+        engine = create_async_engine(temp_db_url)
+        try:
+            async with engine.connect() as conn:
+                rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT id, embedding_model, embedding_dimensions, "
+                            "embedding_provider, embedding_provider_version, "
+                            "embedding_pooling_mode, embedding_normalize "
+                            "FROM obsidian_chunks ORDER BY id"
+                        )
+                    )
+                ).all()
+                return {
+                    str(row[0]): (
+                        row[1],
+                        row[2],
+                        row[3],
+                        row[4],
+                        row[5],
+                        row[6],
+                    )
+                    for row in rows
+                }
+        finally:
+            await engine.dispose()
+
+    previous_url = os.environ["DATABASE_URL"]
+    anyio.run(create_temp_db)
+    try:
+        os.environ["DATABASE_URL"] = temp_db_url
+        config = Config()
+        config.set_main_option("script_location", "migrations")
+
+        command.upgrade(config, "202612140030_pg_maint_jobs")
+        anyio.run(seed_pre_upgrade_rows)
+
+        command.upgrade(config, "head")
+        upgraded_state = anyio.run(inspect_slim_state)
+
+        command.downgrade(config, "202612140030_pg_maint_jobs")
+        downgraded_state = anyio.run(inspect_slim_state)
+        downgraded_rows = anyio.run(inspect_downgraded_rows)
+
+        command.upgrade(config, "head")
+        reupgraded_state = anyio.run(inspect_slim_state)
+    finally:
+        os.environ["DATABASE_URL"] = previous_url
+        anyio.run(drop_temp_db)
+
+    for head_state in (upgraded_state, reupgraded_state):
+        (
+            version,
+            projection_table_present,
+            chunk_cols,
+            file_indexes,
+            chunk_indexes,
+            edge_indexes,
+            ext_stats,
+            fp_by_id,
+        ) = head_state
+        assert version == "202612141230_slim_chunks"
+        assert not projection_table_present
+        assert dropped_chunk_cols.isdisjoint(chunk_cols)
+        assert {
+            "embedding",
+            "embedding_fingerprint_key",
+            "embedding_indexed_at",
+        }.issubset(chunk_cols)
+        assert "ix_obsidian_chunks_embedding_model_dimensions" not in chunk_indexes
+        assert {
+            "ix_obsidian_chunks_embedding_fingerprint_key",
+            "ix_obsidian_chunks_embedding_hnsw",
+            "ix_obsidian_chunks_search_document",
+            "ix_obsidian_chunks_note_id",
+        }.issubset(chunk_indexes)
+        assert dropped_file_indexes.isdisjoint(file_indexes)
+        assert {
+            "uq_obsidian_files_path",
+            "ix_obsidian_files_project",
+            "ix_obsidian_files_index_status",
+            "ix_obsidian_files_search_document",
+            "ix_obsidian_files_normalized_aliases",
+            "ix_obsidian_files_recall_scope",
+        }.issubset(file_indexes)
+        assert dropped_edge_indexes.isdisjoint(edge_indexes)
+        assert {
+            "ix_obsidian_edges_source_note_id",
+            "ix_obsidian_edges_target_note_id",
+            "ix_obsidian_edges_target_path",
+        }.issubset(edge_indexes)
+        assert ext_stats == {"st_obsidian_files_recall_meta"}
+        assert fp_by_id["slim-legacy"] is not None
+        assert '"legacy-model"' in fp_by_id["slim-legacy"]
+        assert fp_by_id["slim-canonical"] == canonical_fp_key
+        assert fp_by_id["slim-pending"] is None
+        assert fp_by_id["slim-nonjson"] == "fp-non-json"
+
+    (
+        down_version,
+        down_projection_table_present,
+        down_chunk_cols,
+        down_file_indexes,
+        down_chunk_indexes,
+        down_edge_indexes,
+        down_ext_stats,
+        _down_fp,
+    ) = downgraded_state
+    assert down_version == "202612140030_pg_maint_jobs"
+    assert down_projection_table_present
+    assert dropped_chunk_cols.issubset(down_chunk_cols)
+    assert "ix_obsidian_chunks_embedding_model_dimensions" in down_chunk_indexes
+    assert dropped_file_indexes.issubset(down_file_indexes)
+    assert dropped_edge_indexes.issubset(down_edge_indexes)
+    assert down_ext_stats == {
+        "st_obsidian_files_recall_meta",
+        "st_obsidian_chunks_embedding_meta",
+    }
+    assert downgraded_rows["slim-legacy"] == (
+        "legacy-model",
+        384,
+        "legacy-prov",
+        "0.9",
+        "cls",
+        False,
+    )
+    assert downgraded_rows["slim-canonical"] == (
+        "e5-small",
+        384,
+        "fastembed",
+        "1.2",
+        "mean",
+        True,
+    )
+    assert downgraded_rows["slim-pending"] == (None, None, None, None, None, None)
+    assert downgraded_rows["slim-nonjson"] == (None, None, None, None, None, None)

@@ -298,6 +298,12 @@ def test_verified_upsert_source_acquisition_parse_budget(
         try:
             service, _ = _real_service(database, session, vault_path)
             seed = await service.upsert(_request(key="seed-note", body="seed body"))
+            await service.upsert(
+                _request(key="seed-sol", body="sol seed", entity="SOL")
+            )
+            await service.upsert(
+                _request(key="seed-xrp", body="xrp seed", entity="XRP")
+            )
 
             counters = acquisition_counters
             _track_sql(database, counters)
@@ -307,9 +313,15 @@ def test_verified_upsert_source_acquisition_parse_budget(
                 _request(key="acq-create", body="fresh fact", entity="BTC")
             )
             create_report = counters.summary()
-            assert counters.markdown_parses == 2, create_report
+            assert counters.markdown_parses == 1, create_report
             assert counters.edge_ffis == 1, create_report
             assert counters.verification_reads == 1, create_report
+
+            # Adding another unrelated note to the vault must keep the O(1)
+            # parse budget constant on subsequent CREATE and UPDATE operations.
+            await service.upsert(
+                _request(key="seed-ada", body="ada seed", entity="ADA")
+            )
 
             counters.reset()
             updated = await service.upsert(
@@ -321,7 +333,7 @@ def test_verified_upsert_source_acquisition_parse_budget(
                 )
             )
             update_report = counters.summary()
-            assert counters.markdown_parses == 3, update_report
+            assert counters.markdown_parses == 2, update_report
             assert counters.edge_ffis == 1, update_report
             assert counters.verification_reads == 2, update_report
             assert counters.id_fallback_reads == 0, update_report
@@ -354,11 +366,13 @@ def test_verified_upsert_source_acquisition_parse_budget(
     print(f"UPDATE:  {update_report}")
     print(f"REPLAY:  {replay_report}")
 
-    # Parse-once budget: each distinct byte content is interpreted exactly once.
-    # CREATE: snapshot(existing note) + post-write index; the post-commit
-    #   readback is hash-verified instead of re-parsing.
-    # UPDATE: snapshot(2 notes, old target content) + post-write index of the
-    #   new content; both former same-byte re-parses are hash-verified reads.
+    # O(1) PostgreSQL-indexed logical identity + parse-once source budget:
+    # Adding more notes to the vault keeps markdown_parses constant because
+    # logical identity resolves from indexed PostgreSQL metadata + O(1) path check.
+    # CREATE (1 parse): post-write index only; post-commit readback is hash-verified.
+    # UPDATE (2 parses): 1 authoritative parse of the target existing note +
+    #   1 post-write index of the new content; CAS and post-commit readbacks are
+    #   hash-verified reads without re-parsing.
 
 
 @pytest.mark.parametrize("replacement_body", ["modified body", "manually edited body"])

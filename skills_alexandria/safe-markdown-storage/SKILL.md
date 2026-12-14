@@ -15,7 +15,7 @@ PostgreSQL to make a projection look healthy.
 
 - Use `alexandria_verified_upsert(request={...})` via MCP for a logical project/report/date/entity note. The public request contains `identity`, `title`, `body`, `alexandria_type`, `idempotency_key`, optional `expected_content_hash`, typed `provenance`, `tags`, and `source`.
 - For targeted body edits on an existing note, prefer `heterarchy-alexandria notes update --path <path> --expected-content-hash <sha256> --old-text <span1> --new-text <span2>` (or `--replacements-file <json-file>` / `--replacements-json`). Anchor body patches verify raw SHA-256 CAS, preserve untouched bytes and frontmatter, update Context `content_hash` automatically, and omit body echo.
-- Use `heterarchy-alexandria notes create --title <title> --alexandria-type <type> --path <path> --body-file <file>` or `heterarchy-alexandria notes update --path <path> --expected-content-hash <sha256> --title <title> --alexandria-type <type> --body-file <file>` (add `--upsert` to create or update) for full-body exact note-id/path writes; write receipts omit redundant body echoes.
+- Use `heterarchy-alexandria notes create --title <title> --alexandria-type <type> --path <path> --body-file <file>` or `heterarchy-alexandria notes update --path <path> --expected-content-hash <sha256> --title <title> --alexandria-type <type> --body-file <file>` (add `--upsert`, which sends `upsert: true` to `POST /obsidian/notes/update`, to create or update) for full-body exact note-id/path writes; write receipts omit redundant body echoes.
 - Use `heterarchy-alexandria notes move-plan --moves-file <json-file>` (dry-run by default; add `--apply` to execute) to preview and apply safe note relocations with link rewrites.
 - Supported `alexandria_type` values are `context`, `memory_compact`, `skill`, `prompt`, `job_plan`, and `implementation_history`. Do not infer a type from loose metadata fields.
 
@@ -30,7 +30,9 @@ unknown outcome requires exact durable readback (`alexandria_read_note`,
 `heterarchy-alexandria notes read`, or `heterarchy-alexandria ops verify`)
 before retrying; never create a fresh key to recreate an uncertain write.
 
-Source commit and projection completion are separate facts. Report canonical
+Source commit and projection completion are separate facts. Note mutations
+automatically enqueue deduplicated background incremental embedding jobs while
+keeping existing vector embeddings active for `HYBRID` recall. Report canonical
 readback, source hash, and mutation evidence separately from pending FTS, vector,
 or graph work.
 

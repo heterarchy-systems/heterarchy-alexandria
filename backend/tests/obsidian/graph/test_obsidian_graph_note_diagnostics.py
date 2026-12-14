@@ -149,12 +149,6 @@ class _UnusedIndexCapabilities(
     async def count_by_status(self) -> tuple[int, int, int]:
         raise AssertionError("note graph diagnostics do not count index state")
 
-    async def list_indexed_notes(self) -> tuple[ObsidianNote, ...]:
-        raise AssertionError("note graph diagnostics do not inventory the index")
-
-    async def projection_source_revision(self) -> str:
-        raise AssertionError("note graph diagnostics do not read source revision")
-
     async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
         raise AssertionError("note graph diagnostics do not compile index identifiers")
 

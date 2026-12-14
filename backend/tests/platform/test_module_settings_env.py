@@ -154,3 +154,15 @@ def test_image_provenance_environment_wins_over_local_null_values(
     config = AppConfig()
     assert config.runtime_revision == "image-revision"
     assert config.runtime_build_timestamp == "image-timestamp"
+
+
+def test_maintenance_queue_idle_poll_interval_defaults_to_twenty_seconds() -> None:
+    """Idle fallback polling uses 20s while wakeup_event handles immediate nudges."""
+    config = MaintenanceQueueConfig(_env_file=None)
+    assert config.poll_interval_seconds == 20.0
+    assert set(VaultConfig.model_fields) == {
+        "obsidian_vault_path",
+        "alexandria_obsidian_root",
+        "obsidian_vault_config_path",
+        "memory_compact_note_dir",
+    }

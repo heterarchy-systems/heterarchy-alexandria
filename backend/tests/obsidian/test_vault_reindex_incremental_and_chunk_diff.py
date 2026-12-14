@@ -385,12 +385,6 @@ def test_upsert_note_chunk_diff_preserves_unchanged_uuids_and_embeddings() -> No
                     ContextChunkEmbeddingUpdate(
                         chunk_id=f"obsidian-chunk:{id_by_index[idx]}",
                         embedding=vec,
-                        embedding_model="test-model",
-                        embedding_dimensions=384,
-                        embedding_provider="test-provider",
-                        embedding_provider_version="v1",
-                        embedding_pooling_mode="mean",
-                        embedding_normalize=True,
                         embedding_fingerprint_key="fp-v1",
                         embedding_indexed_at=indexed_at,
                     )
@@ -561,48 +555,24 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
                         ContextChunkEmbeddingUpdate(
                             chunk_id=f"obsidian-chunk:{rows[0].id}",
                             embedding=vec_first,
-                            embedding_model="model-a",
-                            embedding_dimensions=384,
-                            embedding_provider="prov-a",
-                            embedding_provider_version="1.0",
-                            embedding_pooling_mode="cls",
-                            embedding_normalize=True,
                             embedding_fingerprint_key="fp-old",
                             embedding_indexed_at=now,
                         ),
                         ContextChunkEmbeddingUpdate(
                             chunk_id=f"obsidian-chunk:{rows[0].id}",
                             embedding=vec_override,
-                            embedding_model="model-b",
-                            embedding_dimensions=384,
-                            embedding_provider="prov-b",
-                            embedding_provider_version="2.0",
-                            embedding_pooling_mode="mean",
-                            embedding_normalize=False,
                             embedding_fingerprint_key="fp-new",
                             embedding_indexed_at=now,
                         ),
                         ContextChunkEmbeddingUpdate(
                             chunk_id=f"obsidian-chunk:{rows[1].id}",
                             embedding=vec_second,
-                            embedding_model="model-b",
-                            embedding_dimensions=384,
-                            embedding_provider="prov-b",
-                            embedding_provider_version="2.0",
-                            embedding_pooling_mode="mean",
-                            embedding_normalize=True,
                             embedding_fingerprint_key="fp-new",
                             embedding_indexed_at=now,
                         ),
                         ContextChunkEmbeddingUpdate(
                             chunk_id="obsidian-chunk:nonexistent-chunk-id",
                             embedding=vec_second,
-                            embedding_model="model-b",
-                            embedding_dimensions=384,
-                            embedding_provider="prov-b",
-                            embedding_provider_version="2.0",
-                            embedding_pooling_mode="mean",
-                            embedding_normalize=True,
                             embedding_fingerprint_key="fp-new",
                             embedding_indexed_at=now,
                         ),
@@ -639,11 +609,9 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
                 ).all()
             )
             assert refreshed[0].embedding == vec_override
-            assert refreshed[0].embedding_model == "model-b"
-            assert refreshed[0].embedding_normalize is False
             assert refreshed[0].embedding_fingerprint_key == "fp-new"
             assert refreshed[1].embedding == vec_second
-            assert refreshed[1].embedding_normalize is True
+            assert refreshed[1].embedding_fingerprint_key == "fp-new"
         finally:
             await session.close()
             await database.shutdown()

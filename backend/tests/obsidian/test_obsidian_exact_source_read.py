@@ -108,12 +108,6 @@ class _UnusedIndexCapabilities(
     async def count_by_status(self) -> tuple[int, int, int]:
         raise AssertionError("exact source reads must not count index state")
 
-    async def list_indexed_notes(self) -> tuple[ObsidianNote, ...]:
-        raise AssertionError("exact source reads must not list indexed notes")
-
-    async def projection_source_revision(self) -> str:
-        raise AssertionError("exact source reads must not inspect projection revision")
-
     async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
         raise AssertionError("exact source reads must not compile index identifiers")
 

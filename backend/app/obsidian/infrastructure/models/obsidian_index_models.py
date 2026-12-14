@@ -7,7 +7,6 @@ from datetime import datetime
 from sqlalchemy import (
     DDL,
     JSON,
-    Boolean,
     Computed,
     Float,
     ForeignKey,
@@ -59,11 +58,6 @@ OBSIDIAN_FILES_RECALL_STATS_SQL = (
     "CREATE STATISTICS IF NOT EXISTS st_obsidian_files_recall_meta "
     "(dependencies, mcv) ON index_status, recall_status, "
     "recall_workspace_id, recall_scope, recall_project FROM obsidian_files"
-)
-OBSIDIAN_CHUNKS_EMBEDDING_STATS_SQL = (
-    "CREATE STATISTICS IF NOT EXISTS st_obsidian_chunks_embedding_meta "
-    "(dependencies, mcv) ON embedding_model, embedding_dimensions, "
-    "embedding_fingerprint_key FROM obsidian_chunks"
 )
 OBSIDIAN_NORMALIZED_ALIASES_FUNCTION_SQL = r"""
 CREATE OR REPLACE FUNCTION obsidian_normalized_aliases(frontmatter json)
@@ -119,14 +113,14 @@ class ObsidianFileORM(Base):
     __tablename__ = "obsidian_files"
 
     note_id: Mapped[str] = mapped_column(String(255), primary_key=True)
-    relative_path: Mapped[str] = mapped_column(String(1024), nullable=False, index=True)
-    alexandria_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    relative_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    alexandria_type: Mapped[str] = mapped_column(String(64), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
-    status: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(64), nullable=False)
     tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     project: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     source: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     source_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     frontmatter_json: Mapped[dict[str, JSONValue]] = mapped_column(
         JSON,
@@ -237,16 +231,6 @@ class ObsidianChunkORM(Base):
     embedding: Mapped[EmbeddingVector | None] = mapped_column(
         EmbeddingVectorType(), nullable=True
     )
-    embedding_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    embedding_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    embedding_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    embedding_provider_version: Mapped[str | None] = mapped_column(
-        String(128), nullable=True
-    )
-    embedding_pooling_mode: Mapped[str | None] = mapped_column(
-        String(128), nullable=True
-    )
-    embedding_normalize: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     embedding_fingerprint_key: Mapped[str | None] = mapped_column(
         String(1024), nullable=True, index=True
     )
@@ -264,11 +248,6 @@ class ObsidianChunkORM(Base):
 
     __table_args__ = (
         Index("ix_obsidian_chunks_note_id", "note_id", "id"),
-        Index(
-            "ix_obsidian_chunks_embedding_model_dimensions",
-            "embedding_model",
-            "embedding_dimensions",
-        ),
         Index(
             "ix_obsidian_chunks_search_document",
             "search_document",
@@ -300,9 +279,9 @@ class ObsidianEdgeORM(Base):
         String(255), nullable=True, index=True
     )
     target_path: Mapped[str] = mapped_column(String(1024), nullable=False, index=True)
-    relation: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    relation: Mapped[str] = mapped_column(String(64), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
-    source_kind: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_kind: Mapped[str] = mapped_column(String(64), nullable=False)
     indexed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
@@ -320,9 +299,4 @@ event.listen(
     ObsidianChunkORM.__table__,
     "before_create",
     DDL("CREATE EXTENSION IF NOT EXISTS vector").execute_if(dialect="postgresql"),
-)
-event.listen(
-    ObsidianChunkORM.__table__,
-    "after_create",
-    DDL(OBSIDIAN_CHUNKS_EMBEDDING_STATS_SQL).execute_if(dialect="postgresql"),
 )

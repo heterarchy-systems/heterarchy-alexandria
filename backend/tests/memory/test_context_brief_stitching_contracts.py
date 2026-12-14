@@ -490,6 +490,73 @@ def test_d3_context_brief_filters_superseded_expired_future_valid_from_and_overf
     assert "ctx-future" in explicit_ids
 
 
+def test_context_brief_skips_redundant_context_pack_rendering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """context_brief must skip intermediate ContextPack markdown rendering while search/recall keep it."""
+    import app.memory.application.contexts.records.context_search_executor as executor_mod
+    import app.memory.application.retrieval.temporal.memory_temporal_recall_service as temporal_mod
+
+    pack_render_calls = 0
+    real_executor_pack = executor_mod.build_context_pack
+
+    def counting_build_context_pack(
+        query: str,
+        matches: Sequence[ContextSearchMatch],
+    ) -> str:
+        nonlocal pack_render_calls
+        pack_render_calls += 1
+        return real_executor_pack(query=query, matches=list(matches))
+
+    monkeypatch.setattr(executor_mod, "build_context_pack", counting_build_context_pack)
+    monkeypatch.setattr(temporal_mod, "build_context_pack", counting_build_context_pack)
+
+    superseded = _brief_match(
+        "ctx-superseded",
+        score=0.95,
+        metadata={"superseded_by_context_id": "ctx-current-1"},
+    )
+    current_1 = _brief_match("ctx-current-1", score=0.80)
+    current_2 = _brief_match("ctx-current-2", score=0.75)
+    source = _StubSearchSource([superseded, current_1, current_2])
+    kernel = TestContextRetrievalKernelProvider()
+    embedding = ContextEmbeddingService(
+        provider=None,
+        vector_retrieval_enabled=False,
+        search_sources=[source],
+        retrieval_kernel_provider=kernel,
+    )
+    service = ContextSearchService(
+        search_sources=[source],
+        embedding_service=embedding,
+        retrieval_kernel_provider=kernel,
+    )
+
+    async def scenario() -> tuple[list[str], str]:
+        brief = await service.context_brief(
+            query="temporal brief",
+            strategy=RagStrategy.FTS_ONLY,
+            limit=2,
+            project="alexandria",
+        )
+        assert pack_render_calls == 0
+        pack = await service.search(
+            query="temporal brief",
+            strategy=RagStrategy.FTS_ONLY,
+            limit=2,
+            project="alexandria",
+        )
+        return (
+            [entry["context_id"] for entry in brief["entries"]],
+            pack.context_pack,
+        )
+
+    brief_ids, rendered_pack = anyio.run(scenario)
+    assert brief_ids == ["ctx-current-1", "ctx-current-2"]
+    assert pack_render_calls == 1
+    assert rendered_pack != ""
+
+
 class _RaisingGraphExpansion(IContextGraphCandidateExpansionProvider):
     def __init__(self, exc: BaseException) -> None:
         self._exc = exc
@@ -1092,8 +1159,6 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                     token_count=0,
                     content_hash="empty-chunk-hash",
                     embedding=None,
-                    embedding_model=None,
-                    embedding_dimensions=None,
                     embedding_fingerprint_key=None,
                     created_at=NOW,
                 )
@@ -1103,8 +1168,6 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 .where(ObsidianChunkORM.id == visible_chunk_id)
                 .values(
                     embedding=valid_vec,
-                    embedding_model=target_model,
-                    embedding_dimensions=target_dims,
                     embedding_fingerprint_key=target_fp,
                 )
             )
@@ -1120,40 +1183,17 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 is RagHealthState.HEALTHY
             )
 
-            nine_branch_mutations: list[tuple[str, dict[str, object]]] = [
+            single_chunk_mutations: list[tuple[str, dict[str, str | None]]] = [
                 ("fp_null", {"embedding_fingerprint_key": None}),
                 ("fp_lt", {"embedding_fingerprint_key": "fp-aaa"}),
                 ("fp_gt", {"embedding_fingerprint_key": "fp-zzz"}),
-                ("model_null", {"embedding_model": None}),
-                ("model_lt", {"embedding_model": "model-aaa"}),
-                ("model_gt", {"embedding_model": "model-zzz"}),
-                (
-                    "dims_null",
-                    {"embedding_model": target_model, "embedding_dimensions": None},
-                ),
-                (
-                    "dims_lt",
-                    {
-                        "embedding_model": target_model,
-                        "embedding_dimensions": target_dims - 1,
-                    },
-                ),
-                (
-                    "dims_gt",
-                    {
-                        "embedding_model": target_model,
-                        "embedding_dimensions": target_dims + 1,
-                    },
-                ),
             ]
-            for label, mutation in nine_branch_mutations:
+            for label, mutation in single_chunk_mutations:
                 await session.execute(
                     update(ObsidianChunkORM)
                     .where(ObsidianChunkORM.id == visible_chunk_id)
                     .values(
                         embedding=valid_vec,
-                        embedding_model=target_model,
-                        embedding_dimensions=target_dims,
                         embedding_fingerprint_key=target_fp,
                     )
                 )
@@ -1177,9 +1217,21 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 .where(ObsidianChunkORM.id == visible_chunk_id)
                 .values(
                     embedding=valid_vec,
-                    embedding_model=target_model,
-                    embedding_dimensions=target_dims,
                     embedding_fingerprint_key=target_fp,
+                )
+            )
+            session.add(
+                ObsidianChunkORM(
+                    id="emb-visible-pending-chunk",
+                    note_id="emb_visible",
+                    chunk_index=1,
+                    heading_path="# Pending",
+                    text="Newly written pending unembedded chunk.",
+                    token_count=6,
+                    content_hash="pending-chunk-hash",
+                    embedding=None,
+                    embedding_fingerprint_key=None,
+                    created_at=NOW,
                 )
             )
             await session.commit()
@@ -1191,6 +1243,40 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 )
                 is RagHealthState.HEALTHY
             )
+            source_status = await store.embedding_source_status(
+                model_name=target_model,
+                dimensions=target_dims,
+                fingerprint_key=target_fp,
+                current_fingerprint={"fingerprint_key": target_fp},
+            )
+            assert source_status.status is RagHealthState.HEALTHY
+            assert source_status.total_rows == 2
+            assert source_status.current_rows == 1
+            assert source_status.stale_rows == 1
+            assert source_status.missing_rows == 1
+
+            for incompatible_fp in ("fp-aaa", "fp-zzz"):
+                await session.execute(
+                    update(ObsidianChunkORM)
+                    .where(ObsidianChunkORM.id == "emb-visible-pending-chunk")
+                    .values(embedding_fingerprint_key=incompatible_fp)
+                )
+                await session.commit()
+                assert (
+                    await store.embedding_index_status(
+                        model_name=target_model,
+                        dimensions=target_dims,
+                        fingerprint_key=target_fp,
+                    )
+                    is RagHealthState.REINDEX_REQUIRED
+                )
+                mismatch_source_status = await store.embedding_source_status(
+                    model_name=target_model,
+                    dimensions=target_dims,
+                    fingerprint_key=target_fp,
+                    current_fingerprint={"fingerprint_key": target_fp},
+                )
+                assert mismatch_source_status.status is RagHealthState.REINDEX_REQUIRED
 
     anyio.run(scenario)
 

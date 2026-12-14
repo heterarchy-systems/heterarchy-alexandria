@@ -163,8 +163,6 @@ class ObsidianContextQueryStore:
             .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
             .where(
                 ObsidianChunkORM.embedding.is_not(None),
-                ObsidianChunkORM.embedding_model == bindparam("model_name"),
-                ObsidianChunkORM.embedding_dimensions == bindparam("dimensions"),
                 ObsidianChunkORM.embedding_fingerprint_key
                 == bindparam("fingerprint_key"),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
@@ -174,8 +172,6 @@ class ObsidianContextQueryStore:
         )
         parameters: dict[str, list[float] | str | int] = {
             "query_embedding": query_embedding,
-            "model_name": recall.model_name,
-            "dimensions": recall.dimensions,
             "fingerprint_key": recall.fingerprint_key,
             "limit": _candidate_limit(recall_filter.limit),
         }

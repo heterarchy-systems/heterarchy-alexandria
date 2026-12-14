@@ -13,6 +13,7 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
+    AlexandriaNoteType,
     ObsidianIndexStatus,
 )
 from app.obsidian.domain.repositories.index.obsidian_index_note_repository import (
@@ -120,3 +121,100 @@ class ObsidianIndexNoteStore(IObsidianIndexNoteRepository):
             )
         model = await self._session.scalar(statement.limit(1))
         return None if model is None else note_from_model(model)
+
+    async def list_identity_candidates(
+        self,
+        project: str,
+    ) -> tuple[ObsidianNote, ...] | None:
+        """Return body-less indexed notes for a project when all rows are INDEXED.
+
+        Args:
+            project: Project name or slug to match case-insensitively.
+
+        Returns:
+            Indexed notes without body text, or None when non-INDEXED rows exist.
+        """
+        non_indexed = await self._session.scalar(
+            select(ObsidianFileORM.note_id)
+            .where(ObsidianFileORM.index_status != ObsidianIndexStatus.INDEXED.value)
+            .limit(1)
+        )
+        if non_indexed is not None:
+            return None
+
+        normalized_project = " ".join(project.casefold().split())
+        project_expr = func.lower(
+            func.regexp_replace(
+                func.btrim(
+                    func.coalesce(
+                        func.nullif(func.btrim(ObsidianFileORM.project), ""),
+                        ObsidianFileORM.frontmatter_json.op("->>")("project"),
+                        "",
+                    )
+                ),
+                r"\s+",
+                " ",
+                "g",
+            )
+        )
+        rows = await self._session.execute(
+            select(
+                ObsidianFileORM.note_id,
+                ObsidianFileORM.relative_path,
+                ObsidianFileORM.alexandria_type,
+                ObsidianFileORM.title,
+                ObsidianFileORM.status,
+                ObsidianFileORM.tags,
+                ObsidianFileORM.project,
+                ObsidianFileORM.source,
+                ObsidianFileORM.content_hash,
+                ObsidianFileORM.source_hash,
+                ObsidianFileORM.frontmatter_json,
+                ObsidianFileORM.index_status,
+                ObsidianFileORM.error_message,
+                ObsidianFileORM.size_bytes,
+                ObsidianFileORM.modified_at,
+                ObsidianFileORM.indexed_at,
+            )
+            .where(project_expr == normalized_project)
+            .order_by(ObsidianFileORM.relative_path, ObsidianFileORM.note_id)
+        )
+        return tuple(
+            ObsidianNote(
+                note_id=note_id,
+                relative_path=relative_path,
+                alexandria_type=AlexandriaNoteType(alexandria_type),
+                title=title,
+                status=status,
+                tags=tuple(tags),
+                project=note_project,
+                source=source,
+                content_hash=content_hash,
+                frontmatter=frontmatter_json,
+                body="",
+                index_status=ObsidianIndexStatus(index_status),
+                error_message=error_message,
+                size_bytes=size_bytes,
+                modified_at=modified_at,
+                indexed_at=indexed_at,
+                source_hash=source_hash,
+            )
+            for (
+                note_id,
+                relative_path,
+                alexandria_type,
+                title,
+                status,
+                tags,
+                note_project,
+                source,
+                content_hash,
+                source_hash,
+                frontmatter_json,
+                index_status,
+                error_message,
+                size_bytes,
+                modified_at,
+                indexed_at,
+            ) in rows.all()
+        )

@@ -253,7 +253,6 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
             "/obsidian/notes/create",
             "/obsidian/notes/body-patch",
             "/obsidian/notes/update",
-            "/obsidian/notes/upsert",
             "/obsidian/notes/repair",
         }:
             return 200, {
@@ -440,7 +439,7 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
         ("GET", "/obsidian/notes/raw"),
         ("POST", "/obsidian/notes/create"),
         ("PATCH", "/obsidian/notes/body-patch"),
-        ("POST", "/obsidian/notes/upsert"),
+        ("POST", "/obsidian/notes/update"),
         ("POST", "/obsidian/notes/repair-frontmatter"),
         ("POST", "/obsidian/notes/repair"),
         ("POST", "/obsidian/vault/move-plan"),
@@ -462,6 +461,15 @@ def test_notes_cli_workflows_cover_read_create_update_patch_repair_and_move(
         "path": "Alexandria/arch.md",
         "expected_content_hash": patch_hash,
         "replacements": [{"old_text": "Content", "new_text": "Updated Content"}],
+    }
+    assert recorded[5].body == {
+        "title": "Architecture Note",
+        "body": "# Note Body\nContent\n",
+        "alexandria_type": "context",
+        "match_by": "path",
+        "frontmatter_mode": "merge",
+        "path": "Alexandria/arch.md",
+        "upsert": True,
     }
     assert recorded[6].body == {
         "path": "Alexandria/arch.md",
