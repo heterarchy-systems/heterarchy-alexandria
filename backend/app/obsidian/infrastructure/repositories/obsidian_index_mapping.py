@@ -5,17 +5,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianEdge,
     ObsidianNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
-    ObsidianEdgeSourceKind,
     ObsidianIndexStatus,
-    ObsidianRelationType,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
-    ObsidianEdgeORM,
     ObsidianFileORM,
 )
 
@@ -47,29 +43,6 @@ def note_from_model(model: ObsidianFileORM) -> ObsidianNote:
         modified_at=model.modified_at,
         indexed_at=model.indexed_at,
         source_hash=model.source_hash,
-    )
-
-
-def edge_from_model(model: ObsidianEdgeORM, *, source_path: str) -> ObsidianEdge:
-    """Map a persisted edge model to an Obsidian graph edge.
-
-    Args:
-        model: Persistence model to convert.
-        source_path: Vault-relative path of the source note from ``obsidian_files``.
-
-    Returns:
-        Obsidian graph edge mapped from the persistence model.
-    """
-    return ObsidianEdge(
-        edge_id=model.edge_id,
-        source_note_id=model.source_note_id,
-        source_path=source_path,
-        target_note_id=model.target_note_id,
-        target_path=model.target_path,
-        relation=ObsidianRelationType(model.relation),
-        confidence=model.confidence,
-        source_kind=ObsidianEdgeSourceKind(model.source_kind),
-        indexed_at=model.indexed_at,
     )
 
 

@@ -140,21 +140,6 @@ class ObsidianCanonicalIdentityResult:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianEdge:
-    """Indexed graph edge between Obsidian notes."""
-
-    edge_id: str
-    source_note_id: str
-    source_path: str
-    target_note_id: str | None
-    target_path: str
-    relation: ObsidianRelationType
-    confidence: float
-    source_kind: ObsidianEdgeSourceKind
-    indexed_at: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianRelatedNote:
     """Related note result ranked by graph edge evidence."""
 

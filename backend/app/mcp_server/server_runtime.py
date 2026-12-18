@@ -112,7 +112,7 @@ def mcp_transport_security(
     implicit non-local behavior.
 
     Args:
-        transport_host: Host address used by the Streamable HTTP or SSE transport.
+        transport_host: Host address used by the Streamable HTTP transport.
 
     Returns:
         Explicit non-local transport security policy, or None for SDK defaults.
@@ -137,20 +137,12 @@ def run_mcp_server(
     if transport is McpTransport.STDIO:
         server.run(transport="stdio")
         return
-    security = mcp_transport_security(transport_host)
-    if transport is McpTransport.SSE:
-        server.run(
-            transport="sse",
-            host=transport_host,
-            transport_security=security,
-        )
-        return
     server.run(
         transport="streamable-http",
         host=transport_host,
         streamable_http_path=DEFAULT_MCP_STREAMABLE_HTTP_PATH,
         json_response=True,
-        transport_security=security,
+        transport_security=mcp_transport_security(transport_host),
     )
 
 

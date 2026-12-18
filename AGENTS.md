@@ -47,7 +47,7 @@ Python↔Rust boundary work additionally loads:
 Do not duplicate Harness doctrine in AGENTS. If a mechanical verifier is stricter than its governing rule/profile, treat it as Harness drift before distorting production design.
 
 ## Repository Architecture
-- Python owns MCP/FastAPI/Pydantic/DI, lifecycle/policy, PostgreSQL/Redis/filesystem effects and external I/O.
+- Python owns MCP/FastAPI/Pydantic/DI, lifecycle/policy, PostgreSQL/filesystem effects and external I/O.
 - PostgreSQL is the persistent runtime authority for indexed graph source and memory data.
 - Rust is the single production authority for declared deterministic compute, including graph projection/traversal/candidate selection and retrieval kernels.
 - PyO3 adapter code stays thin; Rust core has no Python/PyO3/database/effect ownership.

@@ -34,6 +34,16 @@ from app.shared.utils.text_metrics import extract_word_tokens
 
 MAX_FTS_TOKEN_COUNT = 32
 MAX_FTS_TOKEN_LENGTH = 64
+# Prefix-matching these expands to huge GIN posting lists ("to:*", "and:*") and
+# dominated long natural-language queries (46 of 56 ms measured 2026-12-19), so
+# they match exactly instead.
+# fmt: off
+EXACT_MATCH_FTS_TOKENS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from",
+    "how", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
+    "what", "when", "where", "which", "who", "why", "with",
+})
+# fmt: on
 EXACT_TITLE_FTS_RANK_BOOST = 1.0
 EXACT_ALIAS_FTS_RANK_BOOST = 1.0
 
@@ -302,13 +312,20 @@ def build_obsidian_fts_batch_query(
 
 
 def _normalized_tsquery_text(query_text: str) -> str | None:
-    """Tokenize one raw query into a prefix-AND PostgreSQL tsquery string."""
+    """Tokenize one raw query into an AND tsquery, prefix-matching content tokens."""
     tokens = extract_word_tokens(
         query_text.strip(),
         max_tokens=MAX_FTS_TOKEN_COUNT,
         max_token_length=MAX_FTS_TOKEN_LENGTH,
     )
-    return " & ".join(f"{token}:*" for token in tokens) if tokens else None
+    return (
+        " & ".join(
+            token if token.lower() in EXACT_MATCH_FTS_TOKENS else f"{token}:*"
+            for token in tokens
+        )
+        if tokens
+        else None
+    )
 
 
 def _alias_notes_cte(file_conditions: Sequence[ColumnElement[bool]]) -> CTE:

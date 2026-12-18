@@ -55,6 +55,14 @@ def test_postgres_obsidian_fts_uses_base_tables_and_jsonb_tags() -> None:
     assert " match " not in lowered
 
 
+def test_postgres_obsidian_fts_matches_function_words_exactly() -> None:
+    """Function words must not prefix-expand into huge GIN posting lists."""
+    query = build_obsidian_fts_query("How to rebuild the graph", limit=5)
+
+    assert query is not None
+    assert "How & to & rebuild:* & the & graph:*" in query.parameters.values()
+
+
 def test_postgres_obsidian_fts_pushes_extra_file_predicate_into_ctes() -> None:
     """Caller file predicates should be pushed inside alias, chunk, and note CTEs."""
     extra_predicate = ObsidianFileORM.source == bindparam("extra_source_sentinel")

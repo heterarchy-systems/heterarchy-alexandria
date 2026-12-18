@@ -100,7 +100,6 @@ def test_cli_type_contracts_use_str_enums() -> None:
     ]
     assert [transport.value for transport in McpTransport] == [
         "stdio",
-        "sse",
         "streamable-http",
     ]
     assert [tool.value for tool in RequiredMcpTool] == [

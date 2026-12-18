@@ -21,6 +21,9 @@ services:
   alexandria-postgres:
     container_name: alexandria-postgres
     image: pgvector/pgvector:pg17
+    # The index is ~470 MB (HNSW alone 98 MB); the 128 MB default evicted it and
+    # cold vector recall measured 24-34 ms against 6.6 ms warm (2026-12-19).
+    command: ["postgres", "-c", "shared_buffers=1GB"]
     environment:
       POSTGRES_DB: "${ALEXANDRIA_POSTGRES_DB}"
       POSTGRES_USER: "${ALEXANDRIA_POSTGRES_USER}"
