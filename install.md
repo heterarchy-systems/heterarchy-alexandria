@@ -8,37 +8,6 @@ heterarchy-alexandria installs as a backend/CLI/MCP service. The old frontend ru
 - macOS Homebrew Cask only if you want Codex to install Obsidian locally
 - Obsidian for the human-facing Markdown vault
 
-## Redis maintenance queue settings
-
-`SERVICE_REDIS_MAINTENANCE_QUEUE_ENABLED` controls maintenance job submission and
-worker processing, and defaults to `true`. Setting it to `false` disables only
-the maintenance queue. `SERVICE_REDIS_URL` continues to configure the shared
-Redis client used by the readiness and status caches.
-
-Queue settings are owned by the maintenance queue configuration. Consumer
-controls include `SERVICE_REDIS_MAINTENANCE_WORKER_CONCURRENCY`,
-`SERVICE_REDIS_MAINTENANCE_BLOCK_MILLISECONDS`,
-`SERVICE_REDIS_MAINTENANCE_RETRY_IDLE_SECONDS`,
-`SERVICE_REDIS_MAINTENANCE_MAX_ATTEMPTS`,
-`SERVICE_REDIS_MAINTENANCE_STATUS_TTL_SECONDS`, and
-`SERVICE_REDIS_MAINTENANCE_MAX_STREAM_LENGTH`. Submission behavior uses
-`SERVICE_REDIS_MAINTENANCE_DEDUP_COOLDOWN_SECONDS`,
-`SERVICE_REDIS_MAINTENANCE_SUBMISSION_LIMIT`, and
-`SERVICE_REDIS_MAINTENANCE_SUBMISSION_WINDOW_SECONDS`. Consumer embedding
-parallelism uses `SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS`.
-
-These older names were not consumed by the queue runtime and are obsolete:
-`SERVICE_REDIS_MAINTENANCE_POLL_INTERVAL_MS`,
-`SERVICE_REDIS_MAINTENANCE_CLAIM_IDLE_MS`,
-`SERVICE_REDIS_MAINTENANCE_JOB_MAX_ATTEMPTS`,
-`SERVICE_REDIS_MAINTENANCE_JOB_STATUS_TTL_SECONDS`,
-`SERVICE_REDIS_MAINTENANCE_STREAM_MAX_LENGTH`,
-`SERVICE_REDIS_MAINTENANCE_MANUAL_COOLDOWN_SECONDS`, and
-`SERVICE_REDIS_MAINTENANCE_SCHEDULER_COOLDOWN_SECONDS`. Remove them from
-operator environment files. There are no separate manual and scheduler cooldown
-controls; identical-job deduplication uses
-`SERVICE_REDIS_MAINTENANCE_DEDUP_COOLDOWN_SECONDS`.
-
 ## Development checkout hygiene
 
 Keep the `uv` project environment and Python bytecode outside a synced checkout

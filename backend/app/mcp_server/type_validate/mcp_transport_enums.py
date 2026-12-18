@@ -9,5 +9,4 @@ class McpTransport(StrEnum):
     """Supported MCP server transport names."""
 
     STDIO = "stdio"
-    SSE = "sse"
     STREAMABLE_HTTP = "streamable-http"

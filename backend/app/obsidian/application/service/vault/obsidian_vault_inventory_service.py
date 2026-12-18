@@ -24,9 +24,9 @@ from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     DEFAULT_SOURCE_SCAN_MAX_TOTAL_BYTES,
 )
 from app.obsidian.infrastructure.markdown.paths import (
+    DiscoveredNotePathValidator,
     resolve_note_path,
     scan_managed_markdown_paths,
-    validate_discovered_note_path,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -147,13 +147,10 @@ def _source_snapshot_sync(
     errors = list(scan.errors)
     bounded_paths = scan.paths
     notes: list[ObsidianNoteIndex] = []
+    validator = DiscoveredNotePathValidator(vault_path, alexandria_root)
     for discovered in bounded_paths:
         try:
-            path = validate_discovered_note_path(
-                vault_path=vault_path,
-                managed_root=alexandria_root,
-                candidate=discovered,
-            )
+            path = validator.validate(discovered)
             relative_path = str(path.relative_to(vault_path))
             payload = note_snapshot_payload_from_path(
                 path=path, relative_path=relative_path, max_source_bytes=max_file_bytes
