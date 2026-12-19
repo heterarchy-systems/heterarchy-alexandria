@@ -174,6 +174,11 @@ class RecallResponseSchema(StrictSchemaModel):
         list[RecallMatchResponse], Field(description="Recalled Context matches.")
     ]
     trace: Annotated[RecallTraceResponse, Field(description="Compact recall trace.")]
+    # shortcut: always empty. Stdio MCP processes started before 2026-12-19 still
+    # require this key in the backend response; drop it once they have restarted.
+    context_pack: Annotated[
+        str, Field(description="Deprecated; always empty. Read matches instead.")
+    ] = ""
 
     @classmethod
     def from_entity(cls, result: RecallResult) -> RecallResponseSchema:
