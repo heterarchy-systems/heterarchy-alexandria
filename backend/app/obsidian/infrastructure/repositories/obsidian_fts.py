@@ -39,10 +39,8 @@ from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
 EXACT_TITLE_FTS_RANK_BOOST = 1.0
 EXACT_ALIAS_FTS_RANK_BOOST = 1.0
 
-type ObsidianFtsRow = tuple[str, str, float]
-type ObsidianFtsStatement = Select[ObsidianFtsRow]
-type ObsidianFtsBatchRow = tuple[str, str, float, int]
-type ObsidianFtsBatchStatement = Select[ObsidianFtsBatchRow]
+type ObsidianFtsStatement = Select[str, str, float]
+type ObsidianFtsBatchStatement = Select[str, str, float, int]
 
 
 @dataclass(slots=True)

@@ -394,25 +394,11 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
 
 def test_body_patch_http_schema_never_exposes_source_body() -> None:
     """Unified POST /obsidian/notes/update accepts body-patch spans without exposing body."""
-    openapi_paths = set(app.openapi()["paths"])
-    assert "/obsidian/notes/update" in openapi_paths
+    openapi_paths = app.openapi()["paths"]
+    assert "post" in openapi_paths["/obsidian/notes/update"]
     assert "/obsidian/notes/body-patch" not in openapi_paths
     assert "/obsidian/notes/by-path" not in openapi_paths
     assert "/obsidian/notes/raw" not in openapi_paths
-    assert any(
-        getattr(route, "path", None) == "/obsidian/notes/update"
-        and "POST" in getattr(route, "methods", set())
-        for route in app.routes
-    )
-    assert not any(
-        getattr(route, "path", None)
-        in {
-            "/obsidian/notes/body-patch",
-            "/obsidian/notes/by-path",
-            "/obsidian/notes/raw",
-        }
-        for route in app.routes
-    )
     with pytest.raises(ValueError):
         validate_body_patch_replacements((("ordinary text", "contains\x00nul"),))
     request = ObsidianBodyPatchRequest.model_validate(

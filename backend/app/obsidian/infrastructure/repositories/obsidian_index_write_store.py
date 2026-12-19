@@ -260,7 +260,7 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
                     ObsidianFileORM.relative_path.in_(unresolved_paths)
                 )
             )
-            resolved_note_ids_by_path = dict(rows.tuples().all())
+            resolved_note_ids_by_path = dict(rows.all())
         edge_models: list[ObsidianEdgeORM] = []
         for edge in payload.edges:
             target_note_id = (
