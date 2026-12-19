@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from app.obsidian.application.notes.obsidian_note_indexer import (
     note_index_from_path,
     note_snapshot_payload_from_path,
 )
+from app.obsidian.application.service.vault import obsidian_vault_inventory_service
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 
 
@@ -157,3 +159,53 @@ def test_real_native_full_and_snapshot_enforce_source_byte_limit(
     ):
         with pytest.raises(ValueError, match="SOURCE_SCAN_LIMIT_EXCEEDED"):
             build()
+
+
+def test_source_snapshot_cache_never_outlives_a_rewrite_or_leaks_caller_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unchanged notes replay without parsing; a same-size rewrite is re-parsed."""
+    frontmatter = "id: job-cache\nalexandria_type: job_plan\nstatus: reviewed\n"
+    path = _write_source(tmp_path, "Alexandria/Notes/Cache.md", frontmatter, "first")
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+    parses: list[Path] = []
+    parse = obsidian_vault_inventory_service.note_snapshot_payload_from_path
+
+    def counting_parse(path: Path, relative_path: str, max_source_bytes: int):
+        parses.append(path)
+        return parse(
+            path=path, relative_path=relative_path, max_source_bytes=max_source_bytes
+        )
+
+    monkeypatch.setattr(
+        obsidian_vault_inventory_service,
+        "note_snapshot_payload_from_path",
+        counting_parse,
+    )
+
+    def snapshot():
+        return obsidian_vault_inventory_service._source_snapshot_sync(
+            vault_path=tmp_path,
+            alexandria_root="Alexandria",
+            max_notes=10,
+            max_entries=100,
+            max_total_bytes=10_000,
+            max_file_bytes=10_000,
+            max_errors=5,
+        )
+
+    first = snapshot()
+    first.notes[0].frontmatter["id"] = "mutated-by-caller"
+    replayed = snapshot()
+    path.write_text(f"---\n{frontmatter}---\n\nother\n", encoding="utf-8")
+    rewritten = snapshot()
+    fresh_again = snapshot()
+
+    assert replayed.notes[0].frontmatter["id"] == "job-cache"
+    assert "first" in replayed.notes[0].body
+    assert "other" in rewritten.notes[0].body
+    # One parse for the aged file, none for its replay, then one per scan while
+    # the rewrite is too recent to be trusted.
+    assert len(parses) == 3
+    assert fresh_again.complete is True

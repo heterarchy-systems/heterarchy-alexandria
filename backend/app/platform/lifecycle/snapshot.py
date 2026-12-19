@@ -18,17 +18,6 @@ class LifecycleSnapshot:
     status: LifecycleStatus
     database_status: DependencyHealthStatus
     started_at: datetime
-    drain_started_at: datetime | None
-    drain_reason: str | None
-
-    @property
-    def draining(self) -> bool:
-        """Whether the lifecycle state is currently ``draining``.
-
-        Returns:
-            True when lifecycle status is DRAINING.
-        """
-        return self.status is LifecycleStatus.DRAINING
 
     @property
     def ready(self) -> bool:
@@ -54,10 +43,7 @@ def lifecycle_accepts_traffic(status: LifecycleStatus) -> bool:
     Returns:
         Whether dependency health reports should remain traffic-ready.
     """
-    return status not in {
-        LifecycleStatus.DRAINING,
-        LifecycleStatus.STOPPING,
-    }
+    return status is not LifecycleStatus.STOPPING
 
 
 def lifecycle_is_ready(

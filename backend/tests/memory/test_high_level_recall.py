@@ -1340,5 +1340,5 @@ def test_recall_stages_skip_intermediate_pack_rendering() -> None:
 
     assert search.render_pack_calls == [False]
     assert temporal.view_render_packs == [False, False]
-    assert "ctx-primary" in exact_res.context_pack
-    assert "ctx-primary" in search_res.context_pack
+    assert [item.match.context.id for item in exact_res.matches] == ["ctx-primary"]
+    assert [item.match.context.id for item in search_res.matches] == ["ctx-primary"]

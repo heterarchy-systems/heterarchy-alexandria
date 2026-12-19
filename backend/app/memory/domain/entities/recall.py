@@ -84,5 +84,4 @@ class RecallResult:
     outcome: RecallOutcome
     warnings: tuple[str, ...]
     matches: tuple[RecallMatch, ...]
-    context_pack: str
     trace: RecallTrace

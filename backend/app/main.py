@@ -24,7 +24,6 @@ from app.mcp_server.interface.routers.protected_resource_metadata_router import 
     router as protected_resource_metadata_router,
 )
 from app.mcp_server.local_oauth.runtime import build_local_mcp_oauth_runtime
-from app.mcp_server.tools.in_process_backend_gateway import InProcessMcpBackendGateway
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
@@ -60,6 +59,9 @@ from app.operations.interface.routers.operational_readiness_router import (
 )
 from app.operations.workers.postgres_maintenance_worker import (
     maintenance_worker_lifespan,
+)
+from app.platform.composition.in_process_mcp_backend_gateway import (
+    InProcessMcpBackendGateway,
 )
 from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.health_router import install_health_routes
@@ -281,10 +283,7 @@ def create_app(container: ApplicationContainer) -> FastAPI:
 
     async def refresh_dependency_health() -> None:
         """Refresh dependency health before serving readiness requests."""
-        if lifecycle.snapshot().status in {
-            LifecycleStatus.DRAINING,
-            LifecycleStatus.STOPPING,
-        }:
+        if lifecycle.snapshot().status is LifecycleStatus.STOPPING:
             return
         database = await resolve_provider(container.database)
         if await database.ping():

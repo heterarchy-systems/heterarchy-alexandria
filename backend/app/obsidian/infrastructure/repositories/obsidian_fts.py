@@ -11,7 +11,6 @@ from sqlalchemy import (
     CTE,
     Integer,
     Select,
-    Text,
     bindparam,
     case,
     cast as sql_cast,
@@ -22,7 +21,6 @@ from sqlalchemy import (
     union,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, array as pg_array
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
@@ -30,20 +28,14 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
 )
-from app.shared.utils.text_metrics import extract_word_tokens
+from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
+    ObsidianFtsParameter,
+    build_file_conditions,
+    exact_alias_match,
+    normalized_alias,
+    normalized_tsquery_text,
+)
 
-MAX_FTS_TOKEN_COUNT = 32
-MAX_FTS_TOKEN_LENGTH = 64
-# Prefix-matching these expands to huge GIN posting lists ("to:*", "and:*") and
-# dominated long natural-language queries (46 of 56 ms measured 2026-12-19), so
-# they match exactly instead.
-# fmt: off
-EXACT_MATCH_FTS_TOKENS = frozenset({
-    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from",
-    "how", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
-    "what", "when", "where", "which", "who", "why", "with",
-})
-# fmt: on
 EXACT_TITLE_FTS_RANK_BOOST = 1.0
 EXACT_ALIAS_FTS_RANK_BOOST = 1.0
 
@@ -51,7 +43,6 @@ type ObsidianFtsRow = tuple[str, str, float]
 type ObsidianFtsStatement = Select[ObsidianFtsRow]
 type ObsidianFtsBatchRow = tuple[str, str, float, int]
 type ObsidianFtsBatchStatement = Select[ObsidianFtsBatchRow]
-type ObsidianFtsParameter = str | int | list[str]
 
 
 @dataclass(slots=True)
@@ -112,7 +103,7 @@ def build_obsidian_fts_query(
     Returns:
         Bound PostgreSQL FTS query, or None when no searchable tokens remain.
     """
-    normalized = _normalized_tsquery_text(query_text)
+    normalized = normalized_tsquery_text(query_text)
     if normalized is None:
         return None
     query = func.to_tsquery(literal_column("'simple'"), bindparam("query"))
@@ -120,11 +111,11 @@ def build_obsidian_fts_query(
     parameters: dict[str, ObsidianFtsParameter] = {
         "query": normalized,
         "exact_title": exact_text.strip().lower(),
-        "exact_alias": _normalized_alias(exact_text),
+        "exact_alias": normalized_alias(exact_text),
         "limit": limit,
         "indexed_status": "indexed",
     }
-    file_conditions = _build_file_conditions(
+    file_conditions = build_file_conditions(
         parameters,
         alexandria_type,
         excluded_alexandria_types,
@@ -212,7 +203,7 @@ def build_obsidian_fts_batch_query(
     deduped: list[tuple[int, str]] = []
     seen: set[str] = set()
     for order, raw_variant in enumerate(query_texts):
-        normalized = _normalized_tsquery_text(raw_variant)
+        normalized = normalized_tsquery_text(raw_variant)
         if normalized is not None and normalized not in seen:
             seen.add(normalized)
             deduped.append((order, normalized))
@@ -226,11 +217,11 @@ def build_obsidian_fts_batch_query(
     parameters: dict[str, ObsidianFtsParameter] = {
         "combined_query": " | ".join(f"({tsq})" for _, tsq in deduped),
         "exact_title": exact_text.strip().lower(),
-        "exact_alias": _normalized_alias(exact_text),
+        "exact_alias": normalized_alias(exact_text),
         "limit": limit,
         "indexed_status": "indexed",
     }
-    file_conditions = _build_file_conditions(
+    file_conditions = build_file_conditions(
         parameters,
         alexandria_type,
         excluded_alexandria_types,
@@ -311,28 +302,11 @@ def build_obsidian_fts_batch_query(
     return ObsidianFtsBatchQuery(statement=ranked_chunks, parameters=parameters)
 
 
-def _normalized_tsquery_text(query_text: str) -> str | None:
-    """Tokenize one raw query into an AND tsquery, prefix-matching content tokens."""
-    tokens = extract_word_tokens(
-        query_text.strip(),
-        max_tokens=MAX_FTS_TOKEN_COUNT,
-        max_token_length=MAX_FTS_TOKEN_LENGTH,
-    )
-    return (
-        " & ".join(
-            token if token.lower() in EXACT_MATCH_FTS_TOKENS else f"{token}:*"
-            for token in tokens
-        )
-        if tokens
-        else None
-    )
-
-
 def _alias_notes_cte(file_conditions: Sequence[ColumnElement[bool]]) -> CTE:
     """Build the materialized CTE of eligible notes matching ``exact_alias``."""
     return (
         select(ObsidianFileORM.note_id)
-        .where(_exact_alias_match(), *file_conditions)
+        .where(exact_alias_match(), *file_conditions)
         .cte("obsidian_fts_alias_notes")
         .prefix_with("MATERIALIZED")
     )
@@ -492,77 +466,3 @@ def _combined_fts_rank(
         + note_scores.c.alias_boost
     )
     return cast(ColumnElement[float], total.label("rank"))
-
-
-def _build_file_conditions(
-    parameters: dict[str, ObsidianFtsParameter],
-    alexandria_type: AlexandriaNoteType | None,
-    excluded_alexandria_types: Sequence[AlexandriaNoteType] | None,
-    excluded_statuses: list[str] | None,
-    included_statuses: list[str] | None,
-    excluded_path_prefixes: list[str] | None,
-    project: str | None,
-    tags: Sequence[str] | None,
-    extra_file_predicate: ColumnElement[bool] | None,
-) -> list[ColumnElement[bool]]:
-    """Build reusable file-level predicates and bind parameter values."""
-    conds: list[ColumnElement[bool]] = [
-        ObsidianFileORM.index_status == bindparam("indexed_status")
-    ]
-    if alexandria_type is not None:
-        conds.append(ObsidianFileORM.alexandria_type == bindparam("alexandria_type"))
-        parameters["alexandria_type"] = alexandria_type.value
-    if excluded_alexandria_types:
-        param = bindparam("excluded_alexandria_types", expanding=True)
-        conds.append(ObsidianFileORM.alexandria_type.not_in(param))
-        parameters["excluded_alexandria_types"] = [
-            t.value for t in excluded_alexandria_types
-        ]
-    if excluded_statuses:
-        param = bindparam("excluded_statuses", expanding=True)
-        conds.append(func.lower(ObsidianFileORM.status).not_in(param))
-        parameters["excluded_statuses"] = [s.strip().lower() for s in excluded_statuses]
-    if included_statuses:
-        param = bindparam("included_statuses", expanding=True)
-        conds.append(ObsidianFileORM.recall_status.in_(param))
-        parameters["included_statuses"] = [s.strip().lower() for s in included_statuses]
-    if excluded_path_prefixes:
-        for index, prefix in enumerate(excluded_path_prefixes):
-            name = f"excluded_path_prefix_{index}"
-            conds.append(
-                ~ObsidianFileORM.relative_path.like(bindparam(name), escape="\\")
-            )
-            parameters[name] = f"{_escape_like_pattern(prefix)}%"
-    if project is not None:
-        conds.append(ObsidianFileORM.project == bindparam("project"))
-        parameters["project"] = project
-    if tags:
-        tags_jsonb = sql_cast(ObsidianFileORM.tags, JSONB)
-        for index, tag in enumerate(tags):
-            name = f"required_tag_{index}"
-            conds.append(tags_jsonb.contains(bindparam(name, type_=JSONB)))
-            parameters[name] = [tag]
-    if extra_file_predicate is not None:
-        conds.append(extra_file_predicate)
-    return conds
-
-
-def _escape_like_pattern(value: str) -> str:
-    """Escape SQL LIKE wildcards in a literal path prefix."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _exact_alias_match() -> ColumnElement[bool]:
-    """Return an indexable exact match over scalar or array alias frontmatter."""
-    alias_array = sql_cast(
-        pg_array([bindparam("exact_alias", type_=Text)]), ARRAY(Text)
-    )
-    expr = func.obsidian_normalized_aliases(ObsidianFileORM.frontmatter_json).op("@>")(
-        alias_array
-    )
-    return cast(ColumnElement[bool], expr)
-
-
-def _normalized_alias(value: str) -> str:
-    """Normalize one alias lookup using canonical whitespace and case rules."""
-    return " ".join(value.casefold().split())

@@ -61,18 +61,6 @@ class DependencyStatusStore:
         """
         _set_status(self, dependency, DependencyHealthStatus.UNAVAILABLE)
 
-    def mark_draining(self, dependency: PlatformDependency) -> None:
-        """Move one healthy dependency to draining state.
-
-        Args:
-            dependency: Dependency to update.
-        """
-        _set_status(
-            self,
-            dependency,
-            dependency_status_when_lifecycle_drains(_status_for(self, dependency)),
-        )
-
     def mark_disabled(self, dependency: PlatformDependency) -> None:
         """Set one dependency status to disabled.
 

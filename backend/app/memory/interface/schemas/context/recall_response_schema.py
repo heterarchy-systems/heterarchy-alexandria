@@ -173,7 +173,6 @@ class RecallResponseSchema(StrictSchemaModel):
     matches: Annotated[
         list[RecallMatchResponse], Field(description="Recalled Context matches.")
     ]
-    context_pack: Annotated[str, Field(description="Rendered bounded Context Pack.")]
     trace: Annotated[RecallTraceResponse, Field(description="Compact recall trace.")]
 
     @classmethod
@@ -213,7 +212,6 @@ class RecallResponseSchema(StrictSchemaModel):
                 )
                 for item in result.matches
             ],
-            context_pack=result.context_pack,
             trace=_trace_response(result.trace),
         )
 

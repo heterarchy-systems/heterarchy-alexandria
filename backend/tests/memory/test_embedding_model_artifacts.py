@@ -875,7 +875,7 @@ def test_new_cache_root_chain_fsyncs_each_parent_before_descending(
     monkeypatch.setattr(cache_fs.os, "fsync", recording_fsync)
 
     with ArtifactCache(root) as cache:
-        cache.directory.ensure_model_directory()
+        cache.directory.require_model_directory()
 
     expected_parents = {
         (path.stat().st_dev, path.stat().st_ino)
@@ -912,7 +912,7 @@ def test_root_creation_stops_when_parent_fsync_fails(
         pytest.raises(OSError, match="injected parent directory fsync failure"),
         cache,
     ):
-        cache.directory.ensure_model_directory()
+        cache.directory.require_model_directory()
 
     assert (tmp_path / "chain-one").is_dir()
     assert not (tmp_path / "chain-one" / "chain-two").exists()
@@ -929,7 +929,7 @@ def test_staging_cleanup_closes_fd_and_does_not_mask_primary_error(
     stage_descriptor = -1
 
     with ArtifactCache(cache_root) as cache:
-        cache.directory.ensure_model_directory()
+        cache.directory.require_model_directory()
         with (
             pytest.raises(ValueError, match="primary acquisition failure") as failure,
             staging_directory(directory=cache.directory) as staging,

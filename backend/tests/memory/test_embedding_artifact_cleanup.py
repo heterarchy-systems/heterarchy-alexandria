@@ -52,7 +52,7 @@ def test_publish_reference_preserves_replaced_temporary_file(
     monkeypatch.setattr(os, "fsync", replace_temporary_file_before_fsync)
 
     with ArtifactCache(cache_root) as cache:
-        cache.directory.ensure_model_directory()
+        cache.directory.require_model_directory()
         with pytest.raises(
             ValueError, match="temporary reference changed before publication"
         ):
@@ -77,7 +77,7 @@ def test_staging_create_file_preserves_replaced_file_on_failure(
     file_descriptor = -1
 
     with ArtifactCache(cache_root) as cache:
-        cache.directory.ensure_model_directory()
+        cache.directory.require_model_directory()
         with (
             pytest.raises(ValueError, match="staged asset changed during write"),
             staging_directory(directory=cache.directory) as staging,
@@ -106,7 +106,7 @@ def test_cache_exit_preserves_body_error_and_closes_both_descriptors(
 ) -> None:
     """A model descriptor close failure must not mask the body error or leak root."""
     cache = ArtifactCache(tmp_path / "cache")
-    cache.directory.ensure_model_directory()
+    cache.directory.require_model_directory()
     root_descriptor = cache.directory._root_fd
     model_descriptor = cache.directory._model_fd
     assert root_descriptor is not None
@@ -149,7 +149,7 @@ def test_staging_directory_init_fsync_failure_removes_owned_directory(
     real_fsync = os.fsync
 
     with ArtifactCache(cache_root) as cache:
-        cache.directory.ensure_model_directory()
+        cache.directory.require_model_directory()
         model_descriptor = cache.directory._model_fd
         assert model_descriptor is not None
 
@@ -209,7 +209,7 @@ def test_publish_reference_fdopen_failure_closes_descriptor_and_removes_temp(
     cache = ArtifactCache(cache_root)
     try:
         with cache:
-            cache.directory.ensure_model_directory()
+            cache.directory.require_model_directory()
             monkeypatch.setattr(os, "fdopen", fail_before_ownership)
             with pytest.raises(MemoryError) as failure:
                 cache.references.publish_reference(REVISION)

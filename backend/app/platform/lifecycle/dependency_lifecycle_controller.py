@@ -59,15 +59,6 @@ class DependencyLifecycleController:
         with self._lock:
             self._store.mark_unavailable(dependency)
 
-    def mark_draining(self, dependency: PlatformDependency) -> None:
-        """Move one healthy dependency to draining.
-
-        Args:
-            dependency: Dependency to update.
-        """
-        with self._lock:
-            self._store.mark_draining(dependency)
-
     def mark_disabled(self, dependency: PlatformDependency) -> None:
         """Set one dependency to disabled.
 

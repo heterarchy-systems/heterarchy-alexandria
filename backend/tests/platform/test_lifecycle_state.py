@@ -56,21 +56,6 @@ def test_dependency_health_policy_returns_draining_when_lifecycle_rejects_traffi
     )
 
 
-def test_lifecycle_running_transition_does_not_recover_from_draining() -> None:
-    """Running transition preserves active drain state until process restart."""
-    lifecycle = LifecycleState()
-    lifecycle.dependencies.mark_healthy(PlatformDependency.DATABASE)
-    lifecycle.mark_running()
-    lifecycle.start_draining(reason="deploy")
-
-    lifecycle.mark_running()
-
-    snapshot = lifecycle.snapshot()
-    assert snapshot.status is LifecycleStatus.DRAINING
-    assert snapshot.database_status is DependencyHealthStatus.DRAINING
-    assert snapshot.ready is False
-
-
 def test_lifecycle_stopping_transition_rejects_healthy_dependency_readiness() -> None:
     """Healthy dependency reports stay draining while lifecycle is stopping."""
     lifecycle = LifecycleState()

@@ -58,27 +58,6 @@ class TrustedModelDirectory:
                 return
             cache_error("cache descriptor cleanup failed")
 
-    def ensure_model_directory(self) -> None:
-        """Create the configured root chain and fixed model directory securely.
-
-        Raises:
-            ArtifactCacheError: The root or model directory could not be secured.
-        """
-        if self._root_fd is None:
-            self._root_fd = open_root_directory(self.root_path, create=True)
-        if self._root_fd is None:
-            cache_error("configured cache root could not be created")
-        if self._model_fd is None:
-            opened = open_child_directory(
-                self._root_fd,
-                MODEL_CACHE_NAME,
-                create=True,
-            )
-            if opened is None:
-                cache_error("model cache directory could not be created")
-            self._model_fd, self._model_signature = opened
-        self.assert_model_entry()
-
     def model_directory(self, *, create: bool) -> int | None:
         """Return the borrowed model descriptor, opening it when needed.
 

@@ -41,7 +41,6 @@ class _RecallHttpFake:
             outcome=RecallOutcome.SEARCH_EXHAUSTED,
             warnings=("PROJECT:identity_unavailable",),
             matches=(),
-            context_pack="# Alexandria Context Pack\n",
             trace=RecallTrace(
                 stages=(),
                 skipped_scopes=("PROJECT:identity_unavailable",),

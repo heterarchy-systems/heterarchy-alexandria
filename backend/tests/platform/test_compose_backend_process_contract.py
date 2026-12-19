@@ -105,7 +105,7 @@ def test_performance_profile_matches_the_measured_single_user_host() -> None:
     """The checked-in profile should preserve a bounded single-user CPU budget."""
     performance = _read(PERFORMANCE_ENV_PATH)
 
-    assert "SERVICE_RAG_EMBEDDING_THREADS=4\n" in performance
+    assert "SERVICE_RAG_EMBEDDING_THREADS=6\n" in performance
     assert "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS=8\n" in performance
 
 

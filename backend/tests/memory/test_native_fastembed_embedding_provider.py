@@ -301,6 +301,20 @@ def test_native_provider_rejects_query_dimension_drift() -> None:
         provider.embed_query("query")
 
 
+def test_repeated_query_replays_cached_vector_without_leaking_caller_mutation(
+    artifact_reads,
+) -> None:
+    native_module = _FakeNativeFastEmbedModule()
+    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+
+    first = provider.embed_query("same query")
+    first[0] = 99.0
+    second = provider.embed_query("  same query ")
+
+    assert len(native_module.query_calls) == 1
+    assert second[0] != 99.0
+
+
 def _vector(seed: float) -> list[float]:
     return [seed / DEFAULT_EMBEDDING_DIMENSIONS] * DEFAULT_EMBEDDING_DIMENSIONS
 
