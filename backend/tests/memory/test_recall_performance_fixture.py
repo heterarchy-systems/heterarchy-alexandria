@@ -374,7 +374,6 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
                     assert item.match.context.content == ""
                     assert item.match.context.summary
                     assert item.match.chunk.content
-                assert verified_recall.context_pack
             finally:
                 event.remove(
                     database.engine.sync_engine, "before_cursor_execute", count_sql

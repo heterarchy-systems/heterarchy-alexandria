@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from app.memory.application.retrieval.context_pack import build_context_pack
 from app.memory.application.retrieval.context_retrieval_metadata import (
     canonical_context_id,
 )
@@ -147,9 +146,5 @@ def build_recall_result(
         outcome=outcome,
         warnings=all_warnings,
         matches=tuple(deduped),
-        context_pack=build_context_pack(
-            query=request.query,
-            matches=[item.match for item in deduped],
-        ),
         trace=trace,
     )

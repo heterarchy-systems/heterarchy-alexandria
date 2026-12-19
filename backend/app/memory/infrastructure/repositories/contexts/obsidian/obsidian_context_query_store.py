@@ -47,6 +47,9 @@ from app.obsidian.infrastructure.repositories.obsidian_fts import (
     build_obsidian_fts_batch_query,
     build_obsidian_fts_query,
 )
+from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
+    normalized_alias,
+)
 from app.shared.infrastructure.postgres_fts_relevance import (
     postgres_fts_rank_to_score,
 )
@@ -339,7 +342,7 @@ class ObsidianContextQueryStore:
 
 def _fts_reason(frontmatter: JSONObject, query: str) -> str:
     """Return bounded FTS provenance, including declared alias evidence."""
-    normalized_query = _normalized_alias(query)
+    normalized_query = normalized_alias(query)
     for field_name in ("aliases", "report_aliases"):
         value: JSONValue | None = frontmatter.get(field_name)
         values = (
@@ -350,13 +353,8 @@ def _fts_reason(frontmatter: JSONObject, query: str) -> str:
             else []
         )
         if any(
-            isinstance(item, str) and _normalized_alias(item) == normalized_query
+            isinstance(item, str) and normalized_alias(item) == normalized_query
             for item in values
         ):
             return "Matched declared Obsidian alias with PostgreSQL full-text search."
     return "Matched Obsidian vault note chunk with PostgreSQL full-text search."
-
-
-def _normalized_alias(value: str) -> str:
-    """Normalize an alias using the canonical case and whitespace semantics."""
-    return " ".join(value.casefold().split())

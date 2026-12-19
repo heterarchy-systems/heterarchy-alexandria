@@ -10,5 +10,4 @@ class LifecycleStatus(StrEnum):
 
     STARTING = "starting"
     RUNNING = "running"
-    DRAINING = "draining"
     STOPPING = "stopping"

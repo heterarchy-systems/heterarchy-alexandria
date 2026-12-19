@@ -22,7 +22,9 @@ from app.cli.gateways.ops_http_gateway import OpsMaintenanceHttpGateway
 from app.main import app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
-from app.mcp_server.tools.in_process_backend_gateway import InProcessMcpBackendGateway
+from app.platform.composition.in_process_mcp_backend_gateway import (
+    InProcessMcpBackendGateway,
+)
 from app.memory.domain.event_enum.context_enums import ContextKind
 from app.platform.config.mcp_config import McpApiConfig
 from app.platform.lifecycle.provider_resolution import resolve_provider

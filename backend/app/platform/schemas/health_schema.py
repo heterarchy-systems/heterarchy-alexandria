@@ -96,17 +96,13 @@ def ready_payload_from_snapshot(snapshot: LifecycleSnapshot) -> ReadyHealthPaylo
             reason=None,
         )
 
-    status = "draining" if snapshot.draining else "not_ready"
-    reason = snapshot.drain_reason
-    if reason is None:
-        reason = _dependency_unavailable_reason(snapshot)
     return ReadyHealthPayload(
-        status=status,
+        status="not_ready",
         checks=ReadyHealthChecksPayload(
             app=app_check,
             database=database_check,
         ),
-        reason=reason,
+        reason=_dependency_unavailable_reason(snapshot),
     )
 
 

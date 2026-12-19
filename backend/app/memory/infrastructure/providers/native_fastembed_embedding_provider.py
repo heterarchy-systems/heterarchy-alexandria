@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from functools import lru_cache
 from threading import Lock
 from typing import Literal, Protocol, TypedDict, cast
 
@@ -168,6 +169,9 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         self._dimensions = dimensions
         self._cache_dir = cache_dir
         self._threads = threads
+        # Query inference is 18-36 ms of a 40-90 ms recall and agents repeat
+        # queries (brief then recall, retries), so recent vectors are replayed.
+        self._cached_query_vector = lru_cache(maxsize=512)(self._query_vector)
         self._artifact_config = (
             artifact_config
             if artifact_config is not None
@@ -279,10 +283,12 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         Returns:
             Native query embedding vector.
         """
-        vector = self._runtime_session().embed_query(
-            f"{_E5_QUERY_PREFIX}{text.strip()}",
-        )
-        return _validated_vector(vector, self._dimensions, "query")
+        return list(self._cached_query_vector(text.strip()))
+
+    def _query_vector(self, text: str) -> tuple[float, ...]:
+        """Run native inference for one stripped query and validate the vector."""
+        vector = self._runtime_session().embed_query(f"{_E5_QUERY_PREFIX}{text}")
+        return tuple(_validated_vector(vector, self._dimensions, "query"))
 
     def _runtime_session(self) -> NativeFastEmbedSession:
         """Publish a session only after acquisition and native initialization finish."""

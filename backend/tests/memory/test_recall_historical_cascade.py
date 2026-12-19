@@ -233,7 +233,6 @@ def test_historical_strict_project_cascade_stops_on_confident_related_match() ->
         "outcome",
         "warnings",
         "matches",
-        "context_pack",
         "trace",
     }
     assert serialized["query"] == "historical architecture decision"

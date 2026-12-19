@@ -99,7 +99,7 @@ def test_readiness_recovers_after_database_returns(
         response = client.get("/health/ready")
         assert response.status_code == 200
         assert response.json()["checks"] == {"app": "ok", "database": "ok"}
-        application.state.lifecycle.start_draining("test drain")
+        application.state.lifecycle.mark_stopping()
         assert client.get("/health/ready").status_code == 503
         assert (
             application.state.lifecycle.snapshot().database_status
