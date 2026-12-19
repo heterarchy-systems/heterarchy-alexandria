@@ -95,6 +95,8 @@ def build_local_mcp_oauth_runtime(
     auth_settings = AuthSettings(
         issuer_url=AnyHttpUrl(issuer),
         resource_server_url=AnyHttpUrl(resource),
+        # Local tokens are always issued for this resource; refuse any other.
+        validate_token_resource=True,
         required_scopes=list(required_scopes),
         client_registration_options=ClientRegistrationOptions(
             enabled=True,

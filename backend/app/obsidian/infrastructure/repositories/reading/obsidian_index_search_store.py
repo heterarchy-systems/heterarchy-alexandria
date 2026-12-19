@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.obsidian.domain.contracts.obsidian_contracts import (
@@ -71,7 +72,7 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
                 candidate_statement.c.note_id,
                 candidate_statement.c.rank,
             )
-            .distinct(candidate_statement.c.note_id)
+            .ext(distinct_on(candidate_statement.c.note_id))
             .order_by(candidate_statement.c.note_id, candidate_statement.c.rank.desc())
             .subquery()
         )
