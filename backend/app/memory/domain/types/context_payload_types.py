@@ -33,6 +33,16 @@ MAX_CONTEXTS_PER_BRIEF = MAX_CONTEXTS_PER_PACK
 type ContextRetrievalSource = Literal["obsidian_vault"]
 
 
+class ContextCandidate(TypedDict, closed=True):
+    """Scope identity candidates considered for one Context recall boundary."""
+
+    workspace_id: str | None
+    project: str | None
+    agent_id: str | None
+    user_id: str | None
+    session_id: str | None
+
+
 class ContextMetadataPayload(TypedDict, extra_items=JSONValue):
     """Known Context metadata fields plus preserved caller extensions."""
 

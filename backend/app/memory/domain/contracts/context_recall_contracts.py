@@ -9,6 +9,7 @@ from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
     ContextScope,
 )
+from app.memory.domain.types.context_payload_types import ContextCandidate
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -28,21 +29,21 @@ class ScopeIdentity:
         Returns:
             Non-null SQL bind values for the validated boundary.
         """
-        candidates = {
-            "workspace_id": self.workspace_id,
-            "project": (
+        candidates = ContextCandidate(
+            workspace_id=self.workspace_id,
+            project=(
                 self.project if ContextScope.PROJECT in self.include_scopes else None
             ),
-            "agent_id": (
+            agent_id=(
                 self.agent_id if ContextScope.AGENT in self.include_scopes else None
             ),
-            "user_id": (
+            user_id=(
                 self.user_id if ContextScope.USER in self.include_scopes else None
             ),
-            "session_id": (
+            session_id=(
                 self.session_id if ContextScope.SESSION in self.include_scopes else None
             ),
-        }
+        )
         return {
             field_name: field_value
             for field_name, field_value in candidates.items()
