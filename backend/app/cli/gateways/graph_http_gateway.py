@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from app.cli.gateways.gateway_url_helpers import require_nonblank
 from app.cli.type_validate.command_option_enums import GraphCareAction
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianRelationType
 from app.shared.types.extra_types import JSONObject, JSONValue
+
+if TYPE_CHECKING:
+    from app.mcp_server.backend_api_client import AlexandriaApiClient
 
 
 class GraphHttpGateway:

@@ -264,6 +264,7 @@ graph_app = typer.Typer(
     help="Audit graph projection health, link issues, and typed note relations.",
     no_args_is_help=True,
     add_completion=False,
+    rich_markup_mode=None,
 )
 graph_app.command("care")(GraphCliCommands.care)
 graph_app.command("relate")(GraphCliCommands.relate)

@@ -332,6 +332,7 @@ compact_app = typer.Typer(
     help="Inspect Memory Steward readiness and Memory Compacts.",
     no_args_is_help=True,
     add_completion=False,
+    rich_markup_mode=None,
 )
 compact_app.command("readiness")(CompactStewardCommands.readiness)
 compact_app.command("refresh")(CompactStewardCommands.refresh)
