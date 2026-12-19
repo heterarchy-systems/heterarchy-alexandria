@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -507,6 +508,75 @@ def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
     assert coordinator.operation_names == [
         "embedding_reindex",
     ]
+    assert coordinator.active_operation is None
+
+
+def test_reindex_embeddings_waits_for_active_obsidian_note_write_lease() -> None:
+    """Background embedding reindex queues behind an active note write instead of failing."""
+    source = _RuntimeSearchSource()
+    provider = _FingerprintCountingProvider()
+    coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+    runtime = create_context_retrieval_runtime(
+        search_sources=[source],
+        retrieval_kernel_provider=create_test_context_retrieval_kernel_provider(),
+        embedding_provider=provider,
+        vector_retrieval_enabled=True,
+        index_maintenance_coordinator=coordinator,
+    )
+
+    async def scheduling_barrier() -> None:
+        loop = asyncio.get_running_loop()
+        barrier: asyncio.Future[None] = loop.create_future()
+        loop.call_soon(barrier.set_result, None)
+        await barrier
+
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        write_entered = asyncio.Event()
+        release_write = asyncio.Event()
+        reindex_started = asyncio.Event()
+        reindex_finished = asyncio.Event()
+
+        async def active_note_write() -> None:
+            async with coordinator.operation(
+                "obsidian_explicit_note_write",
+                wait=True,
+            ):
+                events.append("write-entered")
+                write_entered.set()
+                await release_write.wait()
+                events.append("write-released")
+
+        async def background_embedding_reindex() -> None:
+            await write_entered.wait()
+            reindex_started.set()
+            result = await runtime.maintenance.reindex_embeddings(limit=5)
+            assert result.scanned == 0
+            events.append("reindex-completed")
+            reindex_finished.set()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(active_note_write())
+            await write_entered.wait()
+            group.create_task(background_embedding_reindex())
+            await reindex_started.wait()
+            await scheduling_barrier()
+            await scheduling_barrier()
+            assert not reindex_finished.is_set()
+            assert source.missing_chunk_scans == 0
+            assert coordinator.active_operation == "obsidian_explicit_note_write"
+            release_write.set()
+
+        return events
+
+    events = anyio.run(scenario)
+
+    assert events == [
+        "write-entered",
+        "write-released",
+        "reindex-completed",
+    ]
+    assert source.missing_chunk_scans == 1
     assert coordinator.active_operation is None
 
 

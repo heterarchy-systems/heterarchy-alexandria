@@ -15,6 +15,9 @@ from sqlalchemy import select
 from tests.config_test_data import application_container
 
 from app.main import create_app
+from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
+    FakeEmbeddingProvider,
+)
 from app.memory.domain.entities.context_read_models import ContextReindexResult
 from app.operations.application.maintenance_job_queue import (
     MaintenanceSubmissionRateLimitError,
@@ -34,7 +37,12 @@ from app.operations.infrastructure.postgres_maintenance_job_queue import (
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
     PostgresMaintenanceJobWorkerStore,
 )
+from app.operations.workers.postgres_maintenance_worker import _process_claimed_job
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
+from app.platform.lifecycle.provider_resolution import resolve_provider
+from app.shared.application.index_maintenance_coordinator import (
+    IndexMaintenanceCoordinator,
+)
 from app.shared.infrastructure.database import Database
 
 pytestmark = pytest.mark.usefixtures("restore_default_app_wiring")
@@ -259,6 +267,95 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
             assert dead_lettered.error_summary is not None
         finally:
             await database.shutdown()
+
+    anyio.run(scenario)
+
+
+def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
+    tmp_path: Path,
+) -> None:
+    """Claimed embedding_reindex jobs wait for active note writes instead of failing attempts."""
+
+    async def scenario() -> None:
+        config = _queue_config(max_attempts=3, lease_seconds=10.0)
+        container = application_container(
+            queue_enabled=True,
+            obsidian_vault_path=str(tmp_path / "vault"),
+            obsidian_vault_config_path=str(tmp_path / "vault-config.json"),
+        )
+        container.maintenance_memory.context_maintenance_service.enable_async_mode()
+        container.maintenance_memory.embedding_provider.override(
+            providers.Object(
+                FakeEmbeddingProvider(model_name="worker-wait-test", dimensions=3)
+            )
+        )
+        await resolve_provider(container.init_resources)
+        try:
+            database: Database = await resolve_provider(container.database)
+            coordinator: IndexMaintenanceCoordinator = await resolve_provider(
+                container.index_maintenance_coordinator
+            )
+            queue = PostgresMaintenanceJobQueue(database=database, config=config)
+            worker_store = PostgresMaintenanceJobWorkerStore(
+                database=database, config=config
+            )
+            enqueued = await queue.enqueue(_request(source_id="concurrent-note-write"))
+            claimed = await worker_store.claim_next("worker-wait")
+            assert claimed is not None
+            assert claimed.attempt == 1
+
+            write_entered = asyncio.Event()
+            release_write = asyncio.Event()
+            worker_started = asyncio.Event()
+            worker_done = asyncio.Event()
+
+            async def active_note_write() -> None:
+                async with coordinator.operation(
+                    "obsidian_explicit_note_write",
+                    wait=True,
+                ):
+                    write_entered.set()
+                    await release_write.wait()
+
+            async def run_claimed_worker_job() -> None:
+                await write_entered.wait()
+                worker_started.set()
+                await _process_claimed_job(
+                    claimed=claimed,
+                    config=config,
+                    worker_store=worker_store,
+                    database=database,
+                    container=container,
+                )
+                worker_done.set()
+
+            async def scheduling_barrier() -> None:
+                loop = asyncio.get_running_loop()
+                barrier: asyncio.Future[None] = loop.create_future()
+                loop.call_soon(barrier.set_result, None)
+                await barrier
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(active_note_write())
+                await write_entered.wait()
+                group.create_task(run_claimed_worker_job())
+                await worker_started.wait()
+                await scheduling_barrier()
+                await scheduling_barrier()
+                assert not worker_done.is_set()
+                while_blocked = await queue.get(enqueued.job_id)
+                assert while_blocked is not None
+                assert while_blocked.status is MaintenanceJobStatus.RUNNING
+                assert while_blocked.attempts == 1
+                release_write.set()
+
+            completed = await queue.get(enqueued.job_id)
+            assert completed is not None
+            assert completed.status is MaintenanceJobStatus.SUCCEEDED
+            assert completed.attempts == 1
+            assert completed.error_summary is None
+        finally:
+            await resolve_provider(container.shutdown_resources)
 
     anyio.run(scenario)
 
