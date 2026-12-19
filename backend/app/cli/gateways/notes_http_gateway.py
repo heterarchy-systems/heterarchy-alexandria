@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from app.cli.gateways.gateway_url_helpers import encode_path_segment
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianContextLifecycleStatus,
@@ -13,6 +13,9 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianWriteMatchBy,
 )
 from app.shared.types.extra_types import JSONObject, JSONValue
+
+if TYPE_CHECKING:
+    from app.mcp_server.backend_api_client import AlexandriaApiClient
 
 
 def _strip_write_body_echo(response: JSONValue) -> JSONValue:

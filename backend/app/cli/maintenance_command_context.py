@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from app.cli.output import run_json_command
-from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.platform.config.mcp_config import McpApiConfig
 from app.shared.types.extra_types import JSONValue
+
+if TYPE_CHECKING:
+    from app.mcp_server.backend_api_client import AlexandriaApiClient
 
 
 def build_api_client() -> AlexandriaApiClient:
@@ -16,6 +18,9 @@ def build_api_client() -> AlexandriaApiClient:
     Returns:
         Configured Alexandria backend HTTP client.
     """
+    from app.mcp_server.backend_api_client import AlexandriaApiClient
+    from app.platform.config.mcp_config import McpApiConfig
+
     return AlexandriaApiClient(McpApiConfig.from_env())
 
 

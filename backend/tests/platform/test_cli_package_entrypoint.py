@@ -21,6 +21,26 @@ def test_cli_package_is_executable_from_backend_directory() -> None:
     assert "No module named app.cli.__main__" not in completed.stderr
 
 
+def test_cli_help_does_not_load_the_http_client_or_rich_stack() -> None:
+    """``--help`` must stay cheap: no HTTP client, settings, or rich rendering."""
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from app.cli import main; code = main(['notes', '--help']); "
+            "heavy = sorted({'httpx', 'pydantic', 'anyio', 'rich'} & set(sys.modules)); "
+            "print('HEAVY', heavy); raise SystemExit(code)",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0
+    assert "HEAVY []" in completed.stdout
+    assert "Args:" not in completed.stdout
+
+
 def test_repo_bin_shim_resolves_symlinks_from_external_working_directory(
     tmp_path: Path,
 ) -> None:

@@ -384,6 +384,7 @@ notes_app = typer.Typer(
     help="Read, write, patch, repair, and move Alexandria-managed notes.",
     no_args_is_help=True,
     add_completion=False,
+    rich_markup_mode=None,
 )
 notes_app.command("read")(NotesCrudCommands.read)
 notes_app.command("create")(NotesCrudCommands.create)

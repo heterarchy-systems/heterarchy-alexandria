@@ -345,6 +345,7 @@ ops_app = typer.Typer(
     help="Inspect operational readiness, RAG health, vault rebuilds, and maintenance queues.",
     no_args_is_help=True,
     add_completion=False,
+    rich_markup_mode=None,
 )
 ops_app.command("readiness")(OpsDiagnosticsCommands.readiness)
 ops_app.command("rag-status")(OpsDiagnosticsCommands.rag_status)

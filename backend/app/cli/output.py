@@ -5,9 +5,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Awaitable, Callable
 
-import anyio
-
-from app.mcp_server.backend_api_client import AlexandriaApiError
 from app.shared.serialization.orjson_codec import dumps_pretty_json
 from app.shared.types.extra_types import JSONValue
 
@@ -37,6 +34,11 @@ def run_json_command(
     Returns:
         Process-style exit code.
     """
+    # Imported here so `--help` does not pay for the HTTP client stack (105 ms).
+    import anyio
+
+    from app.mcp_server.backend_api_client import AlexandriaApiError
+
     try:
         payload = anyio.run(operation)
     except AlexandriaApiError as exc:

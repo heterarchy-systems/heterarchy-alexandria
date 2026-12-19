@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from app.cli.gateways.gateway_url_helpers import encode_path_segment, require_nonblank
 from app.cli.type_validate.command_option_enums import MaintenanceQueueAction
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.shared.types.extra_types import JSONObject, JSONValue
+
+if TYPE_CHECKING:
+    from app.mcp_server.backend_api_client import AlexandriaApiClient
 
 
 class OpsStatusHttpGateway:
