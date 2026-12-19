@@ -5,6 +5,7 @@ from __future__ import annotations
 from mcp.server import MCPServer
 
 from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
+from app.mcp_server.tools.tool_errors import backend_errors_for_client
 from app.shared.types.extra_types import JSONValue
 
 
@@ -35,4 +36,5 @@ def register_obsidian_note_tools(
         Returns:
             Parsed note payload, or raw Markdown bytes and hash when ``raw=True``.
         """
-        return await gateway.read_note(note_id=note_id, path=path, raw=raw)
+        with backend_errors_for_client():
+            return await gateway.read_note(note_id=note_id, path=path, raw=raw)

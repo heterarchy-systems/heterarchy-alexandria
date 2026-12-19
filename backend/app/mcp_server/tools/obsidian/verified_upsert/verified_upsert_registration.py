@@ -7,6 +7,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 
 from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
+from app.mcp_server.tools.tool_errors import backend_errors_for_client
 from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema import (
     ObsidianVerifiedUpsertRequestSchema,
     ObsidianVerifiedUpsertResponse,
@@ -40,4 +41,5 @@ def register_verified_upsert_tools(
         Returns:
             Verified upsert receipt with readback and index proof.
         """
-        return await gateway.verified_upsert(request)
+        with backend_errors_for_client():
+            return await gateway.verified_upsert(request)

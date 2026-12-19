@@ -12,6 +12,7 @@ from app.mcp_server.tools.backend_gateway_policy import (
     bounded_search_limit,
 )
 from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
+from app.mcp_server.tools.tool_errors import backend_errors_for_client
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextRecallLifecycleStatus,
@@ -90,28 +91,31 @@ def register_context_brief_tool(
             for pair in (previously_delivered or ())
             if len(pair) == 2
         ]
-        return await gateway.context_brief(
-            ContextBriefRequest(
-                query=query,
-                byte_budget=byte_budget,
-                record_budget=record_budget,
-                previously_delivered=pairs,
-                limit=bounded_search_limit(limit),
-                strategy=strategy,
-                project=project,
-                kind=kind,
-                include_scopes=[] if include_scopes is None else include_scopes,
-                workspace_id=workspace_id,
-                agent_id=agent_id,
-                user_id=user_id,
-                session_id=session_id,
-                include_lifecycle_statuses=(
-                    []
-                    if include_lifecycle_statuses is None
-                    else include_lifecycle_statuses
+        with backend_errors_for_client():
+            return await gateway.context_brief(
+                ContextBriefRequest(
+                    query=query,
+                    byte_budget=byte_budget,
+                    record_budget=record_budget,
+                    previously_delivered=pairs,
+                    limit=bounded_search_limit(limit),
+                    strategy=strategy,
+                    project=project,
+                    kind=kind,
+                    include_scopes=[] if include_scopes is None else include_scopes,
+                    workspace_id=workspace_id,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    session_id=session_id,
+                    include_lifecycle_statuses=(
+                        []
+                        if include_lifecycle_statuses is None
+                        else include_lifecycle_statuses
+                    ),
+                    prefer_memory_functions=(
+                        []
+                        if prefer_memory_functions is None
+                        else prefer_memory_functions
+                    ),
                 ),
-                prefer_memory_functions=(
-                    [] if prefer_memory_functions is None else prefer_memory_functions
-                ),
-            ),
-        )
+            )

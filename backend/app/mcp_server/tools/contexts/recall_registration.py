@@ -7,6 +7,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 
 from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
+from app.mcp_server.tools.tool_errors import backend_errors_for_client
 from app.memory.interface.schemas.context.recall_request_schema import (
     RecallRequestSchema,
 )
@@ -42,4 +43,5 @@ def register_high_level_recall_tool(
         Returns:
             Typed recall response with provenance and diagnostics.
         """
-        return await gateway.recall(request)
+        with backend_errors_for_client():
+            return await gateway.recall(request)

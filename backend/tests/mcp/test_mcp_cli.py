@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 from enum import StrEnum
 
-import click
+from typer.core import TyperGroup
 from typer.main import get_command
 
 from app import cli
@@ -48,7 +48,7 @@ class FakeMcpServer:
 def test_cli_registers_canonical_command_groups_without_memory_steward(capsys) -> None:
     """Top-level CLI should register the 5 canonical groups and exclude retired memory-steward."""
     root_command = get_command(cli_app)
-    assert isinstance(root_command, click.Group)
+    assert isinstance(root_command, TyperGroup)
     registered_groups = set(root_command.commands)
     assert "memory-steward" not in registered_groups
     assert registered_groups == {"mcp", "compact", "notes", "graph", "ops"}

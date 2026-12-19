@@ -56,7 +56,9 @@ def prefer_memory_function_matches(
         for _, match in sorted(
             enumerate(matches),
             key=lambda item: (
-                priority.get(item[1].context.memory_function, fallback_priority),
+                fallback_priority
+                if item[1].context.memory_function is None
+                else priority.get(item[1].context.memory_function, fallback_priority),
                 item[0],
             ),
         )

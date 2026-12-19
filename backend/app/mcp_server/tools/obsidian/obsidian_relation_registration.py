@@ -7,6 +7,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 
 from app.mcp_server.tools.mcp_backend_gateway import McpBackendGateway
+from app.mcp_server.tools.tool_errors import backend_errors_for_client
 from app.obsidian.interface.schemas.obsidian.obsidian_relation_schema import (
     ObsidianRelateRequestSchema,
     ObsidianRelateResponse,
@@ -40,4 +41,5 @@ def register_obsidian_relation_tools(
         Returns:
             Relation mutation and verification response.
         """
-        return await gateway.relate(request)
+        with backend_errors_for_client():
+            return await gateway.relate(request)

@@ -84,7 +84,7 @@ def _stale_embedding_condition(
 
 def _fingerprint_branch(
     condition: ColumnElement[bool],
-) -> Select[tuple[str]]:
+) -> Select[str]:
     """Build one B-tree indexable embedding-fingerprint existence branch.
 
     Args:

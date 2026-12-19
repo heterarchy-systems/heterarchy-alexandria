@@ -6,8 +6,8 @@ import re
 import sys
 from collections.abc import Sequence
 
-import click
 import typer
+from typer.exceptions import TyperException
 from typer.main import get_command
 
 from app.cli.commands import compact_app, graph_app, notes_app, ops_app
@@ -26,16 +26,20 @@ app.add_typer(graph_app, name="graph")
 app.add_typer(ops_app, name="ops")
 
 
-def _summary_only_help(command: click.Command) -> click.Command:
-    """Drop docstring Args/Returns sections; the options list already covers them."""
-    if command.help:
-        command.help = re.split(
-            r"\n\s*(?:Args|Returns|Raises):", command.help, maxsplit=1
-        )[0].rstrip()
-    if isinstance(command, click.Group):
-        for subcommand in command.commands.values():
-            _summary_only_help(subcommand)
-    return command
+def _use_summary_help(typer_app: typer.Typer) -> None:
+    """Show only each docstring summary; the options list already covers Args."""
+    for command in typer_app.registered_commands:
+        doc = command.help or (command.callback.__doc__ if command.callback else None)
+        if doc:
+            command.help = re.split(r"\n\s*(?:Args|Returns|Raises):", doc, maxsplit=1)[
+                0
+            ].strip()
+    for group in typer_app.registered_groups:
+        if group.typer_instance is not None:
+            _use_summary_help(group.typer_instance)
+
+
+_use_summary_help(app)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -48,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         Process-style exit code.
     """
     try:
-        result = _summary_only_help(get_command(app)).main(
+        result = get_command(app).main(
             args=list(argv) if argv is not None else None,
             prog_name="heterarchy-alexandria",
             standalone_mode=False,
@@ -57,8 +61,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return result
     except typer.Exit as exc:
         return exc.exit_code or 0
-    except click.ClickException as exc:
-        exc.show(file=sys.stderr)
+    except TyperException as exc:
+        print(f"Error: {exc.format_message()}", file=sys.stderr)
         return exc.exit_code
     except (ValueError, OSError) as exc:
         print(f"Alexandria CLI error: {exc}", file=sys.stderr)
