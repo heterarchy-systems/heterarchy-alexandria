@@ -143,6 +143,9 @@ class InProcessMcpBackendGateway:
                     byte_budget=request.byte_budget,
                     record_budget=request.record_budget,
                     previously_delivered=tuple(request.previously_delivered),
+                    include_daily_compacts=request.include_daily_compacts,
+                    created_after=request.created_after,
+                    created_before=request.created_before,
                 )
                 return schema_payload(ContextBriefResponse.model_validate(brief))
             except Exception as exc:

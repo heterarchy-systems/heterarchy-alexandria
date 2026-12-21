@@ -22,6 +22,7 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     _recall_visibility_conditions,
     obsidian_scope_recall_clause,
+    recall_note_clause,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
@@ -74,6 +75,7 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
             .where(
                 ObsidianFileORM.note_id.in_(unique_ids),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
+                recall_note_clause(recall_filter),
             )
             .where(obsidian_scope_recall_clause(scope_filter))
         )

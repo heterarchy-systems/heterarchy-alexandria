@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
@@ -59,6 +60,10 @@ class ContextRecallFilter:
     kind: ContextKind | None
     scope_identity: ScopeIdentity
     lifecycle_statuses: tuple[ContextRecallLifecycleStatus, ...] | None
+    # Daily temporal compacts summarize everything, so they flood unrelated recall.
+    include_daily_compacts: bool = False
+    created_after: datetime | None = None
+    created_before: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

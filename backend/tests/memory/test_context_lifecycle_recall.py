@@ -212,3 +212,63 @@ def test_search_request_accepts_explicit_administrative_lifecycle_statuses() -> 
     )
 
     assert request.include_lifecycle_statuses == ["SUPERSEDED", "ARCHIVED"]
+
+
+def test_daily_compacts_hidden_by_default_and_created_window_filters(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> tuple[list[str], list[str], list[str]]:
+        async with (
+            _temporary_database(tmp_path / "daily.db") as database,
+            database.session() as session,
+        ):
+            service = create_context_services(
+                session=session,
+                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+            )
+            vault_path = tmp_path / "vault"
+            await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="daily_compact",
+                title="2026-10-09 Daily Memory Compact",
+                body="# Daily\n\ncrypto weekly decision evidence summary",
+                extra_frontmatter={
+                    "document_type": "temporal-memory-compact",
+                    "compact_granularity": "daily",
+                    "created_at": "2026-10-09T15:00:00+00:00",
+                },
+            )
+            await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="weekly_decision",
+                title="2026-12 W02 Crypto Weekly Decision Memory",
+                body="# W02\n\ncrypto weekly decision evidence summary",
+                extra_frontmatter={"created_at": "2026-12-12T07:12:51+00:00"},
+            )
+
+            async def ids(**filters: object) -> list[str]:
+                pack = await service.retrieval.search(
+                    query="crypto weekly decision evidence",
+                    strategy=RagStrategy.FTS_ONLY,
+                    limit=10,
+                    **filters,
+                )
+                return sorted(match.context.id for match in pack.matches)
+
+            return (
+                await ids(),
+                await ids(include_daily_compacts=True),
+                await ids(
+                    include_daily_compacts=True,
+                    created_after=datetime(2026, 12, 6, 15, tzinfo=UTC),
+                    created_before=datetime(2026, 12, 13, 15, tzinfo=UTC),
+                ),
+            )
+
+    default_ids, with_daily_ids, windowed_ids = anyio.run(scenario)
+
+    assert default_ids == ["obsidian:weekly_decision"]
+    assert with_daily_ids == ["obsidian:daily_compact", "obsidian:weekly_decision"]
+    assert windowed_ids == ["obsidian:weekly_decision"]

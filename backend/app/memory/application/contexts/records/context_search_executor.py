@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
@@ -106,6 +107,9 @@ class ContextSearchExecutor:
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
         prefer_memory_functions: list[MemoryFunction] | None,
         render_pack: bool = True,
+        include_daily_compacts: bool = False,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
     ) -> ContextPack:
         """Execute the shared Context retrieval pipeline.
 
@@ -123,6 +127,9 @@ class ContextSearchExecutor:
             include_lifecycle_statuses: Optional administrative lifecycle filters.
             prefer_memory_functions: Optional soft functional-memory preference.
             render_pack: Whether to render markdown ``context_pack`` text.
+            include_daily_compacts: Whether daily temporal compacts are recallable.
+            created_after: Inclusive lower bound on note creation time.
+            created_before: Exclusive upper bound on note creation time.
 
         Returns:
             Retrieved and ranked Context pack with warnings and rendered pack text.
@@ -187,6 +194,9 @@ class ContextSearchExecutor:
                 if include_lifecycle_statuses is None
                 else tuple(include_lifecycle_statuses)
             ),
+            include_daily_compacts=include_daily_compacts,
+            created_after=created_after,
+            created_before=created_before,
         )
         warnings: list[str] = []
         if effective is not RagStrategy.FTS_ONLY:

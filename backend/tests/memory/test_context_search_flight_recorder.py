@@ -357,8 +357,17 @@ def test_brief_dispatches_through_search_owner(
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
         render_pack: bool = True,
+        **note_filters: object,
     ) -> ContextPack:
-        del kind, include_scopes, workspace_id, agent_id, user_id, session_id
+        del (
+            kind,
+            include_scopes,
+            workspace_id,
+            agent_id,
+            user_id,
+            session_id,
+            note_filters,
+        )
         del include_lifecycle_statuses, prefer_memory_functions
         calls.append((query, strategy, limit, project, render_pack))
         return pack
