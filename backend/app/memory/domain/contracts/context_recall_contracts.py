@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -18,7 +19,7 @@ class ScopeIdentity:
     """Validated scope and identity constraints shared by recall sources.
 
     PROJECT with ``project=None`` means every project; only
-    ``with_all_projects`` builds that boundary.
+    ``project_less_scope_boundary`` builds that boundary.
     """
 
     include_scopes: tuple[ContextScope, ...]
@@ -136,16 +137,29 @@ def validated_scope_identity(
     )
 
 
-def with_all_projects(scope: ScopeIdentity) -> ScopeIdentity:
-    """Widen a project-less GLOBAL boundary to PROJECT notes of every project.
+def project_less_scope_boundary(
+    include_scopes: Sequence[ContextScope],
+    project: str | None,
+    build: Callable[[tuple[ContextScope, ...]], ScopeIdentity],
+) -> ScopeIdentity:
+    """Build a scope boundary where PROJECT without a project means every project.
+
+    Identity validation requires a project for PROJECT, so a project-less
+    boundary is validated without it and PROJECT is restored afterwards.
 
     Args:
-        scope: Validated boundary built without a project.
+        include_scopes: Requested recall scopes.
+        project: Optional project identity.
+        build: Validating identity builder for a scope tuple.
 
     Returns:
-        The same boundary that also matches PROJECT-scoped notes of any project.
+        Validated scope boundary.
     """
-    return replace(scope, include_scopes=(*scope.include_scopes, ContextScope.PROJECT))
+    scopes = tuple(dict.fromkeys(include_scopes))
+    if project is not None or ContextScope.PROJECT not in scopes:
+        return build(scopes)
+    rest = tuple(scope for scope in scopes if scope is not ContextScope.PROJECT)
+    return replace(build(rest or (ContextScope.GLOBAL,)), include_scopes=scopes)
 
 
 def _normalized_identity(value: str | None) -> str | None:

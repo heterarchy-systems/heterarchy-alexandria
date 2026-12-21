@@ -28,7 +28,7 @@ from app.memory.application.retrieval.recall.recall_request_cache import (
 from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
-    with_all_projects,
+    project_less_scope_boundary,
 )
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
@@ -145,13 +145,8 @@ class ContextSearchExecutor:
             enum_value(value=scope, enum_type=ContextScope, field_name="include_scopes")
             for scope in (include_scopes or [])
         ]
-        all_projects = not include_scopes and project is None
         if not include_scopes:
-            include_scopes = (
-                [ContextScope.GLOBAL]
-                if project is None
-                else [ContextScope.PROJECT, ContextScope.GLOBAL]
-            )
+            include_scopes = [ContextScope.PROJECT, ContextScope.GLOBAL]
         if include_lifecycle_statuses is not None:
             include_lifecycle_statuses = [
                 enum_value(
@@ -170,19 +165,21 @@ class ContextSearchExecutor:
         )
         effective = selection.strategy
         try:
-            scope_filter = cached_scope_identity(
-                include_scopes=tuple(include_scopes),
-                project=project,
-                workspace_id=workspace_id,
-                agent_id=agent_id,
-                user_id=user_id,
-                session_id=session_id,
+            scope_filter = project_less_scope_boundary(
+                include_scopes,
+                project,
+                lambda scopes: cached_scope_identity(
+                    include_scopes=scopes,
+                    project=project,
+                    workspace_id=workspace_id,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    session_id=session_id,
+                ),
             )
         except ValueError as exc:
             raise MemoryContextValidationError(str(exc)) from exc
-        if all_projects:
-            scope_filter = with_all_projects(scope_filter)
-            include_scopes = list(scope_filter.include_scopes)
+        include_scopes = list(scope_filter.include_scopes)
         recall_filter = ContextRecallFilter(
             limit=limit,
             kind=kind,

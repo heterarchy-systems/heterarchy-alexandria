@@ -329,16 +329,14 @@ def _service(
     )
 
 
-def test_auto_skips_unavailable_identity_lanes_and_strict_rejects_missing_identity() -> (
-    None
-):
+def test_auto_without_project_searches_every_project_and_strict_rejects_it() -> None:
     search = _SearchFake(lambda _strategy, _project: [])
     service = _service(search)
 
     async def scenario() -> None:
         auto = await service.recall(RecallRequest(query="missing identity"))
         assert auto.outcome is RecallOutcome.SEARCH_EXHAUSTED
-        assert "PROJECT:identity_unavailable" in auto.trace.skipped_scopes
+        assert "PROJECT:identity_unavailable" not in auto.trace.skipped_scopes
         assert "USER:identity_unavailable" in auto.trace.skipped_scopes
         with pytest.raises(MemoryContextValidationError, match="MISSING_PROJECT"):
             await service.recall(
@@ -350,8 +348,9 @@ def test_auto_skips_unavailable_identity_lanes_and_strict_rejects_missing_identi
             )
 
     anyio.run(scenario)
-    assert search.calls
-    assert all(ContextScope.PROJECT not in call[2] for call in search.calls)
+    assert search.calls == [
+        (RagStrategy.HYBRID, None, (ContextScope.PROJECT, ContextScope.GLOBAL))
+    ]
 
 
 def test_semantic_lane_is_attempted_after_empty_fts() -> None:
@@ -1151,7 +1150,7 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
         for stage in auto_primary_and_related.trace.stages
     )
     assert search.calls == [
-        (RagStrategy.HYBRID, None, (ContextScope.GLOBAL,)),
+        (RagStrategy.HYBRID, None, (ContextScope.PROJECT, ContextScope.GLOBAL)),
         (RagStrategy.HYBRID, "alexandria", (ContextScope.PROJECT,)),
         (RagStrategy.HYBRID, "forge", (ContextScope.PROJECT,)),
         (RagStrategy.HYBRID, "Heterarchy", (ContextScope.GLOBAL,)),

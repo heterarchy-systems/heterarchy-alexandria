@@ -42,8 +42,9 @@ Brief/recall filters worth knowing:
 - For time-bounded questions ("last week", "2nd week of December"), resolve the
   dates yourself and pass `created_after`/`created_before` as ISO-8601 with a
   timezone.
-- Weak vector-only neighbours are dropped, so an empty result is an honest "no
-  confident match", not a cue to keep rephrasing the same query.
+- Weak vector-only neighbours are dropped. An empty result means no confident
+  match for that query, not that the note is missing; try an exact selector or
+  a different angle rather than rephrasing the same query.
 
 An `exact_selector` has one of `note_id`, `path`, or `logical_identity`. A known
 exact source is preferable to repeating broad searches. Degraded retrieval or
