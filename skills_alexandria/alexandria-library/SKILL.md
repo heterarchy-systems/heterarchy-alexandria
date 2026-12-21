@@ -30,7 +30,10 @@ hash/provenance.
 Use `alexandria_recall` with `scope_mode="AUTO"` when multi-scope routing or a
 remaining gap needs it. Supply available workspace/project/agent/session/user
 identities; inspect skipped lanes, effective strategy, trace and nullable
-provenance. AUTO can include its declared global fallback. For strict
+provenance. AUTO searches the given project (or every project when none is
+given) together with GLOBAL in one stage. An `outcome` of
+`NO_CONFIDENT_MATCH` can still carry a correct top match just below the
+confidence gate; read the top result before rephrasing. For strict
 project-only recall, use `scope_mode="STRICT"`, `project`, and
 `include_scopes=["PROJECT"]`; inspect returned scope evidence.
 
