@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from mcp.server import MCPServer
 
@@ -58,6 +59,9 @@ def register_context_brief_tool(
         session_id: str | None = None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
+        include_daily_compacts: bool = False,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
     ) -> JSONValue:
         """Build a budgeted model-delivery context brief with repetition control.
 
@@ -82,6 +86,11 @@ def register_context_brief_tool(
             session_id: Optional session filter.
             include_lifecycle_statuses: Optional administrative lifecycle filter.
             prefer_memory_functions: Optional soft functional-memory preference.
+            include_daily_compacts: Include daily Memory Compact summaries; off
+                by default because they match almost any query.
+            created_after: Only notes created at or after this ISO-8601 instant
+                with timezone. Resolve relative dates ("last week") yourself.
+            created_before: Only notes created before this ISO-8601 instant.
 
         Returns:
             Backend budgeted brief response payload.
@@ -117,5 +126,8 @@ def register_context_brief_tool(
                         if prefer_memory_functions is None
                         else prefer_memory_functions
                     ),
+                    include_daily_compacts=include_daily_compacts,
+                    created_after=created_after,
+                    created_before=created_before,
                 ),
             )

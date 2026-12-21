@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from sqlalchemy import DateTime, and_, cast, func, true
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.memory.domain.contracts.context_recall_contracts import (
+    ContextRecallFilter,
     ScopeIdentity,
 )
 from app.memory.domain.event_enum.context_enums import (
@@ -57,6 +59,44 @@ def obsidian_scope_recall_clause(
         ),
         scope_filter,
     )
+
+
+def recall_note_clause(recall_filter: ContextRecallFilter) -> ColumnElement[bool]:
+    """Build query-time note predicates for daily compacts and the created window.
+
+    Kept out of ``_recall_visibility_conditions`` because embedding maintenance
+    shares that helper and must keep embedding daily compacts.
+
+    Args:
+        recall_filter: Validated Context recall filter.
+
+    Returns:
+        SQLAlchemy boolean predicate over Obsidian note rows.
+    """
+    frontmatter = ObsidianFileORM.frontmatter_json
+    conditions: list[ColumnElement[bool]] = []
+    if not recall_filter.include_daily_compacts:
+        conditions.append(
+            frontmatter["compact_granularity"].as_string().is_distinct_from("daily")
+        )
+        conditions.append(
+            frontmatter["document_type"]
+            .as_string()
+            .is_distinct_from("daily-temporal-compact")
+        )
+    # Mirrors ContextRecord.created_at: frontmatter created_at, else file mtime.
+    created_at = func.coalesce(
+        cast(
+            func.nullif(frontmatter["created_at"].as_string(), ""),
+            DateTime(timezone=True),
+        ),
+        ObsidianFileORM.modified_at,
+    )
+    if recall_filter.created_after is not None:
+        conditions.append(created_at >= recall_filter.created_after)
+    if recall_filter.created_before is not None:
+        conditions.append(created_at < recall_filter.created_before)
+    return and_(true(), *conditions)
 
 
 def _recall_visibility_conditions(

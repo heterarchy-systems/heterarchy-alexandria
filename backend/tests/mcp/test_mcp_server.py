@@ -106,6 +106,7 @@ def test_mcp_client_sends_backend_http_without_custom_auth_headers() -> None:
         "limit": 3,
         "byte_budget": 2048,
         "record_budget": 2,
+        "include_daily_compacts": False,
     }
 
 

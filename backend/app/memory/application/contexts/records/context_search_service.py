@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
@@ -128,6 +129,9 @@ class ContextSearchService(ContextTemporalSearchPort):
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
         render_pack: bool = True,
+        include_daily_compacts: bool = False,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
     ) -> ContextPack:
         """Return a Context pack for one query.
 
@@ -145,6 +149,9 @@ class ContextSearchService(ContextTemporalSearchPort):
             include_lifecycle_statuses: Optional administrative lifecycle filter.
             prefer_memory_functions: Optional soft functional-memory preference.
             render_pack: Whether to render markdown ``context_pack`` text.
+            include_daily_compacts: Whether daily temporal compacts are recallable.
+            created_after: Inclusive lower bound on note creation time.
+            created_before: Exclusive upper bound on note creation time.
 
         Returns:
             Context pack containing retrieved matches and warnings.
@@ -163,6 +170,9 @@ class ContextSearchService(ContextTemporalSearchPort):
             include_lifecycle_statuses=include_lifecycle_statuses,
             prefer_memory_functions=prefer_memory_functions,
             render_pack=render_pack,
+            include_daily_compacts=include_daily_compacts,
+            created_after=created_after,
+            created_before=created_before,
         )
 
     async def context_brief(
@@ -182,6 +192,9 @@ class ContextSearchService(ContextTemporalSearchPort):
         byte_budget: int = MAX_CONTEXT_BRIEF_BYTES,
         record_budget: int = MAX_CONTEXTS_PER_BRIEF,
         previously_delivered: Sequence[tuple[str, str]] = (),
+        include_daily_compacts: bool = False,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
     ) -> ContextBriefPayload:
         """Run the normal search path and derive a budgeted delivery brief.
 
@@ -207,6 +220,9 @@ class ContextSearchService(ContextTemporalSearchPort):
             record_budget: Maximum number of delivered context entries.
             previously_delivered: ``(context_id, content_hash)`` pairs already
                 delivered to the same consumer by earlier briefs.
+            include_daily_compacts: Whether daily temporal compacts are recallable.
+            created_after: Inclusive lower bound on note creation time.
+            created_before: Exclusive upper bound on note creation time.
 
         Returns:
             Identity-free brief payload with exact byte accounting.
@@ -231,6 +247,9 @@ class ContextSearchService(ContextTemporalSearchPort):
                 include_lifecycle_statuses=include_lifecycle_statuses,
                 prefer_memory_functions=prefer_memory_functions,
                 render_pack=False,
+                include_daily_compacts=include_daily_compacts,
+                created_after=created_after,
+                created_before=created_before,
             )
             if use_current_filter:
                 temporal_service = MemoryTemporalRecallService(self)
@@ -271,6 +290,9 @@ class ContextSearchService(ContextTemporalSearchPort):
                         include_lifecycle_statuses=include_lifecycle_statuses,
                         prefer_memory_functions=prefer_memory_functions,
                         render_pack=False,
+                        include_daily_compacts=include_daily_compacts,
+                        created_after=created_after,
+                        created_before=created_before,
                     )
                     temporal_pack = await temporal_service.apply_view(
                         backfill_pack,

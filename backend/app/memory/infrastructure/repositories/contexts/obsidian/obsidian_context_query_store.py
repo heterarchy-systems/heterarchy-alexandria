@@ -7,7 +7,7 @@ from itertools import batched
 from typing import cast
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Float, bindparam, select
+from sqlalchemy import Float, and_, bindparam, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -38,6 +38,7 @@ from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_poli
     _candidate_limit,
     _recall_visibility_conditions,
     obsidian_scope_recall_clause,
+    recall_note_clause,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
@@ -81,7 +82,10 @@ class ObsidianContextQueryStore:
         """
         recall_filter = recall.recall_filter
         scope_filter = recall_filter.scope_identity
-        scope_predicate = obsidian_scope_recall_clause(scope_filter)
+        scope_predicate = and_(
+            obsidian_scope_recall_clause(scope_filter),
+            recall_note_clause(recall_filter),
+        )
         included_statuses = list(
             ContextRecallLifecycleStatus.obsidian_values(
                 recall_filter.lifecycle_statuses
@@ -238,6 +242,7 @@ class ObsidianContextQueryStore:
                 ObsidianChunkORM.embedding_fingerprint_key
                 == bindparam("fingerprint_key"),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
+                recall_note_clause(recall_filter),
             )
             .order_by(distance.asc())
             .limit(bindparam("limit"))

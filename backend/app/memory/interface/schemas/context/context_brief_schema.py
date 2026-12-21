@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
 from app.memory.domain.event_enum.context_enums import RagStrategy
 from app.memory.domain.types.context_payload_types import (
@@ -12,7 +12,12 @@ from app.memory.domain.types.context_payload_types import (
 from app.memory.interface.schemas.context.context_search_schema import (
     ContextSearchRequest,
 )
-from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
+from app.shared.schemas.common_schemas import (
+    StrictSchemaModel,
+    exclude_none_field,
+    schema_list_default,
+)
+from app.shared.schemas.datetime_schemas import AwareTimestamp
 
 _DeliveredIdentityKey = Annotated[
     str,
@@ -52,6 +57,48 @@ class ContextBriefRequest(ContextSearchRequest):
             "into already-delivered markers."
         ),
     ] = schema_list_default()
+    include_daily_compacts: Annotated[
+        bool,
+        Field(
+            description="Include daily Memory Compact summaries. Off by default "
+            "because they match almost any query; turn on only to ask what "
+            "happened on specific days."
+        ),
+    ] = False
+    created_after: Annotated[
+        AwareTimestamp | None,
+        Field(
+            description="Only notes created at or after this ISO-8601 instant "
+            "(timezone required), e.g. 2026-12-07T00:00:00+09:00."
+        ),
+        exclude_none_field(),
+    ] = None
+    created_before: Annotated[
+        AwareTimestamp | None,
+        Field(
+            description="Only notes created before this ISO-8601 instant "
+            "(timezone required)."
+        ),
+        exclude_none_field(),
+    ] = None
+
+    @model_validator(mode="after")
+    def validate_created_window(self) -> ContextBriefRequest:
+        """Reject an empty or inverted creation window.
+
+        Returns:
+            Validated brief request.
+
+        Raises:
+            ValueError: When ``created_after`` is not before ``created_before``.
+        """
+        if (
+            self.created_after is not None
+            and self.created_before is not None
+            and self.created_after >= self.created_before
+        ):
+            raise ValueError("created_after must be earlier than created_before")
+        return self
 
 
 class ContextRefetchReferenceResponse(StrictSchemaModel):
