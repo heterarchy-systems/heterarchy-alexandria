@@ -1,8 +1,7 @@
 """Budgeted model-delivery brief with repetition suppression over Context Packs.
 
 ``build_context_brief`` derives a delivery brief from the same retrieval
-matches that feed :func:`app.memory.application.retrieval.context_pack.build_context_pack`;
-it never runs retrieval itself. Budget accounting is exact utf-8 byte
+matches that ``select_pack_matches`` keeps; it never runs retrieval itself. Budget accounting is exact utf-8 byte
 accounting; the optional token figure is a labeled rough estimate.
 
 Self-amplification guard: the builder takes ``list[ContextSearchMatch]`` as

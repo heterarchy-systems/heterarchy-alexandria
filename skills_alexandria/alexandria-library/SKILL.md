@@ -34,6 +34,17 @@ provenance. AUTO can include its declared global fallback. For strict
 project-only recall, use `scope_mode="STRICT"`, `project`, and
 `include_scopes=["PROJECT"]`; inspect returned scope evidence.
 
+Brief/recall filters worth knowing:
+- Omitting both `project` and `include_scopes` searches GLOBAL notes and every
+  project. Name a project only when the answer must come from it.
+- Daily compacts are hidden by default because they match almost anything; set
+  `include_daily_compacts=true` only for "what happened that day" questions.
+- For time-bounded questions ("last week", "2nd week of December"), resolve the
+  dates yourself and pass `created_after`/`created_before` as ISO-8601 with a
+  timezone.
+- Weak vector-only neighbours are dropped, so an empty result is an honest "no
+  confident match", not a cue to keep rephrasing the same query.
+
 An `exact_selector` has one of `note_id`, `path`, or `logical_identity`. A known
 exact source is preferable to repeating broad searches. Degraded retrieval or
 an empty result does not prove source loss. Expand the graph only from a seed
@@ -59,6 +70,16 @@ nested `request` arguments; `alexandria_context_brief` and `alexandria_read_note
 use flat arguments. Inspect the deployed registered schema; do not wrap every
 tool indiscriminately. Read [Composite examples](references/composite-operations.md)
 only when writing logical outputs, creating relations, or verifying notes.
+
+## Record what was decided
+
+Memory that is never written cannot be recalled. Before ending work that
+produced a durable outcome, such as a merged fix and its root cause, a design
+decision and its rejected alternative, or a deployment gotcha, record it with
+`alexandria_verified_upsert`. Use a stable logical key per topic, the real
+project, and a short body: what changed, why, and where (commit/PR). Skip
+routine edits, in-progress state, and anything the repo or git history already
+states plainly. Never store secrets or credentials.
 
 ## Evidence and availability
 

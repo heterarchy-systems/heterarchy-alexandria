@@ -50,13 +50,11 @@ def test_database_request_session_reuses_request_bound_session() -> None:
     assert anyio.run(scenario) is True
 
 
-def test_postgres_database_uses_bounded_pool_and_dialect_flags() -> None:
+def test_postgres_database_uses_bounded_pool() -> None:
     """PostgreSQL engines should expose bounded pooling without opening a connection."""
     database = Database(database_url=os.environ["DATABASE_URL"])
     try:
         pool = database.engine.pool
-        assert database.dialect_name == "postgresql"
-        assert database.is_postgresql is True
         assert pool.size() == postgres_database_policy.POSTGRES_POOL_SIZE
         assert pool._max_overflow == postgres_database_policy.POSTGRES_MAX_OVERFLOW
         assert pool._timeout == postgres_database_policy.POSTGRES_POOL_TIMEOUT_SECONDS

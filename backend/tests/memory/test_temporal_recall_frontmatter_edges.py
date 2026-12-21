@@ -137,7 +137,6 @@ def _pack(*matches: ContextSearchMatch) -> ContextPack:
         warnings=(),
         recall_scopes=(ContextScope.PROJECT,),
         matches=matches,
-        context_pack="",
     )
 
 

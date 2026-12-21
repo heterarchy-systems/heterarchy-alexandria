@@ -10,31 +10,6 @@ from app.memory.domain.entities.context_read_models import ContextSearchMatch
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ContextRetrievalFusionTrace:
-    """Deterministic statistics from one native Hybrid fusion execution."""
-
-    fts_input_count: int
-    vector_input_count: int
-    fts_unique_count: int
-    vector_unique_count: int
-    fts_duplicate_count: int
-    vector_duplicate_count: int
-    fused_candidate_count: int
-    cross_lane_count: int
-    returned_count: int
-    representative_fts_count: int
-    representative_vector_count: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ContextRetrievalMergeTraceResult:
-    """Hybrid matches paired with the native fusion diagnostics that produced them."""
-
-    matches: tuple[ContextSearchMatch, ...]
-    trace: ContextRetrievalFusionTrace
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ContextStitchCandidateInput:
     """Byte sizes and section-continuity flags for one seed chunk and its ±1 neighbors."""
 
@@ -93,24 +68,6 @@ class IContextRetrievalKernelProvider(ABC):
 
         Returns:
             Hybrid-ranked Context matches mapped to the existing read model.
-        """
-
-    @abstractmethod
-    def merge_with_trace(
-        self,
-        fts_matches: list[ContextSearchMatch],
-        vector_matches: list[ContextSearchMatch],
-        limit: int,
-    ) -> ContextRetrievalMergeTraceResult:
-        """Return hybrid-ranked matches and deterministic native fusion diagnostics.
-
-        Args:
-            fts_matches: Already-filtered FTS lane in source rank order.
-            vector_matches: Already-filtered vector lane in source rank order.
-            limit: Maximum final result count.
-
-        Returns:
-            Hybrid-ranked matches paired with native fusion diagnostics.
         """
 
     @abstractmethod

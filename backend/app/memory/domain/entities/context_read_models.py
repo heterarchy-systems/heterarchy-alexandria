@@ -174,7 +174,6 @@ class ContextPack:
     warnings: tuple[str, ...]
     recall_scopes: tuple[ContextScope, ...]
     matches: tuple[ContextSearchMatch, ...]
-    context_pack: str
 
     def __post_init__(self) -> None:
         """Normalize context-pack collections to immutable values."""

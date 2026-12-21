@@ -9,7 +9,6 @@ from pydantic import TypeAdapter, ValidationError
 from app.memory.application.contexts.records.context_service_ports import (
     ContextTemporalSearchPort,
 )
-from app.memory.application.retrieval.context_pack import build_context_pack
 from app.memory.application.retrieval.temporal.memory_temporal_recall_policy import (
     include_temporal_match,
     state_is_current,
@@ -91,7 +90,6 @@ class MemoryTemporalRecallService:
         self,
         pack: ContextPack,
         request: MemoryTemporalRecallRequest,
-        render_pack: bool = True,
     ) -> MemoryTemporalRecallPack:
         """Apply current, historical, or all-state policy to an existing pack.
 
@@ -101,7 +99,6 @@ class MemoryTemporalRecallService:
         Args:
             pack: Ranked candidate Context pack.
             request: Temporal filter parameters.
-            render_pack: Whether to render markdown ``context_pack`` text.
 
         Returns:
             Temporal recall pack with filtered matches and rendered pack text.
@@ -138,7 +135,6 @@ class MemoryTemporalRecallService:
             )
             if len(matches) >= request.limit:
                 break
-        underlying_matches = [item.match for item in matches]
         return MemoryTemporalRecallPack(
             query=query,
             mode=request.mode,
@@ -152,9 +148,6 @@ class MemoryTemporalRecallService:
             warnings=tuple(warnings),
             recall_scopes=tuple(pack.recall_scopes),
             matches=tuple(matches),
-            context_pack=(
-                build_context_pack(query, underlying_matches) if render_pack else ""
-            ),
         )
 
 

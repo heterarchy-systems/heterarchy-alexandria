@@ -49,4 +49,3 @@ class MemoryTemporalRecallPack:
     warnings: tuple[str, ...]
     recall_scopes: tuple[ContextScope, ...]
     matches: tuple[MemoryTemporalRecallMatch, ...]
-    context_pack: str

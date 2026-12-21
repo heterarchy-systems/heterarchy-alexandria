@@ -80,8 +80,6 @@ class _HealthyPostgresSession:
 
 
 class _HealthyPostgresDatabase:
-    dialect_name = "postgresql"
-
     def session_factory(self):
         return _HealthyPostgresSession
 

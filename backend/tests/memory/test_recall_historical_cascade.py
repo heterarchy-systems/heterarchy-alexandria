@@ -101,7 +101,6 @@ class _HistoricalTemporalFake:
             warnings=(),
             recall_scopes=request.include_scopes,
             matches=matches,
-            context_pack=("Historical related memory." if matches else ""),
         )
 
 

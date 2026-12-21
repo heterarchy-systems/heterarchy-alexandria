@@ -45,8 +45,7 @@ use pyo3::pybacked::PyBackedStr;
 use pyo3::types::PyBytes;
 use retrieval_kernel_compact::{
     retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
-    retrieval_merge_hybrid_indices_with_trace, retrieval_plan_stitched_chunks,
-    retrieval_rank_best_indices,
+    retrieval_plan_stitched_chunks, retrieval_rank_best_indices,
 };
 use serde::Deserialize;
 
@@ -747,9 +746,8 @@ pub mod heterarchy_alexandria_native {
         compute_document_index_batch_json, compute_graph_json, compute_hash_batch_json,
         create_multilingual_e5_runtime_builder, embedding_runtime_contract_version,
         extract_reference_batch_json, read_graph_projection_json, retrieval_hybrid_candidate_limit,
-        retrieval_merge_hybrid_indices, retrieval_merge_hybrid_indices_with_trace,
-        retrieval_plan_stitched_chunks, retrieval_rank_best_indices,
-        select_graph_projection_candidates_json, sha256_texts,
+        retrieval_merge_hybrid_indices, retrieval_plan_stitched_chunks,
+        retrieval_rank_best_indices, select_graph_projection_candidates_json, sha256_texts,
     };
 }
 

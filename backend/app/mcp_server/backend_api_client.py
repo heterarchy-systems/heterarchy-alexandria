@@ -96,31 +96,6 @@ class AlexandriaApiClient:
         response = await self._request("POST", path, payload, None)
         return response
 
-    async def patch(self, path: str, payload: JSONObject) -> JSONValue:
-        """Send a PATCH request to the backend.
-
-        Args:
-            path: Backend path beginning with slash.
-            payload: JSON request body.
-
-        Returns:
-            Decoded JSON response.
-        """
-        return await self._request("PATCH", path, payload, None)
-
-    async def delete(self, path: str, params: JSONObject | None = None) -> JSONValue:
-        """Send a DELETE request to the backend.
-
-        Args:
-            path: Backend path beginning with slash.
-            params: Optional query parameters.
-
-        Returns:
-            Decoded JSON response, or None for empty 204 responses.
-        """
-        response = await self._request("DELETE", path, None, params)
-        return response
-
     async def _request(
         self,
         method: str,

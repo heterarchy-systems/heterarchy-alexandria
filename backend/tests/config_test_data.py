@@ -37,8 +37,6 @@ _SERVICE_CONFIG_VALUES: dict[str, object] = {
     "rag_embedding_threads": 4,
     "rag_embedding_recovery_on_startup": False,
     "rag_embedding_recovery_on_vault_reindex": False,
-    "rag_embedding_recovery_batch_size": 250,
-    "rag_embedding_recovery_max_batches": 40,
     "obsidian_vault_path": "./data/test-vault",
     "alexandria_obsidian_root": "Alexandria",
     "obsidian_vault_config_path": "./data/test-vault-config.json",

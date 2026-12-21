@@ -20,9 +20,6 @@ from app.obsidian.application.notes.writing.obsidian_note_persistence import (
 from app.obsidian.application.notes.writing.obsidian_note_repair import (
     ObsidianNoteRepair,
 )
-from app.obsidian.application.notes.writing.obsidian_note_revalidation import (
-    ObsidianNoteRevalidation,
-)
 from app.obsidian.application.notes.writing.obsidian_note_writer import (
     ObsidianNoteWriter,
 )
@@ -131,12 +128,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             record_index_error=self._record_index_error,
             on_chunks_mutated=on_chunks_mutated,
         )
-        self._revalidation = ObsidianNoteRevalidation(
-            repository=repository.writes,
-            vault_config_store=vault_config_store,
-            index_maintenance_coordinator=index_maintenance_coordinator,
-            record_index_error=self._record_index_error,
-        )
 
     @property
     def reader(self) -> ObsidianNoteReader:
@@ -173,15 +164,6 @@ class ObsidianNoteService(ObsidianSearchPort):
             Body patch service sharing this service's write lane.
         """
         return self._body_patcher
-
-    @property
-    def revalidation(self) -> ObsidianNoteRevalidation:
-        """Return the composition-owned single-note index revalidator.
-
-        Returns:
-            Revalidation service sharing this service's write lane.
-        """
-        return self._revalidation
 
     @property
     def write_target_resolver(self) -> ObsidianWriteTargetResolver:

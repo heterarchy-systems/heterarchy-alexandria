@@ -53,45 +53,6 @@ async def _seed_note(
     return "Alexandria/Stale.md"
 
 
-def test_bounded_revalidation_repairs_managed_hash_without_rewriting_body(
-    tmp_path: Path,
-) -> None:
-    """Known hash integrity damage is repaired locally behind the preview's exact CAS."""
-
-    async def scenario():
-        database, session, obsidian = await _services(tmp_path)
-        body = "\r\n# Keep these bytes\r\n가나다 🛡️\r\n\r\n"
-        source = (
-            "---\nid: ctx_recovery\nalexandria_type: context\ntitle: Recovery\nproject: Project\nscope: PROJECT\nstatus: active\ncontent_hash: wrong\nversion: 7\n---\n"
-            + body
-        )
-        path = await _seed_note(obsidian, tmp_path, text=source)
-        try:
-            raw = await obsidian.notes.reader.read_note_raw(path=path)
-            assert raw.content_hash is not None
-            with pytest.raises(ObsidianWriteConflictError):
-                await obsidian.notes.revalidation.revalidate_note_index(
-                    path=path, expected_source_hash="0" * 64
-                )
-            note = await obsidian.notes.revalidation.revalidate_note_index(
-                path=path, expected_source_hash=raw.content_hash
-            )
-            assert note.index_status.value == "indexed"
-            assert (tmp_path / "vault" / path).read_bytes().endswith(body.encode())
-            assert note.frontmatter["version"] == 7
-            new_raw = await obsidian.notes.reader.read_note_raw(path=path)
-            assert new_raw.parse_status == "OK"
-            again = await obsidian.notes.revalidation.revalidate_note_index(
-                path=path, expected_source_hash=new_raw.content_hash
-            )
-            assert again.content_hash == note.content_hash
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    anyio.run(scenario)
-
-
 @pytest.mark.parametrize(
     "body", [_UNICODE_BODY, "\r\n" + _UNICODE_BODY.replace("\n", "\r\n") + "\r\n\r\n"]
 )

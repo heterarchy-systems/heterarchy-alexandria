@@ -71,18 +71,6 @@ def matches_context_filters(
     return project is None or context.project == project
 
 
-def is_default_recall_visible(note: ObsidianFileORM) -> bool:
-    """Return whether a note belongs in default agent recall.
-
-    Args:
-        note: Indexed Obsidian note row.
-
-    Returns:
-        True when the note is safe for default Context RAG recall.
-    """
-    return is_recall_visible(note, None)
-
-
 def is_recall_visible(
     note: ObsidianFileORM,
     include_lifecycle_statuses: Sequence[ContextRecallLifecycleStatus] | None,

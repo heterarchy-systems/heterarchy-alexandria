@@ -106,7 +106,6 @@ class _SearchFake:
         self._result = result
         self._degraded_vector = degraded_vector
         self.calls: list[tuple[RagStrategy, str | None, tuple[ContextScope, ...]]] = []
-        self.render_pack_calls: list[bool] = []
 
     async def search(
         self,
@@ -122,7 +121,6 @@ class _SearchFake:
         user_id: str | None,
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
-        render_pack: bool = True,
     ) -> ContextPack:
         _ = (
             kind,
@@ -134,7 +132,6 @@ class _SearchFake:
             include_lifecycle_statuses,
         )
         self.calls.append((strategy, project, tuple(include_scopes)))
-        self.render_pack_calls.append(render_pack)
         matches = self._result(strategy, project)
         effective_strategy = (
             RagStrategy.FTS_ONLY
@@ -154,7 +151,6 @@ class _SearchFake:
             ),
             recall_scopes=tuple(include_scopes),
             matches=tuple(matches),
-            context_pack="",
         )
 
 
@@ -165,7 +161,6 @@ class _TemporalFake:
         self.pack = pack
         self.requests: list[MemoryTemporalRecallRequest] = []
         self.view_requests: list[MemoryTemporalRecallRequest] = []
-        self.view_render_packs: list[bool] = []
 
     async def recall(
         self, request: MemoryTemporalRecallRequest
@@ -177,10 +172,8 @@ class _TemporalFake:
         self,
         pack: ContextPack,
         request: MemoryTemporalRecallRequest,
-        render_pack: bool = True,
     ) -> MemoryTemporalRecallPack:
         self.view_requests.append(request)
-        self.view_render_packs.append(render_pack)
         return MemoryTemporalRecallPack(
             query=pack.query,
             mode=request.mode,
@@ -197,7 +190,6 @@ class _TemporalFake:
                 )
                 for match in pack.matches
             ),
-            context_pack=(pack.context_pack if render_pack else ""),
         )
 
 
@@ -235,9 +227,8 @@ class _TemporalFailure:
         self,
         pack: ContextPack,
         request: MemoryTemporalRecallRequest,
-        render_pack: bool = True,
     ) -> MemoryTemporalRecallPack:
-        del pack, request, render_pack
+        del pack, request
         raise RuntimeError("temporal projection unavailable")
 
     async def recall(
@@ -329,7 +320,6 @@ def _service(
             warnings=(),
             recall_scopes=(ContextScope.GLOBAL,),
             matches=(),
-            context_pack="",
         )
     )
     return RecallService(
@@ -483,7 +473,6 @@ def test_historical_recall_uses_temporal_authority_and_history_lifecycle_filter(
                     is_current=False,
                 ),
             ),
-            context_pack="historical",
         )
     )
     search = _SearchFake(lambda _strategy, _project: [])
@@ -542,7 +531,6 @@ def _empty_temporal_fake() -> _TemporalFake:
             warnings=(),
             recall_scopes=(ContextScope.GLOBAL,),
             matches=(),
-            context_pack="",
         )
     )
 
@@ -676,9 +664,8 @@ class _RaisingTemporalService:
         self,
         pack: ContextPack,
         request: MemoryTemporalRecallRequest,
-        render_pack: bool = True,
     ) -> MemoryTemporalRecallPack:
-        del pack, request, render_pack
+        del pack, request
         raise self._exc
 
 
@@ -1305,40 +1292,3 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
         ("Heterarchy", (ContextScope.PROJECT, ContextScope.GLOBAL)),
         ("forge", (ContextScope.PROJECT,)),
     ]
-
-
-def test_recall_stages_skip_intermediate_pack_rendering() -> None:
-    """Intermediate search and temporal view stages must pass render_pack=False."""
-    hit = _match("ctx-primary", project="alexandria", score=0.95, fts_score=0.95)
-    search = _SearchFake(lambda _strategy, _project: [hit])
-    temporal = _empty_temporal_fake()
-    service = RecallService(
-        cast(ContextTemporalSearchPort, search),
-        temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
-        exact_selector_resolver=_ExactOne(hit),
-    )
-
-    async def scenario() -> tuple[RecallResult, RecallResult]:
-        exact_res = await service.recall(
-            RecallRequest(
-                query="exact skip intermediate render",
-                project="alexandria",
-                selector=RecallExactSelector(note_id="ctx-primary"),
-            )
-        )
-        search_res = await service.recall(
-            RecallRequest(
-                query="search skip intermediate render",
-                project="alexandria",
-                scope_mode=RecallScopeMode.STRICT,
-                include_scopes=(ContextScope.PROJECT,),
-            )
-        )
-        return exact_res, search_res
-
-    exact_res, search_res = anyio.run(scenario)
-
-    assert search.render_pack_calls == [False]
-    assert temporal.view_render_packs == [False, False]
-    assert [item.match.context.id for item in exact_res.matches] == ["ctx-primary"]
-    assert [item.match.context.id for item in search_res.matches] == ["ctx-primary"]

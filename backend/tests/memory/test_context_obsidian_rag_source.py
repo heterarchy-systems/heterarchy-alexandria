@@ -160,14 +160,13 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
         return (
             saved.note_id,
             [match.context.id for match in pack.matches],
-            pack.context_pack,
+            [match.context.title for match in pack.matches],
         )
 
-    note_id, context_ids, context_pack = anyio.run(scenario)
+    note_id, context_ids, titles = anyio.run(scenario)
 
     assert set(context_ids) == {f"obsidian:{note_id}"}
-    assert "Command Usage Handoff" in context_pack
-    assert "obsidian:" in context_pack
+    assert "Command Usage Handoff" in titles
 
 
 def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> None:

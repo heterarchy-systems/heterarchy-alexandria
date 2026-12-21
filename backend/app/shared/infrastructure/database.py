@@ -53,8 +53,7 @@ class Database:
         """
         self._database_url = database_url
         self._create_schema = create_schema
-        self._dialect_name = make_url(database_url).get_backend_name()
-        if self._dialect_name != "postgresql":
+        if make_url(database_url).get_backend_name() != "postgresql":
             raise ValueError("heterarchy-alexandria runtime supports PostgreSQL only")
         if create_schema:
             # Test-only coordinators must not retain asyncpg connections across
@@ -117,24 +116,6 @@ class Database:
             return True
         except Exception:
             return False
-
-    @property
-    def dialect_name(self) -> str:
-        """Return the normalized SQLAlchemy backend name.
-
-        Returns:
-            PostgreSQL backend name.
-        """
-        return self._dialect_name
-
-    @property
-    def is_postgresql(self) -> bool:
-        """Return true for the only supported runtime backend.
-
-        Returns:
-            True because heterarchy-alexandria runtime persistence is PostgreSQL-only.
-        """
-        return True
 
     def session(self) -> AsyncSession:
         """Create or reuse a SQLAlchemy session.

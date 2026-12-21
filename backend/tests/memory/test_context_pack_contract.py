@@ -9,8 +9,8 @@ import pytest
 
 from app.memory.application.retrieval.context_brief import build_context_brief
 from app.memory.application.retrieval.context_pack import (
-    MAX_CONTEXT_PACK_CHARACTERS,
-    build_context_pack,
+    MAX_CONTEXTS_PER_PACK,
+    select_pack_matches,
 )
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
@@ -171,70 +171,17 @@ def test_obsidian_match_exposes_canonical_lifecycle_and_retrieval_source() -> No
     assert response.context.source_agent == "codex"
 
 
-def test_context_pack_groups_scopes_deduplicates_and_excludes_superseded() -> None:
-    matches = [
-        _match("ctx-project", scope=ContextScope.PROJECT, score=0.9),
-        _match("ctx-agent", scope=ContextScope.AGENT, score=0.8),
-        _match(
-            "ctx-session",
-            scope=ContextScope.SESSION,
-            score=0.7,
-            evidence_refs=["context://decision-001"],
-        ),
-        _match(
-            "ctx-project",
-            scope=ContextScope.PROJECT,
-            score=0.1,
-            content="lower-ranked duplicate",
-            chunk_suffix="2",
-        ),
-        _match(
-            "ctx-superseded",
-            lifecycle_status="superseded",
-            content="superseded content must stay outside the pack",
-        ),
+def test_pack_selection_deduplicates_drops_superseded_and_caps_entries() -> None:
+    duplicate = _match("ctx-0", score=0.1, content="lower duplicate", chunk_suffix="2")
+    superseded = _match("ctx-old", lifecycle_status="superseded")
+    ranked = [_match(f"ctx-{index}", score=float(20 - index)) for index in range(12)]
+
+    selected = select_pack_matches([ranked[0], duplicate, superseded, *ranked[1:]])
+
+    assert [match.context.id for match in selected] == [
+        f"ctx-{index}" for index in range(MAX_CONTEXTS_PER_PACK)
     ]
-
-    context_pack = build_context_pack(query="scope recall", matches=matches)
-
-    assert context_pack.index("## Project Context") < context_pack.index(
-        "## Agent Context"
-    )
-    assert context_pack.index("## Agent Context") < context_pack.index(
-        "## Session Context"
-    )
-    assert context_pack.index("## Session Context") < context_pack.index(
-        "## Evidence References"
-    )
-    assert context_pack.count("- context_id: ctx-project") == 1
-    assert "lower-ranked duplicate" not in context_pack
-    assert "ctx-superseded" not in context_pack
-    assert "artifact://test-results.json" in context_pack
-    assert "context://decision-001" in context_pack
-    assert "- canonical_context_id: ctx-project" in context_pack
-    assert "- lifecycle_status: SAVED" in context_pack
-    assert "- retrieval_source: obsidian_vault" in context_pack
-    assert "- retrieval_strategy: FTS_ONLY" in context_pack
-    assert "- source_actor_id: Hermes" in context_pack
-
-
-def test_context_pack_limits_rendered_contexts_and_total_characters() -> None:
-    matches = [
-        _match(
-            f"ctx-{index}",
-            score=float(20 - index),
-            content=f"content-{index}-" + ("x" * 5_000),
-        )
-        for index in range(12)
-    ]
-
-    context_pack = build_context_pack(query="bounded recall", matches=matches)
-
-    assert context_pack.count("- context_id:") == 10
-    assert "- context_id: ctx-10\n" not in context_pack
-    assert "- context_id: ctx-11\n" not in context_pack
-    assert len(context_pack) <= MAX_CONTEXT_PACK_CHARACTERS
-    assert "## Evidence References" in context_pack
+    assert selected[0].chunk.content != "lower duplicate"
 
 
 _BRIEF_CORE_CONTENT = (

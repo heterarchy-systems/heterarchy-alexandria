@@ -9,7 +9,6 @@ from datetime import datetime
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
-from app.memory.application.retrieval.context_pack import build_context_pack
 from app.memory.application.retrieval.context_retrieval_lane_executor import (
     ContextRetrievalLaneExecutor,
 )
@@ -106,7 +105,6 @@ class ContextSearchExecutor:
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
         prefer_memory_functions: list[MemoryFunction] | None,
-        render_pack: bool = True,
         include_daily_compacts: bool = False,
         created_after: datetime | None = None,
         created_before: datetime | None = None,
@@ -126,7 +124,6 @@ class ContextSearchExecutor:
             session_id: Optional session identity.
             include_lifecycle_statuses: Optional administrative lifecycle filters.
             prefer_memory_functions: Optional soft functional-memory preference.
-            render_pack: Whether to render markdown ``context_pack`` text.
             include_daily_compacts: Whether daily temporal compacts are recallable.
             created_after: Inclusive lower bound on note creation time.
             created_before: Exclusive upper bound on note creation time.
@@ -280,9 +277,6 @@ class ContextSearchExecutor:
         matches = prefer_memory_function_matches(
             matches=matches, preferred=prefer_memory_functions
         )
-        rendered_pack = (
-            build_context_pack(query=query, matches=matches) if render_pack else ""
-        )
         return ContextPack(
             query=query,
             strategy=strategy,
@@ -290,7 +284,6 @@ class ContextSearchExecutor:
             warnings=tuple(warnings),
             recall_scopes=tuple(include_scopes),
             matches=tuple(matches),
-            context_pack=rendered_pack,
         )
 
 

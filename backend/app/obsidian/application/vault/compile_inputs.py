@@ -8,9 +8,6 @@ from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest 
     ContextReindexCandidate,
     manifest_frontmatter_text,
 )
-from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianCompiledDocumentState,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.domain.repositories.index import (
     ObsidianIncrementalDocumentState,
@@ -223,9 +220,7 @@ class VaultCompileInputMapper:
 
     @staticmethod
     def previous_snapshot(
-        states: Sequence[
-            ObsidianCompiledDocumentState | ObsidianIncrementalDocumentState
-        ],
+        states: Sequence[ObsidianIncrementalDocumentState],
         embedding_fingerprint_key: str,
     ) -> PreviousCompilationSnapshotWire:
         """Construct the previous-state snapshot for native compilation.

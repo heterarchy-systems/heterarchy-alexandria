@@ -340,7 +340,6 @@ def test_real_postgres_recall_performance_fixture(tmp_path: Path) -> None:
                                 scope.value for scope in value.recall_scopes
                             ],
                             "matches": matches,
-                            "context_pack": value.context_pack,
                         }
                     )
 
