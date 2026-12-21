@@ -105,7 +105,7 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
     default_ids, archived_ids, scoped_ids = anyio.run(scenario)
 
     assert default_ids == []
-    assert archived_ids == []
+    assert sorted(archived_ids) == ["obsidian:archived_alpha", "obsidian:archived_beta"]
     assert scoped_ids == ["obsidian:archived_alpha"]
 
 
@@ -272,3 +272,48 @@ def test_daily_compacts_hidden_by_default_and_created_window_filters(
     assert default_ids == ["obsidian:weekly_decision"]
     assert with_daily_ids == ["obsidian:daily_compact", "obsidian:weekly_decision"]
     assert windowed_ids == ["obsidian:weekly_decision"]
+
+
+def test_project_less_recall_covers_every_project_but_named_project_stays_isolated(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> tuple[list[str], list[str], list[str]]:
+        async with (
+            _temporary_database(tmp_path / "projects.db") as database,
+            database.session() as session,
+        ):
+            service = create_context_services(
+                session=session,
+                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+            )
+            vault_path = tmp_path / "vault"
+            for note_id, project in (("alpha_note", "alpha"), ("beta_note", "beta")):
+                await seed_obsidian_context(
+                    session,
+                    vault_path,
+                    note_id=note_id,
+                    title=f"{project} ledger",
+                    body=f"# {project}\n\nshared ledger reconciliation note",
+                    project=project,
+                )
+
+            async def ids(**filters: object) -> list[str]:
+                pack = await service.retrieval.search(
+                    query="shared ledger reconciliation",
+                    strategy=RagStrategy.FTS_ONLY,
+                    limit=10,
+                    **filters,
+                )
+                return sorted(match.context.id for match in pack.matches)
+
+            return (
+                await ids(),
+                await ids(project="alpha"),
+                await ids(include_scopes=[ContextScope.GLOBAL]),
+            )
+
+    any_project, alpha_only, global_only = anyio.run(scenario)
+
+    assert any_project == ["obsidian:alpha_note", "obsidian:beta_note"]
+    assert alpha_only == ["obsidian:alpha_note"]
+    assert global_only == []

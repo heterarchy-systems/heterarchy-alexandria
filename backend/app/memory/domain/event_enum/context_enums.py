@@ -156,25 +156,6 @@ class RagStrategy(StrEnum):
         return (cls.FTS_ONLY, cls.VECTOR_ONLY, cls.HYBRID)
 
 
-class ContextRetrievalIntent(StrEnum):
-    """Deterministic query intents emitted by the adaptive retrieval planner."""
-
-    EXACT_OR_TITLE = "EXACT_OR_TITLE"
-    SEMANTIC_PARAPHRASE = "SEMANTIC_PARAPHRASE"
-    TEMPORAL_CURRENT_STATE = "TEMPORAL_CURRENT_STATE"
-    EXPERIENTIAL = "EXPERIENTIAL"
-    PROCEDURAL = "PROCEDURAL"
-    GRAPH_ORIENTED = "GRAPH_ORIENTED"
-    MIXED = "MIXED"
-
-
-class ContextRetrievalFusionProfile(StrEnum):
-    """Versioned fusion profiles selected by Python retrieval policy."""
-
-    NONE = "NONE"
-    RECIPROCAL_RANK_V1 = "RECIPROCAL_RANK_V1"
-
-
 class ContextGraphSignalType(StrEnum):
     """Optional graph evidence categories attached after primary recall."""
 

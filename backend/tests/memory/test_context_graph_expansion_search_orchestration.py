@@ -165,7 +165,7 @@ class _RecordingExpansion(IContextGraphCandidateExpansionProvider):
         return ContextGraphCandidateExpansionResult(matches=tuple(matches[:limit]))
 
 
-def test_auto_graph_intent_invokes_multi_hop_expansion_once() -> None:
+def test_auto_invokes_multi_hop_expansion_once() -> None:
     expansion = _RecordingExpansion()
 
     pack = anyio.run(
@@ -194,19 +194,6 @@ def test_fixed_hybrid_graph_query_does_not_invoke_multi_hop_expansion() -> None:
 
     assert expansion.calls == []
     assert pack.strategy is RagStrategy.HYBRID
-
-
-def test_auto_non_graph_query_does_not_invoke_multi_hop_expansion() -> None:
-    expansion = _RecordingExpansion()
-
-    anyio.run(
-        _search,
-        "왜 retrieval quality가 떨어졌는지 설명해줘?",
-        RagStrategy.AUTO,
-        expansion,
-    )
-
-    assert expansion.calls == []
 
 
 def test_auto_graph_expansion_failure_preserves_primary_and_sanitizes_warning() -> None:

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.memory.application.retrieval.ranking.vector_scoring import (
+    MAX_VECTOR_EVIDENCE_DISTANCE,
     cosine_distance_to_score,
 )
 from app.memory.domain.contracts.context_recall_contracts import (
@@ -255,7 +256,11 @@ class ObsidianContextQueryStore:
         statement = statement.where(obsidian_scope_recall_clause(scope_filter))
         parameters.update(scope_filter.sql_parameters())
         rows = await self._session.execute(statement, parameters)
-        ranked = [(str(row[0]), str(row[1]), float(row[2])) for row in rows.all()]
+        ranked = [
+            (str(row[0]), str(row[1]), float(row[2]))
+            for row in rows.all()
+            if float(row[2]) <= MAX_VECTOR_EVIDENCE_DISTANCE
+        ]
         # Re-sort candidates so pgvector relaxed_order scans hydrate strictly closest first.
         ranked.sort(key=lambda item: item[2])
         matches: list[ContextSearchMatch] = []

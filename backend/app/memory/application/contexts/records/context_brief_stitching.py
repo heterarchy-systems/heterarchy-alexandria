@@ -9,6 +9,7 @@ from dataclasses import replace
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
     validated_scope_identity,
+    with_all_projects,
 )
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
@@ -90,6 +91,8 @@ def build_brief_recall_filter(
         user_id=user_id,
         session_id=session_id,
     )
+    if not include_scopes and project is None:
+        scope_filter = with_all_projects(scope_filter)
     return ContextRecallFilter(
         limit=limit,
         kind=resolved_kind,

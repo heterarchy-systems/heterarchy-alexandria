@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from app.memory.domain.event_enum.context_enums import (
@@ -15,7 +15,11 @@ from app.memory.domain.types.context_payload_types import ContextCandidate
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ScopeIdentity:
-    """Validated scope and identity constraints shared by recall sources."""
+    """Validated scope and identity constraints shared by recall sources.
+
+    PROJECT with ``project=None`` means every project; only
+    ``with_all_projects`` builds that boundary.
+    """
 
     include_scopes: tuple[ContextScope, ...]
     project: str | None
@@ -130,6 +134,18 @@ def validated_scope_identity(
         user_id=_normalized_identity(user_id),
         session_id=_normalized_identity(session_id),
     )
+
+
+def with_all_projects(scope: ScopeIdentity) -> ScopeIdentity:
+    """Widen a project-less GLOBAL boundary to PROJECT notes of every project.
+
+    Args:
+        scope: Validated boundary built without a project.
+
+    Returns:
+        The same boundary that also matches PROJECT-scoped notes of any project.
+    """
+    return replace(scope, include_scopes=(*scope.include_scopes, ContextScope.PROJECT))
 
 
 def _normalized_identity(value: str | None) -> str | None:

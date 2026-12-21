@@ -39,6 +39,8 @@ def scope_recall_clause(
     for scope_value in identity_filter.include_scopes:
         if scope_value is ContextScope.GLOBAL:
             clauses.append(columns.scope == ContextScope.GLOBAL.value)
+        elif scope_value is ContextScope.PROJECT and identity_filter.project is None:
+            clauses.append(columns.scope == ContextScope.PROJECT.value)
         elif scope_value is ContextScope.PROJECT:
             clauses.append(
                 and_(

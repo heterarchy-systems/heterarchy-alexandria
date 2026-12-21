@@ -9,14 +9,11 @@ from dataclasses import replace
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
-from app.memory.application.retrieval.planning.context_adaptive_retrieval_planner import (
-    ContextRetrievalPlan,
-)
 from app.memory.application.retrieval.planning.context_query_planning import (
     context_query_variants,
 )
 from app.memory.application.retrieval.planning.context_retrieval_plan_resolution import (
-    bounded_auto_hybrid_budgets,
+    bounded_hybrid_budgets,
 )
 from app.memory.application.retrieval.recall.recall_request_cache import (
     current_recall_request_cache,
@@ -61,7 +58,7 @@ class ContextRetrievalLaneExecutor:
         effective: RagStrategy,
         limit: int,
         recall_filter: ContextRecallFilter,
-        adaptive_plan: ContextRetrievalPlan | None,
+        hybrid_lane_budget: int | None,
     ) -> list[ContextSearchMatch]:
         """Run one resolved fixed retrieval lane.
 
@@ -70,7 +67,7 @@ class ContextRetrievalLaneExecutor:
             effective: Fixed retrieval strategy selected after planning/health checks.
             limit: Maximum final match count.
             recall_filter: Validated Context recall filters.
-            adaptive_plan: Optional AUTO plan supplying bounded source budgets.
+            hybrid_lane_budget: AUTO per-lane candidate budget, if any.
 
         Returns:
             Ranked Context matches from the effective retrieval strategy.
@@ -93,7 +90,7 @@ class ContextRetrievalLaneExecutor:
             query,
             limit,
             recall_filter,
-            adaptive_plan,
+            hybrid_lane_budget,
         )
 
     async def _retrieve_hybrid(
@@ -101,7 +98,7 @@ class ContextRetrievalLaneExecutor:
         query: str,
         limit: int,
         recall_filter: ContextRecallFilter,
-        adaptive_plan: ContextRetrievalPlan | None,
+        hybrid_lane_budget: int | None,
     ) -> list[ContextSearchMatch]:
         """Run bounded lexical/vector recall followed by Rust Hybrid fusion.
 
@@ -109,14 +106,14 @@ class ContextRetrievalLaneExecutor:
             query: Search query text.
             limit: Maximum final match count.
             recall_filter: Validated Context recall filters.
-            adaptive_plan: Optional AUTO plan supplying source budgets.
+            hybrid_lane_budget: AUTO per-lane candidate budget, if any.
 
         Returns:
             Deterministically fused Hybrid matches.
         """
         native_limit = self._retrieval_kernel_provider.hybrid_candidate_limit(limit)
-        fts_limit, vector_limit = bounded_auto_hybrid_budgets(
-            adaptive_plan,
+        fts_limit, vector_limit = bounded_hybrid_budgets(
+            hybrid_lane_budget,
             native_limit,
             limit,
         )

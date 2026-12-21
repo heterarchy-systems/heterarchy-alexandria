@@ -46,7 +46,7 @@ class IContextGraphCandidateExpansionProvider(ABC):
             matches: Primary retrieval results in their existing rank order.
             recall_filter: Existing visibility and scope boundary.
             limit: Public final result bound.
-            graph_depth: Planner-authoritative traversal depth for this request.
+            graph_depth: AUTO-resolved traversal depth for this request.
 
         Returns:
             Graph-aware matches and bounded degradation warnings.

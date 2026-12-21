@@ -233,31 +233,6 @@ def test_hybrid_degradation_falls_back_to_fts_only() -> None:
     assert kernel.trace_calls == 0
 
 
-def test_auto_exact_uses_fts_only_and_skips_vector() -> None:
-    """AUTO exact/title lookup should execute FTS_ONLY without vector recall."""
-    kernel = _RecordingKernel()
-    source = _FtsSource([_match("lexical", score=0.8, lane="fts")])
-    embedding = _EmbeddingService([_match("semantic", score=0.9, lane="vector")])
-    service = ContextSearchService(
-        search_sources=[cast(IContextSearchSource, source)],
-        embedding_service=cast(ContextEmbeddingService, embedding),
-        retrieval_kernel_provider=kernel,
-    )
-
-    pack = anyio.run(
-        service.search,
-        "Alexandria Memory Steward Contract",
-        RagStrategy.AUTO,
-        3,
-        "heterarchy-alexandria",
-    )
-
-    assert pack.strategy is RagStrategy.AUTO
-    assert pack.effective_strategy is RagStrategy.FTS_ONLY
-    assert embedding.vector_calls == 0
-    assert kernel.merge_calls == 0
-
-
 def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
     """AUTO semantic recall should run Hybrid and degrade cleanly to FTS_ONLY."""
     healthy_kernel = _RecordingKernel()
@@ -298,33 +273,6 @@ def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
     assert degraded_pack.effective_strategy is RagStrategy.FTS_ONLY
     assert degraded_embedding.vector_calls == 0
     assert degraded_kernel.merge_calls == 0
-
-
-def test_auto_graph_lane_runs_only_for_explicit_graph_intent() -> None:
-    """AUTO should skip graph I/O unless the deterministic plan requests graph evidence."""
-    graph = _RecordingGraphSignals()
-    kernel = _RecordingKernel()
-    service = _service(kernel=kernel, graph_signal_provider=graph)
-
-    anyio.run(
-        service.search,
-        "왜 retrieval quality가 떨어졌는지 설명해줘?",
-        RagStrategy.AUTO,
-        2,
-        "heterarchy-alexandria",
-    )
-    assert graph.calls == 0
-
-    graph_pack = anyio.run(
-        service.search,
-        "이 기억은 무엇과 관련되어 있고 어떤 관계가 있나?",
-        RagStrategy.AUTO,
-        2,
-        "heterarchy-alexandria",
-    )
-    assert graph.calls == 1
-    assert graph_pack.strategy is RagStrategy.AUTO
-    assert graph_pack.effective_strategy is RagStrategy.HYBRID
 
 
 def test_brief_dispatches_through_search_owner(
