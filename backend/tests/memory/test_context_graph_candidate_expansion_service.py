@@ -15,7 +15,6 @@ from tests.memory.obsidian_context_seed import seed_obsidian_context
 from app.memory.application.contexts.graph.context_graph_candidate_expansion_service import (
     ContextGraphCandidateExpansionService,
 )
-from app.memory.application.retrieval.context_pack import build_context_pack
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
     ScopeIdentity,
@@ -597,7 +596,7 @@ def test_d4_auto_two_hop_hidden_bridge_drops_target_with_zero_leak() -> None:
         5,
         2,
     )
-    pack_text = build_context_pack("graph relation target", list(result.matches))
+    pack_text = repr(result.matches)
 
     assert [match.context.id for match in result.matches] == ["primary-a"]
     assert result.selected_candidate_count == 1

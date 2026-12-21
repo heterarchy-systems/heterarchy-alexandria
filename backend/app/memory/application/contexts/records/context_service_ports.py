@@ -74,8 +74,6 @@ class ContextTemporalSearchPort(ABC):
         user_id: str | None = None,
         session_id: str | None = None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
-        *,
-        render_pack: bool = True,
     ) -> ContextPack:
         """Return ranked Context matches for one query.
 
@@ -91,7 +89,6 @@ class ContextTemporalSearchPort(ABC):
             user_id: Optional user filter.
             session_id: Optional session filter.
             include_lifecycle_statuses: Optional administrative lifecycle filter.
-            render_pack: Whether to render markdown ``context_pack`` text.
 
         Returns:
             Ranked Context pack with retrieval warnings and evidence.

@@ -77,7 +77,8 @@ def register_context_brief_tool(
                 delivered to the same consumer by earlier briefs.
             limit: Maximum number of matching contexts retrieved.
             strategy: Retrieval strategy.
-            project: Optional project filter.
+            project: Optional project filter; omit it with ``include_scopes``
+                to search global notes and every project.
             kind: Optional context kind filter.
             include_scopes: Optional recall scopes.
             workspace_id: Optional workspace filter.

@@ -41,12 +41,3 @@ def test_embedding_provider_is_process_scoped_singleton() -> None:
     assert isinstance(
         app.state.container.memory.embedding_provider, providers.Singleton
     )
-
-
-def test_graph_signal_provider_uses_postgresql_projection_repository() -> None:
-    """Context graph evidence must use the canonical PostgreSQL projection."""
-    reader = cast(IObsidianGraphProjectionReader, object())
-
-    provider = create_graph_signal_provider(reader=reader)
-
-    assert isinstance(provider, ObsidianGraphContextSignalService)

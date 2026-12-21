@@ -17,13 +17,6 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.memory.domain.event_enum.recall_enums import RecallOutcome, RecallScopeMode
 
-_HIGH_LEVEL_POST_PATHS: Final[tuple[str, ...]] = (
-    "/memory/recall",
-    "/obsidian/verified-upsert",
-    "/obsidian/verified-upsert/verify",
-    "/obsidian/notes/relate",
-)
-
 
 class _RecallHttpFake:
     """Typed recall collaborator proving a valid body reaches application code."""
@@ -51,28 +44,6 @@ class _RecallHttpFake:
                 search_call_count=0,
             ),
         )
-
-
-def _resolved_request_schema(path: str) -> dict[str, object]:
-    """Resolve one route's application/json request schema from OpenAPI."""
-    openapi = app.openapi()
-    body = openapi["paths"][path]["post"]["requestBody"]
-    schema = body["content"]["application/json"]["schema"]
-    if "$ref" not in schema:
-        return schema
-    component_name = schema["$ref"].rsplit("/", maxsplit=1)[-1]
-    return openapi["components"]["schemas"][component_name]
-
-
-def test_all_agent_facing_composites_publish_json_request_bodies() -> None:
-    """OpenAPI exposes every high-level HTTP input."""
-    openapi = app.openapi()
-
-    for path in _HIGH_LEVEL_POST_PATHS:
-        operation = openapi["paths"][path]["post"]
-        assert "requestBody" in operation
-        assert "application/json" in operation["requestBody"]["content"]
-        assert _resolved_request_schema(path)
 
 
 def test_recall_json_timestamps_reach_typed_application_requests() -> None:

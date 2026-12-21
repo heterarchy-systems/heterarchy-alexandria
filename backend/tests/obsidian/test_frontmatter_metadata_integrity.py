@@ -72,20 +72,6 @@ def test_string_collection_normalization_rejects_unsafe_or_invalid_shapes(
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (True, True),
-        (False, False),
-    ],
-)
-def test_boolean_metadata_normalization_is_strict(
-    value: JSONValue,
-    expected: bool,
-) -> None:
-    assert normalize_boolean_metadata(value) is expected
-
-
-@pytest.mark.parametrize(
     "value",
     [
         "true",

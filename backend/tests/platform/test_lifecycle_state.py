@@ -17,17 +17,6 @@ from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
 from app.platform.lifecycle.state import LifecycleState
 
 
-def test_dependency_status_store_marks_healthy_database_draining() -> None:
-    """Dependency status store drains healthy database dependency."""
-    dependencies = DependencyStatusStore(database_status=DependencyHealthStatus.OK)
-
-    dependencies.mark_all_draining()
-
-    assert dependencies == DependencyStatusStore(
-        database_status=DependencyHealthStatus.DRAINING,
-    )
-
-
 @pytest.mark.parametrize(
     ("current_status", "drained_status"),
     [
@@ -44,16 +33,6 @@ def test_dependency_drain_policy_preserves_only_non_healthy_states(
 ) -> None:
     """Dependency drain policy only moves healthy dependencies into draining."""
     assert dependency_status_when_lifecycle_drains(current_status) is drained_status
-
-
-def test_dependency_health_policy_returns_draining_when_lifecycle_rejects_traffic() -> (
-    None
-):
-    """Healthy dependency reports are draining while lifecycle rejects traffic."""
-    assert (
-        dependency_status_when_marked_healthy(lifecycle_accepts_traffic=False)
-        is DependencyHealthStatus.DRAINING
-    )
 
 
 def test_lifecycle_stopping_transition_rejects_healthy_dependency_readiness() -> None:

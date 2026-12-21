@@ -5,9 +5,6 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianCompiledDocumentState,
-)
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
 )
@@ -45,29 +42,6 @@ class ObsidianIndexCompilationStore(IObsidianIndexCompilationRepository):
             select(ObsidianFileORM.note_id, ObsidianFileORM.relative_path)
         )
         return tuple((note_id, path) for note_id, path in rows.all())
-
-    async def list_compiled_document_states(
-        self,
-    ) -> tuple[ObsidianCompiledDocumentState, ...]:
-        """Return one batch-built previous compilation snapshot.
-
-        Projects from ``list_incremental_document_states`` so compilation state
-        queries have a single SQL authority.
-
-        Returns:
-            Deterministic previous compilation states for indexed notes.
-        """
-        states = await self.list_incremental_document_states()
-        return tuple(
-            ObsidianCompiledDocumentState(
-                note_id=state.note_id,
-                relative_path=state.relative_path,
-                source_hash=state.source_hash,
-                chunk_hashes=state.chunk_hashes,
-                edge_ids=state.edge_ids,
-            )
-            for state in states
-        )
 
     async def list_incremental_document_states(
         self,

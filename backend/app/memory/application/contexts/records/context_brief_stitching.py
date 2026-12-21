@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
+    project_less_scope_boundary,
     validated_scope_identity,
 )
 from app.memory.domain.entities.context_read_models import (
@@ -67,11 +68,7 @@ def build_brief_recall_filter(
         for scope in (include_scopes or ())
     ]
     if not resolved_scopes:
-        resolved_scopes = (
-            [ContextScope.GLOBAL]
-            if project is None
-            else [ContextScope.PROJECT, ContextScope.GLOBAL]
-        )
+        resolved_scopes = [ContextScope.PROJECT, ContextScope.GLOBAL]
     resolved_lifecycle: tuple[ContextRecallLifecycleStatus, ...] | None = None
     if include_lifecycle_statuses:
         resolved_lifecycle = tuple(
@@ -82,13 +79,17 @@ def build_brief_recall_filter(
             )
             for status in include_lifecycle_statuses
         )
-    scope_filter = validated_scope_identity(
-        include_scopes=tuple(resolved_scopes),
-        project=project,
-        workspace_id=workspace_id,
-        agent_id=agent_id,
-        user_id=user_id,
-        session_id=session_id,
+    scope_filter = project_less_scope_boundary(
+        resolved_scopes,
+        project,
+        lambda scopes: validated_scope_identity(
+            include_scopes=scopes,
+            project=project,
+            workspace_id=workspace_id,
+            agent_id=agent_id,
+            user_id=user_id,
+            session_id=session_id,
+        ),
     )
     return ContextRecallFilter(
         limit=limit,

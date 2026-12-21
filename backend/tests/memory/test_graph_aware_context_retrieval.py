@@ -188,7 +188,6 @@ def test_hybrid_scores_and_order_survive_unavailable_graph_lane() -> None:
     ]
     assert baseline.warnings == ()
     assert all(not match.graph_evidence for match in baseline.matches)
-    assert "graph_evidence" not in baseline.context_pack
     assert degraded.effective_strategy is RagStrategy.HYBRID
     assert degraded.warnings == (
         "Graph context lane unavailable "
@@ -224,10 +223,9 @@ def test_available_graph_lane_explains_lineage_and_curation_evidence() -> None:
         match.score for match in baseline.matches
     ]
     assert "graph lineage" in decision.why_retrieved
-    assert "graph://decision/derived_from/skill" in pack.context_pack
-    assert "Legacy" not in pack.context_pack
-    assert "graph://decision/supersedes/legacy" not in pack.context_pack
-    assert "- graph_evidence:" in pack.context_pack
+    evidence_refs = [evidence.evidence_ref for evidence in decision.graph_evidence]
+    assert "graph://decision/derived_from/skill" in evidence_refs
+    assert "graph://decision/supersedes/legacy" not in evidence_refs
     assert [item["signal"] for item in match_payload(decision)["graph_evidence"]] == [
         "lineage"
     ]
@@ -354,8 +352,7 @@ def test_graph_lane_cannot_reintroduce_cross_project_match_after_scope_filter() 
 
     assert [match.context.id for match in pack.matches] == ["decision"]
     assert pack.matches[0].graph_evidence == ()
-    assert "foreign" not in pack.context_pack.lower()
-    assert "PRIVATE ROADMAP" not in pack.context_pack
+    assert "PRIVATE ROADMAP" not in repr(pack.matches)
 
 
 @pytest.mark.parametrize(

@@ -120,23 +120,6 @@ class ObsidianContextLifecycleStatus(StrEnum):
         normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
         return cls(normalized)
 
-    @classmethod
-    def default_recall_values(cls) -> tuple[str, ...]:
-        """Return status values included in default Context recall.
-
-        Returns:
-            Status values that belong in default recall.
-        """
-        return (cls.ACTIVE.value, cls.CURRENT.value)
-
-    def is_default_recall_visible(self) -> bool:
-        """Return whether this lifecycle status belongs in default recall.
-
-        Returns:
-            True when this status is visible by default.
-        """
-        return self.value in self.default_recall_values()
-
 
 class ObsidianRelationType(StrEnum):
     """Supported Alexandria graph relation kinds."""

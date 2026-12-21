@@ -160,14 +160,13 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
         return (
             saved.note_id,
             [match.context.id for match in pack.matches],
-            pack.context_pack,
+            [match.context.title for match in pack.matches],
         )
 
-    note_id, context_ids, context_pack = anyio.run(scenario)
+    note_id, context_ids, titles = anyio.run(scenario)
 
     assert set(context_ids) == {f"obsidian:{note_id}"}
-    assert "Command Usage Handoff" in context_pack
-    assert "obsidian:" in context_pack
+    assert "Command Usage Handoff" in titles
 
 
 def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> None:
@@ -1432,3 +1431,50 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
             assert all("trim(" not in stmt for stmt in status_sql_statements)
 
     anyio.run(scenario)
+
+
+def test_obsidian_vector_recall_drops_evidence_below_the_relevance_floor(
+    tmp_path: Path,
+) -> None:
+    """Unrelated nearest neighbours must not surface as vector evidence."""
+
+    async def scenario() -> list[str]:
+        async with (
+            _temporary_database(tmp_path / "vector-floor.db") as database,
+            database.session() as session,
+        ):
+            obsidian_service = create_obsidian_runtime(
+                repository=create_obsidian_index_repositories(session=session),
+                vault_path=str(tmp_path / "vault"),
+                alexandria_root="Alexandria",
+            )
+            provider = KeywordEmbeddingProvider()
+            for note_id, token in (
+                ("target", "semantic-target"),
+                ("noise", "distractor"),
+            ):
+                await obsidian_service.notes.save_note(
+                    ObsidianSaveNote(
+                        title=f"Floor {note_id}",
+                        body=f"# Floor {note_id}\n\n{token}",
+                        alexandria_type=AlexandriaNoteType.CONTEXT,
+                        note_id=note_id,
+                        frontmatter={"scope": "GLOBAL"},
+                    )
+                )
+            service = create_context_services(
+                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                session=session,
+                embedding_provider=provider,
+                vector_retrieval_enabled=True,
+            )
+            await service.maintenance.reindex_embeddings(limit=50, force=True)
+            await session.commit()
+            pack = await service.retrieval.search(
+                query="query-alias",
+                strategy=RagStrategy.VECTOR_ONLY,
+                limit=5,
+            )
+            return [match.context.id for match in pack.matches]
+
+    assert anyio.run(scenario) == ["obsidian:target"]

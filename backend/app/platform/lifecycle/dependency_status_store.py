@@ -70,23 +70,6 @@ class DependencyStatusStore:
         _set_status(self, dependency, DependencyHealthStatus.DISABLED)
 
 
-def _status_for(
-    store: DependencyStatusStore,
-    dependency: PlatformDependency,
-) -> DependencyHealthStatus:
-    """Read the status for a tracked platform dependency.
-
-    Args:
-        store: Lifecycle dependency status store.
-        dependency: Target platform dependency.
-
-    Returns:
-        Current dependency health status.
-    """
-    del dependency
-    return store.database_status
-
-
 def _set_status(
     store: DependencyStatusStore,
     dependency: PlatformDependency,

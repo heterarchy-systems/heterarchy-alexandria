@@ -66,7 +66,6 @@ def _recall_service(context_service: ContextSearchService) -> RecallService:
             warnings=(),
             recall_scopes=(ContextScope.GLOBAL,),
             matches=(),
-            context_pack="",
         )
     )
     return RecallService(

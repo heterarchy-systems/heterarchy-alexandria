@@ -9,7 +9,6 @@ from datetime import datetime
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
-from app.memory.application.retrieval.context_pack import build_context_pack
 from app.memory.application.retrieval.context_retrieval_lane_executor import (
     ContextRetrievalLaneExecutor,
 )
@@ -23,14 +22,14 @@ from app.memory.application.retrieval.planning.context_retrieval_plan_resolution
 from app.memory.application.retrieval.planning.context_scope_filter import (
     filter_context_matches,
 )
-from app.memory.application.retrieval.planning.context_temporal_preference import (
-    prefer_current_temporal_matches,
-)
 from app.memory.application.retrieval.recall.recall_request_cache import (
     cached_scope_identity,
 )
 from app.memory.application.retrieval.session_recovery import safe_session_rollback
-from app.memory.domain.contracts.context_recall_contracts import ContextRecallFilter
+from app.memory.domain.contracts.context_recall_contracts import (
+    ContextRecallFilter,
+    project_less_scope_boundary,
+)
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
     ContextSearchMatch,
@@ -106,7 +105,6 @@ class ContextSearchExecutor:
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
         prefer_memory_functions: list[MemoryFunction] | None,
-        render_pack: bool = True,
         include_daily_compacts: bool = False,
         created_after: datetime | None = None,
         created_before: datetime | None = None,
@@ -126,7 +124,6 @@ class ContextSearchExecutor:
             session_id: Optional session identity.
             include_lifecycle_statuses: Optional administrative lifecycle filters.
             prefer_memory_functions: Optional soft functional-memory preference.
-            render_pack: Whether to render markdown ``context_pack`` text.
             include_daily_compacts: Whether daily temporal compacts are recallable.
             created_after: Inclusive lower bound on note creation time.
             created_before: Exclusive upper bound on note creation time.
@@ -149,11 +146,7 @@ class ContextSearchExecutor:
             for scope in (include_scopes or [])
         ]
         if not include_scopes:
-            include_scopes = (
-                [ContextScope.GLOBAL]
-                if project is None
-                else [ContextScope.PROJECT, ContextScope.GLOBAL]
-            )
+            include_scopes = [ContextScope.PROJECT, ContextScope.GLOBAL]
         if include_lifecycle_statuses is not None:
             include_lifecycle_statuses = [
                 enum_value(
@@ -167,24 +160,26 @@ class ContextSearchExecutor:
                 include_lifecycle_statuses = None
         prefer_memory_functions = validated_memory_functions(prefer_memory_functions)
         selection = resolve_context_retrieval_execution(
-            query=query,
             requested_strategy=strategy,
             limit=limit,
-            preferred_memory_functions=prefer_memory_functions,
         )
         effective = selection.strategy
-        prefer_memory_functions = list(selection.preferred_memory_functions)
         try:
-            scope_filter = cached_scope_identity(
-                include_scopes=tuple(include_scopes),
-                project=project,
-                workspace_id=workspace_id,
-                agent_id=agent_id,
-                user_id=user_id,
-                session_id=session_id,
+            scope_filter = project_less_scope_boundary(
+                include_scopes,
+                project,
+                lambda scopes: cached_scope_identity(
+                    include_scopes=scopes,
+                    project=project,
+                    workspace_id=workspace_id,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    session_id=session_id,
+                ),
             )
         except ValueError as exc:
             raise MemoryContextValidationError(str(exc)) from exc
+        include_scopes = list(scope_filter.include_scopes)
         recall_filter = ContextRecallFilter(
             limit=limit,
             kind=kind,
@@ -222,12 +217,11 @@ class ContextSearchExecutor:
             effective=effective,
             limit=limit,
             recall_filter=recall_filter,
-            adaptive_plan=selection.adaptive_plan,
+            hybrid_lane_budget=selection.hybrid_lane_budget,
         )
         matches = filter_context_matches(matches=matches, scope_filter=scope_filter)
         if (
-            selection.adaptive_plan is not None
-            and selection.adaptive_plan.graph_enabled
+            selection.graph_expansion_depth > 0
             and self._graph_candidate_expansion_provider is not None
         ):
             try:
@@ -236,7 +230,7 @@ class ContextSearchExecutor:
                     matches=matches,
                     recall_filter=recall_filter,
                     limit=limit,
-                    graph_depth=selection.adaptive_plan.graph_depth,
+                    graph_depth=selection.graph_expansion_depth,
                 )
             except asyncio.CancelledError:
                 raise
@@ -250,7 +244,7 @@ class ContextSearchExecutor:
             else:
                 matches = list(expansion.matches)
                 warnings.extend(expansion.warnings)
-        if selection.graph_enabled and self._graph_signal_provider is not None:
+        if self._graph_signal_provider is not None:
             primary_matches = matches
             try:
                 graph_result = await self._graph_signal_provider.enrich(matches)
@@ -277,14 +271,8 @@ class ContextSearchExecutor:
                         "Graph context lane returned invalid ranking; "
                         "primary Context recall preserved."
                     )
-        matches = prefer_current_temporal_matches(
-            matches=matches, enabled=selection.temporal_current_preference
-        )
         matches = prefer_memory_function_matches(
             matches=matches, preferred=prefer_memory_functions
-        )
-        rendered_pack = (
-            build_context_pack(query=query, matches=matches) if render_pack else ""
         )
         return ContextPack(
             query=query,
@@ -293,7 +281,6 @@ class ContextSearchExecutor:
             warnings=tuple(warnings),
             recall_scopes=tuple(include_scopes),
             matches=tuple(matches),
-            context_pack=rendered_pack,
         )
 
 

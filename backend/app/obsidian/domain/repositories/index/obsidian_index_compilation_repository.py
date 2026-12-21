@@ -6,9 +6,6 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianCompiledDocumentState,
-)
 from app.shared.types.extra_types import JSONObject
 
 
@@ -54,12 +51,6 @@ class IObsidianIndexCompilationRepository(ABC):
         Returns:
             (note_id, relative_path) pairs for all indexed notes.
         """
-
-    @abstractmethod
-    async def list_compiled_document_states(
-        self,
-    ) -> tuple[ObsidianCompiledDocumentState, ...]:
-        """Return previous deterministic compile state for every indexed note."""
 
     async def list_incremental_document_states(
         self,

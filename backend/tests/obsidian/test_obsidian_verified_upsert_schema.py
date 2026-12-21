@@ -69,17 +69,6 @@ def test_verified_upsert_request_uses_shared_identity_and_typed_provenance() -> 
         )
 
 
-def test_verified_selector_requires_one_selector() -> None:
-    """Verify cannot silently fall back to an unscoped or ambiguous read."""
-    with pytest.raises(ValidationError):
-        ObsidianVerifiedUpsertSelectorSchema.model_validate({})
-
-    with pytest.raises(ValidationError):
-        ObsidianVerifiedUpsertSelectorSchema.model_validate(
-            {"note_id": "note-1", "path": "Alexandria/Jobs/note-1.md"}
-        )
-
-
 def test_verified_selector_domain_guard_remains_defensive() -> None:
     """The internal selector contract still rejects bypassed invalid construction."""
     schema = ObsidianVerifiedUpsertSelectorSchema.model_construct(

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.memory.application.retrieval.ranking.vector_scoring import (
+    MAX_VECTOR_EVIDENCE_DISTANCE,
     cosine_distance_to_score,
 )
 from app.memory.domain.contracts.context_recall_contracts import (
@@ -250,12 +251,22 @@ class ObsidianContextQueryStore:
         parameters: dict[str, list[float] | str | int] = {
             "query_embedding": query_embedding,
             "fingerprint_key": recall.fingerprint_key,
-            "limit": _candidate_limit(recall_filter.limit),
+            # The lane limit is already Rust-widened; over-fetch only for the
+            # Python-side kind filter, since HNSW cost grows with LIMIT.
+            "limit": (
+                recall_filter.limit
+                if recall_filter.kind is None
+                else _candidate_limit(recall_filter.limit)
+            ),
         }
         statement = statement.where(obsidian_scope_recall_clause(scope_filter))
         parameters.update(scope_filter.sql_parameters())
         rows = await self._session.execute(statement, parameters)
-        ranked = [(str(row[0]), str(row[1]), float(row[2])) for row in rows.all()]
+        ranked = [
+            (str(row[0]), str(row[1]), float(row[2]))
+            for row in rows.all()
+            if float(row[2]) <= MAX_VECTOR_EVIDENCE_DISTANCE
+        ]
         # Re-sort candidates so pgvector relaxed_order scans hydrate strictly closest first.
         ranked.sort(key=lambda item: item[2])
         matches: list[ContextSearchMatch] = []

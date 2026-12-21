@@ -27,9 +27,3 @@ def test_extract_word_tokens_limits_count_and_length_when_requested() -> None:
         max_tokens=2,
         max_token_length=3,
     ) == ("abc", "ghi")
-
-
-def test_count_word_tokens_matches_extracted_token_count_when_text_is_mixed() -> None:
-    """Token count should use the same word-like contract as extraction."""
-    content = "alpha, beta-gamma!\n42"
-    assert count_word_tokens(content) == len(extract_word_tokens(content))

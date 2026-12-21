@@ -91,40 +91,6 @@ def resolve_note_path(vault_path: str | Path, relative_path: str | Path) -> Path
     return target
 
 
-def discover_managed_markdown_paths(
-    scan_root: Path,
-    managed_root: Path | None = None,
-) -> list[Path]:
-    """Discover managed Markdown while excluding vault-internal hidden directories.
-
-    Obsidian metadata, trash, VCS data, and other dot-directories are operational
-    filesystem state rather than Alexandria-managed notes.  When the configured
-    Alexandria root is the vault root (``.``), those directories must not enter
-    identity validation or recovery manifests.
-
-    Args:
-        scan_root: File or directory scope to enumerate.
-        managed_root: Root used to decide whether a directory is hidden. Defaults
-            to ``scan_root`` for whole-root scans.
-
-    Returns:
-        Sorted Markdown file candidates inside the managed identity domain.
-    """
-    root = scan_root if managed_root is None else managed_root
-    discovered = (
-        [scan_root]
-        if scan_root.is_file()
-        else sorted(scan_root.rglob(f"*{NOTE_SUFFIX}"))
-    )
-    return [
-        path
-        for path in discovered
-        if path.is_file()
-        and path.suffix == NOTE_SUFFIX
-        and _is_visible_managed_path(root, path)
-    ]
-
-
 def scan_managed_markdown_paths(
     scan_root: Path,
     *,
@@ -137,9 +103,7 @@ def scan_managed_markdown_paths(
 ) -> ManagedMarkdownScan:
     """Discover managed Markdown with explicit traversal and byte ceilings.
 
-    The existing ``discover_managed_markdown_paths`` contract remains unchanged
-    for maintenance callers. This scanner is the bounded source-read variant:
-    it does not materialize an unbounded recursive path list and never follows
+    It does not materialize an unbounded recursive path list and never follows
     a symlink directory.
     """
     if (

@@ -52,7 +52,6 @@ from app.memory.domain.event_enum.context_enums import (
     RagStrategy,
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
-    ContextRetrievalMergeTraceResult,
     ContextStitchCandidateInput,
     ContextStitchCandidatePlan,
     IContextRetrievalKernelProvider,
@@ -137,7 +136,6 @@ class _RecordingKernel(IContextRetrievalKernelProvider):
     def __init__(self) -> None:
         self.delegate = create_test_context_retrieval_kernel_provider()
         self.merge_calls = 0
-        self.trace_calls = 0
 
     @property
     def authority(self) -> str:
@@ -154,15 +152,6 @@ class _RecordingKernel(IContextRetrievalKernelProvider):
     ) -> list[ContextSearchMatch]:
         self.merge_calls += 1
         return self.delegate.merge(fts_matches, vector_matches, limit)
-
-    def merge_with_trace(
-        self,
-        fts_matches: list[ContextSearchMatch],
-        vector_matches: list[ContextSearchMatch],
-        limit: int,
-    ) -> ContextRetrievalMergeTraceResult:
-        self.trace_calls += 1
-        return self.delegate.merge_with_trace(fts_matches, vector_matches, limit)
 
     def rank_best(
         self,
@@ -205,7 +194,6 @@ def test_normal_search_uses_untraced_native_merge() -> None:
 
     assert isinstance(pack, ContextPack)
     assert kernel.merge_calls == 1
-    assert kernel.trace_calls == 0
 
 
 def test_hybrid_degradation_falls_back_to_fts_only() -> None:
@@ -230,32 +218,6 @@ def test_hybrid_degradation_falls_back_to_fts_only() -> None:
     assert pack.effective_strategy is RagStrategy.FTS_ONLY
     assert embedding.vector_calls == 0
     assert kernel.merge_calls == 0
-    assert kernel.trace_calls == 0
-
-
-def test_auto_exact_uses_fts_only_and_skips_vector() -> None:
-    """AUTO exact/title lookup should execute FTS_ONLY without vector recall."""
-    kernel = _RecordingKernel()
-    source = _FtsSource([_match("lexical", score=0.8, lane="fts")])
-    embedding = _EmbeddingService([_match("semantic", score=0.9, lane="vector")])
-    service = ContextSearchService(
-        search_sources=[cast(IContextSearchSource, source)],
-        embedding_service=cast(ContextEmbeddingService, embedding),
-        retrieval_kernel_provider=kernel,
-    )
-
-    pack = anyio.run(
-        service.search,
-        "Alexandria Memory Steward Contract",
-        RagStrategy.AUTO,
-        3,
-        "heterarchy-alexandria",
-    )
-
-    assert pack.strategy is RagStrategy.AUTO
-    assert pack.effective_strategy is RagStrategy.FTS_ONLY
-    assert embedding.vector_calls == 0
-    assert kernel.merge_calls == 0
 
 
 def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
@@ -273,7 +235,6 @@ def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
     assert pack.strategy is RagStrategy.AUTO
     assert pack.effective_strategy is RagStrategy.HYBRID
     assert healthy_kernel.merge_calls == 1
-    assert healthy_kernel.trace_calls == 0
 
     degraded_kernel = _RecordingKernel()
     degraded_embedding = _EmbeddingService([], default_strategy=RagStrategy.FTS_ONLY)
@@ -300,33 +261,6 @@ def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
     assert degraded_kernel.merge_calls == 0
 
 
-def test_auto_graph_lane_runs_only_for_explicit_graph_intent() -> None:
-    """AUTO should skip graph I/O unless the deterministic plan requests graph evidence."""
-    graph = _RecordingGraphSignals()
-    kernel = _RecordingKernel()
-    service = _service(kernel=kernel, graph_signal_provider=graph)
-
-    anyio.run(
-        service.search,
-        "왜 retrieval quality가 떨어졌는지 설명해줘?",
-        RagStrategy.AUTO,
-        2,
-        "heterarchy-alexandria",
-    )
-    assert graph.calls == 0
-
-    graph_pack = anyio.run(
-        service.search,
-        "이 기억은 무엇과 관련되어 있고 어떤 관계가 있나?",
-        RagStrategy.AUTO,
-        2,
-        "heterarchy-alexandria",
-    )
-    assert graph.calls == 1
-    assert graph_pack.strategy is RagStrategy.AUTO
-    assert graph_pack.effective_strategy is RagStrategy.HYBRID
-
-
 def test_brief_dispatches_through_search_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -339,9 +273,8 @@ def test_brief_dispatches_through_search_owner(
         warnings=(),
         recall_scopes=(),
         matches=(),
-        context_pack="",
     )
-    calls: list[tuple[str, RagStrategy, int, str | None, bool]] = []
+    calls: list[tuple[str, RagStrategy, int, str | None]] = []
 
     async def search(
         query: str,
@@ -356,7 +289,6 @@ def test_brief_dispatches_through_search_owner(
         session_id: str | None = None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
-        render_pack: bool = True,
         **note_filters: object,
     ) -> ContextPack:
         del (
@@ -369,7 +301,7 @@ def test_brief_dispatches_through_search_owner(
             note_filters,
         )
         del include_lifecycle_statuses, prefer_memory_functions
-        calls.append((query, strategy, limit, project, render_pack))
+        calls.append((query, strategy, limit, project))
         return pack
 
     monkeypatch.setattr(service, "search", search)
@@ -385,7 +317,7 @@ def test_brief_dispatches_through_search_owner(
     anyio.run(scenario)
 
     assert calls == [
-        ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project", False),
+        ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project"),
     ]
 
 

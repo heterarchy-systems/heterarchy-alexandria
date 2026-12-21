@@ -31,7 +31,7 @@ def context_matches_scope(
     if scope_value is ContextScope.GLOBAL:
         return True
     if scope_value is ContextScope.PROJECT:
-        return context.project == scope_filter.project
+        return scope_filter.project is None or context.project == scope_filter.project
     if scope_value is ContextScope.AGENT:
         return context.agent_id == scope_filter.agent_id
     if scope_value is ContextScope.SESSION:

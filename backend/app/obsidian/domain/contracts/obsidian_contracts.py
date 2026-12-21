@@ -69,17 +69,6 @@ class ObsidianNoteIndex:
         self.edges = tuple(self.edges)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianCompiledDocumentState:
-    """Persisted deterministic inputs for one previous compile decision."""
-
-    note_id: str
-    relative_path: str
-    source_hash: str
-    chunk_hashes: tuple[str, ...]
-    edge_ids: tuple[str, ...]
-
-
 @dataclass(slots=True, kw_only=True)
 class ObsidianSearchQuery:
     """Search parameters for Obsidian note retrieval."""

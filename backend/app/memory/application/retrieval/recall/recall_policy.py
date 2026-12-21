@@ -7,7 +7,10 @@ from collections.abc import Sequence
 from app.memory.application.retrieval.recall.recall_request_cache import (
     cached_scope_identity,
 )
-from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
+from app.memory.domain.contracts.context_recall_contracts import (
+    ScopeIdentity,
+    project_less_scope_boundary,
+)
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.entities.recall import RecallMatch, RecallStageTrace
@@ -164,8 +167,8 @@ class RecallScopePolicy:
             ContextScope.USER,
             ContextScope.GLOBAL,
         )
+        # A missing project is not skipped: project-less PROJECT means every project.
         identities = {
-            ContextScope.PROJECT: request.project,
             ContextScope.AGENT: request.agent_id,
             ContextScope.SESSION: request.session_id,
             ContextScope.USER: request.user_id,
@@ -174,7 +177,9 @@ class RecallScopePolicy:
         skipped: list[str] = []
         for scope in requested:
             identity = identities.get(scope)
-            if scope is ContextScope.GLOBAL or identity is not None:
+            if scope in (ContextScope.GLOBAL, ContextScope.PROJECT) or (
+                identity is not None
+            ):
                 if scope not in available:
                     available.append(scope)
                 continue
@@ -182,13 +187,17 @@ class RecallScopePolicy:
         if not available:
             available.append(ContextScope.GLOBAL)
         try:
-            identity = cached_scope_identity(
-                tuple(available),
+            identity = project_less_scope_boundary(
+                available,
                 request.project,
-                request.workspace_id,
-                request.agent_id,
-                request.user_id,
-                request.session_id,
+                lambda scopes: cached_scope_identity(
+                    scopes,
+                    request.project,
+                    request.workspace_id,
+                    request.agent_id,
+                    request.user_id,
+                    request.session_id,
+                ),
             )
         except ValueError as exc:
             raise MemoryContextValidationError(str(exc)) from exc
@@ -215,9 +224,7 @@ class RecallScopePolicy:
         """
         if request.scope_mode is RecallScopeMode.STRICT:
             return resolved_scopes
-        scopes: list[ContextScope] = []
-        if project is not None:
-            scopes.append(ContextScope.PROJECT)
+        scopes = [ContextScope.PROJECT]  # project-less PROJECT means every project
         for scope, identity in (
             (ContextScope.AGENT, request.agent_id),
             (ContextScope.SESSION, request.session_id),

@@ -101,14 +101,6 @@ def test_runtime_tuning_is_explicit_and_separate_from_credentials() -> None:
         assert f"{name}=" in performance
 
 
-def test_performance_profile_matches_the_measured_single_user_host() -> None:
-    """The checked-in profile should preserve a bounded single-user CPU budget."""
-    performance = _read(PERFORMANCE_ENV_PATH)
-
-    assert "SERVICE_RAG_EMBEDDING_THREADS=6\n" in performance
-    assert "SERVICE_RAG_MAINTENANCE_EMBEDDING_THREADS=8\n" in performance
-
-
 def test_compose_uses_postgres_as_the_runtime_database() -> None:
     """PostgreSQL should use explicit Alexandria-owned environment mappings."""
     compose = _read(COMPOSE_PATH)

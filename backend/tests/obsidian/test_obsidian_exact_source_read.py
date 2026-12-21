@@ -20,7 +20,6 @@ from app.obsidian.application.service.vault.obsidian_vault_inventory_service imp
     ObsidianVaultInventoryService,
 )
 from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianCompiledDocumentState,
     ObsidianContextDuplicateQuery,
     ObsidianNoteIndex,
     ObsidianSearchQuery,
@@ -110,11 +109,6 @@ class _UnusedIndexCapabilities(
 
     async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
         raise AssertionError("exact source reads must not compile index identifiers")
-
-    async def list_compiled_document_states(
-        self,
-    ) -> tuple[ObsidianCompiledDocumentState, ...]:
-        raise AssertionError("exact source reads must not compile document state")
 
     async def read_compiled_embedding_fingerprint_key(self) -> str | None:
         raise AssertionError("exact source reads must not compile embedding state")

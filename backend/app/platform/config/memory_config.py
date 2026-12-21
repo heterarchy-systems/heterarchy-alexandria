@@ -92,12 +92,6 @@ class EmbeddingConfig(BaseSettings):
     rag_embedding_recovery_on_vault_reindex: Annotated[
         bool, Field(description="RAG embedding recovery on vault reindex.")
     ]
-    rag_embedding_recovery_batch_size: Annotated[
-        int, Field(description="RAG embedding recovery batch size.", ge=1, le=1000)
-    ]
-    rag_embedding_recovery_max_batches: Annotated[
-        int, Field(description="RAG embedding recovery maximum batches.", ge=1, le=1000)
-    ]
 
 
 class EmbeddingModelArtifactConfig(BaseSettings):
