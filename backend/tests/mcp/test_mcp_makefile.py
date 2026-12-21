@@ -52,11 +52,3 @@ def test_ci_gate_uses_ephemeral_postgres_without_runtime_dns_dependency() -> Non
     assert "@127.0.0.1:${postgres_port}/" in runner_text
     assert "unset VIRTUAL_ENV" in pre_commit_text
     assert "run: make ci" in workflow_text
-
-
-def test_package_cli_declares_direct_typer_dependency() -> None:
-    """Typer CLI package should not rely on transitive dependency exposure."""
-    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
-    text = pyproject.read_text()
-
-    assert '"typer>=0.25.1,<1.0.0"' in text

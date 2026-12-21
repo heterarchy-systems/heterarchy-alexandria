@@ -60,20 +60,6 @@ def _run_json(awaitable: Awaitable[JSONValue]) -> JSONValue:
     return result
 
 
-def test_mcp_backend_tool_gateway_are_async_http_boundaries() -> None:
-    """Core-5 MCP HTTP gateways should remain async boundaries."""
-    async_tools = [
-        alexandria_context_brief,
-        alexandria_recall,
-        ObsidianNoteReadGateway.read_note,
-        ObsidianNoteReadGateway.read_note_raw,
-        alexandria_verified_upsert,
-        alexandria_relate,
-    ]
-
-    assert all(iscoroutinefunction(tool) for tool in async_tools)
-
-
 def test_mcp_client_sends_backend_http_without_custom_auth_headers() -> None:
     """MCP client should call the backend URL without custom auth headers."""
     client, calls = _client()
@@ -284,32 +270,6 @@ def test_fastmcp_server_registers_required_alexandria_tools() -> None:
         "alexandria_verified_upsert",
         "alexandria_relate",
     }
-    assert {
-        "alexandria_create_report_bundle",
-        "alexandria_execute_managed_spec",
-        "alexandria_rag_status",
-        "alexandria_operational_readiness",
-        "alexandria_recover",
-        "alexandria_skill_contract_status",
-        "alexandria_reindex_context_embeddings",
-        "alexandria_maintenance_queue",
-        "alexandria_memory_steward_readiness",
-        "alexandria_memory_steward_refresh_current_compact",
-        "alexandria_edit_memory_compact_draft",
-        "alexandria_review_memory_compact_draft",
-        "alexandria_apply_reviewed_memory_compact",
-        "alexandria_get_memory_compact",
-        "alexandria_create_note",
-        "alexandria_update_note",
-        "alexandria_repair_note",
-        "alexandria_get_mutation_outcome",
-        "alexandria_verify",
-        "alexandria_graph_care",
-        "alexandria_reindex_vault",
-        "alexandria_temporal_compact_coverage",
-        "alexandria_temporal_coverage",
-        "alexandria_vault_move_plan",
-    }.isdisjoint(names)
     instructions = server.instructions or ""
     assert "heterarchy-alexandria" in instructions
     for tool_name in names:

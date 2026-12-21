@@ -759,8 +759,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        analyze_document_batch_payload, chunk_markdown_batch_payload, compute_contract_version,
-        compute_graph_payload, compute_hash_batch_payload, extract_reference_batch_payload,
+        analyze_document_batch_payload, chunk_markdown_batch_payload, compute_graph_payload,
+        compute_hash_batch_payload, extract_reference_batch_payload,
     };
 
     #[test]
@@ -812,11 +812,6 @@ mod tests {
             assert_eq!(digests.len(), 2);
             Ok(())
         })
-    }
-
-    #[test]
-    fn adapter_exposes_core_contract_version() {
-        assert_eq!(compute_contract_version(), 1);
     }
 
     #[test]

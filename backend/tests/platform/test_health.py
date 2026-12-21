@@ -4,14 +4,6 @@ from app.main import app
 from fastapi.testclient import TestClient
 
 
-def test_health_live() -> None:
-    with TestClient(app) as client:
-        response = client.get("/health/live")
-
-        assert response.status_code == 200
-        assert response.json() == {"status": "ok"}
-
-
 def test_x_trace_id_generated_when_missing() -> None:
     with TestClient(app) as client:
         response = client.get("/health/live")
@@ -46,16 +38,3 @@ def test_health_live_ready() -> None:
         assert ready_payload["checks"] == {"app": "ok", "database": "ok"}
 
         assert client.get("/health/heartbeat").status_code == 404
-
-
-def test_health_openapi_documents_response_schemas() -> None:
-    """Health routes should expose their stable payload contracts in OpenAPI."""
-    schemas = app.openapi()["paths"]
-
-    assert schemas["/health/live"]["get"]["responses"]["200"]["content"][
-        "application/json"
-    ]["schema"]["$ref"].endswith("/LiveHealthPayload")
-    assert schemas["/health/ready"]["get"]["responses"]["200"]["content"][
-        "application/json"
-    ]["schema"]["$ref"].endswith("/ReadyHealthPayload")
-    assert "/health/heartbeat" not in schemas

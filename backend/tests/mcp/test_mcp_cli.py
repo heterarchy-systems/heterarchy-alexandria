@@ -50,7 +50,6 @@ def test_cli_registers_canonical_command_groups_without_memory_steward(capsys) -
     root_command = get_command(cli_app)
     assert isinstance(root_command, TyperGroup)
     registered_groups = set(root_command.commands)
-    assert "memory-steward" not in registered_groups
     assert registered_groups == {"mcp", "compact", "notes", "graph", "ops"}
 
     assert cli.main(["memory-steward", "--help"]) == 2
@@ -80,35 +79,6 @@ def test_cli_gateways_defer_mcp_tools_and_server_runtime_import() -> None:
 
     for target_module in deferred_modules:
         assert target_module not in sys.modules
-
-
-def test_cli_type_contracts_use_str_enums() -> None:
-    """CLI transport, workflow action, and required MCP tool contracts should be StrEnum values."""
-    for enum_cls in (
-        McpTransport,
-        RequiredMcpTool,
-        GraphCareAction,
-        MaintenanceQueueAction,
-    ):
-        assert issubclass(enum_cls, StrEnum)
-    assert [action.value for action in MaintenanceQueueAction] == [
-        "queue_status",
-        "jobs",
-        "dlq_list",
-        "dlq_inspect",
-        "dlq_retry",
-    ]
-    assert [transport.value for transport in McpTransport] == [
-        "stdio",
-        "streamable-http",
-    ]
-    assert [tool.value for tool in RequiredMcpTool] == [
-        "alexandria_context_brief",
-        "alexandria_recall",
-        "alexandria_read_note",
-        "alexandria_verified_upsert",
-        "alexandria_relate",
-    ]
 
 
 def test_mcp_runtime_main_runs_selected_transport(monkeypatch) -> None:

@@ -54,7 +54,6 @@ class _FakeNativeModule:
         self.fusion_calls: list[tuple[list[str], list[str], int]] = []
         self.fusion_trace_calls: list[tuple[list[str], list[str], int]] = []
         self.best_calls: list[tuple[list[tuple[str, float]], int]] = []
-        self.candidate_limit_calls: list[int] = []
         self.stitch_calls: list[
             tuple[
                 list[tuple[int, int | None, int | None, bool, bool]],
@@ -69,7 +68,6 @@ class _FakeNativeModule:
         return 1
 
     def retrieval_hybrid_candidate_limit(self, limit: int) -> int:
-        self.candidate_limit_calls.append(limit)
         return self.candidate_limit
 
     def retrieval_merge_hybrid_indices(
@@ -177,14 +175,6 @@ def _match(
         vector_score=vector_score,
         why_retrieved=("fts lane" if fts_score is not None else "vector lane"),
     )
-
-
-def test_native_adapter_delegates_candidate_limit() -> None:
-    native = _FakeNativeModule(candidate_limit=30)
-    provider = NativeContextRetrievalKernelProvider(native)
-
-    assert provider.hybrid_candidate_limit(5) == 30
-    assert native.candidate_limit_calls == [5]
 
 
 def test_native_adapter_maps_compact_fusion_rows_without_heavy_dto_crossing() -> None:

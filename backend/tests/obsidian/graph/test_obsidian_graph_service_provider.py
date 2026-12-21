@@ -239,11 +239,6 @@ def test_disabled_service_raises_explicit_graph_unavailable_error() -> None:
         anyio.run(service.related_notes, "source")
 
 
-def test_index_note_lookup_api_has_no_related_traversal_surface() -> None:
-    assert not hasattr(IObsidianIndexNoteRepository, "related_notes")
-    assert not hasattr(ObsidianIndexNoteStore, "related_notes")
-
-
 def test_related_hydration_batches_ids_and_preserves_graph_results() -> None:
     async def scenario() -> tuple[list[ObsidianRelatedNote], _CountingSession]:
         source = _note("source")

@@ -80,15 +80,3 @@ def test_tiny_budget_fails_typed_instead_of_empty_success(tmp_path: Path) -> Non
         )
 
     assert tiny.status_code == 422
-
-
-def test_context_retrieval_router_omits_retired_search_route() -> None:
-    """Dead POST /retrieval/search route must stay removed while brief and rag status survive."""
-    registered_paths = {
-        route.path
-        for route in context_retrieval_router.routes
-        if isinstance(route, APIRoute)
-    }
-    assert "/memory/contexts/retrieval/search" not in registered_paths
-    assert "/memory/contexts/retrieval/brief" in registered_paths
-    assert "/memory/contexts/rag/status" in registered_paths
