@@ -36,22 +36,12 @@ def canonical_relative_path(relative_path: str | Path) -> str:
 
     Args:
         relative_path: Physical or client-supplied vault-relative path.
-
-    Returns:
-        POSIX-separated Unicode NFC path used by Alexandria read models.
     """
     return normalize("NFC", str(relative_path).replace("\\", "/"))
 
 
 def resolve_vault_path(vault_path: str | Path) -> Path:
-    """Resolve an Obsidian vault root path.
-
-    Args:
-        vault_path: User or config supplied vault root.
-
-    Returns:
-        Absolute path for the vault root.
-    """
+    """Resolve an Obsidian vault root path."""
     vault = Path(vault_path).expanduser()
     if not vault.is_absolute():
         vault = Path.cwd() / vault
@@ -59,14 +49,7 @@ def resolve_vault_path(vault_path: str | Path) -> Path:
 
 
 def safe_relative_path(relative_path: str | Path) -> Path:
-    """Validate a vault-relative path.
-
-    Args:
-        relative_path: Path supplied by an API/client.
-
-    Returns:
-        Safe relative Path.
-    """
+    """Validate a vault-relative path."""
     relative = Path(relative_path)
     if relative.is_absolute() or ".." in relative.parts:
         raise ObsidianValidationError("Obsidian path must stay inside the vault")
@@ -74,15 +57,7 @@ def safe_relative_path(relative_path: str | Path) -> Path:
 
 
 def resolve_note_path(vault_path: str | Path, relative_path: str | Path) -> Path:
-    """Resolve one safe note path inside a vault.
-
-    Args:
-        vault_path: Vault root path.
-        relative_path: Vault-relative note path.
-
-    Returns:
-        Absolute note path.
-    """
+    """Resolve one safe note path inside a vault."""
     vault = resolve_vault_path(vault_path)
     relative = safe_relative_path(relative_path)
     target = (vault / relative).resolve()
@@ -92,9 +67,8 @@ def resolve_note_path(vault_path: str | Path, relative_path: str | Path) -> Path
 
 
 def scan_managed_markdown_paths(
-    scan_root: Path,
+    root: Path,
     *,
-    managed_root: Path | None = None,
     max_entries: int,
     max_files: int,
     max_total_bytes: int,
@@ -117,13 +91,23 @@ def scan_managed_markdown_paths(
         <= 0
     ):
         raise ValueError("bounded Markdown scan limits must be greater than zero")
-    root = scan_root if managed_root is None else managed_root
     paths: list[Path] = []
     errors: list[str] = []
     entries_seen = 0
     total_bytes = 0
-    complete = True
-    pending: list[Path] = [scan_root]
+
+    def scan_result(limit_exceeded: bool) -> ManagedMarkdownScan:
+        if limit_exceeded:
+            _append_bounded_scan_error(errors, "SOURCE_SCAN_LIMIT_EXCEEDED", max_errors)
+        return ManagedMarkdownScan(
+            paths=tuple(paths),
+            entries_seen=entries_seen,
+            total_bytes=total_bytes,
+            complete=not errors,
+            errors=tuple(errors),
+        )
+
+    pending: list[Path] = [root]
     while pending:
         current = pending.pop()
         remaining_entries = max_entries - entries_seen
@@ -136,49 +120,21 @@ def scan_managed_markdown_paths(
                 _append_bounded_scan_error(
                     errors, "SOURCE_DISCOVERY_FAILED", max_errors
                 )
-                complete = False
                 continue
-            if len(entries) > remaining_entries:
-                _append_bounded_scan_error(
-                    errors,
-                    "SOURCE_SCAN_LIMIT_EXCEEDED",
-                    max_errors,
-                )
-                return ManagedMarkdownScan(
-                    paths=tuple(paths),
-                    entries_seen=entries_seen + len(entries),
-                    total_bytes=total_bytes,
-                    complete=False,
-                    errors=tuple(errors),
-                )
-            entries.sort(key=lambda path: str(path))
+        if len(entries) > remaining_entries:
+            entries_seen += len(entries)
+            return scan_result(limit_exceeded=True)
+        entries.sort(key=str)
         for candidate in entries:
             entries_seen += 1
-            if entries_seen > max_entries:
-                _append_bounded_scan_error(
-                    errors,
-                    "SOURCE_SCAN_LIMIT_EXCEEDED",
-                    max_errors,
-                )
-                complete = False
-                return ManagedMarkdownScan(
-                    paths=tuple(paths),
-                    entries_seen=entries_seen,
-                    total_bytes=total_bytes,
-                    complete=False,
-                    errors=tuple(errors),
-                )
-            if candidate.is_symlink() and candidate.is_dir():
-                if _is_visible_directory(root, candidate):
-                    _append_bounded_scan_error(
-                        errors,
-                        "PATH_SECURITY_VIOLATION",
-                        max_errors,
-                    )
-                    complete = False
-                continue
             if candidate.is_dir():
-                if _is_visible_directory(root, candidate):
+                if not _is_visible_directory(root, candidate):
+                    continue
+                if candidate.is_symlink():
+                    _append_bounded_scan_error(
+                        errors, "PATH_SECURITY_VIOLATION", max_errors
+                    )
+                else:
                     pending.append(candidate)
                 continue
             if candidate.suffix != NOTE_SUFFIX or not _is_visible_managed_path(
@@ -190,49 +146,17 @@ def scan_managed_markdown_paths(
                 file_bytes = candidate.stat().st_size
             except OSError:
                 _append_bounded_scan_error(errors, "SOURCE_READ_FAILED", max_errors)
-                complete = False
                 continue
             if (
                 file_bytes > max_file_bytes
                 or total_bytes + file_bytes > max_total_bytes
+                or len(paths) >= max_files
             ):
-                _append_bounded_scan_error(
-                    errors,
-                    "SOURCE_SCAN_LIMIT_EXCEEDED",
-                    max_errors,
-                )
-                complete = False
-                return ManagedMarkdownScan(
-                    paths=tuple(paths),
-                    entries_seen=entries_seen,
-                    total_bytes=total_bytes,
-                    complete=False,
-                    errors=tuple(errors),
-                )
-            if len(paths) >= max_files:
-                _append_bounded_scan_error(
-                    errors,
-                    "SOURCE_SCAN_LIMIT_EXCEEDED",
-                    max_errors,
-                )
-                complete = False
-                return ManagedMarkdownScan(
-                    paths=tuple(paths),
-                    entries_seen=entries_seen,
-                    total_bytes=total_bytes,
-                    complete=False,
-                    errors=tuple(errors),
-                )
+                return scan_result(limit_exceeded=True)
             paths.append(candidate)
             total_bytes += file_bytes
-    paths.sort(key=lambda path: str(path))
-    return ManagedMarkdownScan(
-        paths=tuple(paths),
-        entries_seen=entries_seen,
-        total_bytes=total_bytes,
-        complete=complete and not errors,
-        errors=tuple(errors),
-    )
+    paths.sort(key=str)
+    return scan_result(limit_exceeded=False)
 
 
 def _append_bounded_scan_error(
@@ -246,11 +170,6 @@ def _append_bounded_scan_error(
 
 
 def _is_visible_managed_path(managed_root: Path, candidate: Path) -> bool:
-    """Return whether visible managed path.
-
-    Returns:
-        Whether visible managed path.
-    """
     try:
         relative = candidate.relative_to(managed_root)
     except ValueError:
@@ -276,24 +195,12 @@ class DiscoveredNotePathValidator:
     """
 
     def __init__(self, vault_path: str | Path, managed_root: str | Path) -> None:
-        """Bind one scan to its vault and managed roots.
-
-        Args:
-            vault_path: Configured vault root.
-            managed_root: Managed Alexandria root within the vault.
-        """
         self._vault = resolve_vault_path(vault_path)
         self._root = resolve_note_path(self._vault, managed_root)
         self._resolved_parents: dict[Path, Path | None] = {}
 
     def validate(self, candidate: Path) -> Path:
         """Return the canonical path of one discovered Markdown file.
-
-        Args:
-            candidate: Markdown path discovered by the filesystem scan.
-
-        Returns:
-            Canonical resolved candidate path inside both roots.
 
         Raises:
             ObsidianValidationError: If the candidate uses a symlink or escapes a root.
@@ -327,14 +234,6 @@ def validate_discovered_note_path(
 ) -> Path:
     """Reject one symlinked or escaped Markdown file found during a vault scan.
 
-    Args:
-        vault_path: Configured vault root.
-        managed_root: Managed Alexandria root within the vault.
-        candidate: Markdown path discovered by the filesystem scan.
-
-    Returns:
-        Canonical resolved candidate path inside both roots.
-
     Raises:
         ObsidianValidationError: If the candidate uses a symlink or escapes a root.
     """
@@ -356,14 +255,7 @@ def _has_symlink_component(root: Path, candidate: Path) -> bool:
 
 
 def safe_filename(title: str) -> str:
-    """Return a filesystem-friendly Markdown filename for a note title.
-
-    Args:
-        title: Human title.
-
-    Returns:
-        Safe filename ending with `.md`.
-    """
+    """Return a filesystem-friendly Markdown filename for a note title."""
     cleaned = _SAFE_FILENAME_PATTERN.sub("", title).strip(" .")
     filename = cleaned or "Untitled"
     if not filename.endswith(NOTE_SUFFIX):

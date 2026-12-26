@@ -47,7 +47,9 @@ class ArtifactReferenceStore:
         model_fd = self._directory.model_directory(create=False)
         if model_fd is None:
             return None
-        opened = self._directory.open_directory_chain(("refs",), create=False)
+        opened = self._directory.open_directory_chain(
+            ("refs",), create=False, expected=None
+        )
         if opened is None:
             return None
         refs_fd, refs_evidence = opened
@@ -90,7 +92,6 @@ class ArtifactReferenceStore:
 
         Args:
             original: Exact reference captured before acquisition.
-            expected_revision: Revision the staged snapshot will publish.
         """
         current = self.read_reference()
         if original is None:
@@ -101,15 +102,13 @@ class ArtifactReferenceStore:
             cache_error("cached reference changed during repair")
 
     def publish_reference(self, revision: str) -> None:
-        """Atomically create an absent main ref after its snapshot is complete.
-
-        Args:
-            revision: Validated immutable model commit revision.
-        """
+        """Atomically create an absent main ref after its snapshot is complete."""
         if not COMMIT_PATTERN.fullmatch(revision):
             cache_error("published reference is invalid")
         model_fd = self._directory.require_model_directory()
-        refs = self._directory.open_directory_chain(("refs",), create=True)
+        refs = self._directory.open_directory_chain(
+            ("refs",), create=True, expected=None
+        )
         if refs is None:
             cache_error("reference directory could not be created")
         refs_fd, refs_evidence = refs

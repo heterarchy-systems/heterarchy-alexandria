@@ -16,7 +16,6 @@ from app.memory.application.memory_compacts.lifecycle.memory_compact_query_servi
 )
 from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
     MemoryCompactReviewResult,
-    MemoryCompactSourceObservation,
     MemoryCompactSourceReader,
 )
 from app.memory.domain.entities.memory_compact import MemoryCompact
@@ -50,38 +49,19 @@ class _MemoryCompactReadFacade:
         return self._repository.creation_guard()
 
     async def get(self, compact_id: str) -> MemoryCompact:
-        """Read one Memory Compact by id.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Matching Memory Compact entity.
-        """
+        """Read one Memory Compact by id."""
         return await self._query_service.get(compact_id)
 
     async def list_compacts(
         self,
-        project: str | None = None,
-        status: MemoryCompactStatus | None = None,
-        covered_after: datetime | None = None,
-        covered_before: datetime | None = None,
+        project: str | None,
+        status: MemoryCompactStatus | None,
+        covered_after: datetime | None,
+        covered_before: datetime | None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[MemoryCompact], int]:
-        """List Memory Compacts.
-
-        Args:
-            project: Project filter.
-            status: Lifecycle status filter.
-            covered_after: Coverage-overlap lower bound.
-            covered_before: Coverage-overlap upper bound.
-            limit: Maximum number of rows to return.
-            offset: Number of rows to skip.
-
-        Returns:
-            Page of Memory Compacts and the total matching count.
-        """
+        """List Memory Compacts."""
         return await self._query_service.list_compacts(
             project=project,
             status=status,
@@ -91,14 +71,11 @@ class _MemoryCompactReadFacade:
             offset=offset,
         )
 
-    async def current(self, project: str | None = None) -> MemoryCompact:
+    async def current(self, project: str | None) -> MemoryCompact:
         """Read the current compact for a project.
 
         Args:
             project: Optional project filter; None addresses the default project.
-
-        Returns:
-            Current Memory Compact entity.
         """
         return await self._query_service.current(project=project)
 
@@ -115,14 +92,8 @@ class MemoryCompactService(_MemoryCompactReadFacade):
     def __init__(
         self,
         repository: IMemoryCompactRepository,
-        source_reader: MemoryCompactSourceReader | None = None,
+        source_reader: MemoryCompactSourceReader,
     ) -> None:
-        """Initialize service dependencies.
-
-        Args:
-            repository: Persistence port for Memory Compact artifacts.
-            source_reader: Owning source reader used for current evidence.
-        """
         self._query_service = MemoryCompactQueryService(repository)
         self._creation_service = MemoryCompactCreationService(
             repository,
@@ -136,14 +107,7 @@ class MemoryCompactService(_MemoryCompactReadFacade):
         self._repository = repository
 
     async def create(self, payload: MemoryCompactCreate) -> MemoryCompact:
-        """Create a compact and enforce lifecycle invariants.
-
-        Args:
-            payload: Validated Memory Compact creation contract.
-
-        Returns:
-            Created Memory Compact entity.
-        """
+        """Create a compact and enforce lifecycle invariants."""
         return await self._creation_service.create(payload)
 
     async def edit_draft(
@@ -152,8 +116,6 @@ class MemoryCompactService(_MemoryCompactReadFacade):
         """Edit the final draft body through its canonical owner and exact fence.
 
         Args:
-            compact_id: Existing draft identity.
-            markdown_body: Final semantic replacement body.
             expected_state_hash: State digest from the previous draft read.
 
         Returns:
@@ -171,37 +133,24 @@ class MemoryCompactService(_MemoryCompactReadFacade):
     async def mark_current(
         self,
         compact_id: str,
-        expected_review_hash: str | None = None,
+        expected_review_hash: str,
     ) -> MemoryCompact:
-        """Mark one compact as current.
-
-        Args:
-            compact_id: Memory Compact identifier.
-            expected_review_hash: Optional reviewed-receipt hash fence.
-
-        Returns:
-            Updated current Memory Compact entity.
-        """
+        """Mark one compact as current."""
         return await self._lifecycle_service.mark_current(
             compact_id,
             expected_review_hash=expected_review_hash,
         )
 
+    async def current_review(
+        self,
+        project: str | None,
+    ) -> tuple[MemoryCompact, MemoryCompactReviewResult]:
+        """Read one CURRENT compact with its bounded freshness review."""
+        return await self._lifecycle_service.current_review(project=project)
+
     async def review(
         self,
         compact_id: str,
-        source_observations: tuple[MemoryCompactSourceObservation, ...] = (),
     ) -> MemoryCompactReviewResult:
-        """Review one Memory Compact against the quality rubric.
-
-        Args:
-            compact_id: Memory Compact identifier.
-            source_observations: Optional current source evidence observations.
-
-        Returns:
-            Structured review result.
-        """
-        return await self._lifecycle_service.review(
-            compact_id,
-            source_observations=source_observations,
-        )
+        """Review one Memory Compact against the quality rubric."""
+        return await self._lifecycle_service.review(compact_id)

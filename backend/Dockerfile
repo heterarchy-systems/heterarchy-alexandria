@@ -65,6 +65,6 @@ COPY --from=native-builder \
 RUN uv sync --locked --no-dev \
     && native_site="$('/app/.venv/bin/python' -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" \
     && mv /tmp/heterarchy_alexandria_native.so "${native_site}/heterarchy_alexandria_native.so" \
-    && /app/.venv/bin/python -c "import heterarchy_alexandria_native as native; assert native.compute_contract_version() == 1"
+    && /app/.venv/bin/python -c "import heterarchy_alexandria_native as native; assert native.compute_contract_version() == 2"
 
 CMD ["sh", "-c", "/app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000"]

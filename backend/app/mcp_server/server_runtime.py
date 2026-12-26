@@ -41,29 +41,16 @@ _LOCAL_TRANSPORT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def build_mcp_server(
-    client: AlexandriaApiClient | None = None,
-    local_oauth_runtime: LocalMcpOAuthRuntime | None = None,
-    gateway: McpBackendGateway | None = None,
+    gateway: McpBackendGateway,
+    local_oauth_runtime: LocalMcpOAuthRuntime | None,
 ) -> MCPServer:
     """Build the heterarchy-alexandria MCPServer server.
-
-    Args:
-        client: Optional backend API client for tests.
-        local_oauth_runtime: Optional self-hosted OAuth provider and settings.
-        gateway: Optional pre-configured MCP backend tool gateway.
 
     Returns:
         MCPServer server with async tool callbacks registered. Every tool's
         discovery ``_meta`` carries the observation-only tool-set revision
         under ``alexandria.toolset_revision``.
     """
-    backend_gateway: McpBackendGateway = (
-        HttpMcpBackendGateway(
-            AlexandriaApiClient(McpApiConfig.from_env()) if client is None else client
-        )
-        if gateway is None
-        else gateway
-    )
     instructions = (
         "Core MCP tools: use alexandria_context_brief for budgeted context delivery, "
         "alexandria_recall for multi-scope memory retrieval, alexandria_read_note for "
@@ -92,11 +79,11 @@ def build_mcp_server(
             server=server,
             approval_service=local_oauth_runtime.approval_service,
         )
-    register_context_brief_tool(server, backend_gateway)
-    register_high_level_recall_tool(server, backend_gateway)
-    register_obsidian_note_tools(server, backend_gateway)
-    register_verified_upsert_tools(server, backend_gateway)
-    register_obsidian_relation_tools(server, backend_gateway)
+    register_context_brief_tool(server, gateway)
+    register_high_level_recall_tool(server, gateway)
+    register_obsidian_note_tools(server, gateway)
+    register_verified_upsert_tools(server, gateway)
+    register_obsidian_relation_tools(server, gateway)
     optimize_mcp_server_schemas(server)
     return server
 
@@ -110,12 +97,6 @@ def mcp_transport_security(
     behind Alexandria's outer FastAPI/OAuth boundary and therefore explicitly
     disables the SDK's localhost-only Host allowlist instead of relying on the
     implicit non-local behavior.
-
-    Args:
-        transport_host: Host address used by the Streamable HTTP transport.
-
-    Returns:
-        Explicit non-local transport security policy, or None for SDK defaults.
     """
     if transport_host in _LOCAL_TRANSPORT_HOSTS:
         return None
@@ -125,32 +106,26 @@ def mcp_transport_security(
 def run_mcp_server(
     server: MCPServer,
     transport: McpTransport,
-    transport_host: str = DEFAULT_MCP_TRANSPORT_HOST,
 ) -> None:
     """Run one MCP v2 server with transport-owned configuration.
 
     Args:
         server: Configured high-level MCP v2 server.
-        transport: Selected transport protocol.
-        transport_host: Bind host for network transports.
     """
     if transport is McpTransport.STDIO:
         server.run(transport="stdio")
         return
     server.run(
         transport="streamable-http",
-        host=transport_host,
+        host=DEFAULT_MCP_TRANSPORT_HOST,
         streamable_http_path=DEFAULT_MCP_STREAMABLE_HTTP_PATH,
         json_response=True,
-        transport_security=mcp_transport_security(transport_host),
+        transport_security=mcp_transport_security(DEFAULT_MCP_TRANSPORT_HOST),
     )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the heterarchy-alexandria MCPServer server.
-
-    Args:
-        argv: Optional process arguments without the executable name.
 
     Returns:
         Process-style exit code after the MCP server exits normally.
@@ -163,10 +138,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="MCP transport protocol.",
     )
     args = parser.parse_args(argv)
-    server = build_mcp_server()
-    run_mcp_server(
-        server,
-        McpTransport(args.transport),
-        DEFAULT_MCP_TRANSPORT_HOST,
+    server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(AlexandriaApiClient(McpApiConfig.from_env())),
+        local_oauth_runtime=None,
     )
+    run_mcp_server(server, McpTransport(args.transport))
     return 0

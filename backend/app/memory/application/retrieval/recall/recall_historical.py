@@ -10,7 +10,7 @@ from app.memory.application.retrieval.recall.recall_policy import (
     RecallScopePolicy,
     RecallStagePolicy,
     lane_scope_keys,
-    strip_covered_global_scope,
+    lane_scopes,
 )
 from app.memory.application.retrieval.recall.recall_result import (
     build_recall_result,
@@ -33,7 +33,6 @@ from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import (
     RecallProjectAffinity,
     RecallRoute,
-    RecallScopeMode,
     RecallStageStatus,
 )
 from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
@@ -46,12 +45,11 @@ class HistoricalRecallCascade:
     def __init__(
         self,
         temporal_recall_service: MemoryTemporalRecallService,
-        session_rollback: Callable[[], Awaitable[None]] | None = None,
+        session_rollback: Callable[[], Awaitable[None]],
     ) -> None:
         """Initialize the existing temporal recall authority.
 
         Args:
-            temporal_recall_service: Temporal recall service dependency.
             session_rollback: Optional async rollback callback after failed SQL stages.
         """
         self._temporal_recall_service = temporal_recall_service
@@ -64,14 +62,6 @@ class HistoricalRecallCascade:
         skipped_scopes: tuple[str, ...],
     ) -> RecallResult:
         """Use the existing temporal service for every historical stage.
-
-        Args:
-            request: Validated recall request with `as_of` timestamp.
-            recall_scopes: Resolved scope tuple for the request.
-            skipped_scopes: Skipped scope markers recorded during scope resolution.
-
-        Returns:
-            Bounded historical recall result with stage traces and provenance.
 
         Raises:
             MemoryContextValidationError: If temporal recall validation fails.
@@ -90,48 +80,22 @@ class HistoricalRecallCascade:
         raw_matches: list[RecallMatch] = []
         warnings: list[str] = list(skipped_scopes)
         degraded_subsystems: list[str] = []
-        projects: list[tuple[str | None, RecallProjectAffinity]] = []
-        if request.project is not None:
-            projects.append((request.project, RecallProjectAffinity.PRIMARY))
-        else:
-            projects.append((None, RecallProjectAffinity.PRIMARY))
-        related_projects = (
-            ()
-            if request.scope_mode is RecallScopeMode.STRICT
-            and ContextScope.PROJECT not in recall_scopes
-            else request.related_projects
-        )
-        projects.extend(
-            (project, RecallProjectAffinity.RELATED) for project in related_projects
-        )
-        if (
-            request.scope_mode is RecallScopeMode.AUTO
-            or ContextScope.GLOBAL in recall_scopes
-        ):
-            projects.append((None, RecallProjectAffinity.GLOBAL))
-        seen_project_lanes: set[tuple[str | None, tuple[ContextScope, ...]]] = set()
-        covered_scopes: set[ContextScope] = set()
-        covered_scope_keys: set[tuple[str | None, ContextScope]] = set()
+        lanes: list[tuple[str | None, RecallProjectAffinity]] = [
+            (request.project, RecallProjectAffinity.PRIMARY)
+        ]
+        if ContextScope.PROJECT in recall_scopes:
+            lanes.extend(
+                (project, RecallProjectAffinity.RELATED)
+                for project in request.related_projects
+            )
+        if ContextScope.GLOBAL in recall_scopes:
+            lanes.append((None, RecallProjectAffinity.GLOBAL))
+        covered: set[tuple[str | None, ContextScope]] = set()
         effective_strategy = RagStrategy.AUTO
-        for project, affinity in projects:
-            if affinity is RecallProjectAffinity.GLOBAL:
-                if ContextScope.GLOBAL in covered_scopes:
-                    continue
-                scopes = (ContextScope.GLOBAL,)
-            else:
-                scopes = strip_covered_global_scope(
-                    RecallScopePolicy.route_scopes(
-                        request=request,
-                        resolved_scopes=recall_scopes,
-                        project=project,
-                    ),
-                    covered_scopes,
-                )
-                if not scopes:
-                    continue
-            lane_key = RecallScopePolicy.canonical_lane_key(project, scopes)
+        for project, affinity in lanes:
+            scopes = lane_scopes(resolved=recall_scopes, affinity=affinity)
             scope_keys = lane_scope_keys(project, scopes)
-            if lane_key in seen_project_lanes or scope_keys <= covered_scope_keys:
+            if scope_keys <= covered:
                 continue
             try:
                 pack = await self._temporal_recall_service.recall(
@@ -139,8 +103,11 @@ class HistoricalRecallCascade:
                         query=request.query,
                         mode=MemoryTemporalRecallMode.HISTORICAL,
                         as_of=request.as_of,
-                        strategy=RagStrategy.HYBRID,
-                        limit=request.limit,
+                        known_at=request.known_at,
+                        report_period=request.report_period,
+                        entity=request.entity,
+                        strategy=request.strategy,
+                        limit=max(request.limit, 2),
                         project=project,
                         kind=request.kind,
                         include_scopes=scopes,
@@ -176,9 +143,7 @@ class HistoricalRecallCascade:
                 )
                 degraded_subsystems.append("temporal_recall")
                 continue
-            seen_project_lanes.add(lane_key)
-            covered_scopes.update(scopes)
-            covered_scope_keys.update(scope_keys)
+            covered |= scope_keys
             effective_strategy = pack.effective_strategy
             warnings.extend(pack.warnings)
             stage_traces.append(
@@ -199,18 +164,15 @@ class HistoricalRecallCascade:
                     route=RecallRoute.TEMPORAL_HISTORICAL,
                     affinity=affinity,
                     exact_contribution=None,
-                    temporal_eligible=item.is_current
-                    if request.as_of is None
-                    else True,
+                    temporal_eligible=True,
                 )
                 for item in pack.matches
             )
-            if RecallMatchPolicy.has_confident(raw_matches):
+            if RecallMatchPolicy.assess(raw_matches).matched:
                 break
 
         return build_recall_result(
             request,
-            scope_mode=request.scope_mode,
             recall_scopes=recall_scopes,
             stages=stage_traces,
             skipped_scopes=skipped_scopes,

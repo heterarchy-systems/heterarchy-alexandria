@@ -42,14 +42,7 @@ class NativeMarkdownChunkingModule(NativeComputeContractModule, Protocol):
     """Native extension surface required by shared Markdown chunking."""
 
     def chunk_markdown_batch_json(self, payload: bytes) -> bytes:
-        """Chunk one strict JSON batch.
-
-        Args:
-            payload: Strict native chunking request JSON.
-
-        Returns:
-            Strict native chunking result JSON.
-        """
+        """Chunk one strict JSON batch."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,12 +59,6 @@ class NativeMarkdownTextChunker:
         overlap_chars: int,
     ) -> list[SearchTextChunk]:
         """Return deterministic Rust-computed Markdown chunks.
-
-        Args:
-            title: Document title used as fallback heading.
-            content: Markdown body.
-            max_chars: Maximum characters in one chunk.
-            overlap_chars: Target overlap carried between large-section chunks.
 
         Returns:
             Existing shared search chunk DTOs in native result order.
@@ -100,17 +87,12 @@ class NativeMarkdownTextChunker:
 
 
 def create_native_markdown_text_chunker() -> NativeMarkdownTextChunker:
-    """Create a fail-closed Markdown chunker over the shared native module.
-
-    Returns:
-        Native Markdown chunker.
-    """
+    """Create a fail-closed Markdown chunker over the shared native module."""
     module = cast(NativeMarkdownChunkingModule, load_native_compute_module())
     return NativeMarkdownTextChunker(module)
 
 
 def _decode_chunks(value: JSONValue) -> list[SearchTextChunk]:
-    """Decode chunks."""
     root = _object(value, "root")
     if root.get("contract_version") != 1:
         raise ValueError(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
 
@@ -61,15 +60,12 @@ class ContextEmbeddingReindexService:
         provider: EmbeddingProvider | None,
         search_sources: list[IContextSearchSource],
         health_service: ContextEmbeddingHealthService,
-        batch_transaction: ContextEmbeddingBatchTransaction | None = None,
+        batch_transaction: ContextEmbeddingBatchTransaction,
     ) -> None:
         """Initialize reindex dependencies.
 
         Args:
-            provider: Optional embedding provider.
-            search_sources: Configured retrieval and index sources.
-            health_service: Embedding dependency health boundary.
-            batch_transaction: Optional production transaction boundary per batch.
+            batch_transaction: Required transaction boundary per batch.
         """
         self._provider = provider
         self._search_sources = search_sources
@@ -80,19 +76,8 @@ class ContextEmbeddingReindexService:
         self,
         limit: int = 100,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> ContextReindexResult:
-        """Backfill or rebuild embeddings for stored context chunks.
-
-        Args:
-            limit: Maximum chunks to reindex in this batch.
-            force: Whether existing matching embeddings should be rebuilt.
-            note_ids: Optional compile-driven note restriction; sources that are
-                not compile-driven ignore it.
-
-        Returns:
-            Context embedding reindex result.
-        """
+        """Backfill or rebuild embeddings for stored context chunks."""
         if limit < 1:
             raise MemoryContextValidationError("limit must be at least 1")
         provider = self._provider
@@ -120,7 +105,6 @@ class ContextEmbeddingReindexService:
             fingerprint_key=fingerprint_key,
             limit=limit,
             force=False,
-            note_ids=note_ids,
             processed_by_source=processed_by_source,
         )
         if force and scanned < limit:
@@ -130,13 +114,11 @@ class ContextEmbeddingReindexService:
                 fingerprint_key=fingerprint_key,
                 limit=limit - scanned,
                 force=True,
-                note_ids=note_ids,
                 processed_by_source=processed_by_source,
             )
             source_batches.extend(forced_batches)
             scanned += forced_scanned
-        if self._batch_transaction is not None:
-            await self._batch_transaction.release_read_transaction()
+        await self._batch_transaction.release_read_transaction()
         updated = 0
         for source_batch in source_batches:
             updates = await _embedding_updates(
@@ -144,8 +126,7 @@ class ContextEmbeddingReindexService:
                 chunks=list(source_batch.chunks),
             )
             updated += await source_batch.source.update_chunk_embeddings(updates)
-            if self._batch_transaction is not None:
-                await self._batch_transaction.commit_embedding_updates()
+            await self._batch_transaction.commit_embedding_updates()
         self._health_service.invalidate_cache()
         return ContextReindexResult(
             scanned=scanned,
@@ -161,15 +142,8 @@ async def _select_embedding_source_batches(
     fingerprint_key: str,
     limit: int,
     force: bool,
-    note_ids: Sequence[str] | None,
     processed_by_source: dict[int, set[str]],
 ) -> tuple[list[_EmbeddingSourceBatch], int]:
-    """Execute select embedding source batches.
-
-    Args:
-        limit: Maximum number of items to process or return.
-        force: Whether to force the operation instead of using current state.
-    """
     source_batches: list[_EmbeddingSourceBatch] = []
     scanned = 0
     for source_index, source in enumerate(sources):
@@ -178,12 +152,9 @@ async def _select_embedding_source_batches(
             break
         processed_ids = processed_by_source.setdefault(source_index, set())
         chunks = await source.chunks_missing_embeddings(
-            model_name=provider.model_name,
-            dimensions=provider.dimensions,
             fingerprint_key=fingerprint_key,
             limit=remaining + len(processed_ids),
             force=force,
-            note_ids=note_ids,
         )
         selected = tuple(chunk for chunk in chunks if chunk.id not in processed_ids)[
             :remaining
@@ -207,10 +178,6 @@ async def _embed_documents(
 ) -> list[list[float]]:
     """Run synchronous document embedding inference on the bounded critical executor.
 
-    Args:
-        provider: Active local embedding provider instance.
-        texts: Ordered formatted document strings to embed.
-
     Returns:
         Ordered embedding vectors matching ``texts``.
     """
@@ -222,10 +189,6 @@ async def _embedding_updates(
     chunks: list[ContextChunkRecord],
 ) -> list[ContextChunkEmbeddingUpdate]:
     """Generate and normalize chunk embedding updates for one detached source batch.
-
-    Args:
-        provider: Active local embedding provider supplying vectors and fingerprint.
-        chunks: Selected Context chunk records requiring embedding computation.
 
     Returns:
         Validated ``ContextChunkEmbeddingUpdate`` payloads ready for persistence.
@@ -279,9 +242,6 @@ async def _embedding_updates(
 
 def _chunk_title(chunk: ContextChunkRecord) -> str | None:
     """Extract the optional string document title from chunk metadata.
-
-    Args:
-        chunk: Context chunk read model carrying source metadata.
 
     Returns:
         Title string when present in ``chunk.chunk_metadata``, otherwise ``None``.

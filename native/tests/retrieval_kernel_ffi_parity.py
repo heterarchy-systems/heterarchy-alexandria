@@ -63,8 +63,8 @@ def main() -> int:
         prefix="heterarchy-alexandria-native-"
     ) as directory:
         native = _load_native_module(Path(directory))
-        if native.compute_contract_version() != 1:
-            raise AssertionError("native compute contract version must be 1")
+        if native.compute_contract_version() != 2:
+            raise AssertionError("native compute contract version must be 2")
         if hasattr(native, "compute_retrieval_kernel_json"):
             raise AssertionError(
                 "superseded compute_retrieval_kernel_json is still exposed"
@@ -129,7 +129,6 @@ def main() -> int:
         "retrieval-kernel-ffi-parity: PASS "
         f"candidate_limit={len(_require_list(corpus, 'candidate_limit_cases'))} "
         f"compact_fusion={len(_require_list(corpus, 'fusion_cases'))} "
-        f"compact_trace_fusion={len(_require_list(corpus, 'fusion_cases'))} "
         f"best={len(_require_list(corpus, 'best_match_cases'))} "
         f"stitch={stitch_calls} "
         f"call_count={call_count}"

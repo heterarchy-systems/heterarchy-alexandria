@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+
 from app.memory.application.retrieval.context_brief import (
     MAX_CONTEXT_BRIEF_TOTAL_SERIALIZATION_BYTES,
     build_context_brief,
@@ -32,16 +33,7 @@ NOW = datetime(2026, 9, 14, tzinfo=UTC)
 
 
 def _match(context_id: str, *, score: float, content: str) -> ContextSearchMatch:
-    """Build one retrieval match for the brief builder.
-
-    Args:
-        context_id: Context identifier.
-        score: Retrieval score.
-        content: Chunk content.
-
-    Returns:
-        Context search match read model.
-    """
+    """Build one retrieval match for the brief builder."""
     context = ContextRecord(
         id=context_id,
         kind=ContextKind.HANDOFF,
@@ -72,6 +64,7 @@ def _match(context_id: str, *, score: float, content: str) -> ContextSearchMatch
         archived_at=None,
         access_count=0,
         is_archived=False,
+        memory_function=None,
     )
     chunk = ContextChunkRecord(
         id=f"chunk-{context_id}-1",
@@ -91,6 +84,7 @@ def _match(context_id: str, *, score: float, content: str) -> ContextSearchMatch
         fts_score=score,
         vector_score=None,
         why_retrieved="test match",
+        graph_score=None,
     )
 
 
@@ -99,7 +93,12 @@ def test_tiny_budget_that_cannot_deliver_any_entry_raises_typed_error() -> None:
     match = _match("ctx-tiny", score=1.0, content="## Goal\nShip the brief.\n")
 
     with pytest.raises(MemoryContextBriefBudgetError) as excinfo:
-        build_context_brief(query="tiny", matches=[match], byte_budget=32)
+        build_context_brief(
+            query="tiny",
+            matches=[match],
+            byte_budget=32,
+            suppression_hashes_by_context_id=None,
+        )
 
     assert "byte_budget=32" in str(excinfo.value)
 
@@ -109,12 +108,19 @@ def test_zero_record_budget_with_candidates_raises_typed_error() -> None:
     match = _match("ctx-zero", score=1.0, content="## Goal\nShip the brief.\n")
 
     with pytest.raises(MemoryContextBriefBudgetError):
-        build_context_brief(query="zero", matches=[match], record_budget=0)
+        build_context_brief(
+            query="zero",
+            matches=[match],
+            record_budget=0,
+            suppression_hashes_by_context_id=None,
+        )
 
 
 def test_absent_matches_stay_a_legitimate_empty_delivery() -> None:
     """No matches means nothing to deliver: the empty brief stays a success."""
-    payload = build_context_brief(query="empty", matches=[], byte_budget=32)
+    payload = build_context_brief(
+        query="empty", matches=[], byte_budget=32, suppression_hashes_by_context_id=None
+    )
 
     assert payload["entries"] == []
     assert payload["omitted"] == []
@@ -130,6 +136,7 @@ def test_suppressed_unchanged_entries_stay_a_legitimate_empty_delivery() -> None
         matches=[match],
         byte_budget=64,
         previously_delivered=[("ctx-same", match.chunk.content_hash)],
+        suppression_hashes_by_context_id=None,
     )
 
     assert payload["entries"] == []
@@ -153,6 +160,7 @@ def test_total_serialization_payload_cap_is_enforced() -> None:
             matches=[match],
             byte_budget=2_000,
             record_budget=1,
+            suppression_hashes_by_context_id=None,
         )
 
     assert f"{MAX_CONTEXT_BRIEF_TOTAL_SERIALIZATION_BYTES} bytes" in str(excinfo.value)

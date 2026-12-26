@@ -15,27 +15,17 @@ pub mod reference_extraction;
 pub mod retrieval_kernel;
 mod text_compat;
 
-/// Version of the coarse-grained Python/Rust compute contract.
+/// Version of the request and response envelope shared by the JSON payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ComputeContractVersion(u16);
 
 impl ComputeContractVersion {
-    /// Current native compute contract version.
+    /// Current payload envelope version.
     pub const CURRENT: Self = Self(1);
 
     /// Return the numeric contract version for adapter diagnostics.
     #[must_use]
     pub const fn value(self) -> u16 {
         self.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ComputeContractVersion;
-
-    #[test]
-    fn current_contract_version_is_stable() {
-        assert_eq!(ComputeContractVersion::CURRENT.value(), 1);
     }
 }

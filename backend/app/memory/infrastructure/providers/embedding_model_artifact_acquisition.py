@@ -120,7 +120,7 @@ def _acquire_snapshot(
 ) -> str:
     """Repair the referenced commit or publish one newly resolved snapshot."""
     with cache.mutation_lock.exclusive_lock():
-        revision = cache.reader.stream_complete_snapshot(sink)
+        revision = cache.reader.stream_complete_snapshot(sink, expected_revision=None)
         if revision is not None:
             return revision
         current_reference = cache.references.read_reference()
@@ -147,7 +147,9 @@ def _acquire_snapshot(
                 if location is None:
                     missing_names.append(name)
                 else:
-                    cache.reader.stream_cached_asset(location, metadata=metadata)
+                    cache.reader.stream_cached_asset(
+                        location, metadata=metadata, sink=None
+                    )
             with staging_directory(directory=cache.directory) as staging:
                 staged_assets = _download_missing_assets(
                     client,

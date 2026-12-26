@@ -8,17 +8,13 @@ from collections.abc import Iterator
 from io import StringIO
 
 import pytest
-from fastapi.responses import Response
 from tests.config_test_data import app_config_values
 
 from app.platform.config.app_config import AppConfig
 from app.platform.logging.formatter import config as logging_config
 from app.platform.logging.formatter.payload import should_include_error_stack
+from app.platform.middleware.request_logging import request_log_level
 from app.platform.schemas.logging_schema import JsonLogServiceContext
-from app.shared.utils.http_helpers.request_logging import (
-    request_log_metadata,
-    should_skip_request_log,
-)
 
 
 @pytest.fixture
@@ -61,46 +57,21 @@ def preserve_logging_state() -> Iterator[None]:
 
 
 @pytest.mark.parametrize(
-    ("status_code", "expected_level", "expected_event"),
+    ("path", "status_code", "expected_level"),
     [
-        (200, logging.DEBUG, "request_completed"),
-        (302, logging.DEBUG, "request_completed"),
-        (400, logging.INFO, "request_completed"),
-        (401, logging.INFO, "request_completed"),
-        (403, logging.INFO, "request_completed"),
-        (500, logging.ERROR, "request_server_error"),
-        (503, logging.ERROR, "request_server_error"),
+        ("/other", 200, logging.DEBUG),
+        ("/other", 401, logging.INFO),
+        ("/other", 500, logging.ERROR),
+        ("/health/live", 200, None),
+        ("/health/ready", 401, logging.INFO),
+        ("/health/ready", 503, logging.ERROR),
     ],
 )
-def test_request_log_metadata_preserves_failures_and_debugs_successes(
-    status_code: int,
-    expected_level: int,
-    expected_event: str,
+def test_only_passing_health_checks_are_silent(
+    path: str, status_code: int, expected_level: int | None
 ) -> None:
-    """Successful requests are debug-level while client/server failures stay visible."""
-    level, event, _ = request_log_metadata(Response(status_code=status_code))
-
-    assert (level, event) == (expected_level, expected_event)
-
-
-@pytest.mark.parametrize(
-    ("path", "status_code", "expected_skip"),
-    [
-        ("/health/live", 200, True),
-        ("/health/ready", 302, True),
-        ("/health/live", 400, False),
-        ("/health/ready", 401, False),
-        ("/health/live", 503, False),
-        ("/other", 200, False),
-    ],
-)
-def test_health_request_logging_suppresses_only_successes(
-    path: str,
-    status_code: int,
-    expected_skip: bool,
-) -> None:
-    """Health successes stay silent and failed health checks remain observable."""
-    assert should_skip_request_log(path, status_code) is expected_skip
+    """Successes stay at debug and failures stay visible, health checks included."""
+    assert request_log_level(path, status_code) == expected_level
 
 
 def test_configure_logging_preserves_root_level_and_controls_http_loggers(
@@ -240,6 +211,7 @@ def test_configure_logging_refreshes_existing_json_handlers_from_app_config(
             app_env="prod",
             app_version="prod-version",
             app_log_level="ERROR",
+            secret_encryption_key="prod-test-secret-key-32-characters",
         ),
     )
     logging_config.configure_logging(prod_config)

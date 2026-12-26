@@ -52,13 +52,8 @@ class ObsidianRelateService:
 
         Args:
             note_service: Canonical note mutation owner and source reader.
-            graph_projection_rebuild_service: Existing graph projection rebuild owner.
             graph_service: Existing directed relation read owner.
-            graph_reader: Existing active projection read authority.
             vault_config_store: Existing current-vault configuration owner.
-            index_maintenance_coordinator: Shared index operation serializer.
-            commit_projection: Existing SQLAlchemy projection commit callback.
-            rollback_projection: Existing SQLAlchemy projection rollback callback.
         """
         self._vault_config_store = vault_config_store
         self._apply_coordinator = RelationApplyCoordinator(
@@ -72,14 +67,7 @@ class ObsidianRelateService:
         )
 
     async def relate(self, request: ObsidianRelateRequest) -> ObsidianRelateResult:
-        """Relate two existing notes with durable idempotency and graph readback.
-
-        Args:
-            request: Caller-provided relation intent.
-
-        Returns:
-            Relation outcome with canonical-source and graph verification evidence.
-        """
+        """Relate two existing notes with durable idempotency and graph readback."""
         request = normalize_request(request)
         validate_request(request)
         request_hash = relate_request_hash(request)

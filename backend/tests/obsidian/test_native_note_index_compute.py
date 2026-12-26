@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
+
 from app.obsidian.infrastructure.markdown.native_note_index_compute import (
     NativeDocumentIndexComputeModule,
     NativeNoteIndexComputeProvider,

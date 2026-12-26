@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from typing import TYPE_CHECKING
 
 from app.cli.output import run_json_command
@@ -13,29 +14,25 @@ if TYPE_CHECKING:
 
 
 def build_api_client() -> AlexandriaApiClient:
-    """Build a backend API client from environment-backed configuration.
-
-    Returns:
-        Configured Alexandria backend HTTP client.
-    """
+    """Build a backend API client from environment-backed configuration."""
     from app.mcp_server.backend_api_client import AlexandriaApiClient
-    from app.platform.config.mcp_config import McpApiConfig
+    from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 
     return AlexandriaApiClient(McpApiConfig.from_env())
 
 
 def run_api_command(
     operation: Callable[[AlexandriaApiClient], Awaitable[JSONValue]],
+    attention_required: Callable[[JSONValue], bool] | None = None,
 ) -> int:
-    """Execute an async backend API operation and render its JSON result.
+    """Execute an async backend API operation and render its JSON result."""
 
-    Args:
-        operation: Async callable receiving the configured backend API client.
+    async def run_with_client() -> JSONValue:
+        async with aclosing(build_api_client()) as client:
+            return await operation(client)
 
-    Returns:
-        Process-style exit code.
-    """
     return run_json_command(
-        lambda: operation(build_api_client()),
+        run_with_client,
         error_prefix="Alexandria API error",
+        attention_required=attention_required,
     )

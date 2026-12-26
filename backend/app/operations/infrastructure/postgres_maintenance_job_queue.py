@@ -54,14 +54,7 @@ _AUTO_MUTATION_COALESCE_STATUSES: tuple[str, ...] = (
 
 
 def _build_dedup_key(request: MaintenanceJobRequest) -> str:
-    """Build a deterministic SHA-256 deduplication key for a job submission.
-
-    Args:
-        request: Validated maintenance job submission request.
-
-    Returns:
-        Hex-encoded SHA-256 deduplication key.
-    """
+    """Build a deterministic SHA-256 deduplication key for a job submission."""
     material = "\x1f".join(
         (
             request.kind.value,
@@ -83,20 +76,15 @@ class PostgresMaintenanceJobQueue(
         self,
         database: Database,
         config: MaintenanceQueueConfig,
-        wakeup_event: asyncio.Event | None = None,
     ) -> None:
         """Bind the PostgreSQL database coordinator and queue configuration.
 
         Args:
             database: Shared PostgreSQL database coordinator.
-            config: Validated maintenance queue settings.
-            wakeup_event: Optional shared asyncio event to nudge in-process workers.
         """
         super().__init__(database=database)
         self._config = config
-        self._wakeup_event = (
-            wakeup_event if wakeup_event is not None else asyncio.Event()
-        )
+        self._wakeup_event = asyncio.Event()
 
     @property
     def wakeup_event(self) -> asyncio.Event:
@@ -105,12 +93,6 @@ class PostgresMaintenanceJobQueue(
 
     async def enqueue(self, request: MaintenanceJobRequest) -> MaintenanceJobSnapshot:
         """Submit one deduplicated and rate-limited maintenance job.
-
-        Args:
-            request: Validated immutable maintenance job submission.
-
-        Returns:
-            Queued or deduplicated maintenance job snapshot.
 
         Raises:
             MaintenanceSubmissionRateLimitError: When requester exceeds window budget.
@@ -172,7 +154,7 @@ class PostgresMaintenanceJobQueue(
                         )
                     )
                 ).one()
-                submitted_in_window = int(rate_row[0] or 0)
+                submitted_in_window = rate_row[0]
                 oldest_in_window: datetime | None = rate_row[1]
                 if submitted_in_window >= self._config.submission_limit:
                     retry_after = self._config.submission_window_seconds
@@ -184,27 +166,7 @@ class PostgresMaintenanceJobQueue(
                         retry_after = max(1, remaining)
                     raise MaintenanceSubmissionRateLimitError(retry_after)
 
-                row = MaintenanceJobORM(
-                    job_id=str(uuid.uuid4()),
-                    kind=request.kind.value,
-                    status=MaintenanceJobStatus.QUEUED.value,
-                    requested_by=request.requested_by,
-                    source_id=request.source_id,
-                    dedup_key=dedup,
-                    batch_limit=request.limit,
-                    force=request.force,
-                    attempt=0,
-                    max_attempts=self._config.max_attempts,
-                    available_at=now,
-                    lease_owner=None,
-                    lease_expires_at=None,
-                    started_at=None,
-                    finished_at=None,
-                    result_json=None,
-                    last_error=None,
-                    created_at=now,
-                    updated_at=now,
-                )
+                row = self._queued_row(request, dedup, now=now, available_at=now)
                 session.add(row)
                 snapshot = row_to_maintenance_snapshot(row, deduplicated=False)
         except MaintenanceSubmissionRateLimitError:
@@ -216,21 +178,41 @@ class PostgresMaintenanceJobQueue(
         self._wakeup_event.set()
         return snapshot
 
-    async def enqueue_auto_embedding_reindex(
+    def _queued_row(
         self,
-        source_id: str = "obsidian_vault",
-    ) -> MaintenanceJobSnapshot | None:
+        request: MaintenanceJobRequest,
+        dedup: str,
+        now: datetime,
+        available_at: datetime,
+    ) -> MaintenanceJobORM:
+        return MaintenanceJobORM(
+            job_id=str(uuid.uuid4()),
+            kind=request.kind.value,
+            status=MaintenanceJobStatus.QUEUED.value,
+            requested_by=request.requested_by,
+            source_id=request.source_id,
+            dedup_key=dedup,
+            batch_limit=request.limit,
+            force=request.force,
+            attempt=0,
+            max_attempts=self._config.max_attempts,
+            available_at=available_at,
+            lease_owner=None,
+            lease_expires_at=None,
+            started_at=None,
+            finished_at=None,
+            result_json=None,
+            last_error=None,
+            created_at=now,
+            updated_at=now,
+        )
+
+    async def enqueue_auto_embedding_reindex(self) -> MaintenanceJobSnapshot:
         """Enqueue a coalesced follow-up embedding job after a canonical note write.
 
         Coalesces bursts of concurrent mutations into one waiting ``QUEUED`` or
         ``RETRYING`` row while ensuring mutations arriving during ``RUNNING`` or
         immediately after ``SUCCEEDED`` always schedule one follow-up pass.
-
-        Args:
-            source_id: Canonical source identifier whose chunks changed.
-
-        Returns:
-            Queued or coalesced maintenance job snapshot.
 
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL persistence fails.
@@ -238,7 +220,7 @@ class PostgresMaintenanceJobQueue(
         request = MaintenanceJobRequest(
             kind=MaintenanceJobKind.EMBEDDING_REINDEX,
             requested_by=_AUTO_MUTATION_REQUESTED_BY,
-            source_id=source_id,
+            source_id="obsidian_vault",
             limit=self._config.batch_limit,
             force=False,
         )
@@ -265,27 +247,11 @@ class PostgresMaintenanceJobQueue(
                     snapshot = row_to_maintenance_snapshot(existing, deduplicated=True)
                 else:
                     now = datetime.now(UTC)
-                    available_at = now + _AUTO_MUTATION_COMMIT_DELAY
-                    row = MaintenanceJobORM(
-                        job_id=str(uuid.uuid4()),
-                        kind=request.kind.value,
-                        status=MaintenanceJobStatus.QUEUED.value,
-                        requested_by=request.requested_by,
-                        source_id=request.source_id,
-                        dedup_key=dedup,
-                        batch_limit=request.limit,
-                        force=request.force,
-                        attempt=0,
-                        max_attempts=self._config.max_attempts,
-                        available_at=available_at,
-                        lease_owner=None,
-                        lease_expires_at=None,
-                        started_at=None,
-                        finished_at=None,
-                        result_json=None,
-                        last_error=None,
-                        created_at=now,
-                        updated_at=now,
+                    row = self._queued_row(
+                        request,
+                        dedup,
+                        now=now,
+                        available_at=now + _AUTO_MUTATION_COMMIT_DELAY,
                     )
                     session.add(row)
                     snapshot = row_to_maintenance_snapshot(row, deduplicated=False)
@@ -314,12 +280,7 @@ class PostgresMaintenanceJobQueue(
         """Preview or reset a DEAD_LETTER job back to QUEUED with attempt=0.
 
         Args:
-            job_id: Target dead-letter job identifier.
             dry_run: Preview eligibility without mutating the row when True.
-            reason: Nonblank operator retry rationale.
-
-        Returns:
-            Bounded retry preview or requeued snapshot result.
 
         Raises:
             MaintenanceDeadLetterNotFoundError: When job_id does not exist.

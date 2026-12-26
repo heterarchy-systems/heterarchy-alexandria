@@ -34,28 +34,16 @@ class ObsidianGraphContextSignalService(IContextGraphSignalProvider):
 
     def __init__(
         self,
-        reader: IObsidianGraphProjectionReader | None,
+        reader: IObsidianGraphProjectionReader,
     ) -> None:
-        """Initialize the optional projection reader.
-
-        Args:
-            reader: Enabled projection reader, or None while disabled.
-        """
         self._reader = reader
 
     async def enrich(
         self,
         matches: list[ContextSearchMatch],
     ) -> ContextGraphEnrichmentResult:
-        """Attach one-hop graph proximity and curation evidence.
-
-        Args:
-            matches: Primary FTS/vector results in final rank order.
-
-        Returns:
-            Matches with graph explanations and unchanged scores/order.
-        """
-        if self._reader is None or not matches:
+        """Attach one-hop graph proximity and curation evidence."""
+        if not matches:
             return ContextGraphEnrichmentResult(matches=tuple(matches))
 
         allowed_context_ids = tuple(
@@ -111,11 +99,6 @@ def _graph_evidence(
     context_id: str,
     edge: ObsidianGraphContextEvidence,
 ) -> ContextGraphEvidence | None:
-    """Execute graph evidence.
-
-    Args:
-        context_id: Identifier for context.
-    """
     direction = _direction(context_id=context_id, edge=edge)
     if direction is None:
         return None
@@ -138,11 +121,6 @@ def _direction(
     context_id: str,
     edge: ObsidianGraphContextEvidence,
 ) -> ContextGraphDirection | None:
-    """Execute direction.
-
-    Args:
-        context_id: Identifier for context.
-    """
     if edge.source_note_id == context_id:
         return ContextGraphDirection.OUTGOING
     if edge.target_note_id == context_id:

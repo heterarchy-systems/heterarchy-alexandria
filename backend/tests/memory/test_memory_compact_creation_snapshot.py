@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import override
 
 import anyio
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
+from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
@@ -58,6 +61,7 @@ def _repository(
     repository = ObsidianMemoryCompactRepository(
         vault_path=vault_path,
         relative_dir=_NOTES_DIR,
+        index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
     )
     repository._store = store
     return repository
@@ -71,7 +75,8 @@ def _payload(
     body: str = _BODY,
     source_id: str = "ctx-target",
 ) -> MemoryCompactCreate:
-    return MemoryCompactCreate(
+    return build(
+        MemoryCompactCreate,
         project=project,
         covered_from=_COVERED_FROM,
         covered_to=covered_to,
@@ -83,6 +88,7 @@ def _payload(
                 source_id=source_id,
                 title="Context source",
                 detail_path=f"/memory/contexts/{source_id}",
+                source_hash=None,
             ),
         ),
     )
@@ -105,6 +111,7 @@ def _stored_compact(
         source_id=source_id,
         title="Stored Context source",
         detail_path=f"/memory/contexts/{source_id}",
+        source_hash=None,
     )
     return MemoryCompact(
         id=compact_id,
@@ -117,6 +124,16 @@ def _stored_compact(
         created_at=covered_to,
         updated_at=covered_to,
         archived_at=None,
+        review_verdict=None,
+        review_score=None,
+        review_max_score=None,
+        reviewed_at=None,
+        reviewed_body_hash=None,
+        review_receipt_hash=None,
+        source_set_hash=None,
+        compaction_policy_version=None,
+        generation_revision=None,
+        generated_at=None,
     )
 
 
@@ -164,7 +181,10 @@ def test_create_finds_duplicate_past_previous_page_with_one_source_scan(
             ),
         )
 
-        duplicate = await MemoryCompactService(repository=repository).create(_payload())
+        duplicate = await MemoryCompactService(
+            repository=repository,
+            source_reader=DeterministicCompactSourceReader({}),
+        ).create(_payload())
         return duplicate.id, duplicate.deduplicated, store.read_all_count
 
     compact_id, deduplicated, source_scan_count = anyio.run(scenario)
@@ -268,7 +288,10 @@ def test_create_distinguishes_project_and_status_and_creates_when_absent(
                 covered_to=_COVERED_TO,
             ),
         )
-        service = MemoryCompactService(repository=repository)
+        service = MemoryCompactService(
+            repository=repository,
+            source_reader=DeterministicCompactSourceReader({}),
+        )
 
         exact_scope_create = await service.create(_payload())
         absent_signature_create = await service.create(_payload(source_id="ctx-absent"))

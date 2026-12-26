@@ -20,14 +20,17 @@ class MemoryTemporalRecallRequest:
 
     query: str
     mode: MemoryTemporalRecallMode = MemoryTemporalRecallMode.CURRENT
-    as_of: datetime | None = None
+    as_of: datetime | None
+    known_at: datetime | None
+    report_period: str | None = None
+    entity: str | None = None
     strategy: RagStrategy = RagStrategy.HYBRID
     limit: int = 5
-    project: str | None = None
-    kind: ContextKind | None = None
+    project: str | None
+    kind: ContextKind | None
     include_scopes: tuple[ContextScope, ...] = ()
-    workspace_id: str | None = None
-    agent_id: str | None = None
-    user_id: str | None = None
-    session_id: str | None = None
+    workspace_id: str | None
+    agent_id: str | None
+    user_id: str | None
+    session_id: str | None
     include_lifecycle_statuses: tuple[ContextRecallLifecycleStatus, ...] = ()

@@ -55,7 +55,7 @@ class _RankedGraphMatch:
 
 
 class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvider):
-    """Apply evidence-backed multi-hop expansion only for AUTO graph-intent recall."""
+    """Expand current seeds only when the caller requests AUTO."""
 
     def __init__(
         self,
@@ -63,13 +63,6 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
         selector: IObsidianGraphCandidateSelectionComputeProvider,
         hydrator: IContextGraphCandidateHydrator,
     ) -> None:
-        """Initialize graph expansion dependencies.
-
-        Args:
-            projection_reader: Active PostgreSQL/Rust projection reader.
-            selector: Authoritative Rust graph candidate selector.
-            hydrator: PostgreSQL-backed canonical Context candidate hydrator.
-        """
         self._projection_reader = projection_reader
         self._selector = selector
         self._hydrator = hydrator
@@ -82,18 +75,7 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
         limit: int,
         graph_depth: int,
     ) -> ContextGraphCandidateExpansionResult:
-        """Expand one graph-intent result set with the measured bounded profile.
-
-        Args:
-            query: Original retrieval query.
-            matches: Primary retrieval matches in existing rank order.
-            recall_filter: Existing scope/lifecycle visibility boundary.
-            limit: Public final result bound.
-            graph_depth: AUTO-resolved traversal depth for this request.
-
-        Returns:
-            Bounded graph-aware final matches and non-fatal warnings.
-        """
+        """Expand the bounded primary result set through visible links."""
         if not matches or limit < 1:
             return ContextGraphCandidateExpansionResult(matches=tuple(matches[:limit]))
         primary_note_ids = tuple(_obsidian_note_id(match) for match in matches)
@@ -136,15 +118,14 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
                 min_shared_trigrams=_GRAPH_MIN_SHARED_TRIGRAMS,
             )
         )
-        discovered_candidate_count = _discovered_candidate_count(selection, note_ids)
+        primary_id_set = frozenset(note_ids)
         selected_ids = tuple(
             candidate.note_id
             for candidate in selection.candidates
-            if candidate.note_id not in set(note_ids)
+            if candidate.note_id not in primary_id_set
         )
         hydrated = await self._hydrator.hydrate(selected_ids, recall_filter)
         hydrated_ids = frozenset(item.note_id for item in hydrated)
-        primary_id_set = frozenset(note_ids)
         known_visible_ids = primary_id_set | hydrated_ids
         bridge_ids = tuple(
             dict.fromkeys(
@@ -174,7 +155,7 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
         graph_context_ids = {match.context.id for match in graph_matches}
         return ContextGraphCandidateExpansionResult(
             matches=tuple(reranked),
-            discovered_candidate_count=discovered_candidate_count,
+            discovered_candidate_count=_discovered_candidate_count(selection, note_ids),
             selected_candidate_count=len(selected_ids),
             hydrated_candidate_count=len(hydrated),
             filtered_candidate_count=max(0, len(selected_ids) - len(graph_matches)),
@@ -188,15 +169,7 @@ def _discovered_candidate_count(
     selection: ObsidianGraphCandidateSelectionResult,
     primary_note_ids: tuple[str, ...],
 ) -> int:
-    """Count distinct non-primary nodes reached by bounded graph traversal.
-
-    Args:
-        selection: Rust traversal and candidate-selection evidence.
-        primary_note_ids: Primary note identities excluded from discovery counts.
-
-    Returns:
-        Number of distinct traversal-discovered non-primary note identities.
-    """
+    """Count distinct non-primary nodes reached by bounded graph traversal."""
     primary_ids = set(primary_note_ids)
     return len(
         {
@@ -210,9 +183,6 @@ def _discovered_candidate_count(
 
 def _obsidian_note_id(match: ContextSearchMatch) -> str | None:
     """Return the canonical Obsidian note identity for one primary match.
-
-    Args:
-        match: Primary Context search match.
 
     Returns:
         Canonical Obsidian note id when the match belongs to that source.
@@ -231,14 +201,6 @@ def _graph_candidate_matches(
     allowed_path_note_ids: frozenset[str],
 ) -> list[ContextSearchMatch]:
     """Map hydrated graph candidates to Context matches with graph provenance.
-
-    Args:
-        selection: Rust graph traversal and candidate-selection evidence.
-        hydrated: Canonical Context/chunk pairs for selected note ids.
-        primary_matches: Existing primary matches used as traversal seeds.
-        projection: Active graph projection supplied to Rust selection.
-        primary_note_ids: Visible primary seed note identities.
-        allowed_path_note_ids: Visible seed, bridge, and hydrated note identities.
 
     Returns:
         Graph-only Context matches carrying bounded multi-hop evidence.
@@ -324,12 +286,6 @@ def _candidate_path_evidence(
 ) -> tuple[ContextGraphEvidence, ...]:
     """Map Rust-owned shortest-path hops into bounded Context graph evidence.
 
-    Args:
-        candidate: Rust-selected candidate carrying authoritative shortest-path hops.
-        hydrated: Canonical hydrated final candidate.
-        primary_context_ids: Seed note ids mapped to recalled Context identities.
-        projection_titles: Active projection title lookup for intermediate hop targets.
-
     Returns:
         One immutable evidence entry per Rust-owned shortest-path hop.
 
@@ -381,17 +337,7 @@ def _rerank_union(
     selection: ObsidianGraphCandidateSelectionResult,
     limit: int,
 ) -> list[ContextSearchMatch]:
-    """Rerank the bounded primary-plus-graph union using Rust title evidence.
-
-    Args:
-        primary_matches: Existing primary retrieval results.
-        graph_matches: Hydrated graph-discovered matches.
-        selection: Rust title relevance for both primary and graph candidates.
-        limit: Public final result bound.
-
-    Returns:
-        Graph-aware final matches ordered by deterministic title relevance.
-    """
+    """Rerank the bounded primary-plus-graph union using Rust title evidence."""
     primary_relevance = {
         item.note_id: item for item in selection.primary_title_relevance
     }
@@ -431,15 +377,7 @@ def _rerank_union(
 
 
 def _compare_ranked_matches(left: _RankedGraphMatch, right: _RankedGraphMatch) -> int:
-    """Compare graph-aware matches without floating-point ordering drift.
-
-    Args:
-        left: Left ranked graph match.
-        right: Right ranked graph match.
-
-    Returns:
-        Negative, zero, or positive comparator result for deterministic sorting.
-    """
+    """Compare graph-aware matches without floating-point ordering drift."""
     left_cross = left.shared * right.union
     right_cross = right.shared * left.union
     if left_cross != right_cross:
@@ -458,10 +396,6 @@ def _ratio(shared: int, union: int) -> float:
 
     Args:
         shared: Shared title/query trigram count.
-        union: Title/query trigram union count.
-
-    Returns:
-        Bounded graph relevance ratio.
 
     Raises:
         ValueError: If the integer relevance evidence is invalid.

@@ -1,4 +1,4 @@
-"""Resident MCP schema compression and budget enforcement (`osk-system` pattern).
+"""Resident MCP schema compression.
 
 Strips redundant Pydantic ``title`` annotations, ``default: null`` noise,
 auto-generated boilerplate field descriptions, and verbose ``Args:`` docstring
@@ -12,10 +12,6 @@ import re
 from typing import Any, Final
 
 from mcp.server import MCPServer
-
-MCP_MAX_TOOL_COUNT: Final[int] = 5
-MCP_RESIDENT_SCHEMA_BUDGET: Final[int] = 10_850
-MCP_TOTAL_WIRE_SCHEMA_BUDGET: Final[int] = 26_700
 
 COMPOSITE_TYPED_TOOLS: Final[frozenset[str]] = frozenset(
     {
@@ -42,14 +38,7 @@ _COMPACT_UNTYPED_OUTPUT_SCHEMA: Final[dict[str, object]] = {
 
 
 def trim_tool_description(description: str | None) -> str:
-    """Strip duplicate Google-docstring ``Args:``/``Returns:`` blocks from MCP wire text.
-
-    Args:
-        description: Raw Python docstring extracted by FastMCP.
-
-    Returns:
-        Concise summary and behavioral guidance paragraph(s).
-    """
+    """Strip duplicate Google-docstring ``Args:``/``Returns:`` blocks from MCP wire text."""
     if not description:
         return ""
     head = _DOCSTRING_SECTION_SPLIT_RE.split(description, maxsplit=1)[0]
@@ -68,11 +57,7 @@ def prune_json_schema(
     ``title``) are preserved intact; only schema-metadata ``title`` keys are removed.
 
     Args:
-        node: Raw Pydantic-generated JSON Schema node.
         is_output: Strip prose ``description`` keys when optimizing output schemas.
-
-    Returns:
-        Semantically equivalent compressed JSON Schema node.
     """
     if not isinstance(node, dict):
         return node
@@ -85,7 +70,9 @@ def prune_json_schema(
         if (
             key == "description"
             and isinstance(value, str)
-            and (is_output or _BOILERPLATE_DESCRIPTION_RE.match(value))
+            and (
+                is_output or "enum" in node or _BOILERPLATE_DESCRIPTION_RE.match(value)
+            )
         ):
             continue
         cleaned[key] = value
@@ -117,14 +104,7 @@ def prune_json_schema(
 def _compress_nullable(
     schema: dict[str, Any],  # type-contract: allow-any
 ) -> dict[str, Any]:  # type-contract: allow-any
-    """Fold ``anyOf: [{type: T, ...}, {type: 'null'}]`` into ``type: [T, 'null']``.
-
-    Args:
-        schema: Pruned JSON Schema mapping.
-
-    Returns:
-        Nullable-compressed JSON Schema mapping.
-    """
+    """Fold ``anyOf: [{type: T, ...}, {type: 'null'}]`` into ``type: [T, 'null']``."""
     branches = schema.get("anyOf")
     if not isinstance(branches, list) or len(branches) < 2:
         return schema
@@ -152,11 +132,7 @@ def _compress_nullable(
 
 
 def optimize_mcp_server_schemas(server: MCPServer) -> None:
-    """Optimize every registered tool's description, inputSchema, and outputSchema in place.
-
-    Args:
-        server: Assembled MCPServer instance prior to serving or catalog hashing.
-    """
+    """Optimize every registered tool's description, inputSchema, and outputSchema in place."""
     for tool in server._tool_manager.list_tools():
         tool.description = trim_tool_description(tool.description)
         pruned_params = prune_json_schema(tool.parameters)

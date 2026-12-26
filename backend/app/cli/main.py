@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 from collections.abc import Sequence
 
@@ -26,31 +25,8 @@ app.add_typer(graph_app, name="graph")
 app.add_typer(ops_app, name="ops")
 
 
-def _use_summary_help(typer_app: typer.Typer) -> None:
-    """Show only each docstring summary; the options list already covers Args."""
-    for command in typer_app.registered_commands:
-        doc = command.help or (command.callback.__doc__ if command.callback else None)
-        if doc:
-            command.help = re.split(r"\n\s*(?:Args|Returns|Raises):", doc, maxsplit=1)[
-                0
-            ].strip()
-    for group in typer_app.registered_groups:
-        if group.typer_instance is not None:
-            _use_summary_help(group.typer_instance)
-
-
-_use_summary_help(app)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the heterarchy-alexandria command tree.
-
-    Args:
-        argv: Optional command arguments without the executable name.
-
-    Returns:
-        Process-style exit code.
-    """
+    """Run the heterarchy-alexandria command tree."""
     try:
         result = get_command(app).main(
             args=list(argv) if argv is not None else None,

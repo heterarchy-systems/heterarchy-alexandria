@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 
 from dependency_injector import containers, providers
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +29,11 @@ from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_ser
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexService,
 )
+from app.obsidian.application.vault.vault_reindex import (
+    ActiveEmbeddingFingerprint,
+    EmbeddingFingerprintPolicy,
+    VectorEmbeddingDisabled,
+)
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
     IObsidianGraphProjectionReader,
     IObsidianGraphProjectionWriter,
@@ -49,6 +54,7 @@ from app.platform.composition.obsidian import (
     create_obsidian_canonical_identity_service,
     create_obsidian_runtime,
 )
+from app.platform.composition.operations import noop_chunk_mutation_hook
 from app.platform.config.app_config import AppConfig
 from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.config.vault_config import VaultConfig
@@ -60,39 +66,22 @@ from app.shared.infrastructure.database import Database
 
 def _build_context_reindex_hook(
     enabled: bool,
-    on_chunks_mutated: Callable[[], Awaitable[None]] | None,
-) -> Callable[[Sequence[str] | None], Awaitable[None]] | None:
-    """Build an async hook that enqueues durable embedding work after vault reindex.
-
-    Args:
-        enabled: Whether automatic embedding recovery on vault reindex is enabled.
-        on_chunks_mutated: Best-effort background maintenance queue callback.
-
-    Returns:
-        Constructed context reindex hook, or None when disabled.
-    """
-    if not enabled or on_chunks_mutated is None:
+    on_chunks_mutated: Callable[[], Awaitable[None]],
+) -> Callable[[], Awaitable[None]] | None:
+    """Return the embedding enqueue callback run after a vault reindex, if enabled."""
+    if not enabled or on_chunks_mutated is noop_chunk_mutation_hook:
         return None
-
-    async def _hook(note_ids: Sequence[str] | None = None) -> None:
-        """Schedule a deduplicated PostgreSQL embedding job after vault reindex.
-
-        Args:
-            note_ids: Optional compile-invalidated note identities.
-        """
-        del note_ids
-        await on_chunks_mutated()
-
-    return _hook
+    return on_chunks_mutated
 
 
-def _context_embedding_fingerprint_key(
-    context_maintenance_service: ContextEmbeddingMaintenanceService | None,
-) -> str | None:
-    """Expose Memory's existing embedding pipeline fingerprint authority."""
-    if context_maintenance_service is None:
-        return None
-    return context_maintenance_service.embedding_fingerprint_key
+def _context_embedding_fingerprint_policy(
+    context_maintenance_service: ContextEmbeddingMaintenanceService,
+) -> EmbeddingFingerprintPolicy:
+    """Expose Memory's embedding fingerprint policy explicitly."""
+    key = context_maintenance_service.embedding_fingerprint_key
+    if key is None:
+        return VectorEmbeddingDisabled()
+    return ActiveEmbeddingFingerprint(key=key)
 
 
 class ObsidianContainer(containers.DeclarativeContainer):
@@ -105,7 +94,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
     vault_config = providers.Dependency(instance_of=VaultConfig)
     memory_context_service = providers.Dependency(
         instance_of=ContextEmbeddingMaintenanceService,
-        default=None,
     )
     graph_projection_reader = providers.Dependency(
         instance_of=IObsidianGraphProjectionReader
@@ -116,7 +104,7 @@ class ObsidianContainer(containers.DeclarativeContainer):
     index_maintenance_coordinator = providers.Dependency(
         instance_of=IndexMaintenanceCoordinator
     )
-    on_chunks_mutated = providers.Dependency(default=None)
+    on_chunks_mutated = providers.Dependency()
     index_repo = providers.Factory(
         create_obsidian_index_repositories,
         session=db_session,
@@ -142,9 +130,6 @@ class ObsidianContainer(containers.DeclarativeContainer):
     )
     graph_issue_list_service = providers.Factory(
         ObsidianGraphIssueListService,
-        source=graph_projection_source,
-        compute_provider=graph_projection_compute_provider,
-        projection_status=graph_projection_rebuild_service.provided.status,
         reader=graph_projection_reader,
     )
     vault_config_store = providers.Singleton(
@@ -162,8 +147,8 @@ class ObsidianContainer(containers.DeclarativeContainer):
             enabled=embedding_config.provided.rag_embedding_recovery_on_vault_reindex,
             on_chunks_mutated=on_chunks_mutated,
         ),
-        embedding_fingerprint_key=providers.Callable(
-            _context_embedding_fingerprint_key,
+        embedding_fingerprint_policy=providers.Callable(
+            _context_embedding_fingerprint_policy,
             context_maintenance_service=memory_context_service,
         ),
         index_maintenance_coordinator=index_maintenance_coordinator,

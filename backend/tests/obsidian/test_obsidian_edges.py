@@ -8,8 +8,10 @@ from pathlib import Path
 import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import (
@@ -19,6 +21,7 @@ from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianEdg
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.infrastructure.database import Database
 
 _OBSIDIAN_MODELS_LOADED = _obsidian_index_models
@@ -31,14 +34,12 @@ def _database_url() -> str:
 async def _services(
     tmp_path: Path,
 ) -> tuple[Database, AsyncSession, ObsidianRuntime]:
-    database = Database(database_url=_database_url(), create_schema=True)
-    await database.initialize()
+    database = Database(database_url=_database_url())
     session = database.session()
     repository = create_obsidian_index_repositories(session=session)
-    obsidian = create_obsidian_runtime(
+    obsidian = create_test_obsidian_runtime(
         repository=repository,
         vault_path=str(tmp_path / "vault"),
-        alexandria_root="Alexandria",
     )
     return database, session, obsidian
 
@@ -51,8 +52,10 @@ def test_reindex_builds_postgres_edge_source_cache_from_markdown(
     async def scenario() -> tuple[list[tuple[str, str, str]], str]:
         database, session, obsidian = await _services(tmp_path)
         try:
-            start = await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            start = await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Alexandria START HERE",
                     body="# Start\n\nCanonical root note.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -60,10 +63,12 @@ def test_reindex_builds_postgres_edge_source_cache_from_markdown(
                     relative_path="Alexandria/START_HERE.md",
                     tags=["start"],
                     frontmatter={"scope": "GLOBAL"},
-                )
+                ),
             )
-            current = await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            current = await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Graph Current",
                     body="# Graph Current\n\nThis cites [[START_HERE]].",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -78,7 +83,7 @@ def test_reindex_builds_postgres_edge_source_cache_from_markdown(
                             }
                         ],
                     },
-                )
+                ),
             )
             rows = await session.execute(
                 select(
@@ -157,25 +162,29 @@ def test_postgres_edge_source_cache_preserves_incoming_backlink_source(
     async def scenario() -> list[tuple[str, str]]:
         database, session, obsidian = await _services(tmp_path)
         try:
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Target",
                     body="# Target\n\nDestination.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="ctx_target",
                     relative_path="Alexandria/Target.md",
                     frontmatter={"scope": "GLOBAL"},
-                )
+                ),
             )
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Source",
                     body="# Source\n\nSee [[Target]].",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="ctx_source",
                     relative_path="Alexandria/Source.md",
                     frontmatter={"scope": "GLOBAL"},
-                )
+                ),
             )
             rows = await session.execute(
                 select(
@@ -200,25 +209,29 @@ def test_postgres_edge_source_cache_persists_and_replaces_stale_source_edges(
         database, session, obsidian = await _services(tmp_path)
         reopened: AsyncSession | None = None
         try:
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Persistent Target",
                     body="# Persistent Target\n",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="ctx_persistent_target",
                     relative_path="Alexandria/Persistent Target.md",
                     frontmatter={"scope": "GLOBAL"},
-                )
+                ),
             )
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Persistent Source",
                     body="# Persistent Source\n\nSee [[Persistent Target]].",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="ctx_persistent_source",
                     relative_path="Alexandria/Persistent Source.md",
                     frontmatter={"scope": "GLOBAL"},
-                )
+                ),
             )
             await session.commit()
             await session.close()
@@ -231,20 +244,21 @@ def test_postgres_edge_source_cache_persists_and_replaces_stale_source_edges(
             )
             persisted = list(persisted_rows.all())
             repository = create_obsidian_index_repositories(session=reopened)
-            reopened_obsidian = create_obsidian_runtime(
+            reopened_obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await reopened_obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                reopened_obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Persistent Source",
                     body="# Persistent Source\n\nRelationship removed.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="ctx_persistent_source",
                     relative_path="Alexandria/Persistent Source.md",
                     frontmatter={"scope": "GLOBAL"},
-                )
+                ),
             )
             await reopened.commit()
             remaining_rows = await reopened.scalars(

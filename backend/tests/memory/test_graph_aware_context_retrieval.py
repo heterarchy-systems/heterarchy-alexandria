@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 
 import anyio
 import pytest
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
+from tests.memory.noop_collaborators import (
+    NoopGraphCandidateExpansionProvider,
+    NoopGraphSignalProvider,
+    NoopSiblingChunkReader,
+    noop_session_rollback,
 )
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
@@ -54,6 +56,9 @@ from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider
     IContextGraphSignalProvider,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
+)
 from app.memory.interface.schemas.context.context_mapping import match_payload
 from app.obsidian.application.graph.projection.obsidian_graph_context_signal_service import (
     ObsidianGraphContextSignalService,
@@ -88,20 +93,15 @@ class _HybridSearchSource(IContextSearchSource):
     async def chunks_missing_embeddings(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         limit: int,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> list[ContextChunkRecord]:
         return []
 
     async def embedding_index_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
         return RagHealthState.HEALTHY
@@ -109,8 +109,6 @@ class _HybridSearchSource(IContextSearchSource):
     async def embedding_source_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         current_fingerprint: JSONObject,
     ) -> ContextEmbeddingSourceStatus:
@@ -171,7 +169,7 @@ def test_hybrid_scores_and_order_survive_unavailable_graph_lane() -> None:
         _search,
         fts_matches,
         vector_matches,
-        ObsidianGraphContextSignalService(reader=None),
+        NoopGraphSignalProvider(),
     )
     degraded = anyio.run(
         _search,
@@ -239,7 +237,7 @@ def test_graph_lane_cannot_change_component_scores_or_primary_strategy() -> None
         _search,
         fts_matches,
         vector_matches,
-        ObsidianGraphContextSignalService(reader=None),
+        NoopGraphSignalProvider(),
     )
     pack = anyio.run(
         _search,
@@ -248,7 +246,7 @@ def test_graph_lane_cannot_change_component_scores_or_primary_strategy() -> None
         _ChangedGraphScoreSignals(),
     )
 
-    assert pack.strategy is RagStrategy.HYBRID
+    assert pack.strategy is RagStrategy.AUTO
     assert pack.effective_strategy is RagStrategy.HYBRID
     assert [match.context.id for match in pack.matches] == [
         match.context.id for match in baseline.matches
@@ -409,14 +407,29 @@ async def _search(
             ContextEmbeddingService,
             _HybridEmbeddingService(vector_matches),
         ),
-        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-        graph_signal_provider=graph_signals,
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
+        graph_signal_provider=(
+            NoopGraphSignalProvider() if graph_signals is None else graph_signals
+        ),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
     )
     return await service.search(
         "resume decision lineage",
-        strategy=RagStrategy.HYBRID,
+        strategy=RagStrategy.AUTO,
         project="heterarchy-alexandria",
         limit=5,
+        kind=None,
+        include_scopes=None,
+        workspace_id=None,
+        agent_id=None,
+        user_id=None,
+        session_id=None,
+        include_lifecycle_statuses=None,
+        prefer_memory_functions=None,
+        created_after=None,
+        created_before=None,
     )
 
 
@@ -467,6 +480,7 @@ def _match(
         archived_at=None,
         access_count=0,
         is_archived=False,
+        memory_function=None,
     )
     chunk = ContextChunkRecord(
         id=f"chunk-{note_id}",
@@ -486,6 +500,7 @@ def _match(
         fts_score=score,
         vector_score=score,
         why_retrieved="PostgreSQL retrieval evidence.",
+        graph_score=None,
     )
 
 

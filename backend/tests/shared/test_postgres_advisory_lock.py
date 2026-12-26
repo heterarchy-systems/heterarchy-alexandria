@@ -10,12 +10,13 @@ from typing import cast
 
 import anyio
 import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.sql import Executable
+
 from app.shared.infrastructure.postgres_advisory_lock import (
     PostgresAdvisoryLock,
     postgres_advisory_lock_key,
 )
-from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.sql import Executable
 
 
 class _RecordingConnection:

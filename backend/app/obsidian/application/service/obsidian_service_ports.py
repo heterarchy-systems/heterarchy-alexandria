@@ -25,11 +25,7 @@ class ObsidianReadinessPort(ABC):
 
     @abstractmethod
     async def status(self) -> ObsidianVaultStatus:
-        """Return current vault and index status.
-
-        Returns:
-            Current Obsidian vault and index status.
-        """
+        """Return current vault and index status."""
 
 
 class ObsidianSearchPort(ABC):
@@ -44,11 +40,7 @@ class ObsidianSearchPort(ABC):
         """Return indexed Obsidian search results.
 
         Args:
-            query: Structured Obsidian search query.
             refresh: Whether the vault should be refreshed before searching.
-
-        Returns:
-            Ranked Obsidian search hits.
         """
 
 
@@ -57,38 +49,21 @@ class ObsidianReadPort(ABC):
 
     @abstractmethod
     async def read_note(self, note_id: str) -> ObsidianNote:
-        """Read one managed note by stable identifier.
-
-        Args:
-            note_id: Stable note identifier.
-
-        Returns:
-            Authoritative managed note.
-        """
+        """Read one managed note by stable identifier."""
 
     @abstractmethod
     async def read_note_by_path(self, relative_path: str) -> ObsidianNote:
-        """Read one managed note by vault-relative path.
-
-        Args:
-            relative_path: Vault-relative Markdown path.
-
-        Returns:
-            Authoritative managed note.
-        """
+        """Read one managed note by vault-relative path."""
 
     async def list_identity_candidates(
-        self, project: str
+        self, project: str, entity: str
     ) -> tuple[ObsidianNote, ...] | None:
         """Return indexed logical-identity candidates when the projection is complete.
-
-        Args:
-            project: Project name or slug to match case-insensitively.
 
         Returns:
             Indexed notes without body text, or None when source fallback is required.
         """
-        del project
+        del project, entity
         return None
 
 
@@ -97,8 +72,4 @@ class ObsidianRecoveryPort(ObsidianReadinessPort, ABC):
 
     @abstractmethod
     async def reindex(self) -> ObsidianReindexResult:
-        """Rebuild changed Obsidian index rows.
-
-        Returns:
-            Obsidian reindex result.
-        """
+        """Rebuild changed Obsidian index rows."""

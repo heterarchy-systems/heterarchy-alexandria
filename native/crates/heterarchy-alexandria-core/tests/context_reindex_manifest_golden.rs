@@ -1,5 +1,5 @@
 use heterarchy_alexandria_core::context_reindex_manifest::{
-    CONTEXT_REINDEX_MANIFEST_VERSION, ContextReindexIdentity, ContextReindexManifestCandidate,
+    ContextReindexIdentity, ContextReindexManifestCandidate, ManifestCandidateKind,
     validate_context_reindex_manifest,
 };
 use serde::Deserialize;
@@ -53,7 +53,7 @@ fn context_reindex_manifest_matches_the_frozen_python_oracle() {
         Err(error) => unreachable!("golden Context reindex corpus must be valid JSON: {error}"),
     };
     assert_eq!(corpus.contract_version, 1);
-    assert_eq!(corpus.manifest_version, CONTEXT_REINDEX_MANIFEST_VERSION);
+    assert_eq!(corpus.manifest_version, 1);
     assert!(corpus.cases.len() >= 16);
 
     for case in corpus.cases {
@@ -62,6 +62,7 @@ fn context_reindex_manifest_matches_the_frozen_python_oracle() {
             .into_iter()
             .map(candidate_from_wire)
             .collect::<Vec<_>>();
+        let candidates = candidates.iter().collect::<Vec<_>>();
         let actual = match serde_json::to_value(validate_context_reindex_manifest(&candidates)) {
             Ok(value) => value,
             Err(error) => unreachable!("{}: result serialization failed: {error}", case.name),
@@ -71,22 +72,30 @@ fn context_reindex_manifest_matches_the_frozen_python_oracle() {
 }
 
 fn candidate_from_wire(wire: CandidateWire) -> ContextReindexManifestCandidate {
+    let kind = if wire.alexandria_type == "context" {
+        ManifestCandidateKind::Context {
+            identity: Box::new(ContextReindexIdentity {
+                visibility: wire.scope.clone(),
+                publication: Default::default(),
+                scope: wire.scope,
+                project: wire.project,
+                workspace_id: wire.workspace_id,
+                agent_id: wire.agent_id,
+                user_id: wire.user_id,
+                session_id: wire.session_id,
+                content_hash: Some(wire.content_hash),
+            }),
+            supersedes_context_id: json_text(wire.supersedes_context_id),
+            superseded_by_context_id: json_text(wire.superseded_by_context_id),
+        }
+    } else {
+        ManifestCandidateKind::NonContext
+    };
     ContextReindexManifestCandidate {
         note_id: wire.note_id,
         relative_path: wire.relative_path,
         canonical_relative_path: wire.canonical_relative_path,
-        is_context: wire.alexandria_type == "context",
-        identity: ContextReindexIdentity {
-            scope: wire.scope,
-            project: wire.project,
-            workspace_id: wire.workspace_id,
-            agent_id: wire.agent_id,
-            user_id: wire.user_id,
-            session_id: wire.session_id,
-            content_hash: Some(wire.content_hash),
-        },
-        supersedes_context_id: json_text(wire.supersedes_context_id),
-        superseded_by_context_id: json_text(wire.superseded_by_context_id),
+        kind,
     }
 }
 

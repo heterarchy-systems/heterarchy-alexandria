@@ -6,8 +6,12 @@ import asyncio
 import os
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import anyio
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
@@ -45,8 +49,12 @@ from app.operations.infrastructure.postgres_maintenance_job_queue import (
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
     PostgresMaintenanceJobWorkerStore,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
-from app.platform.composition.operations import create_auto_embedding_mutation_hook
+from app.platform.composition.operations import (
+    DisabledMaintenanceQueue,
+    EnabledMaintenanceQueue,
+    create_auto_embedding_mutation_hook,
+    noop_chunk_mutation_hook,
+)
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
 from app.shared.compute.native_text_hashing import hash_text
 from app.shared.infrastructure.database import Database
@@ -69,8 +77,11 @@ def _auto_queue_config(**overrides: object) -> MaintenanceQueueConfig:
     return MaintenanceQueueConfig(_env_file=None, **(defaults | overrides))
 
 
-class _MinimalSubmitterStub(MaintenanceJobSubmitter):
-    """Verify base submitter provides a no-op auto-enqueue default."""
+class _FailingAutoSubmitter(MaintenanceJobSubmitter):
+    """Simulate a transient PostgreSQL queue outage during a note write."""
+
+    def __init__(self) -> None:
+        self.calls = 0
 
     async def enqueue(self, request: MaintenanceJobRequest) -> MaintenanceJobSnapshot:
         del request
@@ -111,18 +122,7 @@ class _MinimalSubmitterStub(MaintenanceJobSubmitter):
         del job_id, dry_run, reason
         raise AssertionError("not called")
 
-
-class _FailingAutoSubmitter(_MinimalSubmitterStub):
-    """Simulate a transient PostgreSQL queue outage during a note write."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def enqueue_auto_embedding_reindex(
-        self,
-        source_id: str = "obsidian_vault",
-    ) -> MaintenanceJobSnapshot | None:
-        del source_id
+    async def enqueue_auto_embedding_reindex(self) -> MaintenanceJobSnapshot:
         self.calls += 1
         raise MaintenanceQueueUnavailableError("queue offline")
 
@@ -144,10 +144,7 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
         )
         try:
             burst = await asyncio.gather(
-                *(
-                    queue.enqueue_auto_embedding_reindex(source_id="auto-src")
-                    for _ in range(5)
-                )
+                *(queue.enqueue_auto_embedding_reindex() for _ in range(5))
             )
             snapshots = [item for item in burst if item is not None]
             assert len(snapshots) == 5
@@ -180,16 +177,14 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
 
             # Mutation arriving while first job is RUNNING must queue one follow-up pass.
             queue.wakeup_event.clear()
-            followup = await queue.enqueue_auto_embedding_reindex(source_id="auto-src")
+            followup = await queue.enqueue_auto_embedding_reindex()
             assert followup is not None
             assert followup.deduplicated is False
             assert followup.job_id != first.job_id
             assert followup.status is MaintenanceJobStatus.QUEUED
 
             # A second mutation while that follow-up is QUEUED coalesces into the follow-up.
-            coalesced_followup = await queue.enqueue_auto_embedding_reindex(
-                source_id="auto-src"
-            )
+            coalesced_followup = await queue.enqueue_auto_embedding_reindex()
             assert coalesced_followup is not None
             assert coalesced_followup.deduplicated is True
             assert coalesced_followup.job_id == followup.job_id
@@ -197,6 +192,7 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
             assert await worker_store.complete_succeeded(
                 job_id=first.job_id,
                 attempt=claimed_first.attempt,
+                lease_owner=claimed_first.lease_owner,
                 result=EmbeddingReindexJobResult(scanned=2, updated=2, skipped=0),
             )
             await asyncio.sleep(0.28)
@@ -208,14 +204,13 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
             assert await worker_store.complete_succeeded(
                 job_id=followup.job_id,
                 attempt=claimed_followup.attempt,
+                lease_owner=claimed_followup.lease_owner,
                 result=EmbeddingReindexJobResult(scanned=1, updated=1, skipped=0),
             )
 
             # Immediately after SUCCEEDED (inside 60s cooldown & rate-limit window), a new write queues a job.
             queue.wakeup_event.clear()
-            after_succeeded = await queue.enqueue_auto_embedding_reindex(
-                source_id="auto-src"
-            )
+            after_succeeded = await queue.enqueue_auto_embedding_reindex()
             assert after_succeeded is not None
             assert after_succeeded.deduplicated is False
             assert after_succeeded.job_id not in {first.job_id, followup.job_id}
@@ -231,24 +226,24 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
 def test_auto_embedding_mutation_hook_is_best_effort_and_fires_on_obsidian_mutations(
     tmp_path: Path,
 ) -> None:
-    """Base default returns None, hook swallows queue errors, and Obsidian mutations trigger callback."""
+    """The hook swallows queue errors, and Obsidian mutations trigger callback."""
 
     async def scenario() -> None:
-        stub = _MinimalSubmitterStub()
-        assert await stub.enqueue_auto_embedding_reindex() is None
-        assert create_auto_embedding_mutation_hook(None) is None
+        assert (
+            create_auto_embedding_mutation_hook(DisabledMaintenanceQueue())
+            is noop_chunk_mutation_hook
+        )
 
         failing = _FailingAutoSubmitter()
-        best_effort_hook = create_auto_embedding_mutation_hook(failing)
-        assert best_effort_hook is not None
+        best_effort_hook = create_auto_embedding_mutation_hook(
+            EnabledMaintenanceQueue(queue=cast(PostgresMaintenanceJobQueue, failing))
+        )
         await best_effort_hook()
         assert failing.calls == 1
 
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         mutation_notifications = 0
 
@@ -259,19 +254,21 @@ def test_auto_embedding_mutation_hook_is_best_effort_and_fires_on_obsidian_mutat
         try:
             vault_dir = tmp_path / "vault"
             (vault_dir / "Alexandria").mkdir(parents=True, exist_ok=True)
-            runtime = create_obsidian_runtime(
+            runtime = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(vault_dir),
                 on_chunks_mutated=record_mutation,
             )
 
-            saved = await runtime.notes.save_note(
-                ObsidianSaveNote(
+            saved = await save_note(
+                runtime.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Auto Embed Target",
                     body="# Auto Embed Target\n\nInitial paragraph.",
                     alexandria_type=AlexandriaNoteType.JOB_PLAN,
                     project="auto-embed-tests",
-                )
+                ),
             )
             assert mutation_notifications == 1
 
@@ -283,17 +280,34 @@ def test_auto_embedding_mutation_hook_is_best_effort_and_fires_on_obsidian_mutat
                     body="# Auto Embed Target\n\nUpdated paragraph.",
                     alexandria_type=AlexandriaNoteType.JOB_PLAN,
                     project="auto-embed-tests",
+                    expected_content_hash=saved.content_hash,
                 ),
                 write_mode=ObsidianWriteMode.UPDATE,
                 match_by=ObsidianWriteMatchBy.NOTE_ID,
                 frontmatter_mode=ObsidianFrontmatterMode.MERGE,
+                provided_fields=None,
             )
             updated = await runtime.notes.write_note(write_command)
             assert updated.operation is ObsidianWriteOperation.UPDATED
             assert mutation_notifications == 2
 
             # Repeating the exact same write_note produces UNCHANGED and must NOT enqueue work.
-            unchanged = await runtime.notes.write_note(write_command)
+            unchanged_command = ObsidianWriteNote(
+                note=ObsidianSaveNote(
+                    note_id=saved.note_id,
+                    relative_path=saved.relative_path,
+                    title="Auto Embed Target",
+                    body="# Auto Embed Target\n\nUpdated paragraph.",
+                    alexandria_type=AlexandriaNoteType.JOB_PLAN,
+                    project="auto-embed-tests",
+                    expected_content_hash=updated.note.content_hash,
+                ),
+                write_mode=ObsidianWriteMode.UPDATE,
+                match_by=ObsidianWriteMatchBy.NOTE_ID,
+                frontmatter_mode=ObsidianFrontmatterMode.MERGE,
+                provided_fields=None,
+            )
+            unchanged = await runtime.notes.write_note(unchanged_command)
             assert unchanged.operation is ObsidianWriteOperation.UNCHANGED
             assert mutation_notifications == 2
 
@@ -342,6 +356,8 @@ def test_auto_embedding_mutation_hook_is_best_effort_and_fires_on_obsidian_mutat
                         ),
                     ),
                     reindex=True,
+                    report_path=None,
+                    verification_query=None,
                 )
             )
             assert move_report.status == "succeeded"

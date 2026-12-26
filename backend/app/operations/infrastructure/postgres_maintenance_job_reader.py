@@ -26,9 +26,6 @@ from app.shared.types.extra_types import JSONObject
 def _decode_result_json(raw: JSONObject | None) -> EmbeddingReindexJobResult | None:
     """Decode persisted JSONB result metadata into a typed domain result.
 
-    Args:
-        raw: Persisted JSONB dictionary from maintenance_jobs.result_json.
-
     Returns:
         Decoded EmbeddingReindexJobResult, or None when absent or malformed.
     """
@@ -62,15 +59,7 @@ def row_to_maintenance_snapshot(
     *,
     deduplicated: bool = False,
 ) -> MaintenanceJobSnapshot:
-    """Convert an ORM maintenance job row into an immutable domain snapshot.
-
-    Args:
-        row: SQLAlchemy ORM row read inside an active session.
-        deduplicated: Whether this snapshot matched an existing deduplicated job.
-
-    Returns:
-        Immutable maintenance job snapshot.
-    """
+    """Convert an ORM maintenance job row into an immutable domain snapshot."""
     return MaintenanceJobSnapshot(
         job_id=row.job_id,
         kind=MaintenanceJobKind(row.kind),
@@ -105,9 +94,6 @@ class PostgresMaintenanceJobReader(MaintenanceJobReader):
     async def get(self, job_id: str) -> MaintenanceJobSnapshot | None:
         """Read one maintenance job snapshot by identifier.
 
-        Args:
-            job_id: Maintenance job identifier.
-
         Returns:
             Immutable job snapshot, or None when absent.
 
@@ -129,9 +115,6 @@ class PostgresMaintenanceJobReader(MaintenanceJobReader):
         self, job_ids: tuple[str, ...]
     ) -> tuple[MaintenanceJobSnapshot | None, ...]:
         """Read a bounded batch of jobs in exact request order.
-
-        Args:
-            job_ids: Between one and fifty job identifiers.
 
         Returns:
             Snapshots in request order with None for unknown IDs.
@@ -162,9 +145,6 @@ class PostgresMaintenanceJobReader(MaintenanceJobReader):
     async def queue_status(self) -> MaintenanceQueueSnapshot:
         """Read aggregate counts across all maintenance job statuses.
 
-        Returns:
-            Aggregate maintenance queue snapshot.
-
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL query fails.
         """
@@ -182,7 +162,7 @@ class PostgresMaintenanceJobReader(MaintenanceJobReader):
             raise MaintenanceQueueUnavailableError(
                 "PostgreSQL maintenance queue status lookup failed"
             ) from exc
-        counts: dict[str, int] = {str(status_val): int(cnt) for status_val, cnt in rows}
+        counts: dict[str, int] = dict(rows)
         queued = counts.get(MaintenanceJobStatus.QUEUED.value, 0)
         running = counts.get(MaintenanceJobStatus.RUNNING.value, 0)
         retrying = counts.get(MaintenanceJobStatus.RETRYING.value, 0)
@@ -204,9 +184,6 @@ class PostgresMaintenanceJobReader(MaintenanceJobReader):
 
         Args:
             limit: Maximum number of rows to return (clamped to 1..200).
-
-        Returns:
-            Newest-first dead-letter job snapshots.
 
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL query fails.

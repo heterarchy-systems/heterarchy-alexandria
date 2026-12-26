@@ -20,6 +20,7 @@ from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import
     _source_parse_error_code,
     authoritative_note_from_index,
     authoritative_note_from_path_async,
+    source_matches_hash,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import (
     read_source_text,
@@ -68,7 +69,6 @@ def _bounded_raw_read_error_message(message: str, mapped_code: str) -> str:
     """Bound a raw-read parse error to the parser's own coded diagnostics.
 
     Args:
-        message: Raw parser exception message.
         mapped_code: Secret-free typed code mapped for this failure.
 
     Returns:
@@ -83,9 +83,6 @@ async def best_effort_index_lookup(
     lookup: Callable[[], Awaitable[ObsidianNote | None]],
 ) -> IndexMetadataLookup:
     """Read projection metadata without making it a source-read prerequisite.
-
-    Args:
-        lookup: One asynchronous repository projection lookup.
 
     Returns:
         The indexed note and whether the projection could not be read.
@@ -108,14 +105,7 @@ class ObsidianNoteReader(ObsidianReadPort):
         source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
     ) -> None:
-        """Create a reader with one source-snapshot owner.
-
-        Args:
-            repository: Bounded indexed projection reader.
-            vault_config_store: Current authoritative Vault location.
-            source_snapshot: One bounded source scan callback.
-            source_scan_limit: Maximum files allowed in a fallback scan.
-        """
+        """Create a reader with one source-snapshot owner."""
         if source_scan_limit <= 0:
             raise ObsidianValidationError("source_scan_limit must be greater than zero")
         self._repository = repository
@@ -124,14 +114,7 @@ class ObsidianNoteReader(ObsidianReadPort):
         self._source_scan_limit = source_scan_limit
 
     async def read_note(self, note_id: str) -> ObsidianNote:
-        """Read one managed note by stable id and reload its Markdown body.
-
-        Args:
-            note_id: Stable note id from frontmatter.
-
-        Returns:
-            Authoritative note loaded from Markdown.
-        """
+        """Read one managed note by stable id and reload its Markdown body."""
         config = self._vault_config_store.current()
         metadata = await best_effort_index_lookup(
             lambda: self._repository.get_by_id(note_id)
@@ -151,6 +134,7 @@ class ObsidianNoteReader(ObsidianReadPort):
                 alexandria_root=config.alexandria_root,
                 indexed=indexed,
                 expected_note_id=note_id,
+                index_error=None,
             )
         except ObsidianNotFoundError:
             return await self._read_note_from_source_snapshot(
@@ -159,11 +143,51 @@ class ObsidianNoteReader(ObsidianReadPort):
                 metadata_unavailable=False,
             )
 
+    async def verified_indexed_sources(
+        self,
+        note_ids: tuple[str, ...],
+    ) -> dict[str, ObsidianNote]:
+        """Read bounded indexed sources only if their complete Markdown still matches."""
+        if not note_ids:
+            return {}
+        try:
+            async with asyncio.timeout(SOURCE_METADATA_LOOKUP_TIMEOUT_SECONDS):
+                notes = await self._repository.get_by_ids(note_ids, include_body=False)
+        except SQLAlchemyError, OSError:
+            logger.warning(
+                "Obsidian source metadata unavailable during batch verification"
+            )
+            return {}
+
+        return await self.verify_sources(notes)
+
+    async def verify_sources(
+        self, notes: tuple[ObsidianNote, ...]
+    ) -> dict[str, ObsidianNote]:
+        """Fence an existing metadata batch against current canonical bytes off-loop."""
+        config = self._vault_config_store.current()
+
+        def verified() -> dict[str, ObsidianNote]:
+            return {
+                note.note_id: note
+                for note in notes
+                if note.source_hash
+                and source_matches_hash(
+                    vault_path=config.vault_path,
+                    relative_path=note.relative_path,
+                    alexandria_root=config.alexandria_root,
+                    source_hash=note.source_hash,
+                    max_source_bytes=note.size_bytes,
+                )
+            }
+
+        return await anyio.to_thread.run_sync(verified)
+
     async def read_note_raw(
         self,
         *,
-        path: str | None = None,
-        note_id: str | None = None,
+        path: str | None,
+        note_id: str | None,
     ) -> ObsidianNoteRawRead:
         """Read one note's raw source even when its frontmatter fails to parse.
 
@@ -173,10 +197,6 @@ class ObsidianNoteReader(ObsidianReadPort):
 
         Args:
             path: Vault-relative Markdown path.
-            note_id: Stable note id from frontmatter.
-
-        Returns:
-            Raw source read result with bounded, secret-free diagnostics.
         """
         if path is not None:
             safe_path = str(safe_relative_path(path))
@@ -252,14 +272,7 @@ class ObsidianNoteReader(ObsidianReadPort):
         )
 
     async def read_note_by_path(self, relative_path: str) -> ObsidianNote:
-        """Read one managed note by vault-relative path.
-
-        Args:
-            relative_path: Vault-relative Markdown path.
-
-        Returns:
-            Authoritative note loaded from Markdown.
-        """
+        """Read one managed note by vault-relative path."""
         config = self._vault_config_store.current()
         safe_path = str(safe_relative_path(relative_path))
         metadata = await best_effort_index_lookup(
@@ -273,23 +286,23 @@ class ObsidianNoteReader(ObsidianReadPort):
             index_error=(
                 "INDEX_METADATA_UNAVAILABLE" if metadata.unavailable else None
             ),
+            expected_note_id=None,
         )
 
     async def list_identity_candidates(
-        self, project: str
+        self, project: str, entity: str
     ) -> tuple[ObsidianNote, ...] | None:
         """Return indexed project notes when PostgreSQL metadata is complete.
-
-        Args:
-            project: Project name or slug to match case-insensitively.
 
         Returns:
             Indexed notes without body text, or None when fallback is required.
         """
         try:
             async with asyncio.timeout(SOURCE_METADATA_LOOKUP_TIMEOUT_SECONDS):
-                return await self._repository.list_identity_candidates(project)
-        except SQLAlchemyError, OSError, TimeoutError:
+                return await self._repository.list_identity_candidates(
+                    project=project, entity=entity
+                )
+        except SQLAlchemyError, OSError:
             logger.warning(
                 "Obsidian index metadata is unavailable during identity resolution"
             )

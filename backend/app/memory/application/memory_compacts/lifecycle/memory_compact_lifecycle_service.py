@@ -17,18 +17,17 @@ from app.memory.application.memory_compacts.lifecycle.memory_compact_signature i
     compact_state_hash,
     reviewed_compact_hash,
 )
-from app.memory.application.memory_compacts.review.memory_compact_review import (
-    review_memory_compact,
-)
 from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
     MemoryCompactReviewResult,
-    MemoryCompactSourceObservation,
     MemoryCompactSourceReader,
 )
 from app.memory.application.memory_compacts.review.memory_compact_source_reader import (
-    read_current_source_observations,
+    review_current_sources,
 )
 from app.memory.domain.entities.memory_compact import MemoryCompact
+from app.memory.domain.repositories.memory_compacts.memory_compact_lifecycle_repository import (
+    CompactPromotionReceipt,
+)
 from app.memory.domain.repositories.memory_compacts.memory_compact_repository import (
     IMemoryCompactRepository,
 )
@@ -45,15 +44,8 @@ class MemoryCompactLifecycleService:
         self,
         repository: IMemoryCompactRepository,
         query_service: MemoryCompactQueryService,
-        source_reader: MemoryCompactSourceReader | None = None,
+        source_reader: MemoryCompactSourceReader,
     ) -> None:
-        """Create the Memory Compact lifecycle service.
-
-        Args:
-            repository: Persistence port for Memory Compact artifacts.
-            query_service: Canonical compact read collaborator.
-            source_reader: Owning source reader used for current evidence.
-        """
         self._repository = repository
         self._query_service = query_service
         self._source_reader = source_reader
@@ -61,22 +53,20 @@ class MemoryCompactLifecycleService:
     async def mark_current(
         self,
         compact_id: str,
-        expected_review_hash: str | None = None,
+        expected_review_hash: str,
     ) -> MemoryCompact:
-        """Review and mark one compact as current.
-
-        Args:
-            compact_id: Memory Compact identifier.
-            expected_review_hash: Optional reviewed-receipt hash admitted by a
-                prior review; a mismatch rejects the promotion.
-
-        Returns:
-            Updated current Memory Compact entity.
+        """Review and mark one compact as current behind its admitted review receipt.
 
         Raises:
-            MemoryCompactValidationError: If source refs or required sections are missing, or review fails without a receipt fence.
+            MemoryCompactValidationError: If source refs or required sections are missing.
             MemoryCompactReviewConflictError: If review or source evidence drifted from the expected review receipt hash.
         """
+        if len(expected_review_hash) != 64 or any(
+            ch not in "0123456789abcdef" for ch in expected_review_hash
+        ):
+            raise MemoryCompactValidationError(
+                "expected_review_hash must be a 64-character lowercase hex digest"
+            )
         async with self._repository.creation_guard():
             compact = await self._query_service.get(compact_id)
             if not compact.source_refs:
@@ -89,20 +79,14 @@ class MemoryCompactLifecycleService:
                     "Current memory compact missing required sections: "
                     + ", ".join(missing_sections)
                 )
-            source_observations = await read_current_source_observations(
-                compact,
-                self._source_reader,
+            review = await review_current_sources(
+                compact=compact, source_reader=self._source_reader
             )
-            ensure_current_sources_publishable(source_observations)
-            review = review_memory_compact(
-                compact,
-                source_observations=source_observations,
-            )
+            source_observations = review.source_observations
             try:
+                ensure_current_sources_publishable(source_observations)
                 ensure_review_passes(review)
             except MemoryCompactValidationError as exc:
-                if expected_review_hash is None:
-                    raise
                 raise MemoryCompactReviewConflictError(
                     "MEMORY_COMPACT_REVIEW_CONFLICT: current source evidence "
                     "changed or became unavailable after review; re-review "
@@ -115,7 +99,7 @@ class MemoryCompactLifecycleService:
                 max_score=review.max_score,
                 source_observations=source_observations,
             )
-            if expected_review_hash is not None and expected_review_hash != review_hash:
+            if expected_review_hash != review_hash:
                 raise MemoryCompactReviewConflictError(
                     "MEMORY_COMPACT_REVIEW_CONFLICT: the compact body, source "
                     "evidence, or review drifted from the admitted receipt; "
@@ -123,37 +107,34 @@ class MemoryCompactLifecycleService:
                 )
             return await self._repository.mark_current(
                 compact_id,
-                review_verdict=review.verdict,
-                review_score=review.total_score,
-                review_max_score=review.max_score,
-                reviewed_at=datetime.now(UTC),
-                expected_state_hash=compact_state_hash(compact),
-                reviewed_body_hash=body_hash(compact.markdown_body),
-                review_receipt_hash=review_hash,
+                CompactPromotionReceipt(
+                    review_verdict=review.verdict,
+                    review_score=review.total_score,
+                    review_max_score=review.max_score,
+                    reviewed_at=datetime.now(UTC),
+                    expected_state_hash=compact_state_hash(compact),
+                    reviewed_body_hash=body_hash(compact.markdown_body),
+                    review_receipt_hash=review_hash,
+                ),
             )
+
+    async def current_review(
+        self,
+        project: str | None,
+    ) -> tuple[MemoryCompact, MemoryCompactReviewResult]:
+        """Review an immutable snapshot without acquiring a promotion lock on reads."""
+        compact = await self._query_service.current(project=project)
+        return compact, await review_current_sources(
+            compact=compact, source_reader=self._source_reader
+        )
 
     async def review(
         self,
         compact_id: str,
-        source_observations: tuple[MemoryCompactSourceObservation, ...] = (),
     ) -> MemoryCompactReviewResult:
-        """Review one Memory Compact against the quality rubric.
-
-        Args:
-            compact_id: Memory Compact identifier.
-            source_observations: Optional current source evidence observations.
-
-        Returns:
-            Structured review result.
-        """
+        """Review one Memory Compact against the quality rubric."""
         async with self._repository.creation_guard():
             compact = await self._query_service.get(compact_id)
-            authoritative_observations = await read_current_source_observations(
-                compact,
-                self._source_reader,
-            )
-            observations = authoritative_observations
-            return review_memory_compact(
-                compact,
-                source_observations=observations,
+            return await review_current_sources(
+                compact=compact, source_reader=self._source_reader
             )

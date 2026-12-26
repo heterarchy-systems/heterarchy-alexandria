@@ -24,23 +24,11 @@ class EmbeddingVectorType(TypeDecorator[EmbeddingVector]):
     cache_ok = True
 
     def __init__(self, dimensions: int = EMBEDDING_VECTOR_DIMENSIONS) -> None:
-        """Initialize a fixed-dimension embedding storage type.
-
-        Args:
-            dimensions: Required number of embedding values.
-        """
         super().__init__()
         self.dimensions = dimensions
 
     def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[EmbeddingVector]:
-        """Return the PostgreSQL pgvector storage implementation.
-
-        Args:
-            dialect: SQLAlchemy dialect compiling the column.
-
-        Returns:
-            Dialect-specific storage implementation.
-        """
+        """Return the PostgreSQL pgvector storage implementation."""
         if dialect.name != "postgresql":
             raise ValueError("EmbeddingVectorType requires PostgreSQL/pgvector")
         return cast(
@@ -53,15 +41,7 @@ class EmbeddingVectorType(TypeDecorator[EmbeddingVector]):
         value: EmbeddingVector | Sequence[float] | None,
         dialect: Dialect,
     ) -> EmbeddingVector | list[float] | str | None:
-        """Normalize outbound values at the persistence boundary.
-
-        Args:
-            value: Numeric vector.
-            dialect: SQLAlchemy dialect executing the bind.
-
-        Returns:
-            Native pgvector values.
-        """
+        """Normalize outbound values at the persistence boundary."""
         if value is None:
             return None
         if dialect.name != "postgresql":
@@ -78,10 +58,6 @@ class EmbeddingVectorType(TypeDecorator[EmbeddingVector]):
         dialect: Dialect,
     ) -> EmbeddingVector | None:
         """Restore database values as immutable numeric vectors.
-
-        Args:
-            value: Driver-returned pgvector values.
-            dialect: SQLAlchemy dialect that returned the value.
 
         Returns:
             Immutable vector or None for nullable columns.

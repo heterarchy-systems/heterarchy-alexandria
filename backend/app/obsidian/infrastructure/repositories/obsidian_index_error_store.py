@@ -22,6 +22,10 @@ from app.obsidian.domain.repositories.index.obsidian_index_error_repository impo
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
+from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
+    displaced_revision,
+    note_from_model,
+)
 from app.obsidian.infrastructure.repositories.obsidian_index_row_cleanup import (
     discard_obsidian_note_index,
     get_obsidian_file_by_path,
@@ -63,11 +67,6 @@ class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
     """Record and read structured note indexing failures."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Create the error store.
-
-        Args:
-            session: Active async database session.
-        """
         self._session = session
 
     async def record_index_error(self, error: ObsidianIndexError) -> None:
@@ -80,13 +79,21 @@ class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
             session=self._session, relative_path=error.note_path
         )
         note_id = f"index-error:{hash_text(error.note_path)[:32]}"
-        model = await self._session.get(entity=ObsidianFileORM, ident=note_id)
-        if path_model is not None and path_model.note_id != note_id:
+        model = path_model
+        if path_model is not None:
+            await self._session.refresh(path_model, with_for_update=True)
+            if path_model.revision_seen_at is not None:
+                # Keep the FK parent on a transient failure. A real removal still cascades.
+                prior = note_from_model(path_model)
+                revision = await displaced_revision(
+                    prior=prior, replaced_at=error.detected_at
+                )
+                if revision is not None:
+                    self._session.add(revision)
+
             await discard_obsidian_note_index(
                 session=self._session, note_id=path_model.note_id
             )
-            await self._session.delete(path_model)
-            await self._session.flush()
         if model is None:
             model = ObsidianFileORM(note_id=note_id)
             self._session.add(model)
@@ -105,6 +112,8 @@ class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
             ).to_dict()
         )
         model.body = ""
+        model.source_hash = None
+        model.revision_seen_at = None
         model.index_status = ObsidianIndexStatus.ERROR.value
         model.error_message = error.error_message
         model.size_bytes = 0
@@ -131,14 +140,7 @@ class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
         self,
         limit: int = 20,
     ) -> list[ObsidianIndexError]:
-        """Return recent failed-note rows as structured diagnostics.
-
-        Args:
-            limit: Maximum number of recent errors to return.
-
-        Returns:
-            Recent structured indexing failures.
-        """
+        """Return recent failed-note rows as structured diagnostics."""
         rows = await self._session.scalars(
             select(ObsidianFileORM)
             .where(ObsidianFileORM.index_status == ObsidianIndexStatus.ERROR.value)

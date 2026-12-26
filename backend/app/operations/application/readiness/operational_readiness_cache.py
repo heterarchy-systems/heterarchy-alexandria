@@ -24,11 +24,7 @@ class OperationalReadinessCache(ABC):
 
     @abstractmethod
     async def set(self, snapshot: OperationalReadinessSnapshot) -> None:
-        """Store one snapshot for a bounded TTL.
-
-        Args:
-            snapshot: Fresh authoritative readiness snapshot.
-        """
+        """Store one snapshot for a bounded TTL."""
 
 
 class InMemoryOperationalReadinessCache(OperationalReadinessCache):
@@ -42,7 +38,6 @@ class InMemoryOperationalReadinessCache(OperationalReadinessCache):
         """Initialize the bounded in-memory readiness cache.
 
         Args:
-            ttl_seconds: Positive cache lifetime in seconds.
             clock: Monotonic clock function returning elapsed seconds.
         """
         self._ttl_seconds = float(ttl_seconds)
@@ -65,19 +60,11 @@ class InMemoryOperationalReadinessCache(OperationalReadinessCache):
         return snapshot
 
     async def set(self, snapshot: OperationalReadinessSnapshot) -> None:
-        """Store a fresh readiness snapshot with a monotonic expiration deadline.
-
-        Args:
-            snapshot: Fresh authoritative readiness snapshot.
-        """
+        """Store a fresh readiness snapshot with a monotonic expiration deadline."""
         if self._ttl_seconds <= 0.0:
             self._entry = None
             return
         self._entry = (self._clock() + self._ttl_seconds, snapshot)
-
-    def clear(self) -> None:
-        """Evict any cached operational readiness snapshot immediately."""
-        self._entry = None
 
 
 class NoopOperationalReadinessCache(OperationalReadinessCache):

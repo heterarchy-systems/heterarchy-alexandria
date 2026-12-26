@@ -18,29 +18,17 @@ class MemoryCompactSourceIdentity(Protocol):
 
     @property
     def source_type(self) -> str:
-        """Return the compact source category used in provenance hashing.
-
-        Returns:
-            Stable source category string.
-        """
+        """Return the compact source category used in provenance hashing."""
         ...
 
     @property
     def source_id(self) -> str:
-        """Return the stable source identity used in provenance hashing.
-
-        Returns:
-            Stable source identifier.
-        """
+        """Return the stable source identity used in provenance hashing."""
         ...
 
     @property
     def detail_path(self) -> str:
-        """Return the canonical expansion path for the compact source.
-
-        Returns:
-            Canonical source detail path.
-        """
+        """Return the canonical expansion path for the compact source."""
         ...
 
     @property
@@ -57,9 +45,6 @@ def memory_compact_source_set_hash(
     source_refs: tuple[MemoryCompactSourceIdentity, ...],
 ) -> str:
     """Return an order-independent deterministic hash for one compact source set.
-
-    Args:
-        source_refs: Source references with identity, expansion path, and source hash.
 
     Returns:
         Lowercase SHA-256 hex digest over the canonical sorted source-set payload.

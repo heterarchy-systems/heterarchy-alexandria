@@ -31,11 +31,10 @@ type ObsidianFtsParameter = str | int | list[str]
 
 def normalized_tsquery_text(query_text: str) -> str | None:
     """Tokenize one raw query into an AND tsquery, prefix-matching content tokens."""
-    tokens = extract_word_tokens(
-        query_text.strip(),
-        max_tokens=MAX_FTS_TOKEN_COUNT,
-        max_token_length=MAX_FTS_TOKEN_LENGTH,
-    )
+    tokens = [
+        token[:MAX_FTS_TOKEN_LENGTH]
+        for token in extract_word_tokens(query_text)[:MAX_FTS_TOKEN_COUNT]
+    ]
     return (
         " & ".join(
             token if token.lower() in EXACT_MATCH_FTS_TOKENS else f"{token}:*"
@@ -50,7 +49,6 @@ def build_file_conditions(
     parameters: dict[str, ObsidianFtsParameter],
     alexandria_type: AlexandriaNoteType | None,
     excluded_alexandria_types: Sequence[AlexandriaNoteType] | None,
-    excluded_statuses: list[str] | None,
     included_statuses: list[str] | None,
     excluded_path_prefixes: list[str] | None,
     project: str | None,
@@ -70,10 +68,6 @@ def build_file_conditions(
         parameters["excluded_alexandria_types"] = [
             t.value for t in excluded_alexandria_types
         ]
-    if excluded_statuses:
-        param = bindparam("excluded_statuses", expanding=True)
-        conds.append(func.lower(ObsidianFileORM.status).not_in(param))
-        parameters["excluded_statuses"] = [s.strip().lower() for s in excluded_statuses]
     if included_statuses:
         param = bindparam("included_statuses", expanding=True)
         conds.append(ObsidianFileORM.recall_status.in_(param))

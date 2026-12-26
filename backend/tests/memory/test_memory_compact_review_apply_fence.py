@@ -7,13 +7,15 @@ from hashlib import sha256
 from pathlib import Path
 
 import anyio
-import httpx
 import pytest
 from dependency_injector import providers
 from tests.config_test_data import (
     embedding_config_values,
     vault_config_values,
 )
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
+from tests.memory.compact_source_fixture import CallbackCompactSourceReader
+from tests.memory.context_services import temporary_database
 from tests.memory.test_memory_compact_service import (
     _compact_body,
     _compact_note_path,
@@ -22,8 +24,6 @@ from tests.memory.test_memory_compact_service import (
     _source_ref,
 )
 
-from app.cli.gateways.compact_http_gateway import CompactDraftHttpGateway
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.memory.application.memory_compacts.lifecycle.memory_compact_candidate import (
     candidate_compact,
 )
@@ -49,7 +49,7 @@ from app.memory.domain.repositories.memory_compacts.memory_compact_repository_co
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
-from app.platform.config.mcp_config import McpApiConfig
+from app.obsidian.infrastructure.markdown import atomic_markdown_write
 from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.config.vault_config import VaultConfig
 from app.shared.exceptions.memory_compact_exceptions import (
@@ -126,7 +126,9 @@ def test_semantic_draft_edit_invalidates_review_and_persists_the_final_body_seal
             draft.id, expected_review_hash=current_review.review_hash
         )
         persisted = await service.get(promoted.id)
-        response = MemoryCompactResponse.from_entity(persisted)
+        response = MemoryCompactResponse.from_entity(
+            persisted, warnings=None, rag_gate=None
+        )
         assert response.review_attestation_status == "VERIFIED"
         assert response.reviewed_body_hash == response.current_body_hash
         assert response.review_receipt_hash == current_review.review_hash
@@ -153,23 +155,6 @@ def test_identical_draft_never_deduplicates_into_current(tmp_path: Path) -> None
         assert repeated.deduplicated
 
     anyio.run(scenario)
-
-
-def test_mark_current_promotes_behind_matching_review_hash(tmp_path: Path) -> None:
-    """The admitted review receipt promotes the reviewed body to CURRENT."""
-
-    async def scenario() -> tuple[str, str | None]:
-        service = _service(tmp_path / "vault")
-        compact = await service.create(_create(MemoryCompactStatus.DRAFT))
-        review = await service.review(compact.id)
-        receipt = review.review_hash
-        promoted = await service.mark_current(compact.id, expected_review_hash=receipt)
-        return promoted.status.value, promoted.review_verdict.value
-
-    status_value, verdict_value = anyio.run(scenario)
-
-    assert status_value == "CURRENT"
-    assert verdict_value == "pass"
 
 
 def test_mark_current_rejects_drifted_receipt_and_keeps_previous_current(
@@ -208,34 +193,6 @@ def test_mark_current_rejects_drifted_receipt_and_keeps_previous_current(
 
     assert raised == "conflict"
     assert states == ("CURRENT", "DRAFT")
-
-
-def test_mark_current_adapter_posts_review_hash_fence() -> None:
-    """The CLI compact draft gateway posts the receipt hash to mark-current."""
-    recorded: list[httpx.Request] = []
-
-    async def transport(request: httpx.Request) -> httpx.Response:
-        recorded.append(request)
-        return httpx.Response(200, content=b'{"id": "compact-1", "status": "CURRENT"}')
-
-    client = AlexandriaApiClient(
-        McpApiConfig(base_url="http://backend:8000", timeout=5.0),
-        transport=httpx.MockTransport(transport),
-    )
-
-    async def scenario():
-        return await CompactDraftHttpGateway(client).apply_reviewed(
-            compact_id="compact-1",
-            expected_review_hash="a" * 64,
-        )
-
-    anyio.run(scenario)
-
-    import json
-
-    body = json.loads(recorded[0].content.decode("utf-8"))
-    assert recorded[0].url.path.endswith("/memory/compacts/compact-1/mark-current")
-    assert body == {"expected_review_hash": "a" * 64}
 
 
 def test_review_receipt_binds_project_coverage_and_source_identity(
@@ -294,32 +251,28 @@ def test_review_uses_authoritative_source_reader_over_client_observation(
             source_id=source_ref.source_id,
             detail_path=source_ref.detail_path,
             current_source_hash="canonical-hash",
+            unavailable_reason=None,
+            source_revision=None,
+            source_scope=None,
+            source_visibility=None,
         )
 
     async def scenario() -> tuple[str, str]:
         repository = ObsidianMemoryCompactRepository(
             vault_path=tmp_path / "vault",
             relative_dir="Alexandria/Memory Compacts",
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         )
         service = MemoryCompactService(
             repository=repository,
-            source_reader=source_reader,
+            source_reader=CallbackCompactSourceReader(source_reader),
         )
         payload = replace(
             _create(MemoryCompactStatus.DRAFT),
             source_refs=(_source_ref(source_hash="canonical-hash"),),
         )
         compact = await service.create(payload)
-        review = await service.review(
-            compact.id,
-            source_observations=(
-                MemoryCompactSourceObservation(
-                    source_id="ctx-1",
-                    detail_path="/memory/contexts/ctx-1",
-                    current_source_hash="spoofed-hash",
-                ),
-            ),
-        )
+        review = await service.review(compact.id)
         return review.verdict.value, review.review_hash
 
     verdict, review_hash = anyio.run(scenario)
@@ -343,8 +296,9 @@ def test_unavailable_authoritative_source_blocks_review_without_fake_hash(
             repository=ObsidianMemoryCompactRepository(
                 vault_path=tmp_path / "vault",
                 relative_dir="Alexandria/Memory Compacts",
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             ),
-            source_reader=source_reader,
+            source_reader=CallbackCompactSourceReader(source_reader),
         )
         compact = await service.create(_create(MemoryCompactStatus.DRAFT))
         review = await service.review(compact.id)
@@ -353,7 +307,7 @@ def test_unavailable_authoritative_source_blocks_review_without_fake_hash(
     verdict, stale_reasons = anyio.run(scenario)
 
     assert verdict == "blocked"
-    assert stale_reasons == ("source_unavailable:ctx-1:LookupError",)
+    assert stale_reasons == ("source_unavailable",)
 
 
 def test_fixture_unknown_source_is_unavailable_and_blocks_review(
@@ -375,9 +329,7 @@ def test_fixture_unknown_source_is_unavailable_and_blocks_review(
     verdict, stale_reasons = anyio.run(scenario)
 
     assert verdict == "blocked"
-    assert stale_reasons == (
-        "source_unavailable:fixture-source-not-registered:fixture_source_missing",
-    )
+    assert stale_reasons == ("source_unavailable",)
 
 
 def test_legacy_current_create_is_reviewed_by_authoritative_source_reader(
@@ -392,6 +344,10 @@ def test_legacy_current_create_is_reviewed_by_authoritative_source_reader(
             source_id=source_ref.source_id,
             detail_path=source_ref.detail_path,
             current_source_hash="changed",
+            unavailable_reason=None,
+            source_revision=None,
+            source_scope=None,
+            source_visibility=None,
         )
 
     async def scenario() -> str:
@@ -399,8 +355,9 @@ def test_legacy_current_create_is_reviewed_by_authoritative_source_reader(
             repository=ObsidianMemoryCompactRepository(
                 vault_path=tmp_path / "vault",
                 relative_dir="Alexandria/Memory Compacts",
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             ),
-            source_reader=source_reader,
+            source_reader=CallbackCompactSourceReader(source_reader),
         )
         try:
             await service.create(
@@ -429,6 +386,10 @@ def test_promotion_source_drift_is_rejected_under_authoritative_reader(
             source_id=source_ref.source_id,
             detail_path=source_ref.detail_path,
             current_source_hash=current_hash,
+            unavailable_reason=None,
+            source_revision=None,
+            source_scope=None,
+            source_visibility=None,
         )
 
     async def scenario() -> tuple[str, str, str]:
@@ -437,8 +398,9 @@ def test_promotion_source_drift_is_rejected_under_authoritative_reader(
             repository=ObsidianMemoryCompactRepository(
                 vault_path=tmp_path / "vault",
                 relative_dir="Alexandria/Memory Compacts",
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             ),
-            source_reader=source_reader,
+            source_reader=CallbackCompactSourceReader(source_reader),
         )
         previous = await service.create(_create(MemoryCompactStatus.CURRENT))
         draft = await service.create(
@@ -521,6 +483,50 @@ def test_promotion_failure_restores_previous_current_and_draft(
     assert draft_status == "DRAFT"
 
 
+def test_promotion_rollback_restores_every_note_when_directory_sync_keeps_failing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unconfirmed restore write must not leave the remaining notes unrestored."""
+
+    async def scenario() -> tuple[MemoryCompactStatus, MemoryCompactStatus]:
+        service = _service(tmp_path / "vault")
+        previous = await service.create(_create(MemoryCompactStatus.CURRENT))
+        draft = await service.create(
+            replace(
+                _create(MemoryCompactStatus.DRAFT),
+                markdown_body=_compact_body() + "\n- unsynced candidate.\n",
+            )
+        )
+        review = await service.review(draft.id)
+        sync_directory = atomic_markdown_write.sync_directory
+        synced: list[Path] = []
+
+        def sync_only_the_promoted_note(path: Path) -> None:
+            synced.append(path)
+            if len(synced) > 1:
+                raise OSError("synthetic directory fsync failure")
+            sync_directory(path)
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(
+                atomic_markdown_write, "sync_directory", sync_only_the_promoted_note
+            )
+            with pytest.raises(MemoryCompactReviewConflictError):
+                await service.mark_current(
+                    draft.id, expected_review_hash=review.review_hash
+                )
+        return (
+            (await service.get(previous.id)).status,
+            (await service.get(draft.id)).status,
+        )
+
+    assert anyio.run(scenario) == (
+        MemoryCompactStatus.CURRENT,
+        MemoryCompactStatus.DRAFT,
+    )
+
+
 def test_concurrent_promotions_leave_one_current_per_project(tmp_path: Path) -> None:
     """Concurrent reviewed promotions serialize through the existing file lock."""
 
@@ -556,6 +562,8 @@ def test_concurrent_promotions_leave_one_current_per_project(tmp_path: Path) -> 
         _current, total = await first_service.list_compacts(
             project="heterarchy-alexandria",
             status=MemoryCompactStatus.CURRENT,
+            covered_after=None,
+            covered_before=None,
         )
         return total
 
@@ -564,46 +572,108 @@ def test_concurrent_promotions_leave_one_current_per_project(tmp_path: Path) -> 
 
 def test_composed_compact_review_can_read_another_compact(tmp_path: Path) -> None:
     """A review and concurrent reads complete when a source is another compact."""
-    container = MemoryContainer(
-        embedding_config=EmbeddingConfig(_env_file=None, **embedding_config_values()),
-        vault_config=VaultConfig(
-            _env_file=None,
-            **vault_config_values(
-                obsidian_vault_path=str(tmp_path),
-                memory_compact_note_dir="Memory Compacts",
-            ),
-        ),
-    )
-    # These external source owners are unused by a compact-only source graph.
-    container.note_reader.override(providers.Object(None))
-    container.context_maintenance_service.override(providers.Object(None))
 
     async def scenario() -> None:
-        service = container.memory_compact_service()
-        source = await service.create(_create(MemoryCompactStatus.DRAFT))
-        candidate = await service.create(
-            replace(
-                _create(MemoryCompactStatus.DRAFT),
-                markdown_body=source.markdown_body + "\nFollow-up evidence.\n",
-                source_refs=(
-                    MemoryCompactSourceRefCreate(
-                        source_type="memory_compact",
-                        source_id=source.id,
-                        title="Previous compact",
-                        detail_path=f"/memory/compacts/{source.id}",
-                        source_hash=sha256(source.markdown_body.encode()).hexdigest(),
+        async with (
+            temporary_database() as database,
+            database.request_session() as session,
+        ):
+            container = MemoryContainer(
+                db_session=session,
+                embedding_config=EmbeddingConfig(
+                    _env_file=None, **embedding_config_values()
+                ),
+                vault_config=VaultConfig(
+                    _env_file=None,
+                    **vault_config_values(
+                        obsidian_vault_path=str(tmp_path),
+                        memory_compact_note_dir="Memory Compacts",
                     ),
                 ),
+                index_maintenance_coordinator=(
+                    create_test_index_maintenance_coordinator()
+                ),
             )
-        )
-        with anyio.fail_after(2):
-            review = await service.review(candidate.id)
-            assert not review.missing_refs
-            assert not review.stale_reasons
-            async with anyio.create_task_group() as group:
-                group.start_soon(service.review, candidate.id)
-                group.start_soon(container.memory_compact_service().list_compacts)
-        assert len(list(tmp_path.rglob("*.md"))) == 2
+            from tests.memory.obsidian_context_seed import seed_obsidian_context
+            from tests.operations.test_memory_steward_compact_service import (
+                _StubContextReadiness,
+            )
+
+            container.context_maintenance_service.override(
+                providers.Object(_StubContextReadiness())
+            )
+            service = container.memory_compact_service()
+            source = await service.create(
+                replace(
+                    _create(MemoryCompactStatus.CURRENT),
+                    source_refs=(
+                        MemoryCompactSourceRefCreate(
+                            source_type="memory_steward_readiness",
+                            source_id="readiness",
+                            title="Context source",
+                            detail_path="/operations/memory-steward/readiness",
+                            source_hash=None,
+                        ),
+                    ),
+                )
+            )
+            candidate = await service.create(
+                replace(
+                    _create(MemoryCompactStatus.DRAFT),
+                    markdown_body=source.markdown_body + "\nFollow-up evidence.\n",
+                    source_refs=(
+                        MemoryCompactSourceRefCreate(
+                            source_type="memory_compact",
+                            source_id=source.id,
+                            title="Previous compact",
+                            detail_path=f"/memory/compacts/{source.id}",
+                            source_hash=sha256(
+                                source.markdown_body.encode()
+                            ).hexdigest(),
+                        ),
+                    ),
+                )
+            )
+            with anyio.fail_after(2):
+                review = await service.review(candidate.id)
+                assert not review.missing_refs
+                assert not review.stale_reasons
+                async with anyio.create_task_group() as group:
+                    group.start_soon(service.review, candidate.id)
+                    group.start_soon(
+                        container.memory_compact_service().list_compacts,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+            assert len(list(tmp_path.rglob("*.md"))) == 2
+            await seed_obsidian_context(
+                session,
+                tmp_path,
+                note_id="future",
+                title="Unpublished",
+                body="Unreleased content.",
+                project=source.project,
+                extra_frontmatter={"available_at": "2099-01-01T00:00:00Z"},
+            )
+            future = await service.create(
+                replace(
+                    _create(MemoryCompactStatus.DRAFT),
+                    source_refs=(
+                        MemoryCompactSourceRefCreate(
+                            source_type="obsidian",
+                            source_id="future",
+                            title="Context source",
+                            detail_path="/obsidian/notes/future",
+                            source_hash=None,
+                        ),
+                    ),
+                )
+            )
+            assert (await service.review(future.id)).stale_reasons == (
+                "source_unavailable",
+            )
 
     anyio.run(scenario)
 

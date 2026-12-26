@@ -27,8 +27,8 @@ class NativeModule(Protocol):
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="heterarchy-alexandria-graph-selector-") as directory:
         module = _load_native_module(Path(directory))
-        if module.compute_contract_version() != 1:
-            raise AssertionError("native compute contract version must be 1")
+        if module.compute_contract_version() != 2:
+            raise AssertionError("native compute contract version must be 2")
         response = _load_json_bytes(
             module.select_graph_projection_candidates_json(
                 json.dumps(_request_payload(), separators=(",", ":")).encode()
@@ -36,7 +36,7 @@ def main() -> int:
         )
         if response.get("contract_version") != 1:
             raise AssertionError("graph selector contract version mismatch")
-        if response.get("graph_compute_version") != 1:
+        if response.get("graph_compute_version") != 2:
             raise AssertionError("graph selector compute version mismatch")
         traversals = response.get("traversals")
         if not isinstance(traversals, list) or len(traversals) != 1:
@@ -87,7 +87,7 @@ def main() -> int:
 def _request_payload() -> dict[str, object]:
     return {
         "contract_version": 1,
-        "graph_compute_version": 1,
+        "graph_compute_version": 2,
         "projection": {
             "nodes": [
                 _node("seed", "Migration Plan"),

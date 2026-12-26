@@ -42,35 +42,6 @@ def test_artifact_settings_capture_legacy_environment_aliases(
     assert config.fallback_cache_dir == cache_dir
     assert config.endpoint == "https://models.example.test"
     assert config.token_path == tmp_path / "token"
-    assert EmbeddingModelArtifactConfig.model_config["frozen"] is True
-    assert EmbeddingModelArtifactConfig.model_config["validate_by_name"] is True
-    assert EmbeddingModelArtifactConfig.model_config["validate_by_alias"] is True
-
-
-def test_artifact_settings_keep_explicit_null_and_literal_cache_paths() -> None:
-    """Explicit null and empty legacy paths retain their distinct Path semantics."""
-    values = embedding_artifact_config_values(hf_home=None)
-    config = EmbeddingModelArtifactConfig(_env_file=None, **values)
-    assert config.hf_home is None
-
-    empty = EmbeddingModelArtifactConfig(
-        _env_file=None,
-        **embedding_artifact_config_values(
-            hf_home=Path(""), fallback_cache_dir=Path("")
-        ),
-    )
-    assert empty.hf_home == Path("")
-    assert empty.fallback_cache_dir == Path("")
-
-    literal = EmbeddingModelArtifactConfig(
-        _env_file=None,
-        **embedding_artifact_config_values(
-            hf_home=Path("~"),
-            fallback_cache_dir=Path("  cache root  "),
-        ),
-    )
-    assert literal.hf_home == Path("~")
-    assert literal.fallback_cache_dir == Path("  cache root  ")
 
 
 def test_artifact_settings_allow_omitted_or_zero_ort_and_require_other_fields(

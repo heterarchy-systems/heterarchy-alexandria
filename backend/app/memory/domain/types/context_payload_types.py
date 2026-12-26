@@ -25,10 +25,8 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.shared.types.extra_types import JSONObject, JSONValue
 
-MAX_CONTEXTS_PER_PACK = 10
-MAX_CONTEXT_PACK_CHARACTERS = 20_000
-MAX_CONTEXT_BRIEF_BYTES = MAX_CONTEXT_PACK_CHARACTERS
-MAX_CONTEXTS_PER_BRIEF = MAX_CONTEXTS_PER_PACK
+MAX_CONTEXTS_PER_BRIEF = 10
+MAX_CONTEXT_BRIEF_BYTES = 20_000
 
 type ContextRetrievalSource = Literal["obsidian_vault"]
 
@@ -63,6 +61,11 @@ class ContextMetadataPayload(TypedDict, extra_items=JSONValue):
     source: NotRequired[str]
     source_status: NotRequired[str]
     recorded_at: NotRequired[str]
+    available_at: NotRequired[str]
+    revision_seen_at: NotRequired[str]
+    revision_source_hash: NotRequired[str]
+    source_revision: NotRequired[str]
+    index_revision: NotRequired[str]
     observed_at: NotRequired[str]
     valid_from: NotRequired[str]
     valid_to: NotRequired[str]

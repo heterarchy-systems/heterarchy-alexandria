@@ -13,23 +13,12 @@ DEFAULT_CONTEXT_SEARCH_STRATEGY = RagStrategy.HYBRID
 def bounded_search_limit(limit: int) -> int:
     """Clamp a search result limit to the supported MCP gateway range.
 
-    Args:
-        limit: Requested maximum number of search results.
-
     Returns:
         Search result limit clamped between 1 and 50.
     """
-    bounded_limit = min(max(limit, 1), 50)
-    return bounded_limit
+    return min(max(limit, 1), 50)
 
 
 def path_segment(value: str) -> str:
-    """Return one URL-safe path segment.
-
-    Args:
-        value: Untrusted path parameter.
-
-    Returns:
-        Percent-encoded path segment safe for backend URL construction.
-    """
+    """Return one URL-safe path segment."""
     return quote(value, safe="")

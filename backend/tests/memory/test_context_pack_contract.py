@@ -9,7 +9,6 @@ import pytest
 
 from app.memory.application.retrieval.context_brief import build_context_brief
 from app.memory.application.retrieval.context_pack import (
-    MAX_CONTEXTS_PER_PACK,
     select_pack_matches,
 )
 from app.memory.domain.entities.context_read_models import (
@@ -27,6 +26,7 @@ from app.memory.domain.event_enum.context_enums import (
     RagStrategy,
 )
 from app.memory.domain.types.context_payload_types import (
+    MAX_CONTEXTS_PER_BRIEF,
     ContextBriefPayload,
     ContextMetadataPayload,
 )
@@ -100,6 +100,7 @@ def _match(
         archived_at=None,
         access_count=0,
         is_archived=False,
+        memory_function=None,
     )
     chunk = ContextChunkRecord(
         id=f"chunk-{context_id}-{chunk_suffix}",
@@ -179,7 +180,7 @@ def test_pack_selection_deduplicates_drops_superseded_and_caps_entries() -> None
     selected = select_pack_matches([ranked[0], duplicate, superseded, *ranked[1:]])
 
     assert [match.context.id for match in selected] == [
-        f"ctx-{index}" for index in range(MAX_CONTEXTS_PER_PACK)
+        f"ctx-{index}" for index in range(MAX_CONTEXTS_PER_BRIEF)
     ]
     assert selected[0].chunk.content != "lower duplicate"
 
@@ -222,6 +223,7 @@ def test_context_brief_respects_byte_budget_preserves_core_and_reports_omissions
         matches=matches,
         byte_budget=2_000,
         record_budget=1,
+        suppression_hashes_by_context_id=None,
     )
     response = ContextBriefResponse.model_validate(payload)
 
@@ -255,7 +257,11 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
 ):
     unchanged = _match("ctx-same", score=0.9, content="## Goal\n" + ("u" * 400))
     changed = _match("ctx-changed", score=0.8, content="## Goal\n" + ("c" * 400))
-    first = build_context_brief(query="suppress", matches=[unchanged, changed])
+    first = build_context_brief(
+        query="suppress",
+        matches=[unchanged, changed],
+        suppression_hashes_by_context_id=None,
+    )
     assert [entry["context_id"] for entry in first["entries"]] == [
         "ctx-same",
         "ctx-changed",
@@ -268,6 +274,7 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
             ("ctx-same", unchanged.chunk.content_hash),
             ("ctx-changed", changed.chunk.content_hash),
         ],
+        suppression_hashes_by_context_id=None,
     )
 
     assert second["entries"] == []
@@ -295,6 +302,7 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
             ("ctx-same", unchanged.chunk.content_hash),
             ("ctx-changed", changed.chunk.content_hash),
         ],
+        suppression_hashes_by_context_id=None,
     )
 
     assert [entry["context_id"] for entry in third["entries"]] == ["ctx-changed"]
@@ -312,7 +320,12 @@ def test_context_brief_marks_truncated_sections_with_delivered_bytes_and_refetch
     content = f"## Goal\n{goal_body}\n\n## Constraints\nStay small."
     match = _match("ctx-trunc", score=1.0, content=content)
 
-    payload = build_context_brief(query="truncate", matches=[match], byte_budget=500)
+    payload = build_context_brief(
+        query="truncate",
+        matches=[match],
+        byte_budget=500,
+        suppression_hashes_by_context_id=None,
+    )
 
     entry = payload["entries"][0]
     truncated = [section for section in entry["sections"] if section["truncated"]]
@@ -336,7 +349,11 @@ def test_context_brief_marks_truncated_sections_with_delivered_bytes_and_refetch
 
 
 def test_context_brief_output_type_prevents_self_amplification() -> None:
-    brief = build_context_brief(query="guard", matches=[_match("ctx-guard")])
+    brief = build_context_brief(
+        query="guard",
+        matches=[_match("ctx-guard")],
+        suppression_hashes_by_context_id=None,
+    )
 
     identity_keys = {"id", "context_id", "canonical_context_id", "context"}
     assert not set(brief) & identity_keys
@@ -369,7 +386,9 @@ def test_context_brief_reports_exact_bytes_and_labeled_token_estimate() -> None:
     content = "## Goal\n요약 예산 유지: 한글 본문.\n\n## Next Actions\n브리프 검증."
     match = _match("ctx-bytes", score=1.0, content=content)
 
-    payload = build_context_brief(query="예산", matches=[match])
+    payload = build_context_brief(
+        query="예산", matches=[match], suppression_hashes_by_context_id=None
+    )
 
     brief_text = payload["context_brief"]
     assert payload["total_bytes"] == len(brief_text.encode("utf-8"))
@@ -381,7 +400,9 @@ def test_context_brief_reports_exact_bytes_and_labeled_token_estimate() -> None:
 
 
 def test_context_brief_handles_absent_matches_with_unspent_budget() -> None:
-    payload = build_context_brief(query="empty recall", matches=[])
+    payload = build_context_brief(
+        query="empty recall", matches=[], suppression_hashes_by_context_id=None
+    )
 
     response = ContextBriefResponse.model_validate(payload)
 

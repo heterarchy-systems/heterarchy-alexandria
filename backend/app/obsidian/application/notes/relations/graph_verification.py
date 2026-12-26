@@ -44,7 +44,6 @@ class GraphVerifier:
 
         Args:
             graph_service: Existing relation traversal owner.
-            graph_reader: Existing active projection read authority.
         """
         self._graph_service = graph_service
         self._graph_reader = graph_reader
@@ -56,16 +55,7 @@ class GraphVerifier:
         target_note_id: str,
         relation: ObsidianRelationType,
     ) -> GraphVerificationDTO:
-        """Read the exact active edge and both directional note views.
-
-        Args:
-            source_note_id: Canonical source note identifier.
-            target_note_id: Canonical target note identifier.
-            relation: Exact relation enum identity to verify.
-
-        Returns:
-            Projection and bounded directional readback evidence.
-        """
+        """Read the exact active edge and both directional note views."""
         warnings: list[ObsidianRelateIssue] = []
         try:
             state = await self._graph_reader.state()
@@ -91,8 +81,8 @@ class GraphVerifier:
                         code=RelationIssueCode.GRAPH_PROJECTION_READ_FAILED,
                         cause=f"{type(exc).__name__}: {exc}",
                         affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
-                        retryable=True,
                         safe_next_action="restore graph projection readiness and replay the same idempotency key",
+                        recovery_run_id=None,
                     ),
                 ),
             )
@@ -124,8 +114,8 @@ class GraphVerifier:
                     code=RelationIssueCode.GRAPH_RELATED_READ_FAILED,
                     cause=str(exc),
                     affected_capability=RelationIssueCapability.RELATED_NOTE_READ,
-                    retryable=True,
                     safe_next_action="restore graph read readiness and replay the same idempotency key",
+                    recovery_run_id=None,
                 )
             )
 
@@ -140,8 +130,8 @@ class GraphVerifier:
                     code=RelationIssueCode.GRAPH_EDGE_NOT_VERIFIED,
                     cause="the exact directed relation is absent from the active projection",
                     affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
-                    retryable=True,
                     safe_next_action="retry the same idempotency key after graph projection rebuild",
+                    recovery_run_id=None,
                 )
             )
         return GraphVerificationDTO(

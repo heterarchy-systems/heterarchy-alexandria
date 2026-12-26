@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from tests.config_test_data import app_config_values, mcp_config_values
 
@@ -13,7 +14,7 @@ from app.platform.config.mcp_config import McpConfig
 
 def test_connection_hub_page_has_secure_external_assets() -> None:
     """Hub HTML should be browser-ready without inline script or secret fields."""
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         response = client.get("/connect")
         script = client.get("/connect/assets/connection-hub.js")
         stylesheet = client.get("/connect/assets/connection-hub.css")
@@ -35,7 +36,7 @@ def test_connection_hub_page_has_secure_external_assets() -> None:
 
 def test_mcp_management_page_is_dedicated_and_localhost_only() -> None:
     """MCP client administration should live on a separate localhost-only page."""
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         response = client.get("/connect/mcp")
         script = client.get("/connect/assets/mcp-clients.js")
 
@@ -60,7 +61,7 @@ def test_mcp_management_page_is_dedicated_and_localhost_only() -> None:
 
 def test_connection_hub_status_redacts_runtime_secrets() -> None:
     """Hub status should expose connection metadata but no credential material."""
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         response = client.get("/connect/status")
 
     assert response.status_code == 200
@@ -71,32 +72,30 @@ def test_connection_hub_status_redacts_runtime_secrets() -> None:
     assert "approval_key" not in response.text.lower()
 
 
-def test_connection_hub_status_prefers_configured_public_mcp_resource() -> None:
+def test_connection_hub_status_prefers_configured_public_mcp_resource(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The copyable endpoint must use the public OAuth resource, not localhost."""
-    with TestClient(app) as client:
-        previous_app_config = getattr(app.state, "app_config", None)
-        previous_mcp_config = getattr(app.state, "mcp_config", None)
-        app.state.app_config = AppConfig(_env_file=None, **app_config_values())
-        app.state.mcp_config = McpConfig(
-            _env_file=None,
-            **mcp_config_values(
-                mcp_auth_mode=McpAuthMode.LOCAL_OAUTH2,
-                mcp_oauth_issuer="https://alexandria.example",
-                mcp_oauth_resource="https://alexandria.example/mcp",
-                mcp_local_approval_key="test-approval-key-24-chars",
+    with TestClient(app, base_url="http://localhost") as client:
+        monkeypatch.setattr(
+            app.state,
+            "app_config",
+            AppConfig(_env_file=None, **app_config_values()),
+        )
+        monkeypatch.setattr(
+            app.state,
+            "mcp_config",
+            McpConfig(
+                _env_file=None,
+                **mcp_config_values(
+                    mcp_auth_mode=McpAuthMode.LOCAL_OAUTH2,
+                    mcp_oauth_issuer="https://alexandria.example",
+                    mcp_oauth_resource="https://alexandria.example/mcp",
+                    mcp_local_approval_key="test-approval-key-24-chars",
+                ),
             ),
         )
-        try:
-            response = client.get("/connect/status")
-        finally:
-            if previous_app_config is None:
-                delattr(app.state, "app_config")
-            else:
-                app.state.app_config = previous_app_config
-            if previous_mcp_config is None:
-                delattr(app.state, "mcp_config")
-            else:
-                app.state.mcp_config = previous_mcp_config
+        response = client.get("/connect/status")
 
     assert response.status_code == 200
     assert response.json()["mcp_endpoint"] == "https://alexandria.example/mcp"

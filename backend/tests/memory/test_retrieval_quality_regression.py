@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
-)
-from tests.memory.context_services import create_context_services
+from tests.memory.context_services import create_context_services, temporary_database
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 from tests.memory.retrieval_quality_metrics import (
     GoldenRetrievalResult,
@@ -20,17 +14,13 @@ from tests.memory.retrieval_quality_metrics import (
 )
 
 from app.memory.domain.event_enum.context_enums import ContextKind, RagStrategy
-from app.shared.infrastructure.database import Database
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
+)
 
 
-@asynccontextmanager
-async def _temporary_database(path: Path) -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
-    try:
-        yield database
-    finally:
-        await database.shutdown()
+def _temporary_database(_unused: Path | None = None):
+    return temporary_database()
 
 
 def test_personal_memory_golden_queries_recall_expected_contexts(
@@ -45,7 +35,7 @@ def test_personal_memory_golden_queries_recall_expected_contexts(
         ):
             service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
             )
             vault_path = tmp_path / "vault"
             search_quality = await seed_obsidian_context(
@@ -108,6 +98,17 @@ def test_personal_memory_golden_queries_recall_expected_contexts(
                     query=query,
                     strategy=RagStrategy.FTS_ONLY,
                     limit=3,
+                    project=None,
+                    kind=None,
+                    include_scopes=None,
+                    workspace_id=None,
+                    agent_id=None,
+                    user_id=None,
+                    session_id=None,
+                    include_lifecycle_statuses=None,
+                    prefer_memory_functions=None,
+                    created_after=None,
+                    created_before=None,
                 )
                 results.append(
                     GoldenRetrievalResult(

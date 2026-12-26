@@ -40,14 +40,7 @@ class MemoryCompactSignature:
 
 
 def create_signature(payload: MemoryCompactCreate) -> MemoryCompactSignature:
-    """Build the duplicate-detection signature for a creation payload.
-
-    Args:
-        payload: Normalized Memory Compact creation contract.
-
-    Returns:
-        Stable candidate signature.
-    """
+    """Build the duplicate-detection signature for a creation payload."""
     return MemoryCompactSignature(
         project=payload.project,
         covered_from=aware_utc_datetime(payload.covered_from),
@@ -71,14 +64,7 @@ def create_signature(payload: MemoryCompactCreate) -> MemoryCompactSignature:
 
 
 def compact_signature(compact: MemoryCompact) -> MemoryCompactSignature:
-    """Build the duplicate-detection signature for a stored compact.
-
-    Args:
-        compact: Stored Memory Compact entity.
-
-    Returns:
-        Stable stored signature.
-    """
+    """Build the duplicate-detection signature for a stored compact."""
     return MemoryCompactSignature(
         project=compact.project,
         covered_from=aware_utc_datetime(compact.covered_from),
@@ -109,18 +95,7 @@ def reviewed_compact_hash(
     max_score: int,
     source_observations: tuple[MemoryCompactSourceObservation, ...] = (),
 ) -> str:
-    """Bind one review receipt to the exact reviewed body.
-
-    Args:
-        compact: Reviewed compact whose durable body is bound.
-        verdict: Review verdict value.
-        total_score: Review total score.
-        max_score: Review maximum score.
-        source_observations: Current source evidence used by the review.
-
-    Returns:
-        Deterministic hash over body hash and review outcome.
-    """
+    """Bind one review receipt to the exact reviewed body."""
     payload: JSONObject = {
         "compact_state": _CompactSignaturePayload.compact_state_payload(compact),
         "verdict": verdict,
@@ -148,9 +123,6 @@ def compact_state_hash(compact: MemoryCompact) -> str:
 
     Args:
         compact: Candidate compact read before persistence.
-
-    Returns:
-        Deterministic hash over promotion-relevant compact state.
     """
     return sha256(
         dumps_pretty_json(_CompactSignaturePayload.compact_state_payload(compact))
@@ -164,14 +136,7 @@ class _CompactSignaturePayload:
     def source_ref_sort_key(
         source_ref: SourceRefSignature,
     ) -> tuple[str, str, str, str]:
-        """Return a deterministic sort key for a source reference signature.
-
-        Args:
-            source_ref: Source reference signature to order.
-
-        Returns:
-            Tuple of source type, id, detail path, and normalized source hash.
-        """
+        """Return a deterministic sort key for a source reference signature."""
         return (
             source_ref.source_type,
             source_ref.source_id,
@@ -181,14 +146,7 @@ class _CompactSignaturePayload:
 
     @staticmethod
     def compact_state_payload(compact: MemoryCompact) -> JSONObject:
-        """Build the promotion-relevant compact state payload.
-
-        Args:
-            compact: Candidate compact entity to serialize.
-
-        Returns:
-            JSON object of promotion-relevant compact fields.
-        """
+        """Build the promotion-relevant compact state payload."""
         return {
             "id": compact.id,
             "project": compact.project,
@@ -212,12 +170,5 @@ class _CompactSignaturePayload:
 
 
 def body_hash(markdown_body: str) -> str:
-    """Compute the SHA-256 hex digest of a normalized compact Markdown body.
-
-    Args:
-        markdown_body: Compact Markdown body text.
-
-    Returns:
-        Hex-encoded SHA-256 digest of the stripped Markdown body.
-    """
+    """Compute the SHA-256 hex digest of a normalized compact Markdown body."""
     return sha256(markdown_body.strip().encode("utf-8")).hexdigest()

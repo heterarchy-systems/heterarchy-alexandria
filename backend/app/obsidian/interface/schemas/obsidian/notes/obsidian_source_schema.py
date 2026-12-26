@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import ConfigDict, Field, StringConstraints, model_validator
+from pydantic import ConfigDict, Field, StringConstraints
 
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianFrontmatterRepairResult,
@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 NonEmptyStrictStr = Annotated[str, StringConstraints(strict=True, min_length=1)]
 
 
-class ObsidianNoteRepairRequest(StrictSchemaModel):
-    """Bounded raw-source or frontmatter-only repair for one managed note."""
+class ObsidianRawNoteRepairRequest(StrictSchemaModel):
+    """Bounded full-source raw Markdown repair for one managed note."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -43,16 +43,37 @@ class ObsidianNoteRepairRequest(StrictSchemaModel):
         Field(description="Expected content hash for this note repair request."),
     ]
     raw_content: Annotated[
-        NonEmptyStrictStr | None,
+        NonEmptyStrictStr,
         Field(description="Full replacement Markdown source for raw repair."),
-    ] = None
+    ]
+
+
+class ObsidianFrontmatterNoteRepairRequest(StrictSchemaModel):
+    """Bounded byte-preserving frontmatter-only repair for one managed note."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    path: Annotated[
+        str,
+        StringConstraints(strict=True, min_length=1, max_length=400),
+        Field(description="Vault-relative path for this note repair request."),
+    ]
+    expected_content_hash: Annotated[
+        str,
+        StringConstraints(strict=True, min_length=1, max_length=128),
+        Field(description="Expected content hash for this note repair request."),
+    ]
     replacement_frontmatter: Annotated[
-        JSONObject | None,
+        JSONObject,
         Field(
             description="Complete replacement frontmatter mapping; server-owned fields "
             "are rejected when supplied by callers."
         ),
-    ] = None
+    ]
     preserve_body_bytes: Annotated[
         Literal[True],
         Field(
@@ -61,21 +82,10 @@ class ObsidianNoteRepairRequest(StrictSchemaModel):
         ),
     ] = True
 
-    @model_validator(mode="after")
-    def _validate_repair_mode(self) -> Self:
-        """Require exactly one of raw_content or replacement_frontmatter.
 
-        Returns:
-            Validated repair request instance.
-
-        Raises:
-            ValueError: When both or neither of raw_content and replacement_frontmatter are set.
-        """
-        if (self.raw_content is None) == (self.replacement_frontmatter is None):
-            raise ValueError(
-                "Provide exactly one of raw_content or replacement_frontmatter"
-            )
-        return self
+type ObsidianNoteRepairRequest = (
+    ObsidianRawNoteRepairRequest | ObsidianFrontmatterNoteRepairRequest
+)
 
 
 class ObsidianBodyPatchReplacementRequest(StrictSchemaModel):
@@ -181,14 +191,7 @@ class ObsidianNoteRawReadResponse(StrictSchemaModel):
 
     @classmethod
     def from_entity(cls, read: ObsidianNoteRawRead) -> ObsidianNoteRawReadResponse:
-        """Create schema from entity.
-
-        Args:
-            read: Domain raw read entity.
-
-        Returns:
-            HTTP response schema.
-        """
+        """Create schema from entity."""
         return cls(
             relative_path=read.relative_path,
             raw_text=read.raw_text,

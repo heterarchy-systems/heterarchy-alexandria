@@ -7,6 +7,7 @@ from datetime import datetime
 
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
+    ContextPublicationField,
     ObsidianEdgeSourceKind,
     ObsidianFrontmatterMode,
     ObsidianRelationType,
@@ -54,7 +55,7 @@ class ObsidianNoteIndex:
     project: str | None
     source: str | None
     content_hash: str
-    source_hash: str | None = None
+    source_hash: str | None
     frontmatter: JSONObject
     body: str
     size_bytes: int
@@ -75,11 +76,11 @@ class ObsidianSearchQuery:
 
     query: str
     limit: int = 10
-    alexandria_type: AlexandriaNoteType | None = None
+    alexandria_type: AlexandriaNoteType | None
     excluded_alexandria_types: tuple[AlexandriaNoteType, ...] = field(
         default_factory=tuple
     )
-    project: str | None = None
+    project: str | None
     tags: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -95,14 +96,14 @@ class ObsidianSaveNote:
     title: str
     body: str
     alexandria_type: AlexandriaNoteType
-    note_id: str | None = None
-    relative_path: str | None = None
+    note_id: str | None
+    relative_path: str | None
     tags: tuple[str, ...] = field(default_factory=tuple)
     status: str = "active"
-    project: str | None = None
+    project: str | None
     source: str = "mcp"
     frontmatter: JSONObject = field(default_factory=dict)
-    expected_content_hash: str | None = None
+    expected_content_hash: str | None
 
     def __post_init__(self) -> None:
         """Normalize note tags to an immutable sequence."""
@@ -117,7 +118,15 @@ class ObsidianWriteNote:
     write_mode: ObsidianWriteMode
     match_by: ObsidianWriteMatchBy
     frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE
-    provided_fields: frozenset[str] | None = None
+    provided_fields: frozenset[str] | None
+
+
+def context_publication(frontmatter: JSONObject) -> tuple[str | None, ...]:
+    """Keep identical report bodies separate across subjects, periods and editions."""
+    return tuple(
+        value if isinstance((value := frontmatter.get(field)), str) else None
+        for field in ContextPublicationField
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -125,6 +134,8 @@ class ObsidianContextDuplicateQuery:
     """Canonical identity and content signature used for duplicate detection."""
 
     excluded_note_id: str
+    publication: tuple[str | None, ...]
+    visibility: str
     scope: str
     project: str | None
     workspace_id: str | None
@@ -159,9 +170,9 @@ class ObsidianVaultMoveApplyRequest:
     """Safe move application request."""
 
     moves: tuple[ObsidianVaultMoveRequest, ...]
-    report_path: str | None = None
+    report_path: str | None
     reindex: bool = True
-    verification_query: str | None = None
+    verification_query: str | None
 
     def __post_init__(self) -> None:
         """Normalize applied moves to an immutable sequence."""

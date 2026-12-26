@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
+from app.memory.domain.event_enum.context_enums import ContextKind, MemoryFunction
 from app.memory.domain.types.context_payload_types import ContextProvenancePayload
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_boundary import (
     ContextProvenanceBoundary,
 )
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
+    LogicalIdentitySelector,
+    NoteIdSelector,
     ObsidianVerifiedDuplicateSafety,
     ObsidianVerifiedProjectionStatus,
     ObsidianVerifiedUpsertOperation,
@@ -18,12 +22,14 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertResult,
     ObsidianVerifiedUpsertSelector,
     ObsidianVerifiedUpsertVerification,
+    PathSelector,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.interface.schemas.obsidian.obsidian_logical_identity_schema import (
     ObsidianLogicalIdentitySchema,
 )
 from app.shared.schemas.common_schemas import StrictSchemaModel, schema_list_default
+from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.type_validation.frontmatter_metadata_normalization import (
     normalize_string_collection,
 )
@@ -79,6 +85,22 @@ class ObsidianVerifiedUpsertRequestSchema(StrictSchemaModel):
         StringConstraints(strict=True, min_length=1, max_length=128),
         Field(description="Source actor label for this verified upsert."),
     ] = "agent"
+    context_kind: ContextKind | None = Field(
+        default=None, description="Context notes only."
+    )
+    memory_function: MemoryFunction | None = Field(
+        default=None,
+        description="Context classification only. Never grants execution rights.",
+    )
+    valid_from: AwareTimestamp | None = None
+    supersedes_context_id: Annotated[
+        str | None,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+    ] = None
+    available_at: Annotated[
+        AwareTimestamp | None,
+        Field(description="When this Context source became available."),
+    ] = None
 
     @field_validator("tags", mode="before")
     @classmethod
@@ -94,6 +116,35 @@ class ObsidianVerifiedUpsertRequestSchema(StrictSchemaModel):
         if not normalized:
             raise ValueError("verified upsert text must not be blank")
         return normalized
+
+    @field_validator("available_at", "valid_from", mode="after")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime | None) -> datetime | None:
+        """Normalize supplied availability evidence to a UTC instant."""
+        return None if value is None else value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def check_context_fields(self) -> ObsidianVerifiedUpsertRequestSchema:
+        """Reject Context fields on other note types before issuing a write."""
+        if self.alexandria_type != AlexandriaNoteType.CONTEXT and (
+            self.available_at is not None
+            or self.valid_from is not None
+            or self.supersedes_context_id is not None
+            or self.context_kind is not None
+            or self.memory_function is not None
+        ):
+            raise ValueError(
+                "Temporal and classification fields require a Context note"
+            )
+        if self.supersedes_context_id is not None and (
+            not self.identity.edition
+            or self.available_at is None
+            or self.valid_from is None
+        ):
+            raise ValueError(
+                "A correction requires edition, available_at and valid_from"
+            )
+        return self
 
     def to_command(self) -> ObsidianVerifiedUpsertRequest:
         """Convert the validated boundary request to the internal command."""
@@ -120,6 +171,15 @@ class ObsidianVerifiedUpsertRequestSchema(StrictSchemaModel):
                 confidence=provenance.confidence,
             ),
             source=self.source,
+            available_at=self.available_at,
+            valid_from=self.valid_from,
+            supersedes_context_id=self.supersedes_context_id,
+            context_kind=None
+            if self.context_kind is None
+            else ContextKind(self.context_kind),
+            memory_function=None
+            if self.memory_function is None
+            else MemoryFunction(self.memory_function),
         )
 
 
@@ -159,11 +219,25 @@ class ObsidianVerifiedUpsertSelectorSchema(StrictSchemaModel):
 
     def to_selector(self) -> ObsidianVerifiedUpsertSelector:
         """Convert the selector after enforcing exactly one selector shape."""
-        identity = None if self.identity is None else self.identity.to_identity()
-        return ObsidianVerifiedUpsertSelector(
-            identity=identity,
-            note_id=self.note_id,
-            path=self.path,
+        selected = sum(
+            (
+                self.identity is not None,
+                self.note_id is not None,
+                self.path is not None,
+            )
+        )
+        if selected != 1:
+            raise ValueError(
+                "verified selector requires exactly one of identity, note_id, or path"
+            )
+        if self.identity is not None:
+            return LogicalIdentitySelector(identity=self.identity.to_identity())
+        if self.note_id is not None:
+            return NoteIdSelector(note_id=self.note_id)
+        if self.path is not None:
+            return PathSelector(path=self.path)
+        raise ValueError(
+            "verified selector requires exactly one of identity, note_id, or path"
         )
 
 

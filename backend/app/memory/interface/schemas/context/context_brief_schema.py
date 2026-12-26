@@ -11,6 +11,7 @@ from app.memory.domain.types.context_payload_types import (
 )
 from app.memory.interface.schemas.context.context_search_schema import (
     ContextSearchRequest,
+    ReportPeriod,
 )
 from app.shared.schemas.common_schemas import (
     StrictSchemaModel,
@@ -65,6 +66,7 @@ class ContextBriefRequest(ContextSearchRequest):
             "happened on specific days."
         ),
     ] = False
+    report_period: Annotated[ReportPeriod | None, exclude_none_field()] = None
     created_after: Annotated[
         AwareTimestamp | None,
         Field(
@@ -85,9 +87,6 @@ class ContextBriefRequest(ContextSearchRequest):
     @model_validator(mode="after")
     def validate_created_window(self) -> ContextBriefRequest:
         """Reject an empty or inverted creation window.
-
-        Returns:
-            Validated brief request.
 
         Raises:
             ValueError: When ``created_after`` is not before ``created_before``.

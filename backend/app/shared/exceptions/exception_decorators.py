@@ -22,11 +22,7 @@ class RouteExceptionWithDetail(Protocol):
 
     # Broad type justified: FastAPI HTTPException detail accepts multiple JSON-compatible shapes.
     def route_detail(self) -> object:
-        """Return content suitable for FastAPI's HTTPException detail.
-
-        Returns:
-            Result produced by route_detail.
-        """
+        """Return content suitable for FastAPI's HTTPException detail."""
 
 
 def router_exception_status(
@@ -35,24 +31,10 @@ def router_exception_status(
     """Map route-layer exceptions to HTTP status responses."""
 
     def decorator(handler: RouteAsyncHandler) -> RouteAsyncHandler:
-        """Execute decorator.
-
-        Args:
-            handler: Route handler wrapped by this decorator.
-        """
 
         @wraps(handler)
         # Broad type justified: FastAPI route decorators must forward arbitrary handler arguments.
         async def wrapped(*args: object, **kwargs: object) -> RouteHandlerResult:
-            """Execute wrapped.
-
-            Args:
-                args: Positional arguments forwarded to the wrapped callable.
-                kwargs: Keyword arguments forwarded to the wrapped callable.
-
-            Returns:
-                RouteHandlerResult result produced by wrapped.
-            """
             try:
                 return await handler(*args, **kwargs)
             except HTTPException:

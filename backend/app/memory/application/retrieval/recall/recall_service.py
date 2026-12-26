@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 from app.memory.application.contexts.records.context_service_ports import (
     ContextTemporalSearchPort,
@@ -11,11 +12,11 @@ from app.memory.application.retrieval.recall.recall_historical import (
     HistoricalRecallCascade,
 )
 from app.memory.application.retrieval.recall.recall_policy import (
+    FALLBACK_ROUTES,
     RecallMatchPolicy,
     RecallScopePolicy,
-    RecallStagePolicy,
     lane_scope_keys,
-    strip_covered_global_scope,
+    lane_scopes,
 )
 from app.memory.application.retrieval.recall.recall_request_cache import (
     recall_request_cache_scope,
@@ -26,6 +27,7 @@ from app.memory.application.retrieval.recall.recall_result import (
 )
 from app.memory.application.retrieval.recall.recall_stages import (
     RecallStageExecutor,
+    RecallStageOutput,
 )
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
@@ -43,7 +45,6 @@ from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import (
     RecallProjectAffinity,
     RecallRoute,
-    RecallScopeMode,
     RecallStageStatus,
 )
 
@@ -56,15 +57,12 @@ class RecallService:
         context_service: ContextTemporalSearchPort,
         temporal_recall_service: MemoryTemporalRecallService,
         exact_selector_resolver: RecallExactSelectorResolver,
-        session_rollback: Callable[[], Awaitable[None]] | None = None,
+        session_rollback: Callable[[], Awaitable[None]],
     ) -> None:
         """Create a high-level recall service from existing authorities.
 
         Args:
-            context_service: Existing FTS/vector/hybrid Context search authority.
-            temporal_recall_service: Existing temporal overlay authority.
-            exact_selector_resolver: Canonical source-read adapter for exact selectors.
-            session_rollback: Optional async rollback callback after failed SQL stages.
+            session_rollback: Required async rollback callback after failed SQL stages.
         """
         self._stage_executor = RecallStageExecutor(
             context_service=context_service,
@@ -80,12 +78,6 @@ class RecallService:
     async def recall(self, request: RecallRequest) -> RecallResult:
         """Recall current or historical memory through a bounded cascade.
 
-        Args:
-            request: Typed high-level recall request.
-
-        Returns:
-            Recall result with matches, route trace, and bounded provenance.
-
         Raises:
             MemoryContextValidationError: When request or strict scope identity is
                 invalid. Validation errors are never converted into degradation.
@@ -95,267 +87,167 @@ class RecallService:
             scope_identity, recall_scopes, skipped_scopes = (
                 RecallScopePolicy.resolve_scope_identity(normalized)
             )
-            if normalized.as_of is not None:
+            if normalized.as_of is not None and not normalized.exact_only:
                 return await self._historical_cascade.recall(
                     request=normalized,
                     recall_scopes=recall_scopes,
                     skipped_scopes=skipped_scopes,
                 )
 
-            stage_traces = [
-                RecallStageTrace(
-                    route=RecallRoute.EXACT_SELECTOR,
-                    status=RecallStageStatus.SKIPPED,
-                    hit_count=0,
-                    project=None,
-                    effective_strategy=None,
-                    reason=(
-                        "selector_not_requested"
-                        if normalized.selector is None
-                        else "exact_selector_pending"
-                    ),
-                )
-            ]
-            warnings: list[str] = list(skipped_scopes)
-            degraded_subsystems: list[str] = []
-            if normalized.selector is not None:
-                exact_output = await self._stage_executor.resolve_exact(
-                    request=normalized,
-                    scope_identity=scope_identity,
-                )
-                stage_traces[-1] = exact_output.trace
-                if exact_output.trace.degraded:
-                    degraded_subsystems.append("exact_source")
-                    warnings.extend(exact_output.trace.warnings)
-                if exact_output.matches:
-                    return build_recall_result(
-                        normalized,
-                        scope_mode=normalized.scope_mode,
-                        recall_scopes=recall_scopes,
-                        stages=stage_traces,
-                        raw_matches=[
-                            with_provenance(
-                                match,
-                                route=RecallRoute.EXACT_SELECTOR,
-                                affinity=(
-                                    RecallProjectAffinity.PRIMARY
-                                    if normalized.project is not None
-                                    else RecallProjectAffinity.GLOBAL
-                                ),
-                                exact_contribution=RecallScopePolicy.selector_kind(
-                                    normalized
-                                ),
-                                temporal_eligible=exact_output.temporal_eligible,
-                            )
-                            for match in exact_output.matches
-                        ],
-                        warnings=warnings,
-                        degraded_subsystems=degraded_subsystems,
-                        effective_strategy=RagStrategy.AUTO,
-                        skipped_scopes=skipped_scopes,
-                    )
-
-            raw_matches: list[RecallMatch] = []
-            effective_strategies: list[RagStrategy] = []
-            executed_lanes: set[tuple[str | None, tuple[ContextScope, ...]]] = set()
-            covered_scopes: set[ContextScope] = set()
-            covered_scope_keys: set[tuple[str | None, ContextScope]] = set()
-            primary_project = normalized.project
-            primary_scopes = RecallScopePolicy.route_scopes(
+            exact = await self._stage_executor.resolve_exact(
                 request=normalized,
-                resolved_scopes=recall_scopes,
-                project=primary_project,
+                scope_identity=scope_identity,
             )
-            primary_affinity = (
-                RecallProjectAffinity.PRIMARY
-                if ContextScope.PROJECT in primary_scopes
-                else RecallProjectAffinity.GLOBAL
+            cascade = _CascadeState(
+                traces=[exact.trace],
+                warnings=[*skipped_scopes, *exact.trace.warnings],
+                degraded_subsystems=["exact_source"] if exact.trace.degraded else [],
             )
-            primary_semantic = await self._stage_executor.run_stage(
-                route=RecallRoute.PRIMARY_SEMANTIC,
-                query=normalized.query,
-                project=primary_project,
-                scopes=primary_scopes,
-                request=normalized,
-                strategy=RagStrategy.HYBRID,
-            )
-            if primary_semantic.trace.status is RecallStageStatus.ATTEMPTED:
-                executed_lanes.add(
-                    RecallScopePolicy.canonical_lane_key(
-                        primary_project,
-                        primary_scopes,
-                    )
-                )
-                covered_scopes.update(primary_scopes)
-                covered_scope_keys.update(
-                    lane_scope_keys(primary_project, primary_scopes)
-                )
-            stage_traces.append(primary_semantic.trace)
-            raw_matches.extend(
-                with_provenance(
-                    match,
-                    route=RecallRoute.PRIMARY_SEMANTIC,
-                    affinity=primary_affinity,
-                    exact_contribution=None,
-                    temporal_eligible=primary_semantic.temporal_eligible,
-                )
-                for match in primary_semantic.matches
-            )
-            RecallStagePolicy.record_stage_state(
-                trace=primary_semantic.trace,
-                warnings=warnings,
-                degraded_subsystems=degraded_subsystems,
-            )
-            if primary_semantic.trace.effective_strategy is not None:
-                effective_strategies.append(primary_semantic.trace.effective_strategy)
-
-            related_projects = normalized.related_projects
-            if (
-                normalized.scope_mode is RecallScopeMode.STRICT
-                and ContextScope.PROJECT not in recall_scopes
-            ):
-                related_projects = ()
-            if not RecallMatchPolicy.has_confident(raw_matches):
-                for project in related_projects:
-                    related_scopes = strip_covered_global_scope(
-                        RecallScopePolicy.route_scopes(
-                            request=normalized,
-                            resolved_scopes=recall_scopes,
-                            project=project,
+            if exact.matches or normalized.exact_only:
+                cascade.matches.extend(
+                    with_provenance(
+                        match,
+                        route=RecallRoute.EXACT_SELECTOR,
+                        affinity=(
+                            RecallProjectAffinity.PRIMARY
+                            if normalized.project is not None
+                            else RecallProjectAffinity.GLOBAL
                         ),
-                        covered_scopes,
+                        exact_contribution=RecallScopePolicy.selector_kind(normalized),
+                        temporal_eligible=exact.temporal_eligible,
                     )
-                    related_lane = RecallScopePolicy.canonical_lane_key(
-                        project,
-                        related_scopes,
-                    )
-                    related_scope_keys = lane_scope_keys(project, related_scopes)
-                    if (
-                        not related_scopes
-                        or related_lane in executed_lanes
-                        or related_scope_keys <= covered_scope_keys
-                    ):
-                        stage_traces.append(
-                            RecallStageTrace(
-                                route=RecallRoute.RELATED_PROJECT_SEMANTIC,
-                                status=RecallStageStatus.SKIPPED,
-                                hit_count=0,
-                                project=project,
-                                effective_strategy=None,
-                                reason="covered_by_prior_stage",
-                            )
-                        )
-                        continue
-                    related_semantic = await self._stage_executor.run_stage(
-                        route=RecallRoute.RELATED_PROJECT_SEMANTIC,
-                        query=normalized.query,
+                    for match in exact.matches
+                )
+                return cascade.result(normalized, recall_scopes, skipped_scopes)
+            for route, project, affinity in _recall_lanes(normalized, recall_scopes):
+                if RecallMatchPolicy.assess(cascade.matches).matched:
+                    break
+                scopes = lane_scopes(resolved=recall_scopes, affinity=affinity)
+                if lane_scope_keys(project, scopes) <= cascade.covered:
+                    cascade.skip(route, project)
+                    continue
+                cascade.record(
+                    await self._stage_executor.run_stage(
+                        route=route,
                         project=project,
-                        scopes=related_scopes,
+                        scopes=scopes,
                         request=normalized,
-                        strategy=RagStrategy.HYBRID,
-                    )
-                    if related_semantic.trace.status is RecallStageStatus.ATTEMPTED:
-                        executed_lanes.add(related_lane)
-                        covered_scopes.update(related_scopes)
-                        covered_scope_keys.update(related_scope_keys)
-                    stage_traces.append(related_semantic.trace)
-                    raw_matches.extend(
-                        with_provenance(
-                            match,
-                            route=RecallRoute.RELATED_PROJECT_SEMANTIC,
-                            affinity=RecallProjectAffinity.RELATED,
-                            exact_contribution=None,
-                            temporal_eligible=related_semantic.temporal_eligible,
-                        )
-                        for match in related_semantic.matches
-                    )
-                    RecallStagePolicy.record_stage_state(
-                        trace=related_semantic.trace,
-                        warnings=warnings,
-                        degraded_subsystems=degraded_subsystems,
-                    )
-                    if related_semantic.trace.effective_strategy is not None:
-                        effective_strategies.append(
-                            related_semantic.trace.effective_strategy
-                        )
-                    if RecallMatchPolicy.has_confident(raw_matches):
-                        break
+                    ),
+                    affinity=affinity,
+                    scopes=scopes,
+                )
 
-            if not RecallMatchPolicy.has_confident(raw_matches) and (
-                normalized.scope_mode is RecallScopeMode.AUTO
-                or ContextScope.GLOBAL in recall_scopes
-            ):
-                global_scopes = (ContextScope.GLOBAL,)
-                global_lane = RecallScopePolicy.canonical_lane_key(None, global_scopes)
-                if (
-                    ContextScope.GLOBAL in covered_scopes
-                    or global_lane in executed_lanes
-                ):
-                    stage_traces.append(
-                        RecallStageTrace(
-                            route=RecallRoute.GLOBAL_SEMANTIC,
-                            status=RecallStageStatus.SKIPPED,
-                            hit_count=0,
-                            project=None,
-                            effective_strategy=None,
-                            reason="covered_by_prior_stage",
-                        )
-                    )
-                else:
-                    global_semantic = await self._stage_executor.run_stage(
-                        route=RecallRoute.GLOBAL_SEMANTIC,
-                        query=normalized.query,
-                        project=None,
-                        scopes=global_scopes,
-                        request=normalized,
-                        strategy=RagStrategy.HYBRID,
-                    )
-                    stage_traces.append(global_semantic.trace)
-                    raw_matches.extend(
-                        with_provenance(
-                            match,
-                            route=RecallRoute.GLOBAL_SEMANTIC,
-                            affinity=RecallProjectAffinity.GLOBAL,
-                            exact_contribution=None,
-                            temporal_eligible=global_semantic.temporal_eligible,
-                        )
-                        for match in global_semantic.matches
-                    )
-                    RecallStagePolicy.record_stage_state(
-                        trace=global_semantic.trace,
-                        warnings=warnings,
-                        degraded_subsystems=degraded_subsystems,
-                    )
-                    if global_semantic.trace.effective_strategy is not None:
-                        effective_strategies.append(
-                            global_semantic.trace.effective_strategy
-                        )
+            return cascade.result(normalized, recall_scopes, skipped_scopes)
 
-            fallback_routes = tuple(
+
+@dataclass(slots=True, kw_only=True)
+class _CascadeState:
+    """Evidence accumulated across the lanes of one recall."""
+
+    traces: list[RecallStageTrace]
+    warnings: list[str]
+    degraded_subsystems: list[str]
+    matches: list[RecallMatch] = field(default_factory=list)
+    covered: set[tuple[str | None, ContextScope]] = field(default_factory=set)
+    effective_strategy: RagStrategy = RagStrategy.AUTO
+
+    def result(
+        self,
+        request: RecallRequest,
+        scopes: tuple[ContextScope, ...],
+        skipped: tuple[str, ...],
+    ) -> RecallResult:
+        """Finalize exact and search results through the same evidence contract."""
+        return build_recall_result(
+            request,
+            recall_scopes=scopes,
+            stages=self.traces,
+            raw_matches=self.matches,
+            warnings=self.warnings,
+            degraded_subsystems=self.degraded_subsystems,
+            effective_strategy=self.effective_strategy,
+            skipped_scopes=skipped,
+            fallback_routes=tuple(
                 stage.route
-                for stage in stage_traces
+                for stage in self.traces
                 if stage.status is RecallStageStatus.ATTEMPTED
-                and stage.route
-                in {
-                    RecallRoute.RELATED_PROJECT_FTS,
-                    RecallRoute.RELATED_PROJECT_SEMANTIC,
-                    RecallRoute.GLOBAL_FTS,
-                    RecallRoute.GLOBAL_SEMANTIC,
-                }
+                and stage.route in FALLBACK_ROUTES
+            ),
+        )
+
+    def skip(self, route: RecallRoute, project: str | None) -> None:
+        """Trace a lane whose scopes an earlier lane already searched."""
+        self.traces.append(
+            RecallStageTrace(
+                route=route,
+                status=RecallStageStatus.SKIPPED,
+                hit_count=0,
+                project=project,
+                effective_strategy=None,
+                reason="covered_by_prior_stage",
             )
-            return build_recall_result(
-                normalized,
-                scope_mode=normalized.scope_mode,
-                recall_scopes=recall_scopes,
-                stages=stage_traces,
-                raw_matches=raw_matches,
-                warnings=warnings,
-                degraded_subsystems=degraded_subsystems,
-                effective_strategy=(
-                    effective_strategies[-1]
-                    if effective_strategies
-                    else RagStrategy.AUTO
-                ),
-                skipped_scopes=skipped_scopes,
-                fallback_routes=fallback_routes,
+        )
+
+    def record(
+        self,
+        output: RecallStageOutput,
+        affinity: RecallProjectAffinity,
+        scopes: tuple[ContextScope, ...],
+    ) -> None:
+        """Merge one executed lane; a failed lane covers nothing."""
+        trace = output.trace
+        self.traces.append(trace)
+        self.warnings.extend(trace.warnings)
+        if trace.degraded:
+            self.degraded_subsystems.append(trace.route.value)
+        if trace.status is RecallStageStatus.ATTEMPTED:
+            self.covered |= lane_scope_keys(trace.project, scopes)
+        if trace.effective_strategy is not None:
+            self.effective_strategy = trace.effective_strategy
+        self.matches.extend(
+            with_provenance(
+                match,
+                route=trace.route,
+                affinity=affinity,
+                exact_contribution=None,
+                temporal_eligible=output.temporal_eligible,
             )
+            for match in output.matches
+        )
+
+
+def _recall_lanes(
+    request: RecallRequest,
+    route_scopes: tuple[ContextScope, ...],
+) -> list[tuple[RecallRoute, str | None, RecallProjectAffinity]]:
+    """Order the primary, related-project and global lanes of a current recall."""
+    lexical = request.strategy in (RagStrategy.TITLE_ONLY, RagStrategy.FTS_ONLY)
+    lanes = [
+        (
+            RecallRoute.PRIMARY_FTS if lexical else RecallRoute.PRIMARY_SEMANTIC,
+            request.project,
+            RecallProjectAffinity.GLOBAL
+            if route_scopes == (ContextScope.GLOBAL,)
+            else RecallProjectAffinity.PRIMARY,
+        )
+    ]
+    if ContextScope.PROJECT in route_scopes:
+        lanes.extend(
+            (
+                RecallRoute.RELATED_PROJECT_FTS
+                if lexical
+                else RecallRoute.RELATED_PROJECT_SEMANTIC,
+                project,
+                RecallProjectAffinity.RELATED,
+            )
+            for project in request.related_projects
+        )
+    if ContextScope.GLOBAL in route_scopes:
+        lanes.append(
+            (
+                RecallRoute.GLOBAL_FTS if lexical else RecallRoute.GLOBAL_SEMANTIC,
+                None,
+                RecallProjectAffinity.GLOBAL,
+            )
+        )
+    return lanes

@@ -42,9 +42,6 @@ _TIMESTAMP_MISSING_WARNINGS: frozenset[MemoryStewardReadinessWarningCode] = froz
 def needs_current_compact_refresh(warnings: tuple[str, ...]) -> bool:
     """Return whether warnings require a CURRENT compact refresh.
 
-    Args:
-        warnings: Readiness warning codes.
-
     Returns:
         True when compact freshness warnings are present.
     """
@@ -54,9 +51,6 @@ def needs_current_compact_refresh(warnings: tuple[str, ...]) -> bool:
 def rag_health_blocking_warnings(warnings: tuple[str, ...]) -> tuple[str, ...]:
     """Return RAG warnings that block CURRENT compact refresh apply.
 
-    Args:
-        warnings: Readiness warning codes.
-
     Returns:
         RAG warning codes that require repair before compact refresh.
     """
@@ -64,14 +58,7 @@ def rag_health_blocking_warnings(warnings: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def review_blocking_warnings(warnings: tuple[str, ...]) -> tuple[str, ...]:
-    """Return compact-review warnings that block automatic refresh apply.
-
-    Args:
-        warnings: Readiness warning codes.
-
-    Returns:
-        Compact quality-review warnings that require explicit repair.
-    """
+    """Return compact-review warnings that block automatic refresh apply."""
     if (
         MemoryStewardReadinessWarningCode.CURRENT_MEMORY_COMPACT_REVIEW_BLOCKED.value
         in warnings
@@ -88,17 +75,7 @@ def readiness_warnings(
     compact_age_days: int | None,
     max_compact_age_days: int,
 ) -> list[str]:
-    """Build deterministic readiness warning codes.
-
-    Args:
-        rag: Validated RAG health fields.
-        compact: Validated current compact fields.
-        compact_age_days: Calculated compact age in days.
-        max_compact_age_days: Maximum acceptable compact age.
-
-    Returns:
-        Readiness warning codes.
-    """
+    """Build deterministic readiness warning codes."""
     warnings: list[str] = []
     if rag.fts != RagHealthState.HEALTHY:
         warnings.append(MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value)
@@ -135,14 +112,7 @@ def readiness_warnings(
 
 
 def readiness_next_actions(warnings: list[str]) -> list[NextActionPayload]:
-    """Build deterministic next actions from readiness warnings.
-
-    Args:
-        warnings: Readiness warning codes.
-
-    Returns:
-        Validated NextActionPayload items ordered by priority.
-    """
+    """Build deterministic next actions from readiness warnings."""
     warning_set = set(warnings)
     actions: list[NextActionPayload] = []
     if RAG_HEALTH_WARNINGS & warning_set:

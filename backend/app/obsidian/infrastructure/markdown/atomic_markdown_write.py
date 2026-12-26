@@ -1,4 +1,4 @@
-"""Race-resistant atomic writes for canonical Markdown notes."""
+"""Race-resistant, durable writes for every file kept in the vault."""
 
 from __future__ import annotations
 
@@ -12,24 +12,18 @@ class AtomicMarkdownCommitUnverifiedError(OSError):
 
 
 def atomic_write_markdown(path: Path, content: str) -> None:
-    """Write UTF-8 Markdown through a unique same-directory temporary file.
+    """Write one UTF-8 Markdown note through the durable replace sequence."""
+    atomic_write_bytes(path=path, content=content.encode("utf-8"))
 
-    Args:
-        path: Final canonical Markdown path.
-        content: Complete document text.
+
+def atomic_write_bytes(path: Path, content: bytes) -> None:
+    """Replace one file through a unique, synced, same-directory temporary file.
 
     Raises:
         AtomicMarkdownCommitUnverifiedError: Replacement succeeded but directory
             synchronization failed. Visible readback is not proof of durability.
     """
-    missing_parents: list[Path] = []
-    parent = path.parent
-    while not parent.exists():
-        missing_parents.append(parent)
-        parent = parent.parent
-    for directory in reversed(missing_parents):
-        directory.mkdir(exist_ok=True)
-        _sync_directory(directory.parent)
+    create_directory_durably(path.parent)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent,
         prefix=f".{path.name}.",
@@ -37,13 +31,13 @@ def atomic_write_markdown(path: Path, content: str) -> None:
     )
     temporary_path = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        with os.fdopen(descriptor, "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary_path, path)
         try:
-            _sync_directory(path.parent)
+            sync_directory(path.parent)
         except OSError as error:
             raise AtomicMarkdownCommitUnverifiedError(
                 "Canonical Markdown replacement durability is unverified"
@@ -56,8 +50,19 @@ def atomic_write_markdown(path: Path, content: str) -> None:
         raise
 
 
-def _sync_directory(path: Path) -> None:
-    """Persist a canonical filename or newly created directory entry."""
+def create_directory_durably(path: Path) -> None:
+    """Create a directory and sync the parent of every level that was missing."""
+    missing: list[Path] = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        sync_directory(directory.parent)
+
+
+def sync_directory(path: Path) -> None:
+    """Persist the names a directory holds, such as a replaced or new entry."""
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)

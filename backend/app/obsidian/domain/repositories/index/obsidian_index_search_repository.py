@@ -17,11 +17,4 @@ class IObsidianIndexSearchRepository(ABC):
 
     @abstractmethod
     async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
-        """Search indexed notes using the PostgreSQL FTS index.
-
-        Args:
-            query: Search filters and query text.
-
-        Returns:
-            Ranked search hits.
-        """
+        """Search indexed notes using the PostgreSQL FTS index."""

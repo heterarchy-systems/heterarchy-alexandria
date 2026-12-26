@@ -43,21 +43,17 @@ def context_record_from_obsidian_note(
     """Restore one Context read model from a canonical indexed note.
 
     Args:
-        note: Validated indexed Obsidian note.
         verify_body_hash: Whether to recompute the body SHA-256 hash over FFI.
             Disable only for persisted metadata-only SQL projections where
             ``note.content_hash`` was already verified at index time.
         fallback_summary: Optional chunk text excerpt fallback when ``note.body``
             is empty and frontmatter defines no ``summary``.
-
-    Returns:
-        Memory Context read model with canonical identity metadata.
     """
     identity = _identity_from_note(note, verify_body_hash=verify_body_hash)
     is_archived = (
         identity.status.value == ContextRecallLifecycleStatus.ARCHIVED.value.lower()
     )
-    projection_timestamp = note.indexed_at or note.modified_at
+    projection_timestamp = note.revision_seen_at or note.indexed_at or note.modified_at
     archive_timestamp = (
         note.indexed_at
         if is_archived and note.index_status is ObsidianIndexStatus.INDEXED
@@ -87,7 +83,7 @@ def context_record_from_obsidian_note(
         restore_prompt=f"Open [[{note.relative_path.removesuffix('.md')}]]",
         context_metadata=_context_metadata(note, identity),
         created_at=(
-            aware_utc_datetime(note.modified_at)
+            aware_utc_datetime(note.revision_seen_at or note.modified_at)
             if identity.created_at is None
             else aware_utc_datetime(identity.created_at)
         ),
@@ -120,12 +116,8 @@ def _identity_from_note(
     instead of reinterpreting foreign frontmatter as a Context contract.
 
     Args:
-        note: Source Obsidian note being projected.
         verify_body_hash: Whether to hash ``note.body`` via native FFI instead of
             reusing the indexed ``note.content_hash`` digest.
-
-    Returns:
-        Validated canonical Context identity or a derived generalized projection.
     """
     generated_content_hash = (
         context_content_hash(note.body) if verify_body_hash else note.content_hash
@@ -177,6 +169,12 @@ def _identity_from_note(
         memory_function=None,
         created_at=None,
         updated_at=None,
+        recorded_at=None,
+        available_at=None,
+        observed_at=None,
+        valid_from=None,
+        valid_to=None,
+        reconciliation_candidate_id=None,
     )
 
 
@@ -206,13 +204,6 @@ def _projection_scope(
 
     Args:
         note: Source note owning the foreign scope vocabulary.
-        project: Normalized indexed project identity.
-        agent_id: Optional normalized agent identity.
-        user_id: Optional normalized user identity.
-        session_id: Optional normalized session identity.
-
-    Returns:
-        A valid Context recall scope preserving compatible source scope semantics.
     """
     requested = _projection_context_scope(note.frontmatter.get("scope"))
     if requested is ContextScope.GLOBAL:
@@ -231,9 +222,6 @@ def _projection_scope(
 def _projection_context_scope(value: JSONValue | None) -> ContextScope | None:
     """Parse one Context-compatible scope while tolerating foreign vocabularies.
 
-    Args:
-        value: Source frontmatter scope or visibility value.
-
     Returns:
         Matching Context scope when recognized; otherwise None.
     """
@@ -249,9 +237,6 @@ def _projection_context_scope(value: JSONValue | None) -> ContextScope | None:
 def _projection_text(value: JSONValue | None) -> str | None:
     """Normalize one optional foreign identity scalar for recall projection.
 
-    Args:
-        value: Source frontmatter scalar.
-
     Returns:
         Trimmed non-empty text when present.
     """
@@ -265,15 +250,7 @@ def _context_metadata(
     note: ObsidianNote,
     identity: ObsidianContextIdentity,
 ) -> ContextMetadataPayload:
-    """Assemble Context metadata from an Obsidian note and resolved identity.
-
-    Args:
-        note: Source Obsidian note.
-        identity: Validated or projected Context identity.
-
-    Returns:
-        Context metadata payload carrying canonical provenance and temporal state.
-    """
+    """Assemble Context metadata from an Obsidian note and resolved identity."""
     metadata = ContextMetadataPayload(
         source_surface="obsidian_vault",
         obsidian_note_id=note.note_id,
@@ -300,6 +277,39 @@ def _context_metadata(
     for field_name, timestamp in temporal_values:
         if timestamp is not None:
             metadata[field_name] = timestamp.isoformat()
+    if identity.available_at is not None:
+        metadata["available_at"] = identity.available_at.isoformat()
+        # The index can attest only to the currently observed revision, never an overwritten one.
+        if (
+            note.index_status is ObsidianIndexStatus.INDEXED
+            and note.indexed_at is not None
+            and note.source_hash
+        ):
+            metadata["revision_source_hash"] = note.source_hash
+            metadata["revision_seen_at"] = (
+                note.revision_seen_at
+                or max(
+                    aware_utc_datetime(note.modified_at),
+                    aware_utc_datetime(note.indexed_at),
+                )
+            ).isoformat()
+    if note.is_summary():
+        metadata["authority"] = "DERIVED"
+    if note.source_hash:
+        metadata["source_revision"] = note.source_hash
+    if note.indexed_at is not None:
+        metadata["index_revision"] = note.indexed_at.isoformat()
+    for key in (
+        "date",
+        "week",
+        "report_family",
+        "entity",
+        "edition",
+        "compact_granularity",
+    ):
+        value = note.frontmatter.get(key)
+        if isinstance(value, str) and value.strip():
+            metadata[key] = value.strip()
     if note.source is not None:
         metadata["source"] = note.source
     canonical_claims = note.frontmatter.get("canonical_claims")
@@ -314,14 +324,7 @@ def _context_metadata(
 
 
 def _provenance_payload(identity: ObsidianContextIdentity) -> dict[str, JSONValue]:
-    """Serialize Context provenance metadata into JSON-compatible values.
-
-    Args:
-        identity: Validated or projected Context identity.
-
-    Returns:
-        JSON-serializable provenance dictionary.
-    """
+    """Serialize Context provenance metadata into JSON-compatible values."""
     provenance = identity.provenance
     return {
         "source_actor_id": provenance.source_actor_id,
@@ -342,9 +345,6 @@ def _provenance_payload(identity: ObsidianContextIdentity) -> dict[str, JSONValu
 
 def _kind_from_note(note: ObsidianNote) -> ContextKind:
     """Resolve the generalized Context kind for a non-Context Obsidian note.
-
-    Args:
-        note: Source Obsidian note.
 
     Returns:
         Explicit frontmatter kind when valid, or a note-type-derived default.
@@ -368,9 +368,6 @@ def _context_kind_from_frontmatter(
 ) -> ContextKind | None:
     """Parse an optional ``context_kind`` string from raw frontmatter.
 
-    Args:
-        frontmatter: Parsed frontmatter dictionary.
-
     Returns:
         Matching ``ContextKind`` enum value, or None if absent/unrecognized.
     """
@@ -388,7 +385,6 @@ def _summary_from_note(note: ObsidianNote, fallback_summary: str = "") -> str:
     """Resolve a bounded summary from frontmatter, note body, or chunk fallback.
 
     Args:
-        note: Source Obsidian note.
         fallback_summary: Fallback text used when ``note.body`` is empty.
 
     Returns:
@@ -397,15 +393,11 @@ def _summary_from_note(note: ObsidianNote, fallback_summary: str = "") -> str:
     value = note.frontmatter.get("summary")
     if isinstance(value, str) and value.strip():
         return value.strip()
-    return _excerpt(note.body if note.body else fallback_summary)
+    return _excerpt(note.body or fallback_summary)
 
 
 def _excerpt(text: str, limit: int = 240) -> str:
     """Normalize whitespace and truncate text to a character limit.
-
-    Args:
-        text: Raw body or chunk text to summarize.
-        limit: Maximum character length of the returned excerpt.
 
     Returns:
         Normalized text truncated to at most ``limit`` characters.

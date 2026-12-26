@@ -1,26 +1,26 @@
 //! Shared data contracts, validation bounds, and error types for graph compute.
 
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::document_analysis::{DocumentId, RelativeVaultPath};
 
 /// Version of the graph compute schema and deterministic algorithms.
-pub const GRAPH_COMPUTE_VERSION: u16 = 1;
+pub const GRAPH_COMPUTE_VERSION: u16 = 2;
 
-const MAX_SOURCE_NOTES: usize = 2_000_000;
-const MAX_SOURCE_EDGES: usize = 8_000_000;
+/// Highest accepted note count, also enforced while decoding.
+pub const MAX_SOURCE_NOTES: usize = 2_000_000;
+/// Highest accepted edge count, also enforced while decoding.
+pub const MAX_SOURCE_EDGES: usize = 8_000_000;
 pub(super) const MAX_REQUESTS: usize = 100_000;
-const MAX_BATCH_SIZE: usize = 1_000_000;
 const MAX_TRAVERSAL_DEPTH: usize = 1_024;
 pub(super) const MAX_TRAVERSAL_RESULTS: usize = 1_000_000;
 pub(super) const MAX_SELECTED_GRAPH_CANDIDATES: usize = 1_024;
 
 /// Current relational-index status supplied by the Python effect boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphIndexStatus {
     /// Healthy indexed source row eligible for projection.
@@ -53,7 +53,8 @@ pub struct GraphSourceNote {
 }
 
 /// One indexed graph edge loaded by Python without moving persistence authority.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphSourceEdge {
     /// Stable edge identity.
     pub edge_id: String,
@@ -142,19 +143,100 @@ impl GraphProjectionIssueCode {
     }
 }
 
+/// Discriminated issue kind tying each diagnostic code to its required coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphProjectionIssueKind {
+    /// Source note has an index error.
+    IndexError {
+        /// Failing source note identity.
+        note_id: String,
+    },
+    /// Edge target is absent from the healthy source set.
+    MissingTargetNote {
+        /// Source note owning the unresolved edge.
+        source_note_id: String,
+        /// Unresolved edge identity.
+        edge_id: String,
+    },
+    /// Edge link name resolves to multiple healthy notes.
+    AmbiguousTargetNote {
+        /// Source note owning the ambiguous edge.
+        source_note_id: String,
+        /// Ambiguous edge identity.
+        edge_id: String,
+    },
+}
+
+impl GraphProjectionIssueKind {
+    /// Return the stable issue code matching this variant.
+    #[must_use]
+    pub const fn code(&self) -> GraphProjectionIssueCode {
+        match self {
+            Self::IndexError { .. } => GraphProjectionIssueCode::IndexError,
+            Self::MissingTargetNote { .. } => GraphProjectionIssueCode::MissingTargetNote,
+            Self::AmbiguousTargetNote { .. } => GraphProjectionIssueCode::AmbiguousTargetNote,
+        }
+    }
+
+    pub(super) fn note_id(&self) -> &str {
+        match self {
+            Self::IndexError { note_id } => note_id.as_str(),
+            Self::MissingTargetNote { source_note_id, .. }
+            | Self::AmbiguousTargetNote { source_note_id, .. } => source_note_id.as_str(),
+        }
+    }
+
+    pub(super) fn edge_id(&self) -> Option<&str> {
+        match self {
+            Self::IndexError { .. } => None,
+            Self::MissingTargetNote { edge_id, .. } | Self::AmbiguousTargetNote { edge_id, .. } => {
+                Some(edge_id.as_str())
+            }
+        }
+    }
+}
+
 /// One non-fatal issue from pure projection planning.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphProjectionIssue {
-    /// Stable issue code.
-    pub code: GraphProjectionIssueCode,
+    /// Discriminated code and required note/edge coordinates.
+    pub kind: GraphProjectionIssueKind,
     /// Relevant path.
     pub relative_path: String,
-    /// Optional note identity.
-    pub note_id: Option<String>,
-    /// Optional edge identity.
-    pub edge_id: Option<String>,
     /// Compatibility-preserving detail.
     pub detail: String,
+}
+
+impl GraphProjectionIssue {
+    /// Return the stable issue code for this diagnostic.
+    #[must_use]
+    pub const fn code(&self) -> GraphProjectionIssueCode {
+        self.kind.code()
+    }
+}
+
+impl Serialize for GraphProjectionIssue {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            code: GraphProjectionIssueCode,
+            relative_path: &'a str,
+            note_id: &'a str,
+            edge_id: Option<&'a str>,
+            detail: &'a str,
+        }
+        Wire {
+            code: self.kind.code(),
+            relative_path: &self.relative_path,
+            note_id: self.kind.note_id(),
+            edge_id: self.kind.edge_id(),
+            detail: &self.detail,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// Current source-builder counts.
@@ -170,35 +252,6 @@ pub struct GraphProjectionMetrics {
     pub skipped: usize,
     /// Non-fatal issue count.
     pub errors: usize,
-}
-
-/// One bounded projection batch matching current Python slicing semantics.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct GraphProjectionBatch {
-    /// Zero-based batch sequence.
-    pub batch_index: usize,
-    /// Bounded node/edge slices for this sequence.
-    pub projection: GraphProjection,
-}
-
-/// Duplicate or ambiguous structural inputs surfaced by the Rust candidate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
-pub struct GraphStructuralDiagnostics {
-    /// Repeated source note identities, sorted and deduplicated.
-    pub duplicate_note_ids: Vec<String>,
-    /// Repeated source edge identities, sorted and deduplicated.
-    pub duplicate_edge_ids: Vec<String>,
-    /// Case-folded link names mapping to multiple healthy note paths.
-    pub ambiguous_link_names: Vec<AmbiguousLinkName>,
-}
-
-/// One ambiguous case-folded link name and its candidate paths.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AmbiguousLinkName {
-    /// Python-compatible full Unicode case-folded name.
-    pub normalized_name: String,
-    /// Candidate paths ordered lexicographically.
-    pub candidate_paths: Vec<String>,
 }
 
 /// Direction for one bounded traversal request.
@@ -243,32 +296,6 @@ impl GraphTraversalRequest {
     }
 }
 
-/// One explicit supersedes-lineage query.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphLineageRequest {
-    /// Caller-owned correlation identity.
-    pub request_id: String,
-    /// Note whose lineage should be expanded.
-    pub note_id: String,
-    /// Maximum number of supersedes hops.
-    pub max_depth: usize,
-    /// Maximum returned nodes in each direction including no duplicate start.
-    pub max_results: usize,
-}
-
-impl GraphLineageRequest {
-    /// Validate one bounded lineage request.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when identifiers are blank or bounds exceed the native contract.
-    pub fn validate(&self) -> Result<(), GraphComputeError> {
-        validate_non_blank("lineage request_id", &self.request_id)?;
-        validate_non_blank("lineage note_id", &self.note_id)?;
-        validate_bounds(self.max_depth, self.max_results)
-    }
-}
-
 fn validate_bounds(max_depth: usize, max_results: usize) -> Result<(), GraphComputeError> {
     if max_depth > MAX_TRAVERSAL_DEPTH {
         return Err(GraphComputeError::new(format!(
@@ -288,12 +315,6 @@ fn validate_bounds(max_depth: usize, max_results: usize) -> Result<(), GraphComp
 pub struct GraphComputeRequest {
     pub(super) source_notes: Vec<GraphSourceNote>,
     pub(super) source_edges: Vec<GraphSourceEdge>,
-    pub(super) previous_projection: Option<GraphProjection>,
-    pub(super) batch_size: usize,
-    pub(super) traversal_requests: Vec<GraphTraversalRequest>,
-    pub(super) lineage_requests: Vec<GraphLineageRequest>,
-    pub(super) include_batches: bool,
-    pub(super) include_analysis: bool,
 }
 
 impl GraphComputeRequest {
@@ -301,14 +322,10 @@ impl GraphComputeRequest {
     ///
     /// # Errors
     ///
-    /// Returns an error when source cardinality, batch size, identifiers, or query bounds are invalid.
+    /// Returns an error when source cardinality, identifiers, or confidences are invalid.
     pub fn new(
         source_notes: Vec<GraphSourceNote>,
         source_edges: Vec<GraphSourceEdge>,
-        previous_projection: Option<GraphProjection>,
-        batch_size: usize,
-        traversal_requests: Vec<GraphTraversalRequest>,
-        lineage_requests: Vec<GraphLineageRequest>,
     ) -> Result<Self, GraphComputeError> {
         if source_notes.len() > MAX_SOURCE_NOTES {
             return Err(GraphComputeError::new(format!(
@@ -320,49 +337,11 @@ impl GraphComputeRequest {
                 "source edge count exceeds the {MAX_SOURCE_EDGES} item limit"
             )));
         }
-        if batch_size == 0 || batch_size > MAX_BATCH_SIZE {
-            return Err(GraphComputeError::new(format!(
-                "batch_size must be between 1 and {MAX_BATCH_SIZE}"
-            )));
-        }
-        if traversal_requests
-            .len()
-            .saturating_add(lineage_requests.len())
-            > MAX_REQUESTS
-        {
-            return Err(GraphComputeError::new(format!(
-                "graph request count exceeds the {MAX_REQUESTS} item limit"
-            )));
-        }
         validate_source(&source_notes, &source_edges)?;
-        for request in &traversal_requests {
-            request.validate()?;
-        }
-        for request in &lineage_requests {
-            request.validate()?;
-        }
         Ok(Self {
             source_notes,
             source_edges,
-            previous_projection,
-            batch_size,
-            traversal_requests,
-            lineage_requests,
-            include_batches: true,
-            include_analysis: true,
         })
-    }
-
-    /// Configure whether batch slices and full structural graph analysis are computed.
-    #[must_use]
-    pub const fn with_output_options(
-        mut self,
-        include_batches: bool,
-        include_analysis: bool,
-    ) -> Self {
-        self.include_batches = include_batches;
-        self.include_analysis = include_analysis;
-        self
     }
 }
 
@@ -422,26 +401,6 @@ impl Display for GraphComputeError {
 }
 
 impl Error for GraphComputeError {}
-
-/// Stable adjacency for one projected node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct GraphAdjacency {
-    /// Node identity.
-    pub note_id: String,
-    /// Outgoing neighbors ordered by note identity.
-    pub outgoing: Vec<String>,
-    /// Incoming neighbors ordered by note identity.
-    pub incoming: Vec<String>,
-}
-
-/// One strongly connected component representing a directed cycle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct GraphCycleComponent {
-    /// Component node identities in lexical order.
-    pub note_ids: Vec<String>,
-    /// Whether the component is a one-node self-loop.
-    pub self_loop: bool,
-}
 
 /// One node discovered by bounded breadth-first traversal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -523,57 +482,6 @@ pub struct GraphCandidateSelection {
     pub primary_title_relevance: Vec<GraphTitleRelevance>,
 }
 
-/// Supersedes ancestry and descendants for one requested note.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct GraphLineageResult {
-    /// Caller-owned correlation identity.
-    pub request_id: String,
-    /// Requested note identity.
-    pub note_id: String,
-    /// Whether the requested note existed.
-    pub note_found: bool,
-    /// Nodes reached by following outgoing `supersedes` edges.
-    pub supersedes: Vec<GraphTraversalVisit>,
-    /// Nodes reached by following incoming `supersedes` edges.
-    pub superseded_by: Vec<GraphTraversalVisit>,
-    /// Whether either direction was truncated.
-    pub truncated: bool,
-}
-
-/// Identity-level projection changes; Python remains authority for applying them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
-pub struct GraphProjectionDiff {
-    /// Node identities absent from the previous snapshot.
-    pub added_node_ids: Vec<String>,
-    /// Node identities absent from the current snapshot.
-    pub removed_node_ids: Vec<String>,
-    /// Node identities whose projected payload changed.
-    pub updated_node_ids: Vec<String>,
-    /// Edge identities absent from the previous snapshot.
-    pub added_edge_ids: Vec<String>,
-    /// Edge identities absent from the current snapshot.
-    pub removed_edge_ids: Vec<String>,
-    /// Edge identities whose projected payload changed.
-    pub updated_edge_ids: Vec<String>,
-}
-
-/// Pure graph analysis over the current projected snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
-pub struct GraphAnalysis {
-    /// Stable incoming/outgoing adjacency for every projected node.
-    pub adjacency: Vec<GraphAdjacency>,
-    /// Nodes with no incoming or outgoing projected edge.
-    pub orphan_note_ids: Vec<String>,
-    /// Directed strongly connected components that form cycles.
-    pub cycles: Vec<GraphCycleComponent>,
-    /// Requested bounded traversal results.
-    pub traversals: Vec<GraphTraversalResult>,
-    /// Requested supersedes lineage results.
-    pub lineages: Vec<GraphLineageResult>,
-    /// Diff against the optional previous projection.
-    pub diff: GraphProjectionDiff,
-}
-
 /// Complete graph compute response.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GraphComputeResult {
@@ -583,18 +491,8 @@ pub struct GraphComputeResult {
     pub graph_compute_version: u16,
     /// Current healthy projection.
     pub projection: GraphProjection,
-    /// Projection batches matching current Python slicing semantics.
-    pub batches: Vec<GraphProjectionBatch>,
     /// Non-fatal current projection issues in stable order.
     pub issues: Vec<GraphProjectionIssue>,
     /// Current source-builder counts.
     pub metrics: GraphProjectionMetrics,
-    /// Duplicate and ambiguous input diagnostics.
-    pub structural_diagnostics: GraphStructuralDiagnostics,
-    /// Pure graph analysis and diff plan.
-    pub analysis: GraphAnalysis,
-}
-
-pub(crate) fn relation_filter(values: &[String]) -> BTreeSet<&str> {
-    values.iter().map(String::as_str).collect()
 }

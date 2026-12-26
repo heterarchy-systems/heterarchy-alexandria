@@ -167,14 +167,7 @@ class EmbeddingModelArtifactConfig(BaseSettings):
     @field_validator("endpoint")
     @classmethod
     def normalize_endpoint(cls, value: str) -> str:
-        """Validate and normalize an absolute HTTP(S) model endpoint.
-
-        Args:
-            value: Configured Hugging Face endpoint.
-
-        Returns:
-            Endpoint without trailing path separators.
-        """
+        """Validate and normalize an absolute HTTP(S) model endpoint."""
         normalized = value.strip().rstrip("/")
         parsed = urlsplit(normalized)
         try:
@@ -201,9 +194,6 @@ class EmbeddingModelArtifactConfig(BaseSettings):
         value: object,
     ) -> Literal[0] | None:
         """Allow only unset or explicit zero for the process-wide ORT switch.
-
-        Args:
-            value: Raw process environment or constructor value.
 
         Returns:
             None when unset, otherwise the accepted integer zero.

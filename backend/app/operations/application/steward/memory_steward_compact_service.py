@@ -19,6 +19,7 @@ from app.memory.application.memory_compacts.lifecycle.memory_compact_service imp
 )
 from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
     MemoryCompactReviewResult,
+    MemoryCompactSourceObservation,
 )
 from app.memory.domain.entities.memory_compact import MemoryCompact
 from app.memory.domain.event_enum.memory_compact_enums import (
@@ -47,13 +48,13 @@ from app.operations.application.steward.memory_steward_readiness_policy import (
     review_blocking_warnings,
 )
 from app.operations.interface.schemas.operations.steward.memory_steward_compact_schema import (
+    CompactRefreshDraftPayload,
     CompactSourceRefPayload,
     CurrentCompactPayload,
     CurrentCompactReviewPayload,
     CurrentCompactReviewScorePayload,
     CurrentCompactSourceRefPayload,
     RagStatusPayload,
-    ReadinessSummaryPayload,
     ReadinessToolOutputPayload,
     RefreshCurrentCompactOutputPayload,
 )
@@ -62,6 +63,7 @@ from app.shared.exceptions.memory_compact_exceptions import (
     MemoryCompactValidationError,
 )
 from app.shared.exceptions.memory_context_exceptions import MemoryContextDomainError
+from app.shared.types.extra_types import JSONObject
 
 
 class MemoryStewardCompactService:
@@ -72,29 +74,15 @@ class MemoryStewardCompactService:
         context_readiness: ContextReadinessPort,
         compact_service: MemoryCompactService,
     ) -> None:
-        """Initialize steward compact dependencies.
-
-        Args:
-            context_readiness: RAG health readiness reader.
-            compact_service: Memory Compact lifecycle and review facade.
-        """
         self._context_readiness = context_readiness
         self._compact_service = compact_service
 
     async def readiness(
         self,
-        project: str | None = None,
+        project: str | None,
         max_compact_age_days: int = 30,
     ) -> ReadinessToolOutputPayload:
-        """Return one Memory Steward readiness summary in a single backend call.
-
-        Args:
-            project: Optional project filter for the current compact.
-            max_compact_age_days: Maximum acceptable age for the current compact.
-
-        Returns:
-            Composed readiness output payload.
-        """
+        """Return one Memory Steward readiness summary in a single backend call."""
         bounded_max_age_days = max(max_compact_age_days, 1)
         try:
             health = await self._context_readiness.rag_health_with_index_status()
@@ -115,20 +103,24 @@ class MemoryStewardCompactService:
             embedding=health.embedding.value,
             warnings=tuple(health.warnings),
         )
-        compact_payload = CurrentCompactPayload(
+        compact_payload = _absent_compact_payload(
             project=project,
             max_age_days=bounded_max_age_days,
         )
         compact_review: CurrentCompactReviewPayload | None = None
         try:
-            current_entity = await self._compact_service.current(project=project)
+            current_entity, review_entity = await self._compact_service.current_review(
+                project=project
+            )
             compact_payload = _current_compact_payload(
                 current_entity,
                 warnings=current_compact_freshness_warnings(
-                    current_entity, bounded_max_age_days
+                    current_entity,
+                    bounded_max_age_days,
+                    review_entity,
                 ),
+                source_observations=review_entity.source_observations,
             )
-            review_entity = await self._compact_service.review(current_entity.id)
             compact_review = _compact_review_payload(review_entity)
         except MemoryCompactNotFoundError:
             pass
@@ -139,6 +131,9 @@ class MemoryStewardCompactService:
             compact=compact_payload,
             compact_age_days=compact_age_days,
             max_compact_age_days=bounded_max_age_days,
+        )
+        warnings.extend(
+            warning for warning in compact_payload.warnings if warning not in warnings
         )
         warnings.extend(_compact_review_warnings(compact_review))
         next_actions = readiness_next_actions(warnings=warnings)
@@ -161,45 +156,26 @@ class MemoryStewardCompactService:
     async def refresh_current_compact(
         self,
         *,
-        project: str | None = None,
+        project: str | None,
         max_compact_age_days: int = 30,
         apply: bool = False,
         force: bool = False,
-        covered_to: str | None = None,
+        covered_to: str | None,
         draft_only: bool = False,
-        source_refs: Sequence[CompactSourceRefPayload] | None = None,
-        semantic_template: Mapping[str, str] | str | None = None,
-        final_markdown: str | None = None,
+        source_refs: Sequence[CompactSourceRefPayload] | None,
+        semantic_template: Mapping[str, str] | str | None,
+        final_markdown: str | None,
     ) -> RefreshCurrentCompactOutputPayload:
         """Plan or apply a CURRENT Memory Compact refresh in-process.
 
         Args:
-            project: Optional project filter for the compact.
-            max_compact_age_days: Maximum acceptable age for the current compact.
             apply: Create the compact when refresh is required or forced.
             force: Create a compact even when readiness is already fresh.
-            covered_to: Optional deterministic coverage end timestamp.
             draft_only: Create a DRAFT for semantic editing instead of CURRENT.
-            source_refs: Optional project-specific source references.
-            semantic_template: Optional project-specific section content.
-            final_markdown: Optional final agent-edited Markdown body.
-
-        Returns:
-            Refresh plan, optional creation result, and post-refresh readiness.
         """
         initial_readiness = await self.readiness(
             project=project,
             max_compact_age_days=max_compact_age_days,
-        )
-        summary = ReadinessSummaryPayload(
-            ready=initial_readiness.ready,
-            status=initial_readiness.status,
-            project=initial_readiness.project,
-            rag=initial_readiness.rag,
-            current_memory_compact=initial_readiness.current_memory_compact,
-            current_memory_compact_review=initial_readiness.current_memory_compact_review,
-            warnings=initial_readiness.warnings,
-            next_actions=initial_readiness.next_actions,
         )
         refresh_required = force or needs_current_compact_refresh(
             initial_readiness.warnings
@@ -226,7 +202,7 @@ class MemoryStewardCompactService:
 
         compact_draft = refresh_compact_payload(
             project=project,
-            readiness=summary,
+            readiness=initial_readiness,
             covered_to=covered_to or utc_now_text(),
             source_refs=source_refs,
             semantic_template=semantic_template,
@@ -239,42 +215,15 @@ class MemoryStewardCompactService:
         created = None
         post_refresh_readiness = initial_readiness
         if apply and refresh_required and not blocked_reasons:
-            target_status = (
-                MemoryCompactStatus.DRAFT if draft_only else MemoryCompactStatus.CURRENT
+            created = await self._create_compact(
+                compact_draft,
+                project=project,
+                target_status=(
+                    MemoryCompactStatus.DRAFT
+                    if draft_only
+                    else MemoryCompactStatus.CURRENT
+                ),
             )
-            rag_gate_response = None
-            if target_status is MemoryCompactStatus.CURRENT:
-                gate_pass = await require_rag_healthy_for_current(
-                    self._context_readiness
-                )
-                rag_gate_response = MemoryCompactRagGateResponse(
-                    gate_status="passed",
-                    checked_at=gate_pass.checked_at,
-                    fingerprint=gate_pass.fingerprint,
-                    warnings=list(gate_pass.warnings),
-                )
-            compact = await self._compact_service.create(
-                MemoryCompactCreate(
-                    project=project,
-                    covered_from=_parse_iso_timestamp(compact_draft.covered_from),
-                    covered_to=_parse_iso_timestamp(compact_draft.covered_to),
-                    markdown_body=compact_draft.markdown_body,
-                    status=target_status,
-                    source_refs=tuple(
-                        MemoryCompactSourceRefCreate(
-                            source_type=ref.source_type,
-                            source_id=ref.source_id,
-                            title=ref.title,
-                            detail_path=ref.detail_path,
-                            source_hash=ref.source_hash,
-                        )
-                        for ref in compact_draft.source_refs
-                    ),
-                )
-            )
-            created = MemoryCompactResponse.from_entity(
-                compact, rag_gate=rag_gate_response
-            ).model_dump(mode="json")
             if draft_only:
                 refresh_status = MemoryCompactRefreshStatus.DRAFT_CREATED.value
             else:
@@ -296,6 +245,51 @@ class MemoryStewardCompactService:
             created=created,
             post_refresh_readiness=post_refresh_readiness,
         )
+
+    async def _create_compact(
+        self,
+        draft: CompactRefreshDraftPayload,
+        project: str | None,
+        target_status: MemoryCompactStatus,
+    ) -> JSONObject:
+        """Persist one refresh draft; CURRENT requires a fresh RAG health pass."""
+        rag_gate = None
+        if target_status is MemoryCompactStatus.CURRENT:
+            gate_pass = await require_rag_healthy_for_current(self._context_readiness)
+            rag_gate = MemoryCompactRagGateResponse(
+                gate_status="passed",
+                checked_at=gate_pass.checked_at,
+                fingerprint=gate_pass.fingerprint,
+                warnings=list(gate_pass.warnings),
+            )
+        compact = await self._compact_service.create(
+            MemoryCompactCreate(
+                project=project,
+                covered_from=_parse_iso_timestamp(draft.covered_from),
+                covered_to=_parse_iso_timestamp(draft.covered_to),
+                markdown_body=draft.markdown_body,
+                status=target_status,
+                source_refs=tuple(
+                    MemoryCompactSourceRefCreate(
+                        source_type=ref.source_type,
+                        source_id=ref.source_id,
+                        title=ref.title,
+                        detail_path=ref.detail_path,
+                        source_hash=ref.source_hash,
+                    )
+                    for ref in draft.source_refs
+                ),
+                review_verdict=None,
+                review_score=None,
+                review_max_score=None,
+                reviewed_at=None,
+                reviewed_body_hash=None,
+                review_receipt_hash=None,
+            )
+        )
+        return MemoryCompactResponse.from_entity(
+            compact, rag_gate=rag_gate, warnings=None
+        ).model_dump(mode="json")
 
 
 def _parse_iso_timestamp(value: str) -> datetime:
@@ -321,8 +315,13 @@ def _rag_status_unavailable_readiness(
         ready=False,
         status="needs_attention",
         project=project,
-        rag=RagStatusPayload(warnings=(error_message,)),
-        current_memory_compact=CurrentCompactPayload(
+        rag=RagStatusPayload(
+            fts=None,
+            vector=None,
+            embedding=None,
+            warnings=(error_message,),
+        ),
+        current_memory_compact=_absent_compact_payload(
             project=project,
             max_age_days=max_compact_age_days,
         ),
@@ -332,11 +331,34 @@ def _rag_status_unavailable_readiness(
     )
 
 
+def _absent_compact_payload(
+    project: str | None,
+    max_age_days: int,
+) -> CurrentCompactPayload:
+    """Return the readiness fields for a project whose CURRENT compact is unknown."""
+    return CurrentCompactPayload(
+        id=None,
+        project=project,
+        status=None,
+        updated_at=None,
+        age_days=None,
+        max_age_days=max_age_days,
+    )
+
+
 def _current_compact_payload(
     compact: MemoryCompact,
     *,
     warnings: Sequence[str],
+    source_observations: Sequence[MemoryCompactSourceObservation],
 ) -> CurrentCompactPayload:
+    current_hashes = {
+        (observation.source_id, observation.detail_path): (
+            observation.current_source_hash
+        )
+        for observation in source_observations
+        if observation.available
+    }
     return CurrentCompactPayload(
         id=compact.id,
         project=compact.project,
@@ -344,14 +366,18 @@ def _current_compact_payload(
         updated_at=compact.updated_at.astimezone(UTC)
         .isoformat()
         .replace("+00:00", "Z"),
+        age_days=None,
+        max_age_days=None,
         warnings=tuple(warnings),
         source_refs=tuple(
             CurrentCompactSourceRefPayload(
                 source_id=ref.source_id,
                 detail_path=ref.detail_path,
                 source_hash=ref.source_hash,
+                current_source_hash=current_hashes[ref.source_id, ref.detail_path],
             )
             for ref in compact.source_refs
+            if (ref.source_id, ref.detail_path) in current_hashes
         ),
     )
 

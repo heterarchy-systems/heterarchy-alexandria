@@ -13,19 +13,10 @@ _QUERY_SEGMENT_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"[,;\n.!?。]+")
 
 def focused_query_variants(
     query: str,
-    stop_tokens: Collection[str] = frozenset(),
-    max_variants: int = 16,
+    stop_tokens: Collection[str],
+    max_variants: int,
 ) -> tuple[str, ...]:
-    """Return broad-to-focused lexical variants for one natural-language query.
-
-    Args:
-        query: Raw natural-language query.
-        stop_tokens: Case-insensitive whole tokens to omit from focused variants.
-        max_variants: Maximum variants returned.
-
-    Returns:
-        De-duplicated query variants in deterministic priority order.
-    """
+    """Return broad-to-focused lexical variants for one natural-language query."""
     variants: list[str] = []
     _append_variant(variants, query)
     for segment in _QUERY_SEGMENT_SPLIT_RE.split(query):
@@ -55,13 +46,11 @@ def focused_query_variants(
 
 
 def _append_token_variant(variants: list[str], tokens: tuple[str, ...]) -> None:
-    """Append token variant."""
     if tokens:
         _append_variant(variants, " ".join(tokens))
 
 
 def _append_variant(variants: list[str], query: str) -> None:
-    """Append variant."""
     normalized = " ".join(query.split())
     if normalized and normalized not in variants:
         variants.append(normalized)

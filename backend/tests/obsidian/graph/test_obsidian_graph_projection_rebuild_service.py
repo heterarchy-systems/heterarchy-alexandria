@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
@@ -120,6 +121,7 @@ def _projection_snapshot() -> ObsidianGraphProjectionSourceSnapshot:
         relative_path="Alexandria/Missing.md",
         edge_id="edge-missing",
         detail="target note is not in the healthy index",
+        note_id=None,
     )
     issue_detail = ObsidianGraphIssueDetail(
         issue_id="a" * 64,
@@ -163,6 +165,7 @@ def test_enabled_rebuild_uses_builder_snapshot_and_reports_counts(
             source_builder=builder,
             reader=repository,
             writer=repository,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=lambda: "run-enabled",
             monotonic_seconds=_clock((10.0, 12.5)),
         )
@@ -219,6 +222,7 @@ def test_enabled_rebuild_surfaces_adapter_failure_without_markdown_mutation(
             source_builder=builder,
             reader=repository,
             writer=repository,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=lambda: "run-failed",
             monotonic_seconds=_clock((20.0, 21.0)),
         )
@@ -249,6 +253,7 @@ def test_rebuild_converts_only_the_requested_issue_detail_sample(
             relative_path=f"Alexandria/Missing-{index}.md",
             edge_id=f"edge-missing-{index}",
             detail="target note is not in the healthy index",
+            note_id=None,
         )
         for index in range(5)
     )
@@ -283,6 +288,7 @@ def test_rebuild_converts_only_the_requested_issue_detail_sample(
             source_builder=_StaticSourceBuilder(snapshot),
             reader=repository,
             writer=repository,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=iter(("no-details", "sampled-details")).__next__,
         )
         no_details = await service.rebuild(include_issue_details=False)
@@ -326,6 +332,7 @@ def test_enabled_status_distinguishes_uninitialized_from_successful_empty() -> N
             ),
             reader=repository,
             writer=repository,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=lambda: "run-empty",
         )
         before = await service.status()
@@ -354,6 +361,7 @@ def test_source_failure_returns_redacted_typed_failed_report() -> None:
             source_builder=_SecretFailingBuilder(),
             reader=repository,
             writer=repository,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=lambda: "run-source-failed",
         ).rebuild()
 
@@ -398,6 +406,7 @@ def test_cancelled_public_rebuild_does_not_publish_partial_projection() -> None:
             source_builder=_StaticSourceBuilder(_projection_snapshot()),
             reader=writer,
             writer=writer,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=lambda: "run-cancelled",
         )
         rebuild = asyncio.create_task(service.rebuild())
@@ -427,6 +436,7 @@ def test_rebuild_defaults_to_counted_diagnostics_without_large_detail_payload() 
             source_builder=_StaticSourceBuilder(_projection_snapshot()),
             reader=repository,
             writer=repository,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             run_id_factory=lambda: "run-summary",
         )
         return await service.rebuild()

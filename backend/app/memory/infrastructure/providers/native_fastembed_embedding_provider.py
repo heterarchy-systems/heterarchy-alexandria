@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from array import array
 from collections.abc import Sequence
 from functools import lru_cache
 from threading import Lock
@@ -113,14 +114,7 @@ class NativeFastEmbedModule(NativeComputeContractModule, Protocol):
         self,
         threads: int,
     ) -> NativeEmbeddingRuntimeBuilder:
-        """Create an ephemeral owner for model buffers transferred in chunks.
-
-        Args:
-            threads: CPU inference thread count.
-
-        Returns:
-            An uninitialized builder with no Python references or external effects.
-        """
+        """Create an ephemeral owner for model buffers transferred in chunks."""
 
 
 class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
@@ -135,11 +129,12 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
     def __init__(
         self,
         native_module: NativeFastEmbedModule,
+        cache_dir: str | None,
         model_name: str = DEFAULT_EMBEDDING_MODEL,
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
-        cache_dir: str | None = None,
         threads: int = DEFAULT_EMBEDDING_THREADS,
-        artifact_config: EmbeddingModelArtifactConfig | None = None,
+        *,
+        artifact_config: EmbeddingModelArtifactConfig,
     ) -> None:
         """Initialize one validated native provider configuration.
 
@@ -172,77 +167,42 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         # Query inference is 18-36 ms of a 40-90 ms recall and agents repeat
         # queries (brief then recall, retries), so recent vectors are replayed.
         self._cached_query_vector = lru_cache(maxsize=512)(self._query_vector)
-        self._artifact_config = (
-            artifact_config
-            if artifact_config is not None
-            else EmbeddingModelArtifactConfig()
-        )
+        self._artifact_config = artifact_config
         self._bootstrap_lock = Lock()
         self._session: NativeFastEmbedSession | None = None
 
     @property
     def provider_name(self) -> str:
-        """Return the persisted provider identity shared with the current provider.
-
-        Returns:
-            Stable provider identity.
-        """
+        """Return the persisted provider identity shared with the current provider."""
         return _NATIVE_PROVIDER_NAME
 
     @property
     def model_name(self) -> str:
-        """Return the multilingual E5 model identifier.
-
-        Returns:
-            Configured native model identifier.
-        """
+        """Return the multilingual E5 model identifier."""
         return self._model_name
 
     @property
     def dimensions(self) -> int:
-        """Return the validated embedding dimensions.
-
-        Returns:
-            Embedding vector dimension count.
-        """
+        """Return the validated embedding dimensions."""
         return self._dimensions
 
     @property
     def provider_version(self) -> str:
-        """Return the Rust FastEmbed implementation version.
-
-        Returns:
-            Rust FastEmbed crate version used for inference.
-        """
+        """Return the Rust FastEmbed implementation version."""
         return _NATIVE_FASTEMBED_VERSION
 
     @property
     def pooling_mode(self) -> str:
-        """Return the frozen multilingual E5 pooling contract.
-
-        Returns:
-            Stable pooling mode identifier.
-        """
+        """Return the frozen multilingual E5 pooling contract."""
         return _NATIVE_POOLING_MODE
 
     @property
     def document_input_format(self) -> str:
-        """Return the metadata composition plus E5 passage-prefix contract.
-
-        Returns:
-            Versioned document input format identifier.
-        """
+        """Return the metadata composition plus E5 passage-prefix contract."""
         return _E5_DOCUMENT_INPUT_FORMAT
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed already-composed document text through one coarse native request.
-
-        Args:
-            texts: Ordered metadata-aware document texts.
-
-        Returns:
-            Ordered native document embedding vectors.
-        """
+        """Embed already-composed document text through one coarse native request."""
         prepared_texts = list(texts)
         if not prepared_texts:
             return []
@@ -279,16 +239,16 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
 
         Args:
             text: Search query text before E5 prefix composition.
-
-        Returns:
-            Native query embedding vector.
         """
         return list(self._cached_query_vector(text.strip()))
 
-    def _query_vector(self, text: str) -> tuple[float, ...]:
-        """Run native inference for one stripped query and validate the vector."""
+    def _query_vector(self, text: str) -> array[float]:
+        """Run native inference for one stripped query and validate the vector.
+
+        A packed array keeps the cache a quarter of the size of boxed floats.
+        """
         vector = self._runtime_session().embed_query(f"{_E5_QUERY_PREFIX}{text}")
-        return tuple(_validated_vector(vector, self._dimensions, "query"))
+        return array("d", _validated_vector(vector, self._dimensions, "query"))
 
     def _runtime_session(self) -> NativeFastEmbedSession:
         """Publish a session only after acquisition and native initialization finish."""
@@ -325,23 +285,17 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
 
 
 def create_native_fastembed_embedding_provider(
+    cache_dir: str | None,
     model_name: str = DEFAULT_EMBEDDING_MODEL,
     dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
-    cache_dir: str | None = None,
     threads: int = DEFAULT_EMBEDDING_THREADS,
-    artifact_config: EmbeddingModelArtifactConfig | None = None,
+    *,
+    artifact_config: EmbeddingModelArtifactConfig,
 ) -> NativeFastEmbedEmbeddingProvider:
     """Create the fail-closed native embedding provider over the shared extension.
 
     Args:
-        model_name: Native FastEmbed model identifier.
-        dimensions: Required embedding dimensions.
-        cache_dir: Optional local model cache directory.
-        threads: Native inference thread count.
         artifact_config: Captured settings for Python-owned artifact effects.
-
-    Returns:
-        Validated native FastEmbed embedding provider.
     """
     module = cast(NativeFastEmbedModule, load_native_compute_module())
     return NativeFastEmbedEmbeddingProvider(
@@ -359,15 +313,6 @@ def _decode_document_vectors(
     expected_count: int,
     expected_dimensions: int,
 ) -> list[list[float]]:
-    """Decode document vectors.
-
-    Args:
-        expected_count: Expected count used for validation.
-        expected_dimensions: Expected dimensions used for validation.
-
-    Returns:
-        Decoded document vectors.
-    """
     root = _object(value, "root")
     if (
         root.get("contract_version") != _NATIVE_COMPUTE_CONTRACT_VERSION
@@ -401,12 +346,6 @@ def _validated_vector(
     expected_dimensions: int,
     label: str,
 ) -> list[float]:
-    """Execute validated vector.
-
-    Args:
-        values: Values being processed.
-        expected_dimensions: Expected dimensions used for validation.
-    """
     if len(values) != expected_dimensions:
         raise ValueError(
             f"NATIVE_EMBEDDING_OUTPUT_ERROR: {label} vector has unexpected dimensions"

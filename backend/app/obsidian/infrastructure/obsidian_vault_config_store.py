@@ -40,13 +40,6 @@ class ObsidianVaultConfigStore:
         default_alexandria_root: str,
         config_path: str | None,
     ) -> None:
-        """Initialize a runtime vault config store.
-
-        Args:
-            default_vault_path: AppConfig fallback vault path.
-            default_alexandria_root: AppConfig fallback Alexandria root.
-            config_path: Local JSON file used for runtime overrides.
-        """
         self._default_config = self.normalized(
             vault_path=default_vault_path,
             alexandria_root=default_alexandria_root,
@@ -56,11 +49,7 @@ class ObsidianVaultConfigStore:
         )
 
     def current(self) -> ObsidianVaultConfig:
-        """Return the persisted override or the AppConfig fallback.
-
-        Returns:
-            Active Obsidian vault configuration.
-        """
+        """Return the persisted override or the AppConfig fallback."""
         if self._config_path is None or not self._config_path.exists():
             return self._default_config
         try:
@@ -75,15 +64,7 @@ class ObsidianVaultConfigStore:
         )
 
     def normalized(self, vault_path: str, alexandria_root: str) -> ObsidianVaultConfig:
-        """Normalize raw vault settings without persisting them.
-
-        Args:
-            vault_path: User-supplied Obsidian vault root.
-            alexandria_root: Managed folder inside the vault.
-
-        Returns:
-            Resolved vault configuration.
-        """
+        """Normalize raw vault settings without persisting them."""
         vault_path = vault_path.strip()
         if not vault_path:
             raise ObsidianValidationError("vault_path is required")
@@ -95,11 +76,6 @@ class ObsidianVaultConfigStore:
 
 
 def _resolve_config_path(config_path: str) -> Path:
-    """Resolve config path.
-
-    Returns:
-        Resolved config path.
-    """
     path = Path(config_path).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path

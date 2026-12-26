@@ -47,11 +47,11 @@ class MaintenanceJobSnapshot:
     max_attempts: int
     submitted_at: datetime
     available_at: datetime
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
+    started_at: datetime | None
+    finished_at: datetime | None
     deduplicated: bool = False
-    error_summary: str | None = None
-    result: EmbeddingReindexJobResult | None = None
+    error_summary: str | None
+    result: EmbeddingReindexJobResult | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

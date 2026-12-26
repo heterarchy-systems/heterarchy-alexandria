@@ -7,6 +7,7 @@ import binascii
 from typing import Literal
 
 import pytest
+
 from app.shared.security.secret_cipher import SecretCipher, SecretCipherSettings
 
 
@@ -27,9 +28,6 @@ def _storage_payload(stored_value: str) -> bytes:
 
     Args:
         stored_value: URL-safe base64 storage value.
-
-    Returns:
-        Decoded storage payload bytes.
     """
     padding = "=" * (-len(stored_value) % 4)
     try:
@@ -44,9 +42,6 @@ def _storage_payload(stored_value: str) -> bytes:
 
 def _storage_value(payload: bytes) -> str:
     """Return a storage value from raw opaque payload bytes.
-
-    Args:
-        payload: Raw opaque secret payload.
 
     Returns:
         URL-safe base64 storage value.

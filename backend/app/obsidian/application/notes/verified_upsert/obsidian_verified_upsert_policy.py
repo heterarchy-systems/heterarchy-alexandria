@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Final
 
 from app.obsidian.application.graph.relations.obsidian_graph_relation_contracts import (
@@ -28,7 +29,6 @@ _MANAGED_LINKS_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"\n?{re.escape(ALEXANDRIA_LINKS_START)}.*?{re.escape(ALEXANDRIA_LINKS_END)}",
     re.DOTALL,
 )
-_ACTIVE_STATUSES: Final[frozenset[str]] = frozenset({"active", "current"})
 
 
 def normalize_verified_upsert_request(
@@ -62,7 +62,29 @@ def normalize_verified_upsert_request(
         expected_content_hash=expected,
         tags=tags,
         source=request.source.strip(),
+        valid_from=request.valid_from.astimezone(UTC) if request.valid_from else None,
+        available_at=(
+            None
+            if request.available_at is None
+            else request.available_at.astimezone(UTC)
+        ),
     )
+
+
+def _context_fields(request: ObsidianVerifiedUpsertRequest) -> JSONObject:
+    """Include only declared fields so old checkpoints and classifications survive."""
+    fields: JSONObject = {}
+    if request.available_at is not None:
+        fields["available_at"] = request.available_at.isoformat()
+    if request.valid_from is not None:
+        fields["valid_from"] = request.valid_from.isoformat()
+    if request.supersedes_context_id is not None:
+        fields["supersedes_context_id"] = request.supersedes_context_id
+    if request.context_kind is not None:
+        fields["context_kind"] = request.context_kind.value
+    if request.memory_function is not None:
+        fields["memory_function"] = request.memory_function.value
+    return fields
 
 
 def verified_upsert_request_hash(request: ObsidianVerifiedUpsertRequest) -> str:
@@ -100,6 +122,7 @@ def verified_upsert_request_hash(request: ObsidianVerifiedUpsertRequest) -> str:
         },
         "source": request.source,
     }
+    payload.update(_context_fields(request))
     return hashlib.sha256(dumps_canonical_json(payload)).hexdigest()
 
 
@@ -127,6 +150,7 @@ def verified_upsert_frontmatter(
         frontmatter["source_actor_type"] = provenance["source_actor_type"].value
     if provenance["confidence"] is not None:
         frontmatter["confidence"] = provenance["confidence"].value
+    frontmatter.update(_context_fields(request))
     return frontmatter
 
 
@@ -142,20 +166,31 @@ def verified_request_matches_note(
         and _same_text(frontmatter.get("date"), request.identity.date)
         and _same_text(frontmatter.get("entity"), request.identity.entity)
         and _same_optional_text(frontmatter.get("edition"), request.identity.edition)
-        and _same_text(note.project, request.identity.project)
-        and is_active_status(note.status)
+        and note.is_shared_source(request.identity.project)
         and note.title == request.title
         and note.alexandria_type is request.alexandria_type
         and tuple(note.tags) == tuple(request.tags)
         and _same_text(note.source, request.source)
         and _canonical_body(note.body) == _canonical_body(_persisted_body(request.body))
         and _same_provenance(frontmatter, request)
+        and _same_timestamp(frontmatter.get("available_at"), request.available_at)
+        and (
+            request.valid_from is None
+            or _same_timestamp(frontmatter.get("valid_from"), request.valid_from)
+        )
+        and (
+            request.supersedes_context_id is None
+            or frontmatter.get("supersedes_context_id") == request.supersedes_context_id
+        )
+        and (
+            request.context_kind is None
+            or frontmatter.get("context_kind") == request.context_kind
+        )
+        and (
+            request.memory_function is None
+            or frontmatter.get("memory_function") == request.memory_function
+        )
     )
-
-
-def is_active_status(status: object) -> bool:
-    """Return whether a lifecycle status is eligible for logical writes."""
-    return isinstance(status, str) and status.casefold() in _ACTIVE_STATUSES
 
 
 def _persisted_provenance(fields: JSONObject) -> JSONObject:
@@ -231,3 +266,15 @@ def _same_optional_text(value: object, expected: str | None) -> bool:
     if expected is None:
         return value is None
     return _same_text(value, expected)
+
+
+def _same_timestamp(value: object, expected: datetime | None) -> bool:
+    """Compare explicit instants without conflating missing and dated evidence."""
+    if expected is None:
+        return value is None
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value) == expected
+    except ValueError:
+        return False

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from app.memory.domain.event_enum.context_enums import (
     ContextGraphDirection,
@@ -23,6 +24,33 @@ from app.shared.schemas.common_schemas import (
     exclude_none_field,
     schema_list_default,
 )
+
+
+def _report_period(value: str) -> str:
+    """Accept a calendar day or the publisher's month-relative week key."""
+    date.fromisoformat(value[:7] + "-01" if "-W" in value else value)
+    return value
+
+
+def _trim_entity(value: str) -> str:
+    """Trim a bounded entity selector and reject whitespace-only input."""
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("entity must not be blank")
+    return normalized
+
+
+type ReportPeriod = Annotated[
+    str,
+    StringConstraints(pattern=r"^[0-9]{4}-[0-9]{2}-([0-9]{2}|W0[1-6])$"),
+    AfterValidator(_report_period),
+]
+
+type RecallEntity = Annotated[
+    str,
+    StringConstraints(strict=True, max_length=255),
+    AfterValidator(_trim_entity),
+]
 
 
 class ContextSearchRequest(StrictSchemaModel):
@@ -77,14 +105,15 @@ class ContextSearchRequest(StrictSchemaModel):
             description="Soft functional-memory preference in caller-provided priority order."
         ),
     ] = schema_list_default()
+    entity: Annotated[
+        RecallEntity | None,
+        Field(description="Exact entity in project-note frontmatter."),
+        exclude_none_field(),
+    ] = None
 
     @model_validator(mode="after")
     def validate_requested_scope_identities(self) -> ContextSearchRequest:
-        """Reject explicit scope lanes whose required identity is absent.
-
-        Returns:
-            Validated search request.
-        """
+        """Reject explicit scope lanes whose required identity is absent."""
         requirements = (
             (ContextScope.PROJECT, self.project, "MISSING_PROJECT"),
             (ContextScope.AGENT, self.agent_id, "MISSING_AGENT_ID"),

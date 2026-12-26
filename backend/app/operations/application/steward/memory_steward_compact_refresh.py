@@ -10,7 +10,7 @@ from app.operations.interface.schemas.operations.steward.memory_steward_compact_
     CompactRefreshDraftPayload,
     CompactSourceRefPayload,
     NextActionPayload,
-    ReadinessSummaryPayload,
+    ReadinessToolOutputPayload,
 )
 from app.shared.types.extra_types import JSONValue
 
@@ -21,33 +21,21 @@ def utc_now_text() -> str:
     Returns:
         ISO-8601 UTC timestamp ending in Z.
     """
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def refresh_compact_payload(
     project: str | None,
-    readiness: ReadinessSummaryPayload,
+    readiness: ReadinessToolOutputPayload,
     covered_to: str,
-    source_refs: Sequence[CompactSourceRefPayload] | None = None,
-    semantic_template: Mapping[str, str] | str | None = None,
-    final_markdown: str | None = None,
+    source_refs: Sequence[CompactSourceRefPayload] | None,
+    semantic_template: Mapping[str, str] | str | None,
+    final_markdown: str | None,
 ) -> CompactRefreshDraftPayload:
-    """Build a validated CURRENT compact refresh draft.
-
-    Args:
-        project: Optional project filter for the compact.
-        readiness: Validated readiness evidence.
-        covered_to: Coverage end timestamp.
-        source_refs: Optional project-specific source references.
-        semantic_template: Optional section content supplied by the project.
-        final_markdown: Optional final agent-edited body.
-
-    Returns:
-        Validated compact refresh draft.
-    """
+    """Build a validated CURRENT compact refresh draft."""
     previous_id = readiness.current_memory_compact.id
     previous_updated_at = readiness.current_memory_compact.updated_at
-    covered_from = previous_updated_at if previous_updated_at else covered_to
+    covered_from = previous_updated_at or covered_to
     selected_source_refs = tuple(
         source_refs
         if source_refs is not None
@@ -76,18 +64,10 @@ def refresh_compact_payload(
 
 
 def refresh_source_refs(
-    previous_id: JSONValue | None,
+    previous_id: str | None,
     covered_to: str,
 ) -> list[CompactSourceRefPayload]:
-    """Build source references for a compact refresh draft.
-
-    Args:
-        previous_id: Optional previous CURRENT compact id.
-        covered_to: Coverage end timestamp.
-
-    Returns:
-        Validated source reference payloads.
-    """
+    """Build source references for a compact refresh draft."""
     refs: list[CompactSourceRefPayload] = [
         CompactSourceRefPayload(
             source_type="memory_steward_readiness",
@@ -96,7 +76,7 @@ def refresh_source_refs(
             detail_path="/operations/memory-steward/readiness",
         )
     ]
-    if isinstance(previous_id, str) and previous_id:
+    if previous_id:
         refs.insert(
             0,
             CompactSourceRefPayload(
@@ -111,25 +91,13 @@ def refresh_source_refs(
 
 def refresh_markdown_body(
     project: str | None,
-    readiness: ReadinessSummaryPayload,
+    readiness: ReadinessToolOutputPayload,
     covered_from: JSONValue,
     covered_to: str,
-    source_refs: Sequence[CompactSourceRefPayload] | None = None,
-    semantic_template: Mapping[str, str] | str | None = None,
+    source_refs: Sequence[CompactSourceRefPayload],
+    semantic_template: Mapping[str, str] | str | None,
 ) -> str:
-    """Build markdown body for a CURRENT compact refresh.
-
-    Args:
-        project: Optional project filter for the compact.
-        readiness: Validated readiness evidence.
-        covered_from: Coverage start timestamp or JSON value.
-        covered_to: Coverage end timestamp.
-        source_refs: Source references whose facts may be cited.
-        semantic_template: Optional project-specific section content.
-
-    Returns:
-        Markdown body for the refresh compact.
-    """
+    """Build markdown body for a CURRENT compact refresh."""
     if isinstance(semantic_template, str):
         return semantic_template
     project_text = project or "default"
@@ -137,7 +105,6 @@ def refresh_markdown_body(
     action_lines = next_action_markdown_lines(readiness.next_actions)
     compact = readiness.current_memory_compact
     rag = readiness.rag
-    selected_source_refs = tuple(source_refs or ())
     template_sections = {
         key.lower().replace(" ", "_"): value
         for key, value in (semantic_template or {}).items()
@@ -189,23 +156,16 @@ def refresh_markdown_body(
             f"- project: `{project_text}`",
             "",
             "## Evidence Summary",
-            *evidence_summary_lines(list(selected_source_refs)),
+            *evidence_summary_lines(source_refs),
             "",
         ]
     )
 
 
 def evidence_summary_lines(
-    source_refs: list[CompactSourceRefPayload],
+    source_refs: Sequence[CompactSourceRefPayload],
 ) -> list[str]:
-    """Render source-ref-linked evidence summary lines.
-
-    Args:
-        source_refs: Source refs that will be attached to the refresh compact.
-
-    Returns:
-        Evidence Summary markdown lines mentioning source ids, titles, and paths.
-    """
+    """Render source-ref-linked evidence summary lines."""
     return [
         (
             f"- `{source_ref.source_id}` — {source_ref.title}; "
@@ -218,14 +178,7 @@ def evidence_summary_lines(
 def next_action_markdown_lines(
     next_actions: tuple[NextActionPayload, ...],
 ) -> list[str]:
-    """Render next actions as compact markdown bullet lines.
-
-    Args:
-        next_actions: Validated next action payloads.
-
-    Returns:
-        Markdown bullet lines.
-    """
+    """Render next actions as compact markdown bullet lines."""
     if not next_actions:
         return ["- No immediate Memory Steward actions required."]
     return [

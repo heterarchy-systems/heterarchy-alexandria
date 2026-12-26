@@ -54,26 +54,12 @@ class BudgetedMarkdown:
         return 1 if self._lines else 0
 
     def fits(self, text: str) -> bool:
-        """Return whether one appended line would stay within budget.
-
-        Args:
-            text: Candidate line to append.
-
-        Returns:
-            Whether appending the line keeps the render within budget.
-        """
+        """Return whether one appended line would stay within budget."""
         cost = len(text.encode("utf-8")) + self.append_overhead()
         return cost <= self.remaining()
 
     def fits_all(self, lines: Sequence[str]) -> bool:
-        """Return whether a block of appended lines would stay within budget.
-
-        Args:
-            lines: Candidate lines appended together.
-
-        Returns:
-            Whether appending all lines keeps the render within budget.
-        """
+        """Return whether a block of appended lines would stay within budget."""
         if not lines:
             return True
         cost = sum(len(line.encode("utf-8")) + 1 for line in lines)
@@ -91,23 +77,12 @@ class BudgetedMarkdown:
         self._lines.append(text)
 
     def render(self) -> str:
-        """Return the rendered markdown.
-
-        Returns:
-            Rendered brief text within the byte budget.
-        """
+        """Return the rendered markdown."""
         return "\n".join(self._lines)
 
 
 def parse_sections(content: str) -> list[BriefSection]:
-    """Parse chunk content into HANDOFF-style markdown sections.
-
-    Args:
-        content: Chunk content to parse.
-
-    Returns:
-        Sections in source order; unheaded content becomes one section.
-    """
+    """Parse chunk content into HANDOFF-style markdown sections."""
     sections: list[BriefSection] = []
     heading = ""
     body_lines: list[str] = []
@@ -128,15 +103,7 @@ def parse_sections(content: str) -> list[BriefSection]:
 
 
 def delivery_order(sections: list[BriefSection]) -> list[BriefSection]:
-    """Order sections core-first while preserving source order otherwise.
-
-    Args:
-        sections: Parsed sections in source order.
-
-    Returns:
-        Sections ordered goal, constraints, unconfirmed, next actions, then
-        the remaining sections in source order.
-    """
+    """Order sections core-first while preserving source order otherwise."""
     ranked = [
         (_core_rank(section.heading), index, section)
         for index, section in enumerate(sections)
@@ -147,9 +114,6 @@ def delivery_order(sections: list[BriefSection]) -> list[BriefSection]:
 
 def _core_rank(heading: str) -> int | None:
     """Return the core-priority rank of one section heading.
-
-    Args:
-        heading: Section heading to classify.
 
     Returns:
         Core rank, or None when the section is supplementary.
@@ -166,7 +130,6 @@ def append_frame(render: BudgetedMarkdown, text: str) -> None:
 
     Args:
         render: Budgeted renderer shared by the whole brief.
-        text: Structural line to append.
     """
     if render.fits(text):
         render.append(text)
@@ -180,7 +143,6 @@ def truncate_to_bytes(text: str, max_bytes: int) -> str:
     """Return the longest utf-8-safe prefix of one text.
 
     Args:
-        text: Text to truncate.
         max_bytes: Maximum utf-8 byte count of the prefix.
 
     Returns:

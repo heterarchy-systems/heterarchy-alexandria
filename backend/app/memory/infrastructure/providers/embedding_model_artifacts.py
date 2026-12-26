@@ -28,17 +28,14 @@ def stream_embedding_model_artifacts(
     """Stream a pinned snapshot, importing HTTP acquisition only after a cache miss.
 
     Args:
-        cache_dir: Explicit cache root supplied by the provider.
-        config: Captured environment settings and token-file location.
         sink: Caller-owned builder that receives named assets and bounded chunks.
-
-    Returns:
-        The validated pinned model revision.
     """
     try:
         cache_root = _resolve_cache_root(cache_dir, config)
         with ArtifactCache(cache_root) as cache:
-            revision = cache.reader.stream_complete_snapshot(sink)
+            revision = cache.reader.stream_complete_snapshot(
+                sink, expected_revision=None
+            )
             if revision is not None:
                 return revision
             from app.memory.infrastructure.providers.embedding_model_artifact_acquisition import (

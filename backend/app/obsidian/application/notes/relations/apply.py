@@ -25,6 +25,8 @@ from app.obsidian.application.notes.relations.mapping import (
     degraded_commit_result,
 )
 from app.obsidian.application.notes.relations.obsidian_relation_mutation_service import (
+    ExpectedSourceHash,
+    ForceUnchecked,
     ObsidianRelationMutationService,
     relation_present,
 )
@@ -88,12 +90,8 @@ class RelationApplyCoordinator:
 
         Args:
             note_service: Canonical note mutation owner and source reader.
-            graph_projection_rebuild_service: Existing graph projection rebuild owner.
             graph_service: Existing directed relation read owner.
-            graph_reader: Existing active projection read authority.
             index_maintenance_coordinator: Shared operation serialization owner.
-            commit_projection: Existing SQLAlchemy projection commit callback.
-            rollback_projection: Existing SQLAlchemy projection rollback callback.
         """
         self._note_service = note_service
         self._graph_projection_rebuild_service = graph_projection_rebuild_service
@@ -118,13 +116,8 @@ class RelationApplyCoordinator:
         """Apply a normalized, validated request within its one shared lease.
 
         Args:
-            request: Normalized and validated relation intent.
             request_hash: Stable hash of the closed request identity.
-            checkpoint_key: Durable replay key derived by the public service.
             store: One invocation-owned relation checkpoint store.
-
-        Returns:
-            Completed, replayed, or degraded relation evidence.
         """
         async with self._index_maintenance_coordinator.operation(
             "obsidian_relate",
@@ -132,7 +125,7 @@ class RelationApplyCoordinator:
         ):
             checkpoint = await load_checkpoint(store, checkpoint_key)
             if checkpoint is not None and checkpoint.request_hash != request_hash:
-                raise ObsidianIdempotencyConflictError()
+                raise ObsidianIdempotencyConflictError
             source = await self._note_service.reader.read_note(
                 note_id=request.source_note_id
             )
@@ -145,93 +138,34 @@ class RelationApplyCoordinator:
             ):
                 raise ObsidianWriteConflictError(
                     "OBSIDIAN_WRITE_CONFLICT: relation checkpoint source content hash "
-                    "drifted before replay"
+                    "drifted before replay",
+                    current_content_hash=None,
                 )
 
-            source_link_exists = relation_present(source, target, request.relation)
-            if checkpoint is not None and not source_link_exists:
-                raise ObsidianWriteConflictError(
-                    "OBSIDIAN_WRITE_CONFLICT: recorded source relationship is absent; "
-                    "durable recovery is required before another mutation"
-                )
-            if checkpoint is not None and source_link_exists:
-                verification = await self._graph_verifier.verify(
-                    source_note_id=source.note_id,
-                    target_note_id=target.note_id,
-                    relation=request.relation,
-                )
-                if (
-                    checkpoint.result.completion_status
-                    in {
-                        ObsidianRelateCompletionStatus.COMPLETED,
-                        ObsidianRelateCompletionStatus.REPLAYED,
-                    }
-                    and not verification.warnings
-                    and verification.source_related
-                    and verification.target_related
-                    and verification.edge_id is not None
-                ):
-                    replay = replace(
-                        checkpoint.result,
-                        completion_status=ObsidianRelateCompletionStatus.REPLAYED,
-                        replayed=True,
-                        source_path=source.relative_path,
-                        target_path=target.relative_path,
-                        content_hash=source.content_hash,
-                        graph_edge_id=verification.edge_id,
-                        projection_run_id=verification.projection_run_id,
-                        graph_projection_status=verification.projection_status,
-                        source_link_verified=True,
-                        target_backlink_verified=verification.target_related,
-                        related_notes_verified=verification.source_related,
-                    )
-                    await save_checkpoint(
-                        store,
-                        checkpoint_key,
-                        replace(checkpoint, result=replay),
-                    )
-                    return replay
-
+            linked = relation_present(source, target, request.relation)
             write_result: ObsidianNoteWriteResult | None = None
             mutation_resolved_after_error = False
-            projection_committed = False
-            if not source_link_exists:
-                try:
-                    write_result = await self._relation_mutation.relate(
-                        source=source,
-                        target=target,
-                        relation=request.relation,
-                        expected_source_hash=request.expected_source_hash,
+            if checkpoint is not None:
+                if not linked:
+                    raise ObsidianWriteConflictError(
+                        "OBSIDIAN_WRITE_CONFLICT: recorded source relationship is "
+                        "absent; durable recovery is required before another mutation",
+                        current_content_hash=None,
                     )
-                except Exception:
-                    try:
-                        source_after = await self._note_service.reader.read_note(
-                            note_id=request.source_note_id
-                        )
-                        validate_source_hash(request, source_after.content_hash)
-                    except Exception:
-                        await self._rollback_after_projection_failure()
-                        raise
-                    if not relation_present(source_after, target, request.relation):
-                        await self._rollback_after_projection_failure()
-                        raise
-                    source = source_after
-                    source_link_exists = True
-                    mutation_resolved_after_error = True
-                else:
-                    source = await self._note_service.reader.read_note(
-                        note_id=request.source_note_id
+                replay = await self._verified_replay(checkpoint, source, target)
+                if replay is not None:
+                    await save_checkpoint(
+                        store, checkpoint_key, replace(checkpoint, result=replay)
                     )
-                    if not relation_present(source, target, request.relation):
-                        await self._rollback_after_projection_failure()
-                        raise ObsidianDomainError(
-                            "RELATE_READBACK_FAILED: source relation was not persisted"
-                        )
-                    source_link_exists = True
+                    return replay
+            elif not linked:
+                source, write_result = await self._write_relation(
+                    request, source, target
+                )
+                mutation_resolved_after_error = write_result is None
 
             try:
                 await self._commit_projection()
-                projection_committed = True
             except Exception as exc:
                 await self._rollback_after_projection_failure()
                 source_after = await self._note_service.reader.read_note(
@@ -248,8 +182,8 @@ class RelationApplyCoordinator:
                         code=RelationIssueCode.PROJECTION_COMMIT_FAILED,
                         cause=f"{type(exc).__name__}: {exc}",
                         affected_capability=RelationIssueCapability.METADATA_AND_EDGE_INDEX,
-                        retryable=True,
                         safe_next_action="replay the same idempotency key after database readiness recovers",
+                        recovery_run_id=None,
                     ),
                 )
                 await save_checkpoint(
@@ -273,15 +207,15 @@ class RelationApplyCoordinator:
                         code=RelationIssueCode.MUTATION_OUTCOME_RESOLVED,
                         cause="the canonical write raised before its durable outcome was known",
                         affected_capability=RelationIssueCapability.CANONICAL_RELATION_WRITE,
-                        retryable=True,
                         safe_next_action="read the source relation and replay the same idempotency key",
+                        recovery_run_id=None,
                     )
                 )
 
             rebuild_report = None
             try:
                 rebuild_report = await self._graph_projection_rebuild_service.rebuild(
-                    trigger="note_relate",
+                    operation_name="graph_projection_rebuild:note_relate",
                 )
             except Exception as exc:
                 warnings.append(
@@ -289,8 +223,8 @@ class RelationApplyCoordinator:
                         code=RelationIssueCode.GRAPH_PROJECTION_REBUILD_FAILED,
                         cause=f"{type(exc).__name__}: {exc}",
                         affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
-                        retryable=True,
                         safe_next_action="retry the same idempotency key after graph readiness recovers",
+                        recovery_run_id=None,
                     )
                 )
 
@@ -299,15 +233,14 @@ class RelationApplyCoordinator:
                 await self._commit_projection()
             except Exception as exc:
                 final_commit_failed = True
-                if projection_committed:
-                    await self._rollback_after_projection_failure()
+                await self._rollback_after_projection_failure()
                 warnings.append(
                     issue(
                         code=RelationIssueCode.DERIVED_INDEX_COMMIT_FAILED,
                         cause=f"{type(exc).__name__}: {exc}",
                         affected_capability=RelationIssueCapability.METADATA_AND_EDGE_INDEX,
-                        retryable=True,
                         safe_next_action="replay the same idempotency key after database readiness recovers",
+                        recovery_run_id=None,
                     )
                 )
                 try:
@@ -320,8 +253,8 @@ class RelationApplyCoordinator:
                             code=RelationIssueCode.DERIVED_INDEX_READBACK_FAILED,
                             cause=f"{type(readback_exc).__name__}: {readback_exc}",
                             affected_capability=RelationIssueCapability.METADATA_AND_EDGE_INDEX,
-                            retryable=True,
                             safe_next_action="replay the same idempotency key after source read readiness recovers",
+                            recovery_run_id=None,
                         )
                     )
 
@@ -337,7 +270,6 @@ class RelationApplyCoordinator:
                         code=RelationIssueCode.GRAPH_PROJECTION_REBUILD_FAILED,
                         cause="the graph projection rebuild did not activate a new snapshot",
                         affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
-                        retryable=True,
                         safe_next_action="retry the same idempotency key after graph readiness recovers",
                         recovery_run_id=rebuild_report.run_id,
                     )
@@ -351,7 +283,6 @@ class RelationApplyCoordinator:
                             "were reported during graph projection rebuild"
                         ),
                         affected_capability=RelationIssueCapability.GRAPH_PROJECTION,
-                        retryable=True,
                         safe_next_action="inspect graph diagnostics; the requested edge remains independently verified",
                         recovery_run_id=rebuild_report.run_id,
                     )
@@ -359,12 +290,11 @@ class RelationApplyCoordinator:
 
             result = build_final_relation_result(
                 request=request,
-                checkpoint=checkpoint,
+                replayed=checkpoint is not None,
                 source=source,
                 target=target,
                 write_result=write_result,
                 mutation_resolved_after_error=mutation_resolved_after_error,
-                source_link_exists=source_link_exists,
                 final_commit_failed=final_commit_failed,
                 verification=verification,
                 rebuild_report=rebuild_report,
@@ -380,6 +310,89 @@ class RelationApplyCoordinator:
             )
             await save_checkpoint(store, checkpoint_key, checkpoint)
             return result
+
+    async def _verified_replay(
+        self,
+        checkpoint: ObsidianRelateCheckpoint,
+        source: ObsidianNote,
+        target: ObsidianNote,
+    ) -> ObsidianRelateResult | None:
+        """Return the recorded outcome only while its graph evidence still holds."""
+        verification = await self._graph_verifier.verify(
+            source_note_id=source.note_id,
+            target_note_id=target.note_id,
+            relation=checkpoint.relation,
+        )
+        if (
+            checkpoint.result.completion_status
+            not in {
+                ObsidianRelateCompletionStatus.COMPLETED,
+                ObsidianRelateCompletionStatus.REPLAYED,
+            }
+            or verification.warnings
+            or not verification.source_related
+            or not verification.target_related
+            or verification.edge_id is None
+        ):
+            return None
+        return replace(
+            checkpoint.result,
+            completion_status=ObsidianRelateCompletionStatus.REPLAYED,
+            replayed=True,
+            source_path=source.relative_path,
+            target_path=target.relative_path,
+            content_hash=source.content_hash,
+            graph_edge_id=verification.edge_id,
+            projection_run_id=verification.projection_run_id,
+            graph_projection_status=verification.projection_status,
+            source_link_verified=True,
+            target_backlink_verified=True,
+            related_notes_verified=True,
+        )
+
+    async def _write_relation(
+        self,
+        request: ObsidianRelateRequest,
+        source: ObsidianNote,
+        target: ObsidianNote,
+    ) -> tuple[ObsidianNote, ObsidianNoteWriteResult | None]:
+        """Write the link and read it back.
+
+        The write result is None when the write raised but the link is durable.
+        """
+        try:
+            write_result = await self._relation_mutation.relate(
+                source=source,
+                target=target,
+                relation=request.relation,
+                cas_fence=(
+                    ForceUnchecked()
+                    if request.expected_source_hash is None
+                    else ExpectedSourceHash(sha256=request.expected_source_hash)
+                ),
+            )
+        except Exception:
+            try:
+                source_after = await self._note_service.reader.read_note(
+                    note_id=request.source_note_id
+                )
+                validate_source_hash(request, source_after.content_hash)
+            except Exception:
+                await self._rollback_after_projection_failure()
+                raise
+            if not relation_present(source_after, target, request.relation):
+                await self._rollback_after_projection_failure()
+                raise
+            return source_after, None
+        source_after = await self._note_service.reader.read_note(
+            note_id=request.source_note_id
+        )
+        if not relation_present(source_after, target, request.relation):
+            await self._rollback_after_projection_failure()
+            raise ObsidianDomainError(
+                "RELATE_READBACK_FAILED: source relation was not persisted"
+            )
+        return source_after, write_result
 
     async def _rollback_after_projection_failure(self) -> None:
         """Preserve the original failure when transaction rollback also fails."""

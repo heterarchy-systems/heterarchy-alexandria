@@ -13,7 +13,6 @@ from app.memory.application.integration.obsidian_context_read_mapper import (
 from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_mapping import (
     context_record_from_obsidian_row,
-    metadata_note_from_model,
 )
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
     context_content_hash,
@@ -47,6 +46,7 @@ def test_non_context_note_derives_context_projection_content_hash() -> None:
         size_bytes=len(body.encode("utf-8")),
         modified_at=indexed_at,
         indexed_at=indexed_at,
+        source_hash=None,
     )
 
     mapped = context_record_from_obsidian_note(note)
@@ -126,6 +126,7 @@ def test_non_context_note_uses_generalized_projection_identity(
         size_bytes=len(body.encode("utf-8")),
         modified_at=indexed_at,
         indexed_at=indexed_at,
+        source_hash=None,
     )
 
     mapped = context_record_from_obsidian_note(note)
@@ -161,6 +162,7 @@ def test_context_note_keeps_fail_closed_content_hash_validation() -> None:
         size_bytes=len(body.encode("utf-8")),
         modified_at=indexed_at,
         indexed_at=indexed_at,
+        source_hash=None,
     )
 
     try:
@@ -196,6 +198,7 @@ def test_unindexed_archived_source_does_not_invent_archive_timestamp() -> None:
         size_bytes=len(body.encode("utf-8")),
         modified_at=modified_at,
         indexed_at=None,
+        source_hash=None,
     )
 
     mapped = context_record_from_obsidian_note(note)
@@ -243,6 +246,7 @@ def test_context_read_projection_preserves_canonical_temporal_metadata() -> None
         size_bytes=len(body.encode("utf-8")),
         modified_at=recorded_at,
         indexed_at=recorded_at,
+        source_hash=None,
     )
 
     context = context_record_from_obsidian_note(note)
@@ -289,8 +293,6 @@ def test_metadata_only_projection_skips_ffi_rehash_and_uses_fallback_summary(
         modified_at=indexed_at,
         indexed_at=indexed_at,
     )
-    meta_note = metadata_note_from_model(context_row)
-    assert meta_note.body == ""
 
     mapped = context_record_from_obsidian_row(
         context_row,
@@ -317,6 +319,7 @@ def test_metadata_only_projection_skips_ffi_rehash_and_uses_fallback_summary(
         size_bytes=64,
         modified_at=indexed_at,
         indexed_at=indexed_at,
+        source_hash=None,
     )
     mapped_plan = context_record_from_obsidian_note(
         non_context_note,
@@ -347,8 +350,9 @@ def test_metadata_only_projection_skips_ffi_rehash_and_uses_fallback_summary(
         size_bytes=32,
         modified_at=indexed_at,
         indexed_at=indexed_at,
+        source_hash=None,
     )
-    with pytest.raises(ValueError, match="^INVALID_CONTENT_HASH:"):
+    with pytest.raises(ValueError, match=r"^INVALID_CONTENT_HASH:"):
         context_record_from_obsidian_note(
             mismatched_context_note,
             verify_body_hash=False,

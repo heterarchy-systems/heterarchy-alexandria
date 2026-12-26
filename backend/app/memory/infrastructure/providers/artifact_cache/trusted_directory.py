@@ -63,9 +63,6 @@ class TrustedModelDirectory:
 
         Args:
             create: Create the configured root and model directory if absent.
-
-        Returns:
-            A borrowed model directory descriptor, or None when absent.
         """
         if self._model_fd is not None:
             self.assert_model_entry()
@@ -122,12 +119,11 @@ class TrustedModelDirectory:
         components: tuple[str, ...],
         *,
         create: bool,
-        expected: DirectoryEvidence | None = None,
+        expected: DirectoryEvidence | None,
     ) -> tuple[int, DirectoryEvidence] | None:
         """Open a chain below the model directory and capture each identity.
 
         Args:
-            components: Lexical directory components below the model directory.
             create: Create missing components with private permissions.
             expected: Optional evidence that every opened component must match.
 
@@ -170,11 +166,7 @@ class TrustedModelDirectory:
             raise
 
     def assert_directory_evidence(self, evidence: DirectoryEvidence) -> None:
-        """Reopen captured path evidence and reject directory replacement.
-
-        Args:
-            evidence: Directory path and signatures captured earlier.
-        """
+        """Reopen captured path evidence and reject directory replacement."""
         opened = self.open_directory_chain(
             evidence.components,
             create=False,
@@ -225,9 +217,6 @@ class CacheMutationLock:
 
         Args:
             model_fd: Borrowed descriptor for the held model directory.
-
-        Returns:
-            An owned lock-file descriptor.
         """
         name = LOCK_FILE_NAME
         entry = stat_child(model_fd, name)

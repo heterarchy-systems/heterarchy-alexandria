@@ -34,10 +34,6 @@ class IObsidianGraphProjectionWriter(ABC):
 
         Args:
             run_id: Stable nonblank application-owned run id.
-            projection_version: Positive projection contract version being activated.
-            projection: Complete healthy graph projection snapshot.
-            issue_counts: Counted non-fatal diagnostics for the activated run.
-            issue_details: Sorted edge-level diagnostic details for the activated run.
         """
 
 
@@ -58,36 +54,17 @@ class IObsidianGraphProjectionReader(ABC):
         note_id: str,
         limit: int,
     ) -> tuple[ObsidianGraphRelatedNote, ...]:
-        """Return stable ranked one-hop relations from the active projection.
-
-        Args:
-            note_id: Stable note id whose neighbors should be expanded.
-            limit: Maximum number of related notes to return.
-
-        Returns:
-            Ranked active-projection relations.
-        """
+        """Return stable ranked one-hop relations from the active projection."""
 
     @abstractmethod
     async def context_evidence(
         self,
         note_ids: tuple[str, ...],
     ) -> tuple[ObsidianGraphContextEvidence, ...]:
-        """Return active-run edges limited to the recalled context ids.
-
-        Args:
-            note_ids: Recalled context ids allowed to appear in evidence.
-
-        Returns:
-            Active-run evidence whose endpoints are both allowed.
-        """
+        """Return active-run edges limited to the recalled context ids."""
 
     async def snapshot(self) -> ObsidianGraphProjection:
-        """Return the active projection for graph consumers.
-
-        Returns:
-            Current active nodes and edges ordered by stable identity.
-        """
+        """Return the active projection for graph consumers."""
         return (await self.state()).projection
 
     @abstractmethod
@@ -100,23 +77,14 @@ class IObsidianGraphProjectionReader(ABC):
         """Return the bounded undirected k-hop subgraph around seed note ids.
 
         Args:
-            seed_note_ids: Starting note identities for bounded BFS expansion.
-            max_depth: Maximum undirected hop distance from seed notes.
             extra_note_ids: Additional note identities always included in the subgraph.
-
-        Returns:
-            Induced active subgraph over visited neighborhood and extra notes.
         """
 
     @abstractmethod
     async def issue_details(
         self,
     ) -> tuple[str | None, tuple[ObsidianGraphIssueDetail, ...]]:
-        """Return the active projection run id and cached edge-level issue details.
-
-        Returns:
-            Pair of active projection run id and sorted cached issue details.
-        """
+        """Return the active projection run id and cached edge-level issue details."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,10 +7,8 @@ from threading import Event
 
 import anyio
 import pytest
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
 from app.shared.infrastructure.critical_task import run_critical_sync
 
 
@@ -120,7 +118,7 @@ def test_anyio_cancel_scope_drains_worker_before_scope_catches_cancellation() ->
         competitor_acquired = anyio.Event()
         scope_exited = anyio.Event()
         scope = anyio.CancelScope()
-        coordinator = IndexMaintenanceCoordinator()
+        coordinator = create_test_index_maintenance_coordinator()
 
         def operation() -> None:
             started.set()

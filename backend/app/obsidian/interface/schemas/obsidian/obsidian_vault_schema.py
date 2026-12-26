@@ -9,9 +9,6 @@ from pydantic import Field
 from app.obsidian.application.service.vault.obsidian_vault_reindex_service import (
     ObsidianVaultReindexReport,
 )
-from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianReindexResult,
-)
 from app.obsidian.interface.schemas.obsidian.graph.obsidian_graph_projection_schema import (
     ObsidianGraphProjectionRebuildResponse,
 )
@@ -47,41 +44,14 @@ class ObsidianReindexResponse(StrictSchemaModel):
     graph_projection: Annotated[
         ObsidianGraphProjectionRebuildResponse | None,
         Field(description="Graph projection for this Obsidian reindex response."),
-    ] = None
-
-    @classmethod
-    def from_entity(cls, result: ObsidianReindexResult) -> ObsidianReindexResponse:
-        """Create schema from entity.
-
-        Args:
-            result: Domain reindex result.
-
-        Returns:
-            HTTP response schema.
-        """
-        return cls(
-            files_seen=result.files_seen,
-            files_indexed=result.files_indexed,
-            files_skipped=result.files_skipped,
-            stale_marked=result.stale_marked,
-            errors=list(result.errors),
-            skip_reasons=result.skip_reasons,
-            edge_targets_resolved=result.edge_targets_resolved,
-        )
+    ]
 
     @classmethod
     def from_reindex_report(
         cls,
         report: ObsidianVaultReindexReport,
     ) -> ObsidianReindexResponse:
-        """Create schema from a public composite reindex report.
-
-        Args:
-            report: Combined PostgreSQL and PostgreSQL graph projection report.
-
-        Returns:
-            HTTP response schema with fresh graph projection evidence.
-        """
+        """Create schema from a public composite reindex report."""
         result = report.vault_index
         return cls(
             files_seen=result.files_seen,

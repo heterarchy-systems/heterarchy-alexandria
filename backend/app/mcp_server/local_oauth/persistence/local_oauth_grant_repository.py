@@ -27,11 +27,6 @@ class LocalOAuthGrantRepository:
     """Persist OAuth authorization-code and token-family lifecycle state."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
-        """Create the OAuth repository.
-
-        Args:
-            session_factory: Async SQLAlchemy session factory.
-        """
         self._session_factory = session_factory
 
     async def get_authorization_code(
@@ -43,7 +38,6 @@ class LocalOAuthGrantRepository:
         """Load one active authorization code by its hashed lookup key.
 
         Args:
-            raw_code: Opaque authorization code value presented by the client.
             code_hash: SHA-256 hex digest of the authorization code for DB lookup.
             now: Current Unix epoch timestamp in seconds for expiry validation.
 
@@ -141,9 +135,7 @@ class LocalOAuthGrantRepository:
         """Load one active opaque token by its hashed lookup key.
 
         Args:
-            raw_token: Opaque bearer or refresh token presented by the caller.
             token_hash: SHA-256 hex digest of the presented token.
-            token_kind: Expected token kind (access or refresh).
             now: Current Unix epoch timestamp in seconds for expiry checks.
 
         Returns:
@@ -184,7 +176,6 @@ class LocalOAuthGrantRepository:
             old_refresh_hash: SHA-256 hex digest of the presented refresh token.
             access_token_hash: SHA-256 hex digest of the replacement access token.
             refresh_token_hash: SHA-256 hex digest of the replacement refresh token.
-            scopes: Requested scope tuple validated as a subset of granted scopes.
             access_expires_at: Replacement access token expiration Unix epoch in seconds.
             refresh_expires_at: Replacement refresh token expiration Unix epoch in seconds.
             now: Current Unix epoch timestamp in seconds.
@@ -275,8 +266,6 @@ def _add_token_pair(
     Args:
         session: Active async database session owning the mutation transaction.
         client_id: Registered OAuth client identifier owning the token family.
-        scopes: Granted OAuth scope strings persisted on both token rows.
-        resource: Protected MCP resource URI bound to the token pair.
         family_id: Shared token-family identifier for rotation and revocation.
         access_token_hash: SHA-256 hex digest of the issued access token.
         refresh_token_hash: SHA-256 hex digest of the issued refresh token.

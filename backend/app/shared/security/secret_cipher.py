@@ -78,12 +78,6 @@ class SecretCipher:
         Local development gets a stable development key so tests and smoke runs work
         without extra setup. Stage/prod fail closed if SERVICE_SECRET_ENCRYPTION_KEY is
         missing.
-
-        Args:
-            settings: Primitive cipher settings.
-
-        Returns:
-            SecretCipher: Configured cipher.
         """
         configured_key = settings.secret_encryption_key
         if configured_key:

@@ -20,15 +20,4 @@ class ObsidianGraphEdgeComputeProvider(ABC):
         frontmatter: JSONObject,
         body: str,
     ) -> list[ObsidianEdgeIndex]:
-        """Build note edges.
-
-        Args:
-            note_id: Stable source note identity.
-            relative_path: Vault-relative source path.
-            alexandria_root: Managed Alexandria root.
-            frontmatter: Normalized note frontmatter.
-            body: Normalized Markdown body.
-
-        Returns:
-            Deterministic edge indexes.
-        """
+        """Build note edges."""

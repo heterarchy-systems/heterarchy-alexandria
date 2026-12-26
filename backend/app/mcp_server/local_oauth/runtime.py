@@ -22,9 +22,7 @@ from app.mcp_server.local_oauth.provider_connections import (
 from app.mcp_server.local_oauth.repository import (
     create_local_mcp_oauth_repositories,
 )
-from app.mcp_server.type_validate.oauth.config_contracts import (
-    LocalMcpOAuthRuntimeConfig,
-)
+from app.mcp_server.type_validate.oauth.config_contracts import LocalOAuth2Settings
 from app.shared.infrastructure.database import Database
 from app.shared.security.secret_cipher import SecretCipher
 
@@ -40,25 +38,21 @@ class LocalMcpOAuthRuntime:
 
 
 def build_local_mcp_oauth_runtime(
-    config: LocalMcpOAuthRuntimeConfig,
+    config: LocalOAuth2Settings,
     database: Database,
     secret_cipher: SecretCipher,
 ) -> LocalMcpOAuthRuntime:
-    """Build self-hosted OAuth runtime from validated application settings.
+    """Build self-hosted OAuth runtime from validated local OAuth2 settings.
 
     Args:
-        config: Validated application configuration in local OAuth mode.
+        config: Validated non-null local OAuth2 settings.
         database: Lifecycle-owned database resource.
-        secret_cipher: AES-GCM cipher for dynamic client secrets.
-
-    Returns:
-        Local OAuth provider and FastMCP settings.
     """
-    issuer = config.mcp_oauth_issuer or ""
-    resource = config.mcp_oauth_resource or ""
-    approval_key = config.mcp_local_approval_key_value()
-    required_scopes = config.mcp_oauth_required_scopes()
-    default_scopes = config.mcp_local_oauth_default_scopes()
+    issuer = config.issuer
+    resource = config.resource
+    approval_key = config.approval_key
+    required_scopes = config.required_scopes
+    default_scopes = config.default_scopes
     repositories = create_local_mcp_oauth_repositories(
         session_factory=database.session_factory()
     )
@@ -67,14 +61,12 @@ def build_local_mcp_oauth_runtime(
         resource_url=resource,
         required_scopes=required_scopes,
         default_scopes=default_scopes,
-        access_token_ttl_seconds=config.mcp_local_access_token_ttl_seconds,
-        refresh_token_ttl_seconds=config.mcp_local_refresh_token_ttl_seconds,
-        authorization_code_ttl_seconds=(
-            config.mcp_local_authorization_code_ttl_seconds
-        ),
-        approval_ttl_seconds=config.mcp_local_approval_ttl_seconds,
-        pairing_code_ttl_seconds=config.mcp_local_pairing_code_ttl_seconds,
-        max_approval_attempts=config.mcp_local_max_approval_attempts,
+        access_token_ttl_seconds=config.access_token_ttl_seconds,
+        refresh_token_ttl_seconds=config.refresh_token_ttl_seconds,
+        authorization_code_ttl_seconds=config.authorization_code_ttl_seconds,
+        approval_ttl_seconds=config.approval_ttl_seconds,
+        pairing_code_ttl_seconds=config.pairing_code_ttl_seconds,
+        max_approval_attempts=config.max_approval_attempts,
         approval_key=approval_key,
     )
     provider = LocalMcpOAuthProvider(

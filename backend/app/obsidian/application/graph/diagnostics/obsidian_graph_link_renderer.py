@@ -17,15 +17,7 @@ from app.shared.types.extra_types import JSONObject
 
 
 def add_or_update_alexandria_links_section(body: str, frontmatter: JSONObject) -> str:
-    """Render relation frontmatter as a managed body wikilink section.
-
-    Args:
-        body: Existing Markdown body.
-        frontmatter: Note frontmatter containing relation fields.
-
-    Returns:
-        Body with the managed Alexandria Links section updated or appended.
-    """
+    """Render relation frontmatter as a managed body wikilink section."""
     section = _render_links_section(frontmatter)
     if not section:
         return body
@@ -40,15 +32,10 @@ def add_or_update_alexandria_links_section(body: str, frontmatter: JSONObject) -
 
 
 def _render_links_section(frontmatter: JSONObject) -> str:
-    """Render links section.
-
-    Returns:
-        Rendered links section.
-    """
     sections: list[str] = ["## Alexandria Links"]
     relation_lines = 0
     for field_name, relation in _FRONTMATTER_RELATIONS:
-        targets = list(_relation_targets(frontmatter.get(field_name)))
+        targets = list(_relation_targets(frontmatter.get(field_name), field_name=None))
         if not targets:
             continue
         lines: list[str] = []

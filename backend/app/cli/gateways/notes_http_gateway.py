@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from app.cli.gateways.gateway_url_helpers import encode_path_segment
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
-    ObsidianContextLifecycleStatus,
     ObsidianFrontmatterMode,
     ObsidianWriteMatchBy,
 )
@@ -20,9 +19,6 @@ if TYPE_CHECKING:
 
 def _strip_write_body_echo(response: JSONValue) -> JSONValue:
     """Omit full Markdown body echo on write receipts when caller supplied content.
-
-    Args:
-        response: Backend write response payload.
 
     Returns:
         Receipt without ``body`` and with ``body_omitted=True`` stamped when present.
@@ -45,32 +41,18 @@ def _build_note_write_payload(
     note_id: str | None,
     path: str | None,
     project: str | None,
-    tags: Sequence[str] | str | None,
+    tags: list[str] | None,
     status: str | None,
     source: str | None,
     frontmatter: JSONObject | None,
     frontmatter_mode: ObsidianFrontmatterMode,
-    expected_content_hash: str | None = None,
+    expected_content_hash: str | None,
 ) -> JSONObject:
     """Construct the JSON request payload for note create and update endpoints.
 
     Args:
-        title: Human-readable note title.
-        body: Markdown body content without frontmatter fences.
-        alexandria_type: Canonical Alexandria note classification.
         match_by: Exact selector matching mode (``note_id`` or ``path``).
-        note_id: Optional stable note identifier.
         path: Optional vault-relative path.
-        project: Optional project scope slug.
-        tags: Optional sequence of tags or comma-separated tag string.
-        status: Optional lifecycle status recorded in frontmatter.
-        source: Optional provenance source label.
-        frontmatter: Optional custom frontmatter mapping.
-        frontmatter_mode: Merge or replace strategy for custom frontmatter.
-        expected_content_hash: Optional compare-and-swap content hash.
-
-    Returns:
-        JSON payload dictionary matching backend write route schemas.
     """
     payload: JSONObject = {
         "title": title,
@@ -80,7 +62,7 @@ def _build_note_write_payload(
         "frontmatter_mode": frontmatter_mode.value,
     }
     if tags is not None:
-        payload["tags"] = tags if isinstance(tags, str) else list(tags)
+        payload["tags"] = [*tags]
     if status is not None:
         payload["status"] = status
     if source is not None:
@@ -102,50 +84,39 @@ class NotesCrudHttpGateway:
     """Call backend Obsidian note read, create, update, and body-patch endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize NotesCrudHttpGateway with a shared backend API client.
-
-        Args:
-            client: Backend HTTP API client.
-        """
+        """Initialize NotesCrudHttpGateway with a shared backend API client."""
         self._client = client
 
     async def read_note(
         self,
         *,
-        note_id: str | None = None,
-        path: str | None = None,
-        raw: bool = False,
+        note_id: str | None,
+        path: str | None,
+        raw: bool,
     ) -> JSONValue:
         """Read one Alexandria-managed note by id or path, optionally as raw bytes.
 
         Args:
-            note_id: Stable note identifier.
             path: Vault-relative Markdown path.
             raw: Read exact raw source even when frontmatter fails to parse.
-
-        Returns:
-            Backend JSON parsed note or raw-source read response.
 
         Raises:
             ValueError: When neither ``note_id`` nor ``path`` is supplied.
         """
         if path is None and note_id is None:
             raise ValueError("note_id or path is required")
-        if raw:
-            params: JSONObject = {"raw": True}
-            if path is not None:
-                params["path"] = path
-            if note_id is not None:
-                params["note_id"] = note_id
-            return await self._client.get("/obsidian/notes", params=params)
-        if path is not None:
+        if note_id is not None and path is None and not raw:
             return await self._client.get(
-                "/obsidian/notes",
-                params={"path": path},
+                f"/obsidian/notes/{encode_path_segment(note_id)}"
             )
-        if note_id is None:
-            raise ValueError("note_id or path is required")
-        return await self._client.get(f"/obsidian/notes/{encode_path_segment(note_id)}")
+        params: JSONObject = {}
+        if raw:
+            params["raw"] = True
+        if path is not None:
+            params["path"] = path
+        if raw and note_id is not None:
+            params["note_id"] = note_id
+        return await self._client.get("/obsidian/notes", params=params)
 
     async def create_note(
         self,
@@ -154,30 +125,19 @@ class NotesCrudHttpGateway:
         body: str,
         alexandria_type: AlexandriaNoteType,
         match_by: ObsidianWriteMatchBy,
-        note_id: str | None = None,
-        path: str | None = None,
-        project: str | None = None,
-        tags: Sequence[str] | str | None = None,
-        status: str = ObsidianContextLifecycleStatus.ACTIVE.value,
-        source: str = "cli",
-        frontmatter: JSONObject | None = None,
-        frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
+        note_id: str | None,
+        path: str | None,
+        project: str | None,
+        tags: list[str] | None,
+        status: str,
+        source: str,
+        frontmatter: JSONObject | None,
+        frontmatter_mode: ObsidianFrontmatterMode,
     ) -> JSONValue:
         """Create one managed note without echoing body bytes.
 
         Args:
-            title: Human-readable note title.
-            body: Markdown body content without frontmatter fences.
-            alexandria_type: Canonical Alexandria note classification.
-            match_by: Selector matching mode guarding against collisions.
-            note_id: Optional stable note identifier.
             path: Optional vault-relative destination path.
-            project: Optional project scope slug.
-            tags: Optional tags sequence or comma-separated string.
-            status: Initial lifecycle status recorded in frontmatter.
-            source: Provenance source label recorded in frontmatter.
-            frontmatter: Optional custom frontmatter mapping.
-            frontmatter_mode: Frontmatter merge strategy.
 
         Returns:
             Backend JSON create response with ``body`` omitted when echoed.
@@ -195,116 +155,92 @@ class NotesCrudHttpGateway:
             source=source,
             frontmatter=frontmatter,
             frontmatter_mode=frontmatter_mode,
+            expected_content_hash=None,
         )
         response = await self._client.post("/obsidian/notes/create", payload)
         return _strip_write_body_echo(response)
 
-    async def update_note(
+    async def patch_note_body(
         self,
         *,
-        match_by: ObsidianWriteMatchBy = ObsidianWriteMatchBy.PATH,
-        note_id: str | None = None,
-        path: str | None = None,
-        expected_content_hash: str | None = None,
-        old_text: str | None = None,
-        new_text: str | None = None,
-        replacements: Sequence[Mapping[str, str]] | None = None,
-        title: str | None = None,
-        body: str | None = None,
-        alexandria_type: AlexandriaNoteType | None = None,
-        project: str | None = None,
-        tags: Sequence[str] | str | None = None,
-        status: str | None = None,
-        source: str | None = None,
-        frontmatter: JSONObject | None = None,
-        frontmatter_mode: ObsidianFrontmatterMode = ObsidianFrontmatterMode.MERGE,
-        upsert: bool = False,
+        path: str,
+        expected_content_hash: str,
+        old_text: str | None,
+        new_text: str | None,
+        replacements: Sequence[Mapping[str, str]] | None,
     ) -> JSONValue:
-        """Apply bounded anchor span patches or perform a full note update/upsert.
+        """Apply bounded exact-span body patches behind a raw-source hash CAS.
 
         Args:
-            match_by: Selector mode for full note updates.
+            path: Target vault-relative Markdown path.
+            expected_content_hash: Compare-and-swap SHA-256 content hash.
+            new_text: Replacement text for ``old_text`` (empty string deletes span).
+            replacements: Sequence of ``{"old_text", "new_text"}`` patch objects.
+
+        Returns:
+            Backend JSON patch receipt with ``body`` omitted when echoed.
+
+        Raises:
+            ValueError: When replacement spans are missing or malformed.
+        """
+        spans: list[JSONValue] = []
+        if old_text is not None:
+            if new_text is None:
+                raise ValueError("new_text is required when old_text is supplied")
+            spans.append({"old_text": old_text, "new_text": new_text})
+        if replacements is not None:
+            for item in replacements:
+                if "old_text" not in item or "new_text" not in item:
+                    raise ValueError(
+                        "Each replacement must contain old_text and new_text"
+                    )
+                spans.append(
+                    {
+                        "old_text": item["old_text"],
+                        "new_text": item["new_text"],
+                    }
+                )
+        if not spans:
+            raise ValueError("At least one replacement span is required")
+        response = await self._client.post(
+            "/obsidian/notes/update",
+            {
+                "path": path,
+                "expected_content_hash": expected_content_hash,
+                "replacements": spans,
+            },
+        )
+        return _strip_write_body_echo(response)
+
+    async def write_note_update(
+        self,
+        *,
+        title: str,
+        body: str,
+        alexandria_type: AlexandriaNoteType,
+        match_by: ObsidianWriteMatchBy,
+        note_id: str | None,
+        path: str | None,
+        expected_content_hash: str | None,
+        project: str | None,
+        tags: list[str] | None,
+        status: str | None,
+        source: str | None,
+        frontmatter: JSONObject | None,
+        frontmatter_mode: ObsidianFrontmatterMode,
+        upsert: bool,
+    ) -> JSONValue:
+        """Perform a full note update or upsert behind optional CAS (required on existing).
+
+        Args:
             note_id: Target note identifier when matching by id.
             path: Target vault-relative Markdown path.
             expected_content_hash: Compare-and-swap SHA-256 content hash.
-            old_text: Unique body span to replace in place.
-            new_text: Replacement text for ``old_text`` (empty string deletes span).
-            replacements: Sequence of ``{"old_text", "new_text"}`` patch objects.
-            title: Updated title for full-note writes.
-            body: Updated Markdown body for full-note writes.
-            alexandria_type: Managed note classification for full-note writes.
-            project: Optional project scope for full-note writes.
-            tags: Optional tags for full-note writes.
-            status: Optional lifecycle status for full-note writes.
-            source: Optional source label for full-note writes.
-            frontmatter: Optional custom frontmatter mapping for full-note writes.
-            frontmatter_mode: Frontmatter merge strategy for full-note writes.
             upsert: Set ``upsert=True`` on ``/obsidian/notes/update`` to create when missing.
 
         Returns:
             Backend JSON mutation receipt with ``body`` omitted when echoed.
-
-        Raises:
-            ValueError: When patch and full-note flags conflict or required fields are absent.
         """
-        if old_text is not None or replacements is not None:
-            conflicting = [
-                name
-                for name, value in (
-                    ("title", title),
-                    ("body", body),
-                    ("alexandria_type", alexandria_type),
-                    ("frontmatter", frontmatter),
-                    ("tags", tags),
-                    ("status", status),
-                    ("project", project),
-                    ("source", source),
-                )
-                if value is not None
-            ]
-            if conflicting:
-                joined = ", ".join(conflicting)
-                raise ValueError(
-                    "Anchor body patch cannot be combined with full-note fields: "
-                    f"{joined}"
-                )
-            if path is None or expected_content_hash is None:
-                raise ValueError(
-                    "Anchor body patch requires path and expected_content_hash"
-                )
-            spans: list[JSONValue] = []
-            if old_text is not None:
-                if new_text is None:
-                    raise ValueError("new_text is required when old_text is supplied")
-                spans.append({"old_text": old_text, "new_text": new_text})
-            if replacements is not None:
-                for item in replacements:
-                    if "old_text" not in item or "new_text" not in item:
-                        raise ValueError(
-                            "Each replacement must contain old_text and new_text"
-                        )
-                    spans.append(
-                        {
-                            "old_text": item["old_text"],
-                            "new_text": item["new_text"],
-                        }
-                    )
-            if not spans:
-                raise ValueError("At least one replacement span is required")
-            response = await self._client.post(
-                "/obsidian/notes/update",
-                {
-                    "path": path,
-                    "expected_content_hash": expected_content_hash,
-                    "replacements": spans,
-                },
-            )
-            return _strip_write_body_echo(response)
-
-        if title is None or body is None or alexandria_type is None:
-            raise ValueError(
-                "Full note update/upsert requires title, body, and alexandria_type"
-            )
         payload = _build_note_write_payload(
             title=title,
             body=body,
@@ -329,11 +265,7 @@ class NotesMaintenanceHttpGateway:
     """Call backend Obsidian note repair and safe move-plan endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize NotesMaintenanceHttpGateway with a shared backend API client.
-
-        Args:
-            client: Backend HTTP API client.
-        """
+        """Initialize NotesMaintenanceHttpGateway with a shared backend API client."""
         self._client = client
 
     async def repair_note(
@@ -341,19 +273,14 @@ class NotesMaintenanceHttpGateway:
         *,
         path: str,
         expected_content_hash: str,
-        replacement_frontmatter: JSONObject | None = None,
-        raw_content: str | None = None,
+        replacement_frontmatter: JSONObject | None,
+        raw_content: str | None,
     ) -> JSONValue:
         """Repair frontmatter while preserving body bytes, or replace raw source behind CAS.
 
         Args:
             path: Vault-relative Markdown path of the note to repair.
             expected_content_hash: Raw-source SHA-256 hash observed before repair.
-            replacement_frontmatter: Complete replacement frontmatter mapping.
-            raw_content: Full replacement Markdown source for malformed fences.
-
-        Returns:
-            Backend JSON repair receipt.
 
         Raises:
             ValueError: When both or neither of ``replacement_frontmatter`` and ``raw_content`` are set.
@@ -362,38 +289,27 @@ class NotesMaintenanceHttpGateway:
             raise ValueError(
                 "Provide exactly one of replacement_frontmatter or raw_content"
             )
+        payload: JSONObject = {
+            "path": path,
+            "expected_content_hash": expected_content_hash,
+        }
         if replacement_frontmatter is not None:
-            return await self._client.post(
-                "/obsidian/notes/repair",
-                {
-                    "path": path,
-                    "expected_content_hash": expected_content_hash,
-                    "replacement_frontmatter": replacement_frontmatter,
-                    "preserve_body_bytes": True,
-                },
-            )
-        if raw_content is None:
-            raise ValueError(
-                "raw_content is required when replacement_frontmatter is omitted"
-            )
-        response = await self._client.post(
-            "/obsidian/notes/repair",
-            {
-                "path": path,
-                "expected_content_hash": expected_content_hash,
-                "raw_content": raw_content,
-            },
+            payload["replacement_frontmatter"] = replacement_frontmatter
+            payload["preserve_body_bytes"] = True
+            return await self._client.post("/obsidian/notes/repair", payload)
+        payload["raw_content"] = raw_content
+        return _strip_write_body_echo(
+            await self._client.post("/obsidian/notes/repair", payload)
         )
-        return _strip_write_body_echo(response)
 
     async def move_plan(
         self,
         *,
         moves: Sequence[Mapping[str, str]],
-        apply: bool = False,
-        report_path: str | None = None,
-        reindex: bool = True,
-        verification_query: str | None = None,
+        apply: bool,
+        report_path: str | None,
+        reindex: bool,
+        verification_query: str | None,
     ) -> JSONValue:
         """Preview a dry-run safe move plan or execute explicit vault note moves.
 
@@ -403,9 +319,6 @@ class NotesMaintenanceHttpGateway:
             report_path: Optional vault-relative report output path when applying.
             reindex: Whether to reindex the vault after applying moves.
             verification_query: Optional post-move verification query when applying.
-
-        Returns:
-            Backend JSON move plan or applied move receipt.
 
         Raises:
             ValueError: When any move descriptor lacks required keys.

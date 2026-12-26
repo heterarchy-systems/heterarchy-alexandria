@@ -28,6 +28,7 @@ from app.memory.domain.types.context_payload_types import (
 from app.memory.interface.schemas.context.context_brief_schema import (
     ContextBriefRequest,
 )
+from app.memory.interface.schemas.context.context_search_schema import RecallEntity
 from app.shared.types.extra_types import JSONValue
 
 
@@ -60,14 +61,13 @@ def register_context_brief_tool(
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
         prefer_memory_functions: list[MemoryFunction] | None = None,
         include_daily_compacts: bool = False,
+        report_period: str | None = None,
+        entity: RecallEntity | None = None,
         created_after: datetime | None = None,
         created_before: datetime | None = None,
     ) -> JSONValue:
-        """Build a budgeted model-delivery context brief with repetition control.
-
-        The brief is a read-only projection of the normal search path: it
-        carries no id of its own, records no change-log entries, and reports
-        exact byte accounting with omissions and re-fetch references.
+        """Read a bounded brief. Omitted project and scopes search all projects and GLOBAL.
+        report_period matches YYYY-MM-DD or YYYY-MM-Wnn. AUTO adds links.
 
         Args:
             query: Search query.
@@ -92,6 +92,8 @@ def register_context_brief_tool(
             created_after: Only notes created at or after this ISO-8601 instant
                 with timezone. Resolve relative dates ("last week") yourself.
             created_before: Only notes created before this ISO-8601 instant.
+            report_period: Exact frontmatter date or publisher week.
+            entity: Exact trimmed frontmatter entity selector.
 
         Returns:
             Backend budgeted brief response payload.
@@ -130,5 +132,7 @@ def register_context_brief_tool(
                     include_daily_compacts=include_daily_compacts,
                     created_after=created_after,
                     created_before=created_before,
+                    report_period=report_period,
+                    entity=entity,
                 ),
             )

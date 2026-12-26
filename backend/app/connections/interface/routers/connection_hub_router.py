@@ -2,10 +2,9 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Final
+from typing import Final
 
-from dependency_injector.wiring import Provide, inject
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import FileResponse
 
 from app.connections.interface.schemas.connection_hub_schema import (
@@ -14,7 +13,6 @@ from app.connections.interface.schemas.connection_hub_schema import (
     McpOAuthClientConnectionResponse,
     McpPairingCodeResponse,
 )
-from app.container import ApplicationContainer
 from app.mcp_server.local_oauth.contracts import LocalOAuthClientConnectionRecord
 from app.mcp_server.local_oauth.local_oauth_enums import (
     LocalOAuthClientConnectionStatus,
@@ -23,6 +21,7 @@ from app.mcp_server.local_oauth.runtime import LocalMcpOAuthRuntime
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.platform.config.app_config import AppConfig
 from app.platform.config.mcp_config import McpConfig
+from app.platform.middleware.public_surface_access import LOCAL_HOSTS
 
 router = APIRouter(tags=["connection-hub"])
 
@@ -57,11 +56,7 @@ _ASSET_HEADERS: Final[dict[str, str]] = {
     include_in_schema=False,
 )
 def connection_hub_page() -> FileResponse:
-    """Return the local connection hub page.
-
-    Returns:
-        Hardened HTML file response.
-    """
+    """Return the local connection hub page."""
     return FileResponse(
         _HUB_HTML,
         media_type="text/html; charset=utf-8",
@@ -76,14 +71,7 @@ def connection_hub_page() -> FileResponse:
     include_in_schema=False,
 )
 def mcp_client_management_page(request: Request) -> FileResponse:
-    """Return the dedicated MCP OAuth client management page.
-
-    Args:
-        request: Active FastAPI request.
-
-    Returns:
-        Hardened HTML file response.
-    """
+    """Return the dedicated MCP OAuth client management page."""
     _require_local_management_request(request)
     return FileResponse(
         _MCP_CLIENTS_HTML,
@@ -99,11 +87,7 @@ def mcp_client_management_page(request: Request) -> FileResponse:
     include_in_schema=False,
 )
 def connection_hub_stylesheet() -> FileResponse:
-    """Return the connection hub stylesheet.
-
-    Returns:
-        No-store CSS file response.
-    """
+    """Return the connection hub stylesheet."""
     return FileResponse(
         _HUB_CSS,
         media_type="text/css; charset=utf-8",
@@ -118,11 +102,7 @@ def connection_hub_stylesheet() -> FileResponse:
     include_in_schema=False,
 )
 def connection_hub_script() -> FileResponse:
-    """Return the connection hub browser controller.
-
-    Returns:
-        No-store JavaScript file response.
-    """
+    """Return the connection hub browser controller."""
     return FileResponse(
         _HUB_JS,
         media_type="text/javascript; charset=utf-8",
@@ -137,11 +117,7 @@ def connection_hub_script() -> FileResponse:
     include_in_schema=False,
 )
 def mcp_clients_script() -> FileResponse:
-    """Return the MCP client management browser controller.
-
-    Returns:
-        No-store JavaScript file response.
-    """
+    """Return the MCP client management browser controller."""
     return FileResponse(
         _MCP_CLIENTS_JS,
         media_type="text/javascript; charset=utf-8",
@@ -164,8 +140,8 @@ def connection_hub_status(request: Request) -> ConnectionHubStatusResponse:
     Returns:
         Public connection state without credentials.
     """
-    app_config = _request_app_config(request, None)
-    mcp_config = _request_mcp_config(request, None)
+    app_config = _request_app_config(request)
+    mcp_config = _request_mcp_config(request)
     host = request.url.hostname or ""
     request_mcp_endpoint = str(request.base_url).rstrip("/") + "/mcp"
     return ConnectionHubStatusResponse(
@@ -174,7 +150,7 @@ def connection_hub_status(request: Request) -> ConnectionHubStatusResponse:
         mcp_endpoint=mcp_config.mcp_oauth_resource or request_mcp_endpoint,
         mcp_oauth_enabled=mcp_config.mcp_auth_mode is McpAuthMode.LOCAL_OAUTH2,
         mcp_oauth_issuer=mcp_config.mcp_oauth_issuer,
-        local_only=host in {"127.0.0.1", "localhost", "::1", "testserver"},
+        local_only=host in LOCAL_HOSTS,
     )
 
 
@@ -184,23 +160,18 @@ def connection_hub_status(request: Request) -> ConnectionHubStatusResponse:
     status_code=status.HTTP_201_CREATED,
     summary="Create a one-time MCP pairing code",
 )
-@inject
 async def create_mcp_pairing_code(
     request: Request,
-    configured_mcp: Annotated[
-        McpConfig, Depends(Provide[ApplicationContainer.mcp_config])
-    ],
 ) -> McpPairingCodeResponse:
     """Create one local-only, short-lived approval code for MCP OAuth.
 
     Args:
         request: Active FastAPI request.
-        configured_mcp: Dependency-injected MCP configuration fallback.
 
     Returns:
         One-time pairing code and expiration.
     """
-    runtime = _local_oauth_runtime(request, configured_mcp)
+    runtime = _local_oauth_runtime(request)
     pairing = await runtime.approval_service.create_pairing_code()
     return McpPairingCodeResponse(
         code=pairing.code,
@@ -214,23 +185,18 @@ async def create_mcp_pairing_code(
     status_code=status.HTTP_200_OK,
     summary="List MCP OAuth client connections",
 )
-@inject
 async def list_mcp_oauth_clients(
     request: Request,
-    configured_mcp: Annotated[
-        McpConfig, Depends(Provide[ApplicationContainer.mcp_config])
-    ],
 ) -> McpOAuthClientConnectionListResponse:
     """Return OAuth clients registered against the local MCP endpoint.
 
     Args:
         request: Active FastAPI request.
-        configured_mcp: Dependency-injected MCP configuration fallback.
 
     Returns:
         Public-safe client records without token material.
     """
-    runtime = _local_oauth_runtime(request, configured_mcp)
+    runtime = _local_oauth_runtime(request)
     connections = await runtime.connections_service.list_client_connections()
     return McpOAuthClientConnectionListResponse(
         clients=[_connection_response(connection) for connection in connections],
@@ -246,23 +212,18 @@ async def list_mcp_oauth_clients(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Disconnect one MCP OAuth client",
 )
-@inject
 async def disconnect_mcp_oauth_client(
     client_id: str,
     request: Request,
-    configured_mcp: Annotated[
-        McpConfig, Depends(Provide[ApplicationContainer.mcp_config])
-    ],
 ) -> None:
     """Hard-delete one MCP OAuth client and all related credential state.
 
     Args:
         client_id: Registered OAuth client id.
         request: Active FastAPI request.
-        configured_mcp: Dependency-injected MCP configuration fallback.
 
     """
-    runtime = _local_oauth_runtime(request, configured_mcp)
+    runtime = _local_oauth_runtime(request)
     deleted = await runtime.connections_service.delete_client_connection(client_id)
     if not deleted:
         raise HTTPException(
@@ -277,25 +238,20 @@ async def disconnect_mcp_oauth_client(
     status_code=status.HTTP_200_OK,
     summary="Extend one MCP OAuth client connection",
 )
-@inject
 async def extend_mcp_oauth_client(
     client_id: str,
     request: Request,
-    configured_mcp: Annotated[
-        McpConfig, Depends(Provide[ApplicationContainer.mcp_config])
-    ],
 ) -> McpOAuthClientConnectionResponse:
     """Extend active refresh tokens for one connected MCP OAuth client.
 
     Args:
         client_id: Registered OAuth client id.
         request: Active FastAPI request.
-        configured_mcp: Dependency-injected MCP configuration fallback.
 
     Returns:
         Updated public-safe client connection state.
     """
-    runtime = _local_oauth_runtime(request, configured_mcp)
+    runtime = _local_oauth_runtime(request)
     connection = await runtime.connections_service.extend_client_connection(client_id)
     if connection is None:
         raise HTTPException(
@@ -305,21 +261,10 @@ async def extend_mcp_oauth_client(
     return _connection_response(connection)
 
 
-def _local_oauth_runtime(
-    request: Request,
-    configured_mcp: McpConfig,
-) -> LocalMcpOAuthRuntime:
-    """Resolve the composed localhost OAuth operators.
-
-    Args:
-        request: Validated request for this operation.
-        configured_mcp: Configured MCP settings used by this operation.
-
-    Returns:
-        Runtime that owns authorization and connection services.
-    """
+def _local_oauth_runtime(request: Request) -> LocalMcpOAuthRuntime:
+    """Return the running localhost OAuth services, or reject the request."""
     _require_local_management_request(request)
-    config = _request_mcp_config(request, configured_mcp)
+    config = _request_mcp_config(request)
     if config.mcp_auth_mode is not McpAuthMode.LOCAL_OAUTH2:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -337,48 +282,26 @@ def _local_oauth_runtime(
     return runtime
 
 
-def _request_app_config(request: Request, fallback: AppConfig | None) -> AppConfig:
-    """Execute request app config.
-
-    Args:
-        request: Validated request for this operation.
-        fallback: Fallback used by this operation.
-
-    Returns:
-        AppConfig result produced by request app config.
-    """
+def _request_app_config(request: Request) -> AppConfig:
     try:
         config = request.app.state.app_config
     except AttributeError:
         config = None
     if isinstance(config, AppConfig):
         return config
-    if fallback is not None:
-        return fallback
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Application configuration is not available",
     )
 
 
-def _request_mcp_config(request: Request, fallback: McpConfig | None) -> McpConfig:
-    """Resolve MCP auth settings from request state or the explicit DI dependency.
-
-    Args:
-        request: Validated request for this operation.
-        fallback: Explicit DI configuration fallback.
-
-    Returns:
-        Active MCP settings for the application.
-    """
+def _request_mcp_config(request: Request) -> McpConfig:
     try:
         config = request.app.state.mcp_config
     except AttributeError:
         config = None
     if isinstance(config, McpConfig):
         return config
-    if fallback is not None:
-        return fallback
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="MCP configuration is not available",
@@ -386,12 +309,7 @@ def _request_mcp_config(request: Request, fallback: McpConfig | None) -> McpConf
 
 
 def _require_local_management_request(request: Request) -> None:
-    """Execute require local management request.
-
-    Args:
-        request: Validated request for this operation.
-    """
-    if request.url.hostname not in {"127.0.0.1", "localhost", "::1", "testserver"}:
+    if request.url.hostname not in LOCAL_HOSTS:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="MCP OAuth management is restricted to localhost",
@@ -401,14 +319,6 @@ def _require_local_management_request(request: Request) -> None:
 def _connection_response(
     connection: LocalOAuthClientConnectionRecord,
 ) -> McpOAuthClientConnectionResponse:
-    """Execute connection response.
-
-    Args:
-        connection: Active connection used by this operation.
-
-    Returns:
-        McpOAuthClientConnectionResponse result produced by connection response.
-    """
     return McpOAuthClientConnectionResponse(
         client_id=connection.client_id,
         client_name=connection.client_name,
@@ -431,24 +341,8 @@ def _connection_response(
 
 
 def _datetime_from_epoch(epoch: int) -> datetime:
-    """Execute datetime from epoch.
-
-    Args:
-        epoch: Epoch used by this operation.
-
-    Returns:
-        datetime result produced by datetime from epoch.
-    """
     return datetime.fromtimestamp(epoch, tz=UTC)
 
 
 def _optional_datetime_from_epoch(epoch: int | None) -> datetime | None:
-    """Execute optional datetime from epoch.
-
-    Args:
-        epoch: Epoch used by this operation.
-
-    Returns:
-        datetime | None result produced by optional datetime from epoch.
-    """
     return None if epoch is None else _datetime_from_epoch(epoch)

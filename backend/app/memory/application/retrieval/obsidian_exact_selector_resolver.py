@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+
+import anyio
+
 from app.memory.application.integration.obsidian_context_read_mapper import (
     context_record_from_obsidian_note,
 )
-from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelector,
     RecallExactSelectorResolver,
+    RecallLogicalIdentitySelector,
+    RecallNoteIdSelector,
+    RecallPathSelector,
 )
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
@@ -48,28 +55,20 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
         reader: ObsidianReadPort,
         vault: ObsidianReadinessPort,
         canonical_identity_service: ObsidianCanonicalIdentityService,
+        revision_at: Callable[[ObsidianNote, datetime], Awaitable[ObsidianNote | None]]
+        | None = None,
     ) -> None:
-        """Create the exact source resolver from existing Obsidian authorities.
-
-        Args:
-            reader: Canonical Obsidian note reader.
-            vault: Current vault location owner.
-            canonical_identity_service: Canonical logical identity resolution service.
-        """
         self._reader = reader
         self._vault = vault
         self._canonical_identity_service = canonical_identity_service
+        self._revision_at = revision_at
 
     async def resolve(
         self,
         selector: RecallExactSelector,
-        scope_identity: ScopeIdentity,
+        known_at: datetime | None = None,
     ) -> tuple[ContextSearchMatch, ...]:
         """Read one exact note and map it into the existing Context read model.
-
-        Args:
-            selector: Exact note id, path, or logical identity selector.
-            scope_identity: Resolved caller scope identity.
 
         Returns:
             Single-element match tuple when found, or empty tuple when absent.
@@ -77,24 +76,37 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
         Raises:
             MemoryContextValidationError: If selector validation fails.
         """
-        del scope_identity
         try:
-            note = await self._read_selector(selector)
+            note = await self._read_selector(selector, historical=known_at is not None)
         except ObsidianNotFoundError:
             return ()
         except ObsidianValidationError as exc:
             raise MemoryContextValidationError(str(exc)) from exc
         if note is None:
             return ()
-        return (self._match_from_note(note),)
+        if known_at is not None and self._revision_at is not None:
+            prior = await self._revision_at(note, known_at)
+            if prior is None:
+                return ()
+            if prior is not note:
+                if (
+                    isinstance(selector, RecallPathSelector)
+                    and prior.relative_path != note.relative_path
+                ):
+                    return ()
+                if isinstance(
+                    selector, RecallLogicalIdentitySelector
+                ) and not self._canonical_identity_service.matches_edition(
+                    prior, selector.logical_identity
+                ):
+                    return ()
+                return (await anyio.to_thread.run_sync(retained_source_match, prior),)
+        return (await anyio.to_thread.run_sync(source_match_from_note, note),)
 
     async def _read_selector(
-        self, selector: RecallExactSelector
+        self, selector: RecallExactSelector, historical: bool
     ) -> ObsidianNote | None:
         """Resolve selector precedence through canonical source owners.
-
-        Args:
-            selector: Exact note id, path, or logical identity selector.
 
         Returns:
             Resolved ObsidianNote if found, otherwise None.
@@ -103,23 +115,18 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
             MemoryContextValidationError: If no selector field is set or logical
                 identity resolution is ambiguous.
         """
-        if selector.note_id is not None and selector.note_id.strip():
+        if isinstance(selector, RecallNoteIdSelector):
             return await self._reader.read_note(
                 note_id=selector.note_id.strip().removeprefix("obsidian:")
             )
-        if selector.path is not None and selector.path.strip():
+        if isinstance(selector, RecallPathSelector):
             canonical_path = canonical_managed_note_path(
                 path=selector.path.strip(),
                 alexandria_root=self._vault.vault_location().alexandria_root,
             )
             return await self._reader.read_note_by_path(relative_path=canonical_path)
-        identity = selector.logical_identity
-        if identity is None:
-            raise MemoryContextValidationError(
-                "exact selector requires note_id, path, or logical_identity"
-            )
         resolved = await self._canonical_identity_service.resolve_logical_identity(
-            identity
+            selector.logical_identity, active_only=not historical
         )
         if resolved.resolution == ObsidianIdentityResolution.AMBIGUOUS:
             raise MemoryContextValidationError(
@@ -129,55 +136,59 @@ class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
             return None
         return await self._reader.read_note(note_id=resolved.existing_note_id)
 
-    def _match_from_note(self, note: ObsidianNote) -> ContextSearchMatch:
-        """Build one exact match without claiming an index timestamp.
 
-        Args:
-            note: Canonical ObsidianNote read from the vault.
+def retained_source_match(note: ObsidianNote) -> ContextSearchMatch:
+    """A historical edition must never masquerade as the current live reference."""
+    match = source_match_from_note(note)
+    match.context.context_metadata["authority"] = "HISTORICAL"
+    match.context.restore_prompt = None
+    match.why_retrieved = "Retained source edition witnessed before the cutoff."
+    return match
 
-        Returns:
-            Synthesized ContextSearchMatch for the exact note.
-        """
-        context = context_record_from_obsidian_note(note)
-        chunks = split_markdown_text(title=note.title, content=note.body)
-        if chunks:
-            source_chunk = chunks[0]
-            chunk = ContextChunkRecord(
-                id=f"{context.id}:source:{source_chunk.chunk_index}",
-                context_id=context.id,
-                chunk_index=source_chunk.chunk_index,
-                heading=source_chunk.heading,
-                content=source_chunk.content,
-                token_count=count_word_tokens(source_chunk.content),
-                content_hash=hash_text(source_chunk.content),
-                chunk_metadata=ContextMetadataPayload(
-                    title=note.title,
-                    heading=source_chunk.heading or note.title,
-                ),
-                created_at=context.updated_at,
-            )
-        else:
-            chunk = ContextChunkRecord(
-                id=f"{context.id}:source:0",
-                context_id=context.id,
-                chunk_index=0,
-                heading=note.title,
-                content=note.body,
-                token_count=0,
-                content_hash=note.content_hash,
-                chunk_metadata={},
-                created_at=context.updated_at,
-            )
-        why = "Exact canonical source selector read"
-        if note.index_status is ObsidianIndexStatus.UNINDEXED:
-            why += "; retrieval projection is UNINDEXED"
-        elif note.index_status is ObsidianIndexStatus.STALE:
-            why += "; retrieval projection is STALE"
-        return ContextSearchMatch(
-            context=context,
-            chunk=chunk,
-            score=1.0,
-            fts_score=None,
-            vector_score=None,
-            why_retrieved=why,
+
+def source_match_from_note(note: ObsidianNote) -> ContextSearchMatch:
+    """Build a source-backed match using the canonical chunking and hashing authority."""
+    context = context_record_from_obsidian_note(note)
+    chunks = split_markdown_text(title=note.title, content=note.body)
+    if chunks:
+        source_chunk = chunks[0]
+        chunk = ContextChunkRecord(
+            id=f"{context.id}:source:{source_chunk.chunk_index}",
+            context_id=context.id,
+            chunk_index=source_chunk.chunk_index,
+            heading=source_chunk.heading,
+            content=source_chunk.content,
+            token_count=count_word_tokens(source_chunk.content),
+            content_hash=hash_text(source_chunk.content),
+            chunk_metadata=ContextMetadataPayload(
+                title=note.title,
+                heading=source_chunk.heading or note.title,
+            ),
+            created_at=context.updated_at,
         )
+    else:
+        chunk = ContextChunkRecord(
+            id=f"{context.id}:source:0",
+            context_id=context.id,
+            chunk_index=0,
+            heading=note.title,
+            content=note.body,
+            token_count=0,
+            content_hash=note.content_hash,
+            chunk_metadata={},
+            created_at=context.updated_at,
+        )
+    why = "Exact canonical source selector read"
+    if note.index_status is ObsidianIndexStatus.UNINDEXED:
+        why += "; retrieval projection is UNINDEXED"
+    elif note.index_status is ObsidianIndexStatus.STALE:
+        why += "; retrieval projection is STALE"
+    return ContextSearchMatch(
+        context=context,
+        chunk=chunk,
+        score=1.0,
+        fts_score=None,
+        vector_score=None,
+        why_retrieved=why,
+        graph_score=None,
+    )

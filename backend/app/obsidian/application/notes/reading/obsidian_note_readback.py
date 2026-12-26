@@ -39,12 +39,7 @@ class ObsidianNoteReadback:
         repository: IObsidianIndexNoteRepository,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
-        """Create readback verification over the shared index and vault.
-
-        Args:
-            repository: Indexed note projection used to confirm committed evidence.
-            vault_config_store: Current authoritative Vault location provider.
-        """
+        """Create readback verification over the shared index and vault."""
         self._repository = repository
         self._vault_config_store = vault_config_store
 
@@ -59,13 +54,6 @@ class ObsidianNoteReadback:
         content hash instead of being reinterpreted. ``None`` means the bytes
         drifted, the file vanished, or index metadata was unavailable; callers
         must fall back to the full parse path to preserve the drift fence.
-
-        Args:
-            relative_path: Vault-relative Markdown path.
-            payload: Previously parsed index payload for the same source.
-
-        Returns:
-            Authoritative note rebuilt from the payload, or ``None`` on drift.
         """
         if not payload.source_hash:
             return None
@@ -91,7 +79,9 @@ class ObsidianNoteReadback:
         )
         if metadata.unavailable:
             return None
-        return authoritative_note_from_index(payload, indexed=metadata.note)
+        return authoritative_note_from_index(
+            payload, indexed=metadata.note, expected_note_id=None, index_error=None
+        )
 
     async def read_note_from_write_evidence(
         self,
@@ -110,11 +100,6 @@ class ObsidianNoteReadback:
 
         Args:
             relative_path: Vault-relative Markdown path of the written note.
-            source_hash: Rust-computed hash of the written document text.
-            expected_note: Note produced by indexing the written source bytes.
-
-        Returns:
-            The committed authoritative note, or ``None`` when unverified.
         """
         config = self._vault_config_store.current()
         safe_path = str(safe_relative_path(relative_path))

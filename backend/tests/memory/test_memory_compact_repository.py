@@ -8,6 +8,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
 import app.memory.infrastructure.repositories.memory_compacts.note_store as note_store_module
 from app.memory.domain.entities.memory_compact import (
@@ -27,6 +28,7 @@ from app.memory.infrastructure.repositories.memory_compacts.obsidian_markdown_pa
 from app.memory.infrastructure.repositories.memory_compacts.obsidian_markdown_serializer import (
     serialize_compact,
 )
+from app.obsidian.infrastructure.markdown import atomic_markdown_write
 
 _NOTES_DIR = "Alexandria/Memory Compacts"
 _BASE_TIME = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -56,11 +58,22 @@ def _make_compact(
                 source_id=f"ctx-{compact_id}",
                 title="Source note",
                 detail_path=f"Alexandria/Contexts/{compact_id}.md",
+                source_hash=None,
             ),
         ),
         created_at=_BASE_TIME,
         updated_at=timestamp,
         archived_at=None,
+        review_verdict=None,
+        review_score=None,
+        review_max_score=None,
+        reviewed_at=None,
+        reviewed_body_hash=None,
+        review_receipt_hash=None,
+        source_set_hash=None,
+        compaction_policy_version=None,
+        generation_revision=None,
+        generated_at=None,
     )
 
 
@@ -161,6 +174,29 @@ def test_note_store_caches_parsed_compacts_by_mtime_ns_and_size(
     assert parsed_paths == []
 
 
+def test_note_store_keeps_the_old_note_when_the_new_one_cannot_be_synced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note must never be replaced by content that may not be on disk."""
+    store = MemoryCompactNoteStore(
+        vault_path=tmp_path / "vault", relative_dir=_NOTES_DIR
+    )
+    store.write(_make_compact("compact-1"))
+    path = store._paths_for_compact_id("compact-1")[0]
+
+    def fail_sync(descriptor: int) -> None:
+        raise OSError("synthetic fsync failure")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(atomic_markdown_write.os, "fsync", fail_sync)
+        with pytest.raises(OSError, match="synthetic fsync failure"):
+            store.write(_make_compact("compact-1", body="Changed.", offset_hours=1))
+
+    retained = store.get("compact-1")
+    assert retained is not None and retained.markdown_body == "Initial compact body."
+    assert list(path.parent.iterdir()) == [path]
+
+
 def test_query_delegate_reads_off_loop_without_blocking_on_exclusive_creation_lock(
     tmp_path: Path,
 ) -> None:
@@ -171,6 +207,7 @@ def test_query_delegate_reads_off_loop_without_blocking_on_exclusive_creation_lo
         repository = ObsidianMemoryCompactRepository(
             vault_path=vault_path,
             relative_dir=_NOTES_DIR,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         )
         _write_raw_note(
             repository._store,
@@ -196,12 +233,18 @@ def test_query_delegate_reads_off_loop_without_blocking_on_exclusive_creation_lo
         competing_writer = ObsidianMemoryCompactRepository(
             vault_path=vault_path,
             relative_dir=_NOTES_DIR,
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         )
         async with competing_writer.creation_guard():
             with anyio.fail_after(2.0):
                 current = await repository.current(project="alexandria")
                 fetched = await repository.get("draft-1")
-                listed, total = await repository.list_compacts(project="alexandria")
+                listed, total = await repository.list_compacts(
+                    project="alexandria",
+                    status=None,
+                    covered_after=None,
+                    covered_before=None,
+                )
 
         assert current is not None and current.id == "current-1"
         assert fetched is not None and fetched.id == "draft-1"

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from uuid import uuid4
 
-from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.memory.application.integration.obsidian_context_read_mapper import (
     OBSIDIAN_CONTEXT_ID_PREFIX,
@@ -18,7 +19,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.types.extra_types import JSONObject
 
 
@@ -39,29 +39,13 @@ async def seed_obsidian_context(
     tags: Sequence[str] = (),
     status: str = "active",
     alexandria_root: str = "Alexandria",
+    relative_path: str | None = None,
     extra_frontmatter: JSONObject | None = None,
 ) -> str:
     """Save and index one canonical Context note, then commit it.
 
     Args:
-        session: Active test database session.
-        vault_path: Vault root receiving the Markdown source.
-        note_id: Stable canonical note identifier.
-        title: Note title.
-        body: Markdown body.
-        project: Optional project.
         scope: Recall scope; PROJECT when a project is given, otherwise GLOBAL.
-        workspace_id: Optional workspace identity.
-        agent_id: Optional agent identity.
-        user_id: Optional user identity.
-        session_id: Optional session identity.
-        kind: Optional Context kind.
-        tags: Optional note tags.
-        status: Canonical lifecycle status of the note.
-        alexandria_root: Alexandria folder inside the vault.
-
-    Returns:
-        Source-qualified Context identifier.
     """
     resolved_scope = scope or (
         ContextScope.PROJECT if project is not None else ContextScope.GLOBAL
@@ -77,67 +61,25 @@ async def seed_obsidian_context(
     frontmatter.update({key: value for key, value in identity.items() if value})
     if extra_frontmatter is not None:
         frontmatter.update(extra_frontmatter)
-    runtime = create_obsidian_runtime(
+    runtime = create_test_obsidian_runtime(
         repository=create_obsidian_index_repositories(session=session),
         vault_path=str(vault_path),
         alexandria_root=alexandria_root,
     )
-    await runtime.notes.save_note(
-        ObsidianSaveNote(
+    await save_note(
+        runtime.notes,
+        build(
+            ObsidianSaveNote,
             title=title,
             body=body,
             alexandria_type=AlexandriaNoteType.CONTEXT,
             note_id=note_id,
+            relative_path=relative_path,
             tags=tuple(tags),
             status=status,
             project=project,
             frontmatter=frontmatter,
-        )
+        ),
     )
     await session.commit()
     return f"{OBSIDIAN_CONTEXT_ID_PREFIX}{note_id}"
-
-
-def create_canonical_context_over_http(
-    client: TestClient,
-    *,
-    title: str,
-    body: str,
-    project: str,
-    scope: ContextScope = ContextScope.PROJECT,
-    user_id: str | None = None,
-    note_id: str | None = None,
-) -> str:
-    """Create and index one canonical Context through the Obsidian create API.
-
-    Args:
-        client: Test client bound to the application under test.
-        title: Note title.
-        body: Markdown body.
-        project: Project identity.
-        scope: Recall scope.
-        user_id: Optional user identity for USER scope.
-        note_id: Optional deterministic canonical note identifier.
-
-    Returns:
-        Source-qualified Context identifier.
-    """
-    resolved_note_id = str(uuid4()) if note_id is None else note_id
-    frontmatter: JSONObject = {"scope": scope.value}
-    if user_id is not None:
-        frontmatter["user_id"] = user_id
-    response = client.post(
-        "/obsidian/notes/create",
-        json={
-            "title": title,
-            "body": body,
-            "alexandria_type": "context",
-            "id": resolved_note_id,
-            "match_by": "note_id",
-            "status": "active",
-            "project": project,
-            "frontmatter": frontmatter,
-        },
-    )
-    assert response.status_code == 201, response.text
-    return f"{OBSIDIAN_CONTEXT_ID_PREFIX}{resolved_note_id}"

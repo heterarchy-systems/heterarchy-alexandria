@@ -13,8 +13,8 @@ class ObsidianNoteReadGateway:
     @staticmethod
     async def read_note(
         client: AlexandriaApiClient,
-        note_id: str | None = None,
-        path: str | None = None,
+        note_id: str | None,
+        path: str | None,
     ) -> JSONValue:
         """Read one Alexandria-managed Obsidian note by id or path.
 
@@ -38,8 +38,8 @@ class ObsidianNoteReadGateway:
     @staticmethod
     async def read_note_raw(
         client: AlexandriaApiClient,
-        note_id: str | None = None,
-        path: str | None = None,
+        note_id: str | None,
+        path: str | None,
     ) -> JSONValue:
         """Read one note's raw source even when its frontmatter fails to parse.
 

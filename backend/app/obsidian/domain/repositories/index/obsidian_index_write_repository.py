@@ -15,14 +15,7 @@ class IObsidianIndexWriteRepository(ABC):
 
     @abstractmethod
     async def upsert_note(self, payload: ObsidianNoteIndex) -> ObsidianNote:
-        """Create or update one indexed note and its chunks.
-
-        Args:
-            payload: Indexed note payload.
-
-        Returns:
-            Persisted note entity.
-        """
+        """Create or update one indexed note and its chunks."""
 
     @abstractmethod
     async def mark_documents_stale(self, relative_paths: tuple[str, ...]) -> int:
@@ -30,7 +23,4 @@ class IObsidianIndexWriteRepository(ABC):
 
         Args:
             relative_paths: Paths removed per the compile plan.
-
-        Returns:
-            Number of note indexes discarded.
         """

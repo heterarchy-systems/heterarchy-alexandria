@@ -8,6 +8,12 @@ from datetime import UTC, datetime, timedelta
 from app.memory.application.contexts.records.context_service_ports import (
     ContextReadinessPort,
 )
+from app.memory.application.memory_compacts.lifecycle.memory_compact_signature import (
+    body_hash,
+)
+from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
+    MemoryCompactReviewResult,
+)
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.entities.memory_compact import MemoryCompact
 from app.memory.domain.event_enum.context_enums import RagHealthState
@@ -33,12 +39,6 @@ async def require_rag_healthy_for_current(
     readiness: ContextReadinessPort,
 ) -> CurrentCompactRagGatePass:
     """Admit CURRENT creation or promotion only while retrieval is healthy.
-
-    Args:
-        readiness: Context RAG readiness reader.
-
-    Returns:
-        Passed gate evidence for the compact response.
 
     Raises:
         CurrentCompactRagGateBlockedError: If RAG status is unreadable or any
@@ -76,14 +76,7 @@ def rag_health_blockers(health: RagDependencyHealth) -> tuple[str, ...]:
 
 
 def rag_recovery_tools(blockers: tuple[str, ...]) -> tuple[str, ...]:
-    """Recommend CLI recovery commands that resolve the given blockers.
-
-    Args:
-        blockers: Ordered RAG warning codes blocking CURRENT promotion.
-
-    Returns:
-        CLI command strings for resolving the reported blockers.
-    """
+    """Recommend CLI recovery commands that resolve the given blockers."""
     reindex = _WarnCode.RAG_EMBEDDING_REINDEX_REQUIRED.value
     tools: list[str] = []
     if reindex in blockers:
@@ -94,11 +87,23 @@ def rag_recovery_tools(blockers: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def current_compact_freshness_warnings(
-    compact: MemoryCompact, max_compact_age_days: int
+    compact: MemoryCompact,
+    max_compact_age_days: int,
+    review: MemoryCompactReviewResult,
 ) -> list[str]:
-    """Flag a CURRENT compact whose last review or update is too old."""
+    """Flag stale coverage, source evidence, or age for a CURRENT compact."""
     freshness_reference = compact.reviewed_at or compact.updated_at
-    if datetime.now(UTC) - freshness_reference > timedelta(days=max_compact_age_days):
+    if (
+        review.stale_reasons
+        or review.missing_refs
+        or compact.reviewed_body_hash != body_hash(compact.markdown_body)
+        or any(
+            ref.obsidian_note_id is not None and not ref.source_hash
+            for ref in compact.source_refs
+        )
+        or datetime.now(UTC) - freshness_reference
+        > timedelta(days=max_compact_age_days)
+    ):
         return [_WarnCode.CURRENT_MEMORY_COMPACT_STALE.value]
     return []
 

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
-
 from pathlib import Path
 
 import anyio
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
+
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
@@ -38,9 +40,7 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
@@ -49,7 +49,7 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
             )
@@ -58,8 +58,10 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
                 inventory=obsidian.inventory,
                 vault_config_store=store,
             )
-            note = await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            note = await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Ripple Morning Read XRP 2026-08-03",
                     body="# Ripple Morning Read\n",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -77,7 +79,7 @@ def test_canonical_identity_resolves_declared_report_alias_and_exact_path(
                         "date": "2026-08-03",
                         "entity": "XRP",
                     },
-                )
+                ),
             )
 
             resolved = await service.resolve_logical_identity(
@@ -122,9 +124,7 @@ def test_canonical_identity_matches_frontmatter_not_inventory_search_fields(
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
@@ -133,12 +133,14 @@ def test_canonical_identity_matches_frontmatter_not_inventory_search_fields(
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
             )
-            existing = await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            existing = await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Opaque Record",
                     body="# Opaque Record\n",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -151,7 +153,7 @@ def test_canonical_identity_matches_frontmatter_not_inventory_search_fields(
                         "entity": "Ethereum",
                         "edition": "asia",
                     },
-                )
+                ),
             )
             result = await ObsidianCanonicalIdentityService(
                 reader=obsidian.notes.reader,
@@ -185,9 +187,7 @@ def test_canonical_identity_uses_postgres_fast_path_and_falls_back_for_unindexed
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_dir = tmp_path / "fast-path-vault"
         try:
@@ -197,12 +197,14 @@ def test_canonical_identity_uses_postgres_fast_path_and_falls_back_for_unindexed
                 default_alexandria_root="Alexandria",
                 config_path=None,
             )
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_config_store=store,
             )
-            indexed = await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            indexed = await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Indexed Morning Read",
                     body="# Indexed\n",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -218,7 +220,7 @@ def test_canonical_identity_uses_postgres_fast_path_and_falls_back_for_unindexed
                         "date": "2026-08-03",
                         "entity": "BTC",
                     },
-                )
+                ),
             )
             await session.commit()
 

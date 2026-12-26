@@ -2,33 +2,38 @@
 
 from __future__ import annotations
 
-from app.mcp_server.http_auth_gate import McpHttpAuthGate
+from app.mcp_server.http_auth_gate import (
+    BearerJwtMcpHttpAuthGate,
+    McpHttpAuthGate,
+    NoopMcpHttpAuthGate,
+)
 from app.mcp_server.oauth_bearer_verifier import (
     OAuthBearerTokenVerifier,
     OAuthBearerVerifierConfig,
 )
-from app.mcp_server.type_validate.oauth.config_contracts import McpHttpAuthConfig
-from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
+from app.mcp_server.type_validate.oauth.config_contracts import (
+    ExternalOAuth2Settings,
+    LocalOAuth2Settings,
+    McpAuthSettings,
+    NoAuthSettings,
+)
 
 
-def build_mcp_http_auth_gate(config: McpHttpAuthConfig) -> McpHttpAuthGate:
-    """Build the public MCP HTTP auth gate from application config.
+def build_mcp_http_auth_gate(settings: McpAuthSettings) -> McpHttpAuthGate:
+    """Build the public MCP HTTP auth gate from discriminated auth settings.
 
-    Args:
-        config: Application configuration.
-
-    Returns:
-        Configured MCP HTTP authentication gate.
+    In ``LocalOAuth2Settings`` mode, bearer authentication is enforced inside the
+    mounted FastMCP sub-application's ``local_oauth_runtime.provider``; the outer
+    mount therefore uses ``NoopMcpHttpAuthGate`` explicitly.
     """
-    if config.mcp_auth_mode != McpAuthMode.OAUTH2:
-        return McpHttpAuthGate(McpAuthMode.NONE)
-    verifier_config = OAuthBearerVerifierConfig(
-        issuer=config.mcp_oauth_issuer or "",
-        audience=config.mcp_oauth_audience or "",
-        jwks_url=config.mcp_oauth_jwks_url or "",
-        required_scopes=config.mcp_oauth_required_scopes(),
-    )
-    return McpHttpAuthGate(
-        McpAuthMode.OAUTH2,
-        OAuthBearerTokenVerifier(verifier_config),
-    )
+    if isinstance(settings, (NoAuthSettings, LocalOAuth2Settings)):
+        return NoopMcpHttpAuthGate()
+    if isinstance(settings, ExternalOAuth2Settings):
+        verifier_config = OAuthBearerVerifierConfig(
+            issuer=settings.issuer,
+            audience=settings.audience,
+            jwks_url=settings.jwks_url,
+            required_scopes=settings.required_scopes,
+        )
+        return BearerJwtMcpHttpAuthGate(OAuthBearerTokenVerifier(verifier_config))
+    raise TypeError(f"Unsupported MCP auth settings: {type(settings).__name__}")

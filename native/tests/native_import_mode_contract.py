@@ -59,7 +59,7 @@ def main() -> None:
         raise AssertionError(
             "linked artifact unexpectedly exposes a Python entry point"
         )
-    if cast(NativeModule, module).compute_contract_version() != 1:
+    if cast(NativeModule, module).compute_contract_version() != 2:
         raise AssertionError("native extension contract version drift")
     print("native-import-mode: PASS extension artifact initializes successfully")
 

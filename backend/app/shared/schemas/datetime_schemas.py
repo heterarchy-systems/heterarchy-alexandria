@@ -27,11 +27,6 @@ def _validate_aware_datetime(
 
     Args:
         value: Raw value received by Pydantic before datetime parsing.
-        handler: Pydantic's strict downstream datetime validator.
-        info: Validation context used to distinguish JSON and Python modes.
-
-    Returns:
-        Validated timezone-aware datetime.
 
     Raises:
         ValueError: When the value is numeric.

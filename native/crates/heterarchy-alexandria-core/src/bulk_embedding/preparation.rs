@@ -30,7 +30,7 @@ pub fn prepare_embedding_batch(
     let mut batches = Vec::new();
     let mut current_items = Vec::with_capacity(policy.batch_size.min(documents.len()));
 
-    for (input_index, document) in documents.iter().enumerate() {
+    for (input_index, document) in documents.into_iter().enumerate() {
         let item = prepare_item(input_index, document, model.input_kind);
         document_text_bytes = document_text_bytes
             .checked_add(item.document_text.len())
@@ -69,7 +69,7 @@ pub fn prepare_embedding_batch(
 
 fn prepare_item(
     input_index: usize,
-    document: &EmbeddingDocumentInput,
+    document: EmbeddingDocumentInput,
     input_kind: EmbeddingInputKind,
 ) -> PreparedEmbeddingItem {
     let document_text = build_document_text(
@@ -88,7 +88,7 @@ fn prepare_item(
     };
     PreparedEmbeddingItem {
         input_index,
-        item_id: document.item_id.as_str().to_owned(),
+        item_id: document.item_id.into_string(),
         document_text,
         model_input,
     }
@@ -97,22 +97,20 @@ fn prepare_item(
 fn build_document_text(content: &str, title: Option<&str>, heading: Option<&str>) -> String {
     let normalized_title = normalize_optional_text(title);
     let normalized_heading = normalize_optional_text(heading);
-    let mut metadata_lines = Vec::with_capacity(2);
+    let mut text = String::new();
     if let Some(title) = &normalized_title {
-        metadata_lines.push(format!("Title: {title}"));
+        text.extend(["Title: ", title, "\n"]);
     }
     if let Some(heading) = &normalized_heading
         && normalized_title.as_ref() != Some(heading)
     {
-        metadata_lines.push(format!("Heading: {heading}"));
+        text.extend(["Heading: ", heading, "\n"]);
     }
-    let normalized_content = trim_python_whitespace(content);
-    if metadata_lines.is_empty() {
-        return normalized_content.to_owned();
+    if !text.is_empty() {
+        text.push('\n');
     }
-    metadata_lines.push(String::new());
-    metadata_lines.push(normalized_content.to_owned());
-    metadata_lines.join("\n")
+    text.push_str(trim_python_whitespace(content));
+    text
 }
 
 fn normalize_optional_text(value: Option<&str>) -> Option<String> {

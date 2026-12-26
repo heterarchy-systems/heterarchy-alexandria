@@ -81,6 +81,7 @@ def _match(
         fts_score=score,
         vector_score=None,
         why_retrieved="test",
+        graph_score=None,
     )
 
 

@@ -18,10 +18,6 @@ async def get_obsidian_file_by_path(
 ) -> ObsidianFileORM | None:
     """Read one indexed Obsidian file row by vault-relative path.
 
-    Args:
-        session: Active database session.
-        relative_path: Vault-relative Markdown path.
-
     Returns:
         Matching file row, or ``None`` when absent.
     """
@@ -32,15 +28,7 @@ async def get_obsidian_file_by_path(
 
 
 async def discard_obsidian_note_index(session: AsyncSession, note_id: str) -> None:
-    """Remove dependent cache rows for one indexed Obsidian note id.
-
-    Args:
-        session: Active database session.
-        note_id: Stable note id whose index rows should be discarded.
-
-    Returns:
-        None.
-    """
+    """Remove dependent cache rows for one indexed Obsidian note id."""
     await session.execute(
         delete(ObsidianChunkORM).where(ObsidianChunkORM.note_id == note_id)
     )

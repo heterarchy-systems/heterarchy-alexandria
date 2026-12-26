@@ -61,7 +61,7 @@ After manual vault edits, rebuild the PostgreSQL index with the package CLI or
 HTTP route:
 
 ```bash
-heterarchy-alexandria ops recover --reindex-vault
+heterarchy-alexandria ops recover
 # or:
 curl -fsS -X POST http://127.0.0.1:8000/obsidian/index/rebuild | jq
 ```

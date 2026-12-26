@@ -9,16 +9,12 @@ from pathlib import Path
 from uuid import uuid4
 
 import anyio
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.main import app
 from app.memory.domain.event_enum.context_enums import ContextKind
-from app.memory.interface.routers.context_retrieval_router import (
-    router as context_retrieval_router,
-)
 from app.shared.infrastructure.database import Database
 
 _BRIEF_CONTENT = (
@@ -38,8 +34,7 @@ _BRIEF_CONTENT = (
 @asynccontextmanager
 async def _database_session() -> AsyncIterator[AsyncSession]:
     """Yield one PostgreSQL session fully contained in one event loop."""
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
+    database = Database(database_url=os.environ["DATABASE_URL"])
     try:
         async with database.session() as session:
             yield session
@@ -67,7 +62,9 @@ def test_tiny_budget_fails_typed_instead_of_empty_success(tmp_path: Path) -> Non
     del tmp_path
     anyio.run(_seed_brief_contexts)
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False
+    ) as client:
         tiny = client.post(
             "/memory/contexts/retrieval/brief",
             json={

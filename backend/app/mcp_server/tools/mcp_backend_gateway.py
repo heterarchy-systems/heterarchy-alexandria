@@ -43,46 +43,27 @@ class McpBackendGateway(Protocol):
     """Unified async dispatch boundary for the Core-5 Alexandria MCP tools."""
 
     async def context_brief(self, request: ContextBriefRequest) -> JSONValue:
-        """Build a budgeted model-delivery context brief.
-
-        Args:
-            request: Validated Context brief boundary contract.
-
-        Returns:
-            Serialized budgeted brief response payload.
-        """
+        """Build a budgeted model-delivery context brief."""
         ...
 
     async def recall(
         self,
         request: RecallRequestSchema,
     ) -> RecallResponseSchema:
-        """Execute high-level multi-scope memory recall.
-
-        Args:
-            request: Validated high-level recall request contract.
-
-        Returns:
-            Typed recall response payload.
-        """
+        """Execute high-level multi-scope memory recall."""
         ...
 
     async def read_note(
         self,
         *,
-        note_id: str | None = None,
-        path: str | None = None,
-        raw: bool = False,
+        note_id: str | None,
+        path: str | None,
+        raw: bool,
     ) -> JSONValue:
         """Read one Alexandria-managed Obsidian note in parsed or raw mode.
 
         Args:
-            note_id: Optional stable note identifier.
             path: Optional vault-relative Markdown path.
-            raw: Whether to read exact raw source bytes and diagnostics.
-
-        Returns:
-            Serialized parsed or raw note response payload.
         """
         ...
 
@@ -90,28 +71,14 @@ class McpBackendGateway(Protocol):
         self,
         request: ObsidianVerifiedUpsertRequestSchema,
     ) -> ObsidianVerifiedUpsertResponse:
-        """Resolve and persist one logical note with readback verification.
-
-        Args:
-            request: Validated logical verified-upsert request contract.
-
-        Returns:
-            Typed verified-upsert receipt payload.
-        """
+        """Resolve and persist one logical note with readback verification."""
         ...
 
     async def relate(
         self,
         request: ObsidianRelateRequestSchema,
     ) -> ObsidianRelateResponse:
-        """Persist one typed relation between two existing managed notes.
-
-        Args:
-            request: Validated relation mutation request contract.
-
-        Returns:
-            Typed relation mutation and verification response payload.
-        """
+        """Persist one typed relation between two existing managed notes."""
         ...
 
 
@@ -119,54 +86,30 @@ class HttpMcpBackendGateway:
     """HTTP-backed MCP tool gateway delegating through AlexandriaApiClient."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize the HTTP MCP gateway.
-
-        Args:
-            client: Backend HTTP client for outbound API calls.
-        """
         self._client = client
 
     async def context_brief(self, request: ContextBriefRequest) -> JSONValue:
-        """Build a budgeted context brief over the backend HTTP API.
-
-        Args:
-            request: Validated Context brief boundary contract.
-
-        Returns:
-            Backend budgeted brief response payload.
-        """
+        """Build a budgeted context brief over the backend HTTP API."""
         return await alexandria_context_brief(self._client, request)
 
     async def recall(
         self,
         request: RecallRequestSchema,
     ) -> RecallResponseSchema:
-        """Execute high-level recall over the backend HTTP API.
-
-        Args:
-            request: Validated high-level recall request contract.
-
-        Returns:
-            Validated high-level recall response payload.
-        """
+        """Execute high-level recall over the backend HTTP API."""
         return await alexandria_recall(self._client, request)
 
     async def read_note(
         self,
         *,
-        note_id: str | None = None,
-        path: str | None = None,
-        raw: bool = False,
+        note_id: str | None,
+        path: str | None,
+        raw: bool,
     ) -> JSONValue:
         """Read one Obsidian note in parsed or raw mode over the backend HTTP API.
 
         Args:
-            note_id: Optional stable note identifier.
             path: Optional vault-relative Markdown path.
-            raw: Whether to read exact raw source bytes and diagnostics.
-
-        Returns:
-            Backend parsed or raw note read payload.
         """
         if raw:
             return await ObsidianNoteReadGateway.read_note_raw(
@@ -184,26 +127,12 @@ class HttpMcpBackendGateway:
         self,
         request: ObsidianVerifiedUpsertRequestSchema,
     ) -> ObsidianVerifiedUpsertResponse:
-        """Execute logical verified upsert over the backend HTTP API.
-
-        Args:
-            request: Validated logical verified-upsert request contract.
-
-        Returns:
-            Validated verified-upsert response payload.
-        """
+        """Execute logical verified upsert over the backend HTTP API."""
         return await alexandria_verified_upsert(self._client, request)
 
     async def relate(
         self,
         request: ObsidianRelateRequestSchema,
     ) -> ObsidianRelateResponse:
-        """Persist one typed note relation over the backend HTTP API.
-
-        Args:
-            request: Validated relation mutation request contract.
-
-        Returns:
-            Validated relation mutation response payload.
-        """
+        """Persist one typed note relation over the backend HTTP API."""
         return await alexandria_relate(self._client, request)

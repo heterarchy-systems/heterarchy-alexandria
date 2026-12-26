@@ -11,7 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 
-pub(crate) type CompactFusionOutput = (String, usize, Option<usize>, Option<usize>, f64);
+pub(crate) type CompactFusionOutput = (&'static str, usize, Option<usize>, Option<usize>, f64);
 pub(crate) type CompactStitchInput = (usize, Option<usize>, Option<usize>, bool, bool);
 pub(crate) type CompactStitchPlan = (bool, bool, bool);
 
@@ -34,7 +34,7 @@ pub(crate) fn retrieval_merge_hybrid_indices(
                     .into_iter()
                     .map(|item| {
                         (
-                            lane_name(item.representative.lane).to_owned(),
+                            lane_name(item.representative.lane),
                             item.representative.lane_index,
                             item.fts_index,
                             item.vector_index,
@@ -55,10 +55,9 @@ pub(crate) fn retrieval_rank_best_indices(
     candidates: Vec<(PyBackedStr, f64)>,
     limit: usize,
 ) -> PyResult<Vec<(usize, f64)>> {
-    let (context_ids, scores): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
     python
         .detach(move || {
-            rank_best_index_values(&context_ids, &scores, limit).map(|results| {
+            rank_best_index_values(&candidates, limit).map(|results| {
                 results
                     .into_iter()
                     .map(|item| (item.candidate_index, item.score))

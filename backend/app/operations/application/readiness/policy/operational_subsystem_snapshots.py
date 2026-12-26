@@ -20,14 +20,7 @@ from app.operations.domain.event_enum.operational_readiness_enums import (
 
 
 def vault_snapshot(status: ObsidianVaultStatus) -> OperationalVaultSnapshot:
-    """Project an Obsidian vault status into an operational readiness snapshot.
-
-    Args:
-        status: Current Obsidian vault status.
-
-    Returns:
-        Operational vault readiness snapshot.
-    """
+    """Project an Obsidian vault status into an operational readiness snapshot."""
     return OperationalVaultSnapshot(
         exists=status.vault_exists,
         readable=status.vault_exists and status.alexandria_root_exists,
@@ -47,9 +40,6 @@ def graph_snapshot_from_status(
 
     Args:
         status: Persisted graph projection status report, or None if unchecked.
-
-    Returns:
-        Operational graph readiness snapshot.
     """
     if status is None:
         return OperationalGraphSnapshot(
@@ -60,40 +50,33 @@ def graph_snapshot_from_status(
             run_id=None,
             projection_revision=None,
             warnings=(_WarnCode.GRAPH_PROJECTION_UNCHECKED.value,),
+            recommended_operation=None,
         )
-    status_value = status.status
-    enabled = status.enabled
-    run_id = status.run_id
-    projection_version = status.projection_version
-    projection_revision = (
-        None if projection_version is None else str(projection_version)
-    )
-    warnings = (_WarnCode.GRAPH_PROJECTION_STATUS_ERROR.value,) if status.errors else ()
-    issue_total = status.last_run_issue_total
     return OperationalGraphSnapshot(
-        status=str(status_value),
-        enabled=enabled,
+        status=str(status.status),
+        enabled=status.enabled,
         node_count=status.node_count,
         edge_count=status.edge_count,
-        run_id=run_id,
-        projection_revision=projection_revision,
-        warnings=warnings,
-        recommended_operation=(
-            _NextAction.ALEXANDRIA_GRAPH_LIST_ISSUES.value if issue_total > 0 else None
+        run_id=status.run_id,
+        projection_revision=(
+            None
+            if status.projection_version is None
+            else str(status.projection_version)
         ),
-        last_run_issue_total=issue_total,
+        warnings=(
+            (_WarnCode.GRAPH_PROJECTION_STATUS_ERROR.value,) if status.errors else ()
+        ),
+        recommended_operation=(
+            _NextAction.ALEXANDRIA_GRAPH_LIST_ISSUES.value
+            if status.last_run_issue_total > 0
+            else None
+        ),
+        last_run_issue_total=status.last_run_issue_total,
     )
 
 
 def rag_snapshot(health: RagDependencyHealth) -> OperationalRagSnapshot:
-    """Project RAG dependency health into an operational readiness snapshot.
-
-    Args:
-        health: RAG dependency health state.
-
-    Returns:
-        Operational RAG readiness snapshot.
-    """
+    """Project RAG dependency health into an operational readiness snapshot."""
     return OperationalRagSnapshot(
         fts=health.fts,
         vector=health.vector,

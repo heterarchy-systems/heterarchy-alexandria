@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Protocol, cast
 
 _NATIVE_MODULE_NAME = "heterarchy_alexandria_native"
-_NATIVE_COMPUTE_CONTRACT_VERSION = 1
+_NATIVE_COMPUTE_CONTRACT_VERSION = 2
+# CI/test-only dynamic library override used before wheel installation; leave
+# unset in deployed environments so import_module loads the installed extension.
 _NATIVE_LIBRARY_ENV = "HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY"
 _NATIVE_LIBRARY_SOURCE_ATTRIBUTE = "__heterarchy_alexandria_native_library_source__"
 
@@ -22,11 +24,7 @@ class NativeComputeContractModule(Protocol):
     """Minimal shared contract exposed by every compatible native module."""
 
     def compute_contract_version(self) -> int:
-        """Return the coarse Python/Rust compute contract version.
-
-        Returns:
-            Native compute contract version.
-        """
+        """Return the version raised with every native payload change."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,9 +41,6 @@ _cached_native_module: _CachedNativeModule | None = None
 
 def load_native_compute_module() -> NativeComputeContractModule:
     """Load and validate the required native compute extension.
-
-    Returns:
-        Native module exposing the current compute contract.
 
     Raises:
         RuntimeError: If the extension is missing or contract-incompatible.
@@ -89,12 +84,6 @@ def load_native_compute_module() -> NativeComputeContractModule:
 
 def _load_native_compute_library(path: Path) -> NativeComputeContractModule:
     """Load the configured Rust extension library without a Python wheel install.
-
-    Args:
-        path: Explicit native extension library path supplied by the test/CI harness.
-
-    Returns:
-        Loaded native compute module.
 
     Raises:
         ImportError: If the configured library cannot be loaded as the native module.

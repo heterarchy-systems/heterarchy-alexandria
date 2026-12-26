@@ -57,14 +57,7 @@ class NativeDocumentIndexComputeModule(NativeComputeContractModule, Protocol):
     """Native extension surface required by coarse note-index compute."""
 
     def compute_document_index_batch_json(self, payload: bytes) -> bytes:
-        """Compute analysis, chunking, and hashes for one strict JSON batch.
-
-        Args:
-            payload: Strict native note-index compute request JSON.
-
-        Returns:
-            Strict native note-index compute result JSON.
-        """
+        """Compute analysis, chunking, and hashes for one strict JSON batch."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,10 +78,6 @@ class NativeNoteIndexComputeProvider:
         Args:
             text: Complete Markdown document already read by Python.
             relative_path: Vault-relative path used for deterministic title fallback.
-            include_chunks: Skip chunk generation for chunk-free snapshot reads.
-
-        Returns:
-            Frozen normalized note-index compute result.
 
         Raises:
             ValueError: If native compute fails or its wire contract drifts.
@@ -115,24 +104,12 @@ class NativeNoteIndexComputeProvider:
 
 
 def create_native_note_index_compute_provider() -> NativeNoteIndexComputeProvider:
-    """Create a fail-closed note-index compute provider over the native module.
-
-    Returns:
-        Native note-index compute provider.
-    """
+    """Create a fail-closed note-index compute provider over the native module."""
     module = cast(NativeDocumentIndexComputeModule, load_native_compute_module())
     return NativeNoteIndexComputeProvider(module)
 
 
 def _decode_result(value: JSONValue, *, include_chunks: bool) -> NoteIndexComputeResult:
-    """Decode result.
-
-    Args:
-        include_chunks: Whether the request requires indexing chunks.
-
-    Returns:
-        Decoded result.
-    """
     root = _object(value, "root")
     if (
         root.get("contract_version") != _DOCUMENT_INDEX_CONTRACT_VERSION
@@ -184,11 +161,6 @@ def _decode_result(value: JSONValue, *, include_chunks: bool) -> NoteIndexComput
 
 
 def _chunk(value: JSONValue, expected_index: int) -> ObsidianChunkIndex:
-    """Execute chunk.
-
-    Args:
-        expected_index: Expected index used for validation.
-    """
     chunk = _object(value, "chunk")
     chunk_index = chunk.get("chunk_index")
     if chunk_index != expected_index or isinstance(chunk_index, bool):

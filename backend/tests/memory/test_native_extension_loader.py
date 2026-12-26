@@ -6,6 +6,7 @@ import sys
 from types import ModuleType
 
 import pytest
+
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
     load_native_retrieval_kernel_module,
@@ -14,7 +15,7 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 
 class _CompatibleModule(ModuleType):
     def compute_contract_version(self) -> int:
-        return 1
+        return 2
 
     def retrieval_hybrid_candidate_limit(self, limit: int) -> int:
         return limit
@@ -56,7 +57,7 @@ class _CompatibleModule(ModuleType):
 
 class _IncompatibleModule(_CompatibleModule):
     def compute_contract_version(self) -> int:
-        return 2
+        return 1
 
 
 def test_loader_accepts_the_exact_compute_contract(
@@ -104,7 +105,7 @@ def test_loader_caches_validated_module_until_sys_modules_changes(
 
         def compute_contract_version(self) -> int:
             self.version_checks += 1
-            return 1
+            return super().compute_contract_version()
 
     monkeypatch.delenv("HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY", raising=False)
     first = _CountingModule("heterarchy_alexandria_native")

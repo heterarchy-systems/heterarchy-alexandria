@@ -42,11 +42,7 @@ class ObsidianVaultMoveRequestSchema(StrictSchemaModel):
     ]
 
     def to_command(self) -> ObsidianVaultMoveRequest:
-        """Convert request into move command.
-
-        Returns:
-            Application move request.
-        """
+        """Convert request into move command."""
         return ObsidianVaultMoveRequest(
             source_path=self.source_path,
             destination_path=self.destination_path,
@@ -65,11 +61,7 @@ class ObsidianVaultMovePlanRequestSchema(StrictSchemaModel):
     ]
 
     def to_command(self) -> ObsidianVaultMovePlanRequest:
-        """Convert request into application plan command.
-
-        Returns:
-            Move plan request.
-        """
+        """Convert request into application plan command."""
         return ObsidianVaultMovePlanRequest(
             moves=tuple(move.to_command() for move in self.moves)
         )
@@ -100,11 +92,7 @@ class ObsidianVaultMoveApplyRequestSchema(StrictSchemaModel):
     ] = None
 
     def to_command(self) -> ObsidianVaultMoveApplyRequest:
-        """Convert request into application apply command.
-
-        Returns:
-            Move apply request.
-        """
+        """Convert request into application apply command."""
         return ObsidianVaultMoveApplyRequest(
             moves=tuple(move.to_command() for move in self.moves),
             report_path=self.report_path,
@@ -138,14 +126,7 @@ class ObsidianVaultMoveCandidateResponse(StrictSchemaModel):
         cls,
         item: ObsidianVaultMoveCandidate,
     ) -> ObsidianVaultMoveCandidateResponse:
-        """Create response from move candidate.
-
-        Args:
-            item: Move candidate entity.
-
-        Returns:
-            Move candidate response.
-        """
+        """Create response from move candidate."""
         return cls(
             source_path=item.source_path,
             destination_path=item.destination_path,
@@ -172,14 +153,7 @@ class ObsidianVaultMoveSkipResponse(StrictSchemaModel):
 
     @classmethod
     def from_entity(cls, item: ObsidianVaultMoveSkip) -> ObsidianVaultMoveSkipResponse:
-        """Create response from skipped move.
-
-        Args:
-            item: Move skip entity.
-
-        Returns:
-            Move skip response.
-        """
+        """Create response from skipped move."""
         return cls(
             source_path=item.source_path,
             destination_path=item.destination_path,
@@ -214,14 +188,7 @@ class ObsidianVaultMovePlanResponse(StrictSchemaModel):
 
     @classmethod
     def from_entity(cls, plan: ObsidianVaultMovePlan) -> ObsidianVaultMovePlanResponse:
-        """Create response from move plan.
-
-        Args:
-            plan: Move plan entity.
-
-        Returns:
-            Move plan response.
-        """
+        """Create response from move plan."""
         return cls(
             status=plan.status,
             hard_delete_performed=plan.hard_delete_performed,
@@ -261,14 +228,7 @@ class ObsidianVaultMoveAppliedResponse(StrictSchemaModel):
         cls,
         item: ObsidianVaultMoveApplied,
     ) -> ObsidianVaultMoveAppliedResponse:
-        """Create response from applied move.
-
-        Args:
-            item: Applied move entity.
-
-        Returns:
-            Applied move response.
-        """
+        """Create response from applied move."""
         return cls(
             source_path=item.source_path,
             destination_path=item.destination_path,
@@ -345,14 +305,7 @@ class ObsidianVaultMoveReportResponse(StrictSchemaModel):
         cls,
         report: ObsidianVaultMoveReport,
     ) -> ObsidianVaultMoveReportResponse:
-        """Create response from move report.
-
-        Args:
-            report: Move report entity.
-
-        Returns:
-            Move report response.
-        """
+        """Create response from move report."""
         return cls(
             status=report.status,
             hard_delete_performed=report.hard_delete_performed,

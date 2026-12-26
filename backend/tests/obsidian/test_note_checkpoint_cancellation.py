@@ -14,6 +14,7 @@ from unittest.mock import patch
 import anyio
 import pytest
 from pydantic import TypeAdapter
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
 from app.obsidian.application.notes.relations.checkpoints import save_checkpoint
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_policy import (
@@ -54,9 +55,6 @@ from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
 from app.shared.compute.native_text_hashing import hash_text
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIdempotencyConflictError,
@@ -77,6 +75,7 @@ def _request(*, body: str, key: str) -> ObsidianVerifiedUpsertRequest:
         body=body,
         alexandria_type=AlexandriaNoteType.JOB_PLAN,
         idempotency_key=key,
+        expected_content_hash=None,
     )
 
 
@@ -106,6 +105,7 @@ class _UpsertPorts:
                 if self.note is None
                 else "EXISTING_CANONICAL_FAMILY"
             ),
+            source_payload=None,
         )
 
     async def read_note_by_path(self, relative_path: str) -> ObsidianNote:
@@ -141,6 +141,7 @@ class _UpsertPorts:
             size_bytes=len(note_command.body.encode()),
             modified_at=datetime.now(UTC),
             indexed_at=None,
+            source_hash=None,
         )
         return ObsidianNoteWriteResult(
             operation=ObsidianWriteOperation.CREATED,
@@ -153,6 +154,7 @@ class _UpsertPorts:
             graph_edge_index_status="indexed",
             graph_projection_status="stale",
             reindex_required=True,
+            source_hash=None,
         )
 
 
@@ -213,7 +215,7 @@ def test_public_upsert_retains_writer_lease_through_cancelled_intent_save(
     """A cancelled public upsert cannot let a same-key caller pass its intent save."""
 
     async def scenario() -> None:
-        coordinator = IndexMaintenanceCoordinator()
+        coordinator = create_test_index_maintenance_coordinator()
         ports = _UpsertPorts(tmp_path)
         config = ObsidianVaultConfigStore(
             default_vault_path=str(tmp_path),
@@ -242,7 +244,7 @@ def test_public_upsert_retains_writer_lease_through_cancelled_intent_save(
         checkpoint_adapter = TypeAdapter(ObsidianVerifiedUpsertCheckpoint)
 
         with patch(
-            "app.obsidian.infrastructure.obsidian_checkpoint_run_store.os.replace",
+            "app.obsidian.infrastructure.markdown.atomic_markdown_write.os.replace",
             gated_replace,
         ):
             try:
@@ -303,7 +305,7 @@ def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
     """Leaf-save contract only: durable typed records cannot be overwritten late."""
 
     async def scenario() -> None:
-        coordinator = IndexMaintenanceCoordinator()
+        coordinator = create_test_index_maintenance_coordinator()
         store = ObsidianCheckpointRunStore(tmp_path)
         checkpoint_key = "relate:cancelled-leaf"
         relation = ObsidianRelationType.DERIVED_FROM
@@ -364,7 +366,7 @@ def test_typed_checkpoint_leaf_retains_writer_lease_until_save_completes(
                 await save_checkpoint(store, checkpoint_key, record)
 
         with patch(
-            "app.obsidian.infrastructure.obsidian_checkpoint_run_store.os.replace",
+            "app.obsidian.infrastructure.markdown.atomic_markdown_write.os.replace",
             gated_replace,
         ):
             try:

@@ -6,9 +6,10 @@ import os
 
 import anyio
 import pytest
+from sqlalchemy import text
+
 from app.shared.infrastructure import postgres_database_policy
 from app.shared.infrastructure.database import Database
-from sqlalchemy import text
 
 
 def test_database_rejects_non_postgresql_urls() -> None:
@@ -40,7 +41,6 @@ def test_database_request_session_reuses_request_bound_session() -> None:
 
     async def scenario() -> bool:
         database = Database(database_url=os.environ["DATABASE_URL"])
-        await database.initialize()
         try:
             async with database.request_session() as request_session:
                 return database.session() is request_session
@@ -87,7 +87,6 @@ def test_database_session_applies_hnsw_scan_settings() -> None:
 
     async def scenario() -> tuple[str, str, str, str]:
         database = Database(database_url=os.environ["DATABASE_URL"])
-        await database.initialize()
         try:
             async with database.session_factory()() as session:
                 plan_cache_mode = await session.scalar(text("SHOW plan_cache_mode"))

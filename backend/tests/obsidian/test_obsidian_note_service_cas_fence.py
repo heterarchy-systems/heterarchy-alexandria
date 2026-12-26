@@ -8,6 +8,7 @@ from threading import get_ident
 
 import anyio
 import pytest
+from tests.contract_builder import build
 
 from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import (
     authoritative_note_from_index,
@@ -42,10 +43,15 @@ def test_cas_source_fence_detects_context_frontmatter_drift(
         "Stable content\n"
     )
     path.write_text(source, encoding="utf-8")
-    snapshot = note_snapshot_payload_from_path(path, relative_path)
+    snapshot = note_snapshot_payload_from_path(
+        path, relative_path, max_source_bytes=None
+    )
     assert snapshot is not None
-    indexed = authoritative_note_from_index(snapshot)
-    payload = ObsidianSaveNote(
+    indexed = authoritative_note_from_index(
+        snapshot, indexed=None, expected_note_id=None, index_error=None
+    )
+    payload = build(
+        ObsidianSaveNote,
         title="Replacement",
         body="Stable content",
         alexandria_type=AlexandriaNoteType.CONTEXT,

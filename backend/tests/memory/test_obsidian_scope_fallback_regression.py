@@ -7,13 +7,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
-)
+from tests.contract_builder import build
 from tests.memory.context_services import create_context_services
 from tests.memory.test_context_obsidian_rag_source import KeywordEmbeddingProvider
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
+)
+from app.memory.domain.entities.context_read_models import ContextPack
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
+)
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import obsidian_index_models as _models_loaded
@@ -24,11 +31,39 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.compute.native_text_hashing import hash_text
 from app.shared.infrastructure.database import Database
 
 _MODELS_LOADED = _models_loaded
+
+
+async def _search(
+    retrieval: ContextSearchService,
+    *,
+    query: str,
+    strategy: RagStrategy,
+    limit: int,
+    project: str | None = None,
+    include_scopes: list[ContextScope] | None = None,
+    user_id: str | None = None,
+) -> ContextPack:
+    """Search with every filter this module does not exercise switched off."""
+    return await retrieval.search(
+        query=query,
+        strategy=strategy,
+        limit=limit,
+        project=project,
+        kind=None,
+        include_scopes=include_scopes,
+        workspace_id=None,
+        agent_id=None,
+        user_id=user_id,
+        session_id=None,
+        include_lifecycle_statuses=None,
+        prefer_memory_functions=None,
+        created_after=None,
+        created_before=None,
+    )
 
 
 def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
@@ -39,19 +74,18 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
     async def scenario() -> tuple[list[str], list[str], list[str], list[str]]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         provider = KeywordEmbeddingProvider()
         try:
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Implementation History Missing Scope",
                     body=(
                         "# Implementation History Missing Scope\n\n"
@@ -61,19 +95,23 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
                     note_id="history_missing_scope",
                     project="heterarchy-alexandria",
                     source="test",
-                )
+                ),
             )
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Global Job Plan Missing Scope",
                     body="# Global Job Plan Missing Scope\n\nglobalrecalltoken",
                     alexandria_type=AlexandriaNoteType.JOB_PLAN,
                     note_id="global_missing_scope",
                     source="test",
-                )
+                ),
             )
-            await obsidian.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Private User Context",
                     body="# Private User Context\n\nprivateusertoken",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -84,41 +122,46 @@ def test_non_context_missing_scope_reaches_project_fts_vector_and_hybrid_recall(
                         "scope": "USER",
                         "user_id": "private-user",
                     },
-                )
+                ),
             )
             await _insert_malformed_context(session, tmp_path)
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
             await service.maintenance.reindex_embeddings(limit=50, force=True)
             await session.commit()
-            project_fts = await service.retrieval.search(
+            project_fts = await _search(
+                service.retrieval,
                 query="projectrecalltoken",
                 strategy=RagStrategy.FTS_ONLY,
                 project="heterarchy-alexandria",
                 limit=10,
             )
-            global_fts = await service.retrieval.search(
+            global_fts = await _search(
+                service.retrieval,
                 query="globalrecalltoken",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
             )
-            project_hybrid = await service.retrieval.search(
+            project_hybrid = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.HYBRID,
                 project="heterarchy-alexandria",
                 limit=10,
             )
-            leaked_user = await service.retrieval.search(
+            leaked_user = await _search(
+                service.retrieval,
                 query="privateusertoken",
                 strategy=RagStrategy.FTS_ONLY,
                 project="heterarchy-alexandria",
                 limit=10,
             )
-            private_user = await service.retrieval.search(
+            private_user = await _search(
+                service.retrieval,
                 query="privateusertoken",
                 strategy=RagStrategy.FTS_ONLY,
                 include_scopes=[ContextScope.USER],

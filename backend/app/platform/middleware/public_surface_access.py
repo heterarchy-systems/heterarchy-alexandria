@@ -12,9 +12,7 @@ from starlette.responses import Response
 from app.shared.schemas.http_schemas import ProtocolErrorResponse
 from app.shared.utils.http_helpers.response_headers import json_response
 
-_LOCAL_HOSTS: Final[frozenset[str]] = frozenset(
-    {"127.0.0.1", "localhost", "::1", "testserver"}
-)
+LOCAL_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 _PUBLIC_EXACT_PATHS: Final[frozenset[str]] = frozenset(
     {
         "/approve",
@@ -39,29 +37,14 @@ _DENIED_HEADERS: Final[dict[str, str]] = {
 
 
 def install_public_surface_access_middleware(app: FastAPI) -> None:
-    """Allow public hosts to reach only MCP and OAuth protocol routes.
-
-    Args:
-        app: FastAPI application receiving the public-host boundary.
-
-    Returns:
-        None.
-    """
+    """Allow public hosts to reach only MCP and OAuth protocol routes."""
 
     @app.middleware("http")
     async def public_surface_access_middleware(
         request: Request,
         call_next: RequestResponseEndpoint,
     ) -> Response:
-        """Reject operator and backend routes received through a public host.
-
-        Args:
-            request: Incoming HTTP request.
-            call_next: Next request handler in the middleware chain.
-
-        Returns:
-            Downstream response or a public-surface denial response.
-        """
+        """Reject operator and backend routes received through a public host."""
         if _is_local_request(request) or _is_public_protocol_path(request.url.path):
             return await call_next(request)
         return json_response(
@@ -74,23 +57,10 @@ def install_public_surface_access_middleware(app: FastAPI) -> None:
 
 
 def _is_local_request(request: Request) -> bool:
-    """Return whether local request.
-
-    Args:
-        request: Validated request for this operation.
-
-    Returns:
-        Whether local request.
-    """
-    return request.url.hostname in _LOCAL_HOSTS
+    return request.url.hostname in LOCAL_HOSTS
 
 
 def _is_public_protocol_path(path: str) -> bool:
-    """Return whether public protocol path.
-
-    Returns:
-        Whether public protocol path.
-    """
     if path in _PUBLIC_EXACT_PATHS:
         return True
     return any(

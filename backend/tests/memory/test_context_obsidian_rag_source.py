@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import json
-import os
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from pathlib import Path
 
 import anyio
 from sqlalchemy import delete, event, select
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
+from tests.contract_builder import build
+from tests.memory.context_embedding_test_providers import (
+    KeywordEmbeddingProvider,
+    MeanPoolingUpgradeEmbeddingProvider,
 )
-from tests.memory.context_services import create_context_services
+from tests.memory.context_services import create_context_services, temporary_database
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
-from app.memory.application.retrieval.embeddings.embedding_contract import (
-    EmbeddingProvider,
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
 )
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextFtsRecall,
@@ -24,11 +26,15 @@ from app.memory.domain.contracts.context_recall_contracts import (
     ContextVectorRecall,
     validated_scope_identity,
 )
+from app.memory.domain.entities.context_read_models import ContextPack
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
     RagHealthState,
     RagStrategy,
+)
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
@@ -45,42 +51,14 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
-from app.shared.infrastructure.database import Database
 
 _OBSIDIAN_MODELS_LOADED = _obsidian_index_models
 
-
-class KeywordEmbeddingProvider(EmbeddingProvider):
-    """Deterministic provider that maps test keywords to stable vectors."""
-
-    @property
-    def provider_name(self) -> str:
-        return "KEYWORD_TEST"
-
-    @property
-    def model_name(self) -> str:
-        return "keyword-test-model"
-
-    @property
-    def dimensions(self) -> int:
-        return 384
-
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self._embed(text) for text in texts]
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._embed(text)
-
-    def _embed(self, text: str) -> list[float]:
-        vector = [0.0] * self.dimensions
-        if "semantic-target" in text or "query-alias" in text:
-            vector[0] = 1.0
-        elif "distractor" in text:
-            vector[1] = 1.0
-        else:
-            vector[2] = 1.0
-        return vector
+_FIXED_STRATEGIES = (
+    RagStrategy.FTS_ONLY,
+    RagStrategy.VECTOR_ONLY,
+    RagStrategy.HYBRID,
+)
 
 
 class CapturingEmbeddingProvider(KeywordEmbeddingProvider):
@@ -94,26 +72,39 @@ class CapturingEmbeddingProvider(KeywordEmbeddingProvider):
         return super().embed_documents(texts)
 
 
-class UpgradedPoolingEmbeddingProvider(KeywordEmbeddingProvider):
-    """Provider fake with same model/dimension but a changed fingerprint."""
-
-    @property
-    def provider_version(self) -> str:
-        return "pooling-upgrade-v2"
-
-    @property
-    def pooling_mode(self) -> str:
-        return "mean-v2"
+def _temporary_database(_unused: Path | None = None):
+    return temporary_database()
 
 
-@asynccontextmanager
-async def _temporary_database(path: Path) -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
-    try:
-        yield database
-    finally:
-        await database.shutdown()
+async def _search(
+    retrieval: ContextSearchService,
+    *,
+    query: str,
+    strategy: RagStrategy,
+    limit: int,
+    project: str | None = None,
+    include_scopes: list[ContextScope] | None = None,
+    workspace_id: str | None = None,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+) -> ContextPack:
+    """Search with every filter this module does not exercise switched off."""
+    return await retrieval.search(
+        query=query,
+        strategy=strategy,
+        limit=limit,
+        project=project,
+        kind=None,
+        include_scopes=include_scopes,
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        user_id=None,
+        session_id=session_id,
+        include_lifecycle_statuses=None,
+        prefer_memory_functions=None,
+        created_after=None,
+        created_before=None,
+    )
 
 
 def test_context_rag_search_includes_obsidian_vault_fts_source(
@@ -126,13 +117,14 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
             _temporary_database(tmp_path / "obsidian-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            saved = await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            saved = await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Command Usage Handoff",
                     body=(
                         "# Command Usage Handoff\n\n"
@@ -144,13 +136,14 @@ def test_context_rag_search_includes_obsidian_vault_fts_source(
                     project="omx-agent-adapter",
                     source="codex",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
             )
-            pack = await service.retrieval.search(
+            pack = await _search(
+                service.retrieval,
                 query="command usage",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -177,23 +170,26 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
             _temporary_database(tmp_path / "obsidian-rag-title-rank.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Alexandria Memory Steward Contract",
                     body="# Contract\n\nCanonical lifecycle policy.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="memory_steward_contract",
                     project="heterarchy-alexandria",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Memory Steward Daily Health",
                     body=(
                         "# Daily Health\n\n"
@@ -203,13 +199,14 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
                     note_id="memory_steward_daily_health",
                     project="heterarchy-alexandria",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
             )
-            pack = await service.retrieval.search(
+            pack = await _search(
+                service.retrieval,
                 query="Alexandria Memory Steward Contract",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=2,
@@ -229,16 +226,17 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
     async def scenario() -> tuple[int, int, int]:
         async with _temporary_database(tmp_path / "obsidian-rag-bulk.db") as database:
             async with database.session() as write_session:
-                obsidian_service = create_obsidian_runtime(
+                obsidian_service = create_test_obsidian_runtime(
                     repository=create_obsidian_index_repositories(
                         session=write_session
                     ),
                     vault_path=str(tmp_path / "vault"),
-                    alexandria_root="Alexandria",
                 )
                 for index in range(6):
-                    await obsidian_service.notes.save_note(
-                        ObsidianSaveNote(
+                    await save_note(
+                        obsidian_service.notes,
+                        build(
+                            ObsidianSaveNote,
                             title=f"Bulk Recall Note {index}",
                             body=(
                                 f"# Bulk Recall Note {index}\n\n"
@@ -248,7 +246,7 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
                             note_id=f"bulk_recall_note_{index}",
                             project="heterarchy-alexandria",
                             frontmatter={"scope": "PROJECT"},
-                        )
+                        ),
                     )
                 await write_session.commit()
 
@@ -266,7 +264,10 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
                         None,
                     ),
                     lifecycle_statuses=None,
+                    created_after=None,
+                    created_before=None,
                 ),
+                original_query=None,
             )
             statement_count = 0
 
@@ -299,8 +300,8 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
 
     first_statement_count, repeated_statement_count, match_count = anyio.run(scenario)
 
-    assert first_statement_count == 3
-    assert repeated_statement_count == 3
+    assert first_statement_count <= 2
+    assert repeated_statement_count <= 2
     assert match_count == 5
 
 
@@ -312,17 +313,18 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
             tmp_path / "obsidian-vector-bulk.db"
         ) as database:
             async with database.session() as write_session:
-                obsidian_service = create_obsidian_runtime(
+                obsidian_service = create_test_obsidian_runtime(
                     repository=create_obsidian_index_repositories(
                         session=write_session
                     ),
                     vault_path=str(tmp_path / "vault"),
-                    alexandria_root="Alexandria",
                 )
                 provider = KeywordEmbeddingProvider()
                 for index in range(6):
-                    await obsidian_service.notes.save_note(
-                        ObsidianSaveNote(
+                    await save_note(
+                        obsidian_service.notes,
+                        build(
+                            ObsidianSaveNote,
                             title=f"Vector Recall Note {index}",
                             body=(
                                 f"# Vector Recall Note {index}\n\n"
@@ -332,10 +334,10 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
                             note_id=f"vector_recall_note_{index}",
                             project="heterarchy-alexandria",
                             frontmatter={"scope": "PROJECT"},
-                        )
+                        ),
                     )
                 service = create_context_services(
-                    retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                    retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                     session=write_session,
                     embedding_provider=provider,
                     vector_retrieval_enabled=True,
@@ -360,6 +362,8 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
                         None,
                     ),
                     lifecycle_statuses=None,
+                    created_after=None,
+                    created_before=None,
                 ),
             )
             statement_count = 0
@@ -388,7 +392,7 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
 
     statement_count, match_count = anyio.run(scenario)
 
-    assert statement_count == 3
+    assert statement_count <= 2
     assert match_count == 5
 
 
@@ -402,13 +406,14 @@ def test_obsidian_embedding_input_includes_title_heading_and_content(
             _temporary_database(tmp_path / "obsidian-embedding-input.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Metadata Embedding Note",
                     body=(
                         "# Metadata Embedding Note\n\n"
@@ -420,11 +425,11 @@ def test_obsidian_embedding_input_includes_title_heading_and_content(
                     note_id="metadata_embedding_note",
                     project="heterarchy-alexandria",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             provider = CapturingEmbeddingProvider()
             context_service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
@@ -456,13 +461,14 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
             _temporary_database(tmp_path / "obsidian-rag-visibility.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Canonical Recall Policy",
                     body="# Canonical\n\nrecall-visibility-policy durable guidance.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -470,10 +476,12 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     project="heterarchy-alexandria",
                     status="active",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Operational Recall Noise",
                     body="# Operational\n\nrecall-visibility-policy operational transcript.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -482,10 +490,12 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     project="heterarchy-alexandria",
                     status="active",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Superseded Recall Policy",
                     body="# Superseded\n\nrecall-visibility-policy outdated draft.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -493,10 +503,12 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     project="heterarchy-alexandria",
                     status="superseded",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Archived Recall Policy",
                     body="# Archived\n\nrecall-visibility-policy archived note.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -504,13 +516,14 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
                     project="heterarchy-alexandria",
                     status="archived",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
             )
-            pack = await service.retrieval.search(
+            pack = await _search(
+                service.retrieval,
                 query="recall-visibility-policy",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -540,13 +553,13 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
             _temporary_database(tmp_path / "obsidian-scope-round-trip.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             fixtures = [
-                ObsidianSaveNote(
+                build(
+                    ObsidianSaveNote,
                     title="A Agent Memory",
                     body="# A Agent Memory\n\nscope-round-trip-token agent A.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -557,7 +570,6 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                         "agent_id": "hermes-coding",
                         "workspace_id": "default",
                         "visibility": "PROJECT",
-                        "version": 3,
                         "provenance": {
                             "source_actor_id": "hermes-coding",
                             "source_actor_type": "AGENT",
@@ -569,7 +581,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                         },
                     },
                 ),
-                ObsidianSaveNote(
+                build(
+                    ObsidianSaveNote,
                     title="B Agent Memory",
                     body="# B Agent Memory\n\nscope-round-trip-token agent B.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -581,7 +594,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                         "workspace_id": "default",
                     },
                 ),
-                ObsidianSaveNote(
+                build(
+                    ObsidianSaveNote,
                     title="A Agent Other Workspace",
                     body=(
                         "# A Agent Other Workspace\n\n"
@@ -596,7 +610,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                         "workspace_id": "workspace-other",
                     },
                 ),
-                ObsidianSaveNote(
+                build(
+                    ObsidianSaveNote,
                     title="A Session Memory",
                     body="# A Session Memory\n\nscope-round-trip-token session A.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -608,7 +623,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                         "workspace_id": "default",
                     },
                 ),
-                ObsidianSaveNote(
+                build(
+                    ObsidianSaveNote,
                     title="Shared Project Memory",
                     body="# Shared Project Memory\n\nscope-round-trip-token project.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -621,7 +637,7 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 ),
             ]
             for fixture in fixtures:
-                await obsidian_service.notes.save_note(fixture)
+                await save_note(obsidian_service.notes, fixture)
 
             markdown_path = (
                 tmp_path
@@ -645,14 +661,15 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 row.note_id: row.frontmatter_json for row in indexed_rows.all()
             }
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
             await service.maintenance.reindex_embeddings(limit=20, force=True)
 
-            agent_pack = await service.retrieval.search(
+            agent_pack = await _search(
+                service.retrieval,
                 query="scope-round-trip-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -661,7 +678,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 workspace_id="default",
                 include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
             )
-            session_pack = await service.retrieval.search(
+            session_pack = await _search(
+                service.retrieval,
                 query="scope-round-trip-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -669,7 +687,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 workspace_id="default",
                 include_scopes=[ContextScope.SESSION],
             )
-            vector_pack = await service.retrieval.search(
+            vector_pack = await _search(
+                service.retrieval,
                 query="scope-round-trip-token",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=10,
@@ -678,7 +697,8 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
                 workspace_id="default",
                 include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
             )
-            hybrid_pack = await service.retrieval.search(
+            hybrid_pack = await _search(
+                service.retrieval,
                 query="scope-round-trip-token",
                 strategy=RagStrategy.HYBRID,
                 limit=10,
@@ -705,7 +725,6 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
         ]
         assert frontmatter_by_id["ctx_agent_a"]["confidence"] == "HIGH"
         assert frontmatter_by_id["ctx_agent_a"]["visibility"] == "PROJECT"
-        assert frontmatter_by_id["ctx_agent_a"]["version"] == 3
         assert len(str(frontmatter_by_id["ctx_agent_a"]["content_hash"])) == 64
         agent_match = next(
             match
@@ -742,7 +761,6 @@ def test_obsidian_context_scope_identity_round_trip_filters_recall(
         "visibility": "PROJECT",
     }
     assert metadata["lifecycle_status"] == "active"
-    assert metadata["version"] == 3
     assert len(str(metadata["content_hash"])) == 64
     assert metadata["provenance"] == {
         "source_actor_id": "hermes-coding",
@@ -769,14 +787,15 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
             _temporary_database(tmp_path / "obsidian-scope-candidates.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             for index in range(12):
-                await obsidian_service.notes.save_note(
-                    ObsidianSaveNote(
+                await save_note(
+                    obsidian_service.notes,
+                    build(
+                        ObsidianSaveNote,
                         title=f"Distractor Agent {index}",
                         body="# Distractor\n\nscope-candidate-token exact match.",
                         alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -786,10 +805,12 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
                             "scope": "AGENT",
                             "agent_id": "hermes-research",
                         },
-                    )
+                    ),
                 )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Target Agent",
                     body="# Target\n\nscope-candidate-token exact match.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -799,18 +820,19 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
                         "scope": "AGENT",
                         "agent_id": "hermes-coding",
                     },
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
             await service.maintenance.reindex_embeddings(limit=100, force=True)
             results: dict[RagStrategy, list[str]] = {}
-            for strategy in RagStrategy.fixed():
-                pack = await service.retrieval.search(
+            for strategy in _FIXED_STRATEGIES:
+                pack = await _search(
+                    service.retrieval,
                     query="scope-candidate-token",
                     strategy=strategy,
                     limit=1,
@@ -837,13 +859,14 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
             _temporary_database(tmp_path / "obsidian-context-lifecycle.db") as database,
             database.session() as session,
         ):
-            service = create_obsidian_runtime(
+            service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            old = await service.notes.save_note(
-                ObsidianSaveNote(
+            old = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Original Decision",
                     body="# Original\n\ndurable-supersede-token original content.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -851,10 +874,12 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
                     status="current",
                     project="agent-platform",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            duplicate = await service.notes.save_note(
-                ObsidianSaveNote(
+            duplicate = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Duplicate Decision",
                     body="# Original\n\ndurable-supersede-token original content.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -862,10 +887,12 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
                     status="current",
                     project="agent-platform",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            replacement = await service.notes.save_note(
-                ObsidianSaveNote(
+            replacement = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Replacement Decision",
                     body="# Replacement\n\ndurable-supersede-token replacement content.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -876,16 +903,17 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
                         "scope": "PROJECT",
                         "supersedes_context_id": "ctx_original",
                     },
-                )
+                ),
             )
             original_after = await service.notes.reader.read_note_by_path(
                 old.relative_path
             )
             context_service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
             )
-            recall = await context_service.retrieval.search(
+            recall = await _search(
+                context_service.retrieval,
                 query="durable-supersede-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -930,13 +958,14 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
             _temporary_database(tmp_path / "obsidian-rag-dedupe.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Multi Chunk Recall Playbook",
                     body=(
                         "# First\n\ncontext-dedupe-token first guidance.\n\n"
@@ -947,23 +976,26 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
                     note_id="multi_chunk_recall_playbook",
                     project="heterarchy-alexandria",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Single Chunk Recall Playbook",
                     body="# Single\n\ncontext-dedupe-token separate guidance.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="single_chunk_recall_playbook",
                     project="heterarchy-alexandria",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
             )
-            pack = await service.retrieval.search(
+            pack = await _search(
+                service.retrieval,
                 query="context-dedupe-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=10,
@@ -988,46 +1020,51 @@ def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
             _temporary_database(tmp_path / "obsidian-vector-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Semantic Target Note",
                     body="# Semantic Target\n\nsemantic-target belongs to the vault.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="semantic_target_note",
                     project="omx-agent-adapter",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Distractor Note",
                     body="# Distractor\n\ndistractor belongs elsewhere.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="distractor_note",
                     project="omx-agent-adapter",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
 
-            before = await service.retrieval.search(
+            before = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
                 project="omx-agent-adapter",
             )
             result = await service.maintenance.reindex_embeddings(limit=10)
-            after = await service.retrieval.search(
+            after = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
@@ -1058,23 +1095,24 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
             _temporary_database(tmp_path / "obsidian-fingerprint-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Semantic Target Note",
                     body="# Semantic Target\n\nsemantic-target belongs to the vault.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="semantic_target_note",
                     project="omx-agent-adapter",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             old_service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
@@ -1082,20 +1120,22 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
             await old_service.maintenance.reindex_embeddings(limit=10)
 
             upgraded_service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
-                embedding_provider=UpgradedPoolingEmbeddingProvider(),
+                embedding_provider=MeanPoolingUpgradeEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
             health = await upgraded_service.maintenance.rag_health_with_index_status()
-            before = await upgraded_service.retrieval.search(
+            before = await _search(
+                upgraded_service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
                 project="omx-agent-adapter",
             )
             rebuilt = await upgraded_service.maintenance.reindex_embeddings(limit=10)
-            after = await upgraded_service.retrieval.search(
+            after = await _search(
+                upgraded_service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=1,
@@ -1141,23 +1181,24 @@ def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
             ) as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Semantic Target Note",
                     body="# Semantic Target\n\nsemantic-target belongs to the vault.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="semantic_target_note",
                     project="omx-agent-adapter",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
@@ -1165,15 +1206,17 @@ def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
             reindexed = await service.maintenance.reindex_embeddings(limit=10)
             assert reindexed.updated >= 1
 
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Newly Written Pending Note",
                     body="# Pending\n\nNewly saved note awaiting background embedding.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
                     note_id="newly_written_pending_note",
                     project="omx-agent-adapter",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
 
             health = await service.maintenance.rag_health_with_index_status()
@@ -1187,7 +1230,8 @@ def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
             assert source_status.missing_rows >= 1
             assert source_status.stale_rows == source_status.missing_rows
 
-            hybrid_pack = await service.retrieval.search(
+            hybrid_pack = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.HYBRID,
                 limit=5,
@@ -1199,7 +1243,8 @@ def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
                 match.context.id for match in hybrid_pack.matches
             ]
 
-            vector_pack = await service.retrieval.search(
+            vector_pack = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=5,
@@ -1224,13 +1269,14 @@ def test_implementation_history_legacy_kind_does_not_break_context_search(
             _temporary_database(tmp_path / "implementation-history-rag.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Graph-aware Context Retrieval",
                     body=(
                         "# Graph-aware Context Retrieval\n\n"
@@ -1245,13 +1291,14 @@ def test_implementation_history_legacy_kind_does_not_break_context_search(
                         "kind": "IMPLEMENTATION",
                         "context_kind": "IMPLEMENTATION",
                     },
-                )
+                ),
             )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
             )
-            pack = await service.retrieval.search(
+            pack = await _search(
+                service.retrieval,
                 query="implementation-history-recall-regression-token",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -1280,13 +1327,14 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
             _temporary_database(tmp_path / "batch-fts-ops.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="검색 품질 아키텍처",
                     body="# 검색 품질\n\n검색 품질 랭킹 계약 문서.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -1294,10 +1342,12 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
                     project="heterarchy-alexandria",
                     status="active",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Root Operational Log",
                     body="# Operational\n\n비소환 운영 로그.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -1306,10 +1356,12 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
                     project="heterarchy-alexandria",
                     status="active",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
-            await obsidian_service.notes.save_note(
-                ObsidianSaveNote(
+            await save_note(
+                obsidian_service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Prefixed Operational Report",
                     body="# Operational\n\n프리픽스 운영 리포트.",
                     alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -1318,12 +1370,12 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
                     project="heterarchy-alexandria",
                     status="active",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             await session.commit()
 
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
@@ -1348,7 +1400,8 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
                 record_sql,
             )
             try:
-                pack = await service.retrieval.search(
+                pack = await _search(
+                    service.retrieval,
                     query="검색 품질 개선을 위해서 뭐가 있을까요?",
                     strategy=RagStrategy.FTS_ONLY,
                     limit=5,
@@ -1368,8 +1421,6 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
 
             source = SqlAlchemyObsidianContextSearchSource(session=session)
             missing_before = await source.chunks_missing_embeddings(
-                model_name=provider.model_name,
-                dimensions=provider.dimensions,
                 fingerprint_key=fingerprint_key,
                 limit=50,
                 force=True,
@@ -1403,13 +1454,9 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
             )
             try:
                 index_state = await source.embedding_index_status(
-                    model_name=provider.model_name,
-                    dimensions=provider.dimensions,
                     fingerprint_key=fingerprint_key,
                 )
                 source_status = await source.embedding_source_status(
-                    model_name=provider.model_name,
-                    dimensions=provider.dimensions,
                     fingerprint_key=fingerprint_key,
                     current_fingerprint=provider.fingerprint().identity_payload(),
                 )
@@ -1443,34 +1490,36 @@ def test_obsidian_vector_recall_drops_evidence_below_the_relevance_floor(
             _temporary_database(tmp_path / "vector-floor.db") as database,
             database.session() as session,
         ):
-            obsidian_service = create_obsidian_runtime(
+            obsidian_service = create_test_obsidian_runtime(
                 repository=create_obsidian_index_repositories(session=session),
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             provider = KeywordEmbeddingProvider()
             for note_id, token in (
                 ("target", "semantic-target"),
                 ("noise", "distractor"),
             ):
-                await obsidian_service.notes.save_note(
-                    ObsidianSaveNote(
+                await save_note(
+                    obsidian_service.notes,
+                    build(
+                        ObsidianSaveNote,
                         title=f"Floor {note_id}",
                         body=f"# Floor {note_id}\n\n{token}",
                         alexandria_type=AlexandriaNoteType.CONTEXT,
                         note_id=note_id,
                         frontmatter={"scope": "GLOBAL"},
-                    )
+                    ),
                 )
             service = create_context_services(
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 session=session,
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
             await service.maintenance.reindex_embeddings(limit=50, force=True)
             await session.commit()
-            pack = await service.retrieval.search(
+            pack = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 limit=5,

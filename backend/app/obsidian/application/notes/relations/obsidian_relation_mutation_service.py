@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.obsidian.application.graph.relations.obsidian_graph_relation_targets import (
@@ -37,6 +38,21 @@ if TYPE_CHECKING:
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExpectedSourceHash:
+    """Explicit caller-supplied SHA-256 CAS fence for source relation mutation."""
+
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ForceUnchecked:
+    """Explicit marker opting out of caller CAS (relying on fresh-read CAS only)."""
+
+
+type RelationCasFence = ExpectedSourceHash | ForceUnchecked
+
+
 class ObsidianRelationMutationService:
     """Own one typed relation mutation shared by high-level write composites."""
 
@@ -50,7 +66,7 @@ class ObsidianRelationMutationService:
         source: ObsidianNote,
         target: ObsidianNote,
         relation: ObsidianRelationType,
-        expected_source_hash: str | None = None,
+        cas_fence: RelationCasFence,
         operation_source: str = "relate",
     ) -> ObsidianNoteWriteResult:
         """Persist one source-to-target relationship through the note CAS gateway.
@@ -62,12 +78,13 @@ class ObsidianRelationMutationService:
         if source.note_id == target.note_id:
             raise ObsidianRelateSelfEdgeError(source.note_id)
         if (
-            expected_source_hash is not None
-            and source.content_hash != expected_source_hash
+            isinstance(cas_fence, ExpectedSourceHash)
+            and source.content_hash != cas_fence.sha256
         ):
             raise ObsidianWriteConflictError(
                 "OBSIDIAN_WRITE_CONFLICT: expected source content hash does not match "
-                f"the current note: {source.relative_path}"
+                f"the current note: {source.relative_path}",
+                current_content_hash=None,
             )
         field_name = relation_field(relation)
         values = relation_values(source.frontmatter.get(field_name))
@@ -100,6 +117,7 @@ class ObsidianRelationMutationService:
                 write_mode=ObsidianWriteMode.UPDATE,
                 match_by=ObsidianWriteMatchBy.PATH,
                 frontmatter_mode=ObsidianFrontmatterMode.MERGE,
+                provided_fields=None,
             )
         )
 

@@ -29,11 +29,4 @@ class IContextGraphSignalProvider(ABC):
         self,
         matches: list[ContextSearchMatch],
     ) -> ContextGraphEnrichmentResult:
-        """Attach graph evidence to already-ranked Context matches.
-
-        Args:
-            matches: Primary FTS/vector results in their final order.
-
-        Returns:
-            Enriched matches in the same order with unchanged scores.
-        """
+        """Attach graph evidence to already-ranked Context matches."""

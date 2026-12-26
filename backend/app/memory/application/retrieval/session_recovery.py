@@ -8,14 +8,8 @@ from collections.abc import Awaitable, Callable
 type SessionRollback = Callable[[], Awaitable[None]]
 
 
-async def safe_session_rollback(rollback: SessionRollback | None) -> None:
-    """Roll back an active session after a recoverable SQL or stage failure.
-
-    Args:
-        rollback: Optional async rollback callback bound to the request session.
-    """
-    if rollback is None:
-        return
+async def safe_session_rollback(rollback: SessionRollback) -> None:
+    """Roll back an active session after a recoverable SQL or stage failure."""
     try:
         await rollback()
     except asyncio.CancelledError:

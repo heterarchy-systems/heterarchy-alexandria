@@ -8,9 +8,11 @@ from typing import cast
 
 import anyio
 import pytest
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
     ObsidianGraphProjectionRebuildReport,
@@ -38,7 +40,6 @@ from app.obsidian.infrastructure.models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -82,6 +83,8 @@ class _LockedVaultReindex:
             files_indexed=2,
             files_skipped=0,
             stale_marked=0,
+            plan_fingerprint=None,
+            policy_version=None,
         )
 
 
@@ -111,7 +114,7 @@ class _GraphAfterVaultReindex:
 
 def test_composite_reindex_runs_graph_after_vault_index_lease_is_released() -> None:
     """Public composite reindex should not nest graph rebuild in the vault-index lease."""
-    coordinator = IndexMaintenanceCoordinator()
+    coordinator = create_test_index_maintenance_coordinator()
     events: list[tuple[str, str | None]] = []
     service = ObsidianVaultReindexService(
         vault_service=cast(
@@ -138,15 +141,13 @@ def test_composite_reindex_refreshes_graph_from_new_canonical_markdown(
     """Composite rebuild fixes stale graph projections by refreshing the vault index first."""
 
     async def scenario() -> tuple[list[str], int, int, str]:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             graph_repository = FakeObsidianGraphProjectionRepository()
             graph_service = ObsidianGraphProjectionRebuildService(
@@ -156,7 +157,7 @@ def test_composite_reindex_refreshes_graph_from_new_canonical_markdown(
                 ),
                 reader=graph_repository,
                 writer=graph_repository,
-                index_maintenance_coordinator=IndexMaintenanceCoordinator(),
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
                 run_id_factory=lambda: "graph-run",
             )
             composite = ObsidianVaultReindexService(
@@ -220,15 +221,13 @@ def test_report_bundle_order_always_materializes_expected_incoming_edges(
     """Source/Index/Hub order must not change the final graph projection."""
 
     async def scenario() -> tuple[set[str], int, int, str]:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             graph_repository = FakeObsidianGraphProjectionRepository()
             graph_service = ObsidianGraphProjectionRebuildService(
@@ -238,7 +237,7 @@ def test_report_bundle_order_always_materializes_expected_incoming_edges(
                 ),
                 reader=graph_repository,
                 writer=graph_repository,
-                index_maintenance_coordinator=IndexMaintenanceCoordinator(),
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
                 run_id_factory=lambda: "ordered-graph-run",
             )
             composite = ObsidianVaultReindexService(

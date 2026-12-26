@@ -66,14 +66,7 @@ class OperationalVaultSnapshotResponse(StrictSchemaModel):
         cls,
         snapshot: OperationalVaultSnapshot,
     ) -> OperationalVaultSnapshotResponse:
-        """Create response schema from read model.
-
-        Args:
-            snapshot: Vault readiness read model.
-
-        Returns:
-            Vault response schema.
-        """
+        """Create response schema from read model."""
         return cls(
             exists=snapshot.exists,
             readable=snapshot.readable,
@@ -115,14 +108,7 @@ class OperationalDatabaseSnapshotResponse(StrictSchemaModel):
         cls,
         snapshot: OperationalDatabaseSnapshot,
     ) -> OperationalDatabaseSnapshotResponse:
-        """Create response schema from read model.
-
-        Args:
-            snapshot: Database readiness read model.
-
-        Returns:
-            Database response schema.
-        """
+        """Create response schema from read model."""
         return cls(
             reachable=snapshot.reachable,
             integrity=snapshot.integrity,
@@ -151,7 +137,7 @@ class OperationalGraphSnapshotResponse(StrictSchemaModel):
     recommended_operation: Annotated[
         str | None,
         Field(description="Detail API that lists the exact graph issues."),
-    ] = None
+    ]
 
     @classmethod
     def from_entity(
@@ -215,14 +201,7 @@ class OperationalRagSnapshotResponse(StrictSchemaModel):
         cls,
         snapshot: OperationalRagSnapshot,
     ) -> OperationalRagSnapshotResponse:
-        """Create response schema from read model.
-
-        Args:
-            snapshot: RAG readiness read model.
-
-        Returns:
-            RAG response schema.
-        """
+        """Create response schema from read model."""
         return cls(
             fts=snapshot.fts.value,
             vector=snapshot.vector.value,

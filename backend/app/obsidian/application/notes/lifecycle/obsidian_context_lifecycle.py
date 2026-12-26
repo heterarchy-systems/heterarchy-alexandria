@@ -5,16 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
+from app.obsidian.application.notes.obsidian_note_indexer import read_source_text
+from app.obsidian.application.notes.writing.obsidian_note_persistence import (
+    persist_existing_cas_and_index,
+)
+from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError, ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexErrorCode,
 )
 from app.obsidian.domain.repositories.index import (
     ObsidianIndexRepositories,
-)
-from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
-    atomic_write_markdown,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import (
     update_frontmatter_scalars,
@@ -23,7 +24,9 @@ from app.obsidian.infrastructure.markdown.paths import resolve_note_path
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
     ObsidianValidationError,
+    ObsidianWriteConflictError,
 )
+from app.shared.infrastructure.critical_task import run_critical_sync
 from app.shared.types.types_convert_utils import now_utc
 
 
@@ -36,7 +39,6 @@ class ObsidianContextLifecycleCoordinator:
         vault_path: Path,
         alexandria_root: str,
     ) -> None:
-        """Initialize ObsidianContextLifecycleCoordinator state and dependencies."""
         self._repository = repository
         self._vault_path = vault_path
         self._alexandria_root = alexandria_root
@@ -46,15 +48,7 @@ class ObsidianContextLifecycleCoordinator:
         superseded_context_id: str,
         replacement_context_id: str,
     ) -> ObsidianNote:
-        """Record one idempotent supersede backlink on canonical Markdown.
-
-        Args:
-            superseded_context_id: Prior canonical Context identifier.
-            replacement_context_id: Replacement canonical Context identifier.
-
-        Returns:
-            Existing or updated superseded canonical Context note.
-        """
+        """Record one idempotent supersede backlink on canonical Markdown."""
         superseded = await self._repository.notes.get_by_id(superseded_context_id)
         if superseded is None:
             raise ObsidianValidationError(
@@ -89,24 +83,31 @@ class ObsidianContextLifecycleCoordinator:
         """Patch owned scalars without rewriting unrelated YAML.
 
         Args:
-            note: Indexed canonical Context.
             replacements: Owned top-level scalar values to update.
-
-        Returns:
-            Reindexed updated Context.
         """
-        absolute = resolve_note_path(self._vault_path, note.relative_path)
-        scalar_updates = {**replacements, "updated_at": now_utc().isoformat()}
-        updated_text = update_frontmatter_scalars(
-            absolute.read_text(encoding="utf-8"),
-            scalar_updates,
-        )
-        atomic_write_markdown(absolute, updated_text)
-        payload = note_index_from_path(
-            absolute,
-            note.relative_path,
-            alexandria_root=self._alexandria_root,
-        )
+
+        def persist() -> ObsidianNoteIndex | None:
+            absolute = resolve_note_path(self._vault_path, note.relative_path)
+            if not note.source_hash:
+                raise ObsidianValidationError("INVALID_SUPERSEDE: missing source hash")
+            updated_text = update_frontmatter_scalars(
+                read_source_text(path=absolute, max_source_bytes=None),
+                {**replacements, "updated_at": now_utc().isoformat()},
+            )
+            return persist_existing_cas_and_index(
+                absolute=absolute,
+                document=updated_text,
+                safe_path=note.relative_path,
+                alexandria_root=self._alexandria_root,
+                expected_source_hash=note.source_hash,
+            )
+
+        try:
+            payload = await run_critical_sync(persist)
+        except ObsidianWriteConflictError as exc:
+            raise ObsidianValidationError(
+                "INVALID_SUPERSEDE: source changed, reindex before retry"
+            ) from exc
         if payload is None:
             raise ObsidianValidationError("updated Context lost managed frontmatter")
         try:

@@ -35,6 +35,15 @@ and `GET /operations/maintenance/jobs/{job_id}` (use
 `obsidian_chunks.embedding`, and slims runtime container dependencies and
 unused PostgreSQL B-tree indexes.
 
+Version 0.3.5 covers selective recall, cross-language leads, dated evidence,
+Context classification, CURRENT freshness and consumer schema checks. Confirm
+the connected server advertises each required input before using it. Installing
+a skill archive does not update a running server or its clients.
+
+Version 0.3.6 documents target filtering, retained historical editions,
+hash-bound corrections and operator reviews. Use the matching backend,
+native compile contract v3, database migration and CLI together.
+
 ## Build
 
 From the repository root, run:

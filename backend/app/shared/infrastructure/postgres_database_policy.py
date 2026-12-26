@@ -17,11 +17,7 @@ POSTGRES_HNSW_MAX_SCAN_TUPLES = 60_000
 
 
 def postgres_connect_args() -> dict[str, float | dict[str, str]]:
-    """Build asyncpg connection arguments for bounded database work.
-
-    Returns:
-        Driver arguments with command, timeout, plan-cache, and HNSW scan policies.
-    """
+    """Build asyncpg connection arguments for bounded database work."""
     return {
         "command_timeout": POSTGRES_COMMAND_TIMEOUT_SECONDS,
         "server_settings": {

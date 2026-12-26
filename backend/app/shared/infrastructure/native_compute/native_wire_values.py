@@ -16,12 +16,7 @@ def wire_object(
     """Narrow one decoded wire value to a JSON object.
 
     Args:
-        value: Decoded JSON value for the field.
-        field: Field name used in diagnostics.
         error_code: Stable machine-readable error code prefix.
-
-    Returns:
-        String-keyed JSON object.
 
     Raises:
         ValueError: If the value is not an object.
@@ -35,12 +30,7 @@ def wire_array(value: JSONValue | None, field: str, error_code: str) -> list[JSO
     """Narrow one decoded wire value to a JSON array.
 
     Args:
-        value: Decoded JSON value for the field.
-        field: Field name used in diagnostics.
         error_code: Stable machine-readable error code prefix.
-
-    Returns:
-        Decoded JSON array.
 
     Raises:
         ValueError: If the value is not an array.
@@ -54,12 +44,7 @@ def wire_required_text(value: dict[str, JSONValue], key: str, error_code: str) -
     """Read one required non-empty text field from a decoded wire object.
 
     Args:
-        value: Decoded JSON object.
-        key: Required field name.
         error_code: Stable machine-readable error code prefix.
-
-    Returns:
-        Non-empty string field value.
 
     Raises:
         ValueError: If the field is missing, empty, or not text.
@@ -74,12 +59,7 @@ def wire_integer(value: dict[str, JSONValue], key: str, error_code: str) -> int:
     """Read one required non-negative integer field from a decoded wire object.
 
     Args:
-        value: Decoded JSON object.
-        key: Required field name.
         error_code: Stable machine-readable error code prefix.
-
-    Returns:
-        Non-negative integer field value.
 
     Raises:
         ValueError: If the field is missing, not an integer, or negative.

@@ -43,11 +43,11 @@ from app.shared.compute.native_text_hashing import hash_text
 expected_version, expected_revision = sys.argv[1:]
 assert importlib.metadata.version("heterarchy-alexandria") == expected_version
 assert os.environ.get("SERVICE_RUNTIME_REVISION") == expected_revision
-assert heterarchy_alexandria_native.compute_contract_version() == 1
+assert heterarchy_alexandria_native.compute_contract_version() == 2
 
 sample = "heterarchy-alexandria-ghcr-release-smoke"
 expected_hash = hashlib.sha256(sample.encode("utf-8")).hexdigest()
 actual_hash = hash_text(sample)
 assert actual_hash == expected_hash, (actual_hash, expected_hash)
-print(f"package={expected_version} native_contract=1 native_sha256={actual_hash}")
+print(f"package={expected_version} native_contract=2 native_sha256={actual_hash}")
 PY

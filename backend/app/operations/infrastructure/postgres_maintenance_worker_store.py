@@ -39,7 +39,6 @@ class PostgresMaintenanceJobWorkerStore:
 
         Args:
             database: Shared PostgreSQL database coordinator.
-            config: Validated maintenance queue settings.
         """
         self._database = database
         self._config = config
@@ -51,9 +50,6 @@ class PostgresMaintenanceJobWorkerStore:
         connections are held open while the caller runs CPU-bound FastEmbed work.
         Expired RUNNING jobs that already exhausted max_attempts transition directly
         to DEAD_LETTER and the loop continues scanning.
-
-        Args:
-            lease_owner: Unique identifier of the claiming worker loop.
 
         Returns:
             Claimed job and attempt fence, or None when no runnable job exists.
@@ -138,9 +134,7 @@ class PostgresMaintenanceJobWorkerStore:
         """Extend the active worker lease in a short fenced transaction.
 
         Args:
-            job_id: Claimed job identifier.
             attempt: Fenced execution attempt number.
-            lease_owner: Worker identity holding the lease.
 
         Returns:
             True when the lease remained owned and was extended; False if fenced out.
@@ -179,14 +173,13 @@ class PostgresMaintenanceJobWorkerStore:
         self,
         job_id: str,
         attempt: int,
+        lease_owner: str,
         result: EmbeddingReindexJobResult,
     ) -> bool:
-        """Persist SUCCEEDED outcome fenced on (job_id, status='RUNNING', attempt).
+        """Persist SUCCEEDED outcome fenced on the RUNNING attempt and its lease owner.
 
         Args:
-            job_id: Claimed job identifier.
             attempt: Fenced execution attempt number.
-            result: Bounded embedding reindex batch result.
 
         Returns:
             True when the completion committed; False if fenced out by lease loss.
@@ -212,6 +205,7 @@ class PostgresMaintenanceJobWorkerStore:
                         MaintenanceJobORM.job_id == job_id,
                         MaintenanceJobORM.status == MaintenanceJobStatus.RUNNING.value,
                         MaintenanceJobORM.attempt == attempt,
+                        MaintenanceJobORM.lease_owner == lease_owner,
                     )
                     .values(
                         status=MaintenanceJobStatus.SUCCEEDED.value,
@@ -234,14 +228,13 @@ class PostgresMaintenanceJobWorkerStore:
         self,
         job_id: str,
         attempt: int,
+        lease_owner: str,
         error_summary: str,
     ) -> MaintenanceJobStatus | None:
-        """Persist RETRYING or DEAD_LETTER fenced on (job_id, status='RUNNING', attempt).
+        """Persist RETRYING or DEAD_LETTER fenced on the RUNNING attempt and its owner.
 
         Args:
-            job_id: Claimed job identifier.
             attempt: Fenced execution attempt number.
-            error_summary: Bounded error summary from the failed attempt.
 
         Returns:
             New status (RETRYING or DEAD_LETTER), or None when fenced out.
@@ -261,6 +254,7 @@ class PostgresMaintenanceJobWorkerStore:
                         MaintenanceJobORM.job_id == job_id,
                         MaintenanceJobORM.status == MaintenanceJobStatus.RUNNING.value,
                         MaintenanceJobORM.attempt == attempt,
+                        MaintenanceJobORM.lease_owner == lease_owner,
                     )
                     .with_for_update()
                 )

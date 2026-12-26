@@ -11,10 +11,9 @@ import httpx
 import pytest
 
 from app import cli
-from app.cli import gateways as cli_gateways, maintenance_command_context
-from app.cli.gateways import NotesCrudHttpGateway, NotesMaintenanceHttpGateway
+from app.cli import maintenance_command_context
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.platform.config.mcp_config import McpApiConfig
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 
 
@@ -53,6 +52,32 @@ def _install_mock_backend(
         lambda: AlexandriaApiClient(settings, transport=transport),
     )
     return recorded
+
+
+def test_cli_command_closes_its_http_client_after_a_backend_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each command owns one client and must not leave its connections open."""
+    closed: list[bool] = []
+
+    class RecordingTransport(httpx.MockTransport):
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    transport = RecordingTransport(lambda request: httpx.Response(503))
+    monkeypatch.setattr(
+        maintenance_command_context,
+        "build_api_client",
+        lambda: AlexandriaApiClient(
+            McpApiConfig(base_url="http://test-backend", timeout=5.0),
+            transport=transport,
+        ),
+    )
+
+    assert cli.main(["ops", "readiness"]) == 1
+    capsys.readouterr()
+    assert closed == [True]
 
 
 def test_compact_cli_workflows_cover_readiness_refresh_get_and_draft_lifecycle(
@@ -605,8 +630,6 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
 
     assert cli.main(["ops", "recover"]) == 0
     capsys.readouterr()
-    assert cli.main(["ops", "recover", "--reindex-vault"]) == 0
-    capsys.readouterr()
 
     assert (
         cli.main(
@@ -667,7 +690,6 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
         ("GET", "/memory/contexts/rag/status"),
         ("POST", "/obsidian/verified-upsert/verify"),
         ("POST", "/obsidian/index/rebuild"),
-        ("POST", "/obsidian/index/rebuild"),
         ("POST", "/operations/maintenance/embedding-reindex/jobs"),
         ("GET", "/operations/maintenance/queue/status"),
         ("POST", "/operations/maintenance/jobs/batch-status"),
@@ -684,14 +706,39 @@ def test_ops_cli_workflows_cover_diagnostics_verify_recover_reindex_and_all_queu
             "edition": "v2",
         }
     }
-    assert recorded[5].body == {
+    assert recorded[4].body == {
         "requested_by": "ops-cli",
         "source_id": "nightly",
         "limit": 100,
         "force": True,
     }
-    assert recorded[7].body == {"job_ids": ["j-1", "j-2"]}
-    assert recorded[10].body == {"dry_run": False, "reason": "retry after fix"}
+    assert recorded[6].body == {"job_ids": ["j-1", "j-2"]}
+    assert recorded[9].body == {"dry_run": False, "reason": "retry after fix"}
+
+
+def test_procedure_review_cli_requires_an_explicit_positive_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An absent or failed gate cannot be treated as an approval."""
+    replies = iter(
+        ({}, {"ready_for_owner_review": False}, {"ready_for_owner_review": True})
+    )
+    calls = _install_mock_backend(monkeypatch, lambda _: (200, next(replies)))
+    args = [
+        "ops",
+        "procedure-review",
+        "--project",
+        "A",
+        "--note-id",
+        "p1",
+        "--expected-source-hash",
+        "b" * 64,
+    ]
+    assert [cli.main(args) for _ in range(3)] == [2, 2, 0]
+    assert all(
+        call.method == "GET" and call.path == "/memory/contexts/procedure-review"
+        for call in calls
+    )
 
 
 def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choices(
@@ -751,29 +798,15 @@ def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choic
     assert capsys.readouterr().err != ""
 
 
-def test_notes_gateways_split_crud_and_maintenance_responsibilities() -> None:
-    """Notes HTTP gateway package should expose cohesive CRUD and maintenance classes."""
-    assert "NotesHttpGateway" not in cli_gateways.__all__
-    assert {"NotesCrudHttpGateway", "NotesMaintenanceHttpGateway"} <= set(
-        cli_gateways.__all__
-    )
-    crud_methods = {
-        name for name in vars(NotesCrudHttpGateway) if not name.startswith("_")
-    }
-    maintenance_methods = {
-        name for name in vars(NotesMaintenanceHttpGateway) if not name.startswith("_")
-    }
-    assert crud_methods == {"read_note", "create_note", "update_note"}
-    assert maintenance_methods == {"repair_note", "move_plan"}
-
-
 def test_unified_note_repair_xor_and_retired_http_routes() -> None:
     """Unified POST /obsidian/notes/repair enforces XOR and retired routes stay absent."""
     from fastapi.testclient import TestClient
 
     from app.main import app
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False
+    ) as client:
         neither = client.post(
             "/obsidian/notes/repair",
             json={

@@ -32,14 +32,7 @@ CONTEXT_QUERY_STOP_TOKENS: Final[frozenset[str]] = frozenset(
 
 
 def context_query_variants(query: str) -> tuple[str, ...]:
-    """Return bounded broad-to-focused variants for Context lexical recall.
-
-    Args:
-        query: Raw Context recall query.
-
-    Returns:
-        Deterministic lexical query variants.
-    """
+    """Return bounded broad-to-focused variants for Context lexical recall."""
     return focused_query_variants(
         query,
         stop_tokens=CONTEXT_QUERY_STOP_TOKENS,

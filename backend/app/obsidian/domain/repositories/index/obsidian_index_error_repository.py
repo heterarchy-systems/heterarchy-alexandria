@@ -28,11 +28,4 @@ class IObsidianIndexErrorRepository(ABC):
 
     @abstractmethod
     async def list_index_errors(self, limit: int = 20) -> list[ObsidianIndexError]:
-        """Return recent structured reindex errors.
-
-        Args:
-            limit: Maximum number of recent errors to return.
-
-        Returns:
-            Recent structured indexing failures.
-        """
+        """Return recent structured reindex errors."""

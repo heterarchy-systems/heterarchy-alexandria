@@ -14,6 +14,10 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianVaultMoveSkip,
     ObsidianVaultMoveVerification,
 )
+from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
+    atomic_write_bytes,
+    atomic_write_markdown,
+)
 from app.obsidian.infrastructure.markdown.paths import resolve_note_path
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.serialization.orjson_codec import dumps_pretty_json
@@ -26,11 +30,6 @@ def vault_move_report_paths(
     request: ObsidianVaultMoveApplyRequest,
 ) -> tuple[str, str, Path, Path]:
     """Resolve vault move report paths.
-
-    Args:
-        vault_path: Configured Obsidian vault root path.
-        alexandria_root: Configured Alexandria root inside the Obsidian vault.
-        request: Request to normalize or process.
 
     Returns:
         Vault-relative path, Alexandria-relative path, absolute report path, and report directory.
@@ -49,11 +48,7 @@ def vault_move_report_paths(
 def ensure_vault_move_report_available(
     report_paths: tuple[str, str, Path, Path],
 ) -> None:
-    """Ensure the vault move report can be written.
-
-    Args:
-        report_paths: Resolved vault and filesystem paths for the move report.
-    """
+    """Ensure the vault move report can be written."""
     _, _, markdown_path, json_path = report_paths
     if markdown_path.exists() or json_path.exists():
         raise ObsidianValidationError("vault move report destination exists")
@@ -69,10 +64,6 @@ def write_vault_move_report(
     """Write the vault move report.
 
     Args:
-        report_paths: Resolved vault and filesystem paths for the move report.
-        status: Current operation or report status.
-        moved: Collection of vault entries moved by the maintenance operation.
-        skipped: Collection of vault entries skipped by the move operation.
         verification: Verification summary produced after moving vault entries.
 
     Returns:
@@ -80,25 +71,25 @@ def write_vault_move_report(
     """
     markdown_relative, json_relative, markdown_path, json_path = report_paths
     ensure_vault_move_report_available(report_paths)
-    markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(
-        _vault_move_report_markdown(
+    atomic_write_markdown(
+        path=markdown_path,
+        content=_vault_move_report_markdown(
             status=status,
             moved=moved,
             skipped=skipped,
             verification=verification,
         ),
-        encoding="utf-8",
     )
-    json_path.write_bytes(
-        dumps_pretty_json(
+    atomic_write_bytes(
+        path=json_path,
+        content=dumps_pretty_json(
             _vault_move_report_json(
                 status=status,
                 moved=moved,
                 skipped=skipped,
                 verification=verification,
             )
-        )
+        ),
     )
     return markdown_relative, json_relative
 

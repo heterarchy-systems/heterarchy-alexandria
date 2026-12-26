@@ -8,9 +8,13 @@ from pathlib import Path
 import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.application.graph.diagnostics.obsidian_graph_issue_list_service import (
     ObsidianGraphIssueListService,
@@ -31,14 +35,6 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.domain.repositories.obsidian_graph_projection_compute_provider import (
-    IObsidianGraphProjectionComputeProvider,
-)
-from app.obsidian.domain.repositories.obsidian_graph_projection_source_repository import (
-    IObsidianGraphProjectionSourceRepository,
-    ObsidianGraphProjectionSourceEdge,
-    ObsidianGraphProjectionSourceNote,
-)
 from app.obsidian.infrastructure.graph.native_obsidian_graph_projection_compute_provider import (
     create_native_obsidian_graph_projection_compute_provider,
 )
@@ -51,25 +47,13 @@ from app.obsidian.infrastructure.graph.sqlalchemy_obsidian_graph_projection_sour
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
 from app.shared.infrastructure.database import Database
 
 
 def _save(title: str, note_id: str, body: str) -> ObsidianSaveNote:
-    """Build one context save payload.
-
-    Args:
-        title: Note title.
-        note_id: Stable note id.
-        body: Note body.
-
-    Returns:
-        Save payload for the canonical context note.
-    """
-    return ObsidianSaveNote(
+    """Build one context save payload."""
+    return build(
+        ObsidianSaveNote,
         title=title,
         body=body,
         alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -87,10 +71,6 @@ def _issue_services(
 
     Args:
         database: Shared database lifecycle owner for the projection repository.
-        session: Active session.
-
-    Returns:
-        Issue list service and projection rebuild service.
     """
     compute = create_native_obsidian_graph_projection_compute_provider()
     source = SqlAlchemyObsidianGraphProjectionSource(session=session)
@@ -105,12 +85,9 @@ def _issue_services(
         ),
         reader=repositories.reader,
         writer=repositories.writer,
-        index_maintenance_coordinator=IndexMaintenanceCoordinator(),
+        index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
     )
     service = ObsidianGraphIssueListService(
-        source=source,
-        compute_provider=compute,
-        projection_status=rebuild.status,
         reader=repositories.reader,
     )
     return service, rebuild
@@ -120,33 +97,39 @@ def test_graph_issue_list_reports_exact_source_and_target(tmp_path: Path) -> Non
     """A broken wikilink must surface with exact source and target detail."""
 
     async def scenario() -> tuple[list[str], list[str], list[str], str]:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         vault_path = tmp_path / "issue-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
         try:
             repository = create_obsidian_index_repositories(session=session)
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(vault_path),
-                alexandria_root="Alexandria",
             )
-            await obsidian.notes.save_note(
-                _save("Hub Note", "ctx_issue_hub", "Hub body with no links.")
+            await save_note(
+                obsidian.notes,
+                _save("Hub Note", "ctx_issue_hub", "Hub body with no links."),
             )
-            await obsidian.notes.save_note(
+            await save_note(
+                obsidian.notes,
                 _save(
                     "Broken Source",
                     "ctx_issue_source",
                     "See [[ctx_issue_missing]] for details.",
-                )
+                ),
             )
             service, rebuild = _issue_services(database=database, session=session)
             rebuild_report = await rebuild.rebuild()
             assert rebuild_report.status == "completed"
             result = await service.list_issues(
-                ObsidianGraphIssueListQuery(code="missing_target_note", limit=50)
+                ObsidianGraphIssueListQuery(
+                    code="missing_target_note",
+                    limit=50,
+                    source_note_id=None,
+                    source_path=None,
+                    cursor=None,
+                )
             )
             codes = [issue.code for issue in result.issues]
             sources = [issue.source_note_id for issue in result.issues]
@@ -168,36 +151,55 @@ def test_graph_issue_list_filters_and_paginates(tmp_path: Path) -> None:
     """Code filters and keyset cursor must bound the returned page."""
 
     async def scenario() -> tuple[int, str | None, str]:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         vault_path = tmp_path / "filter-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
         try:
             repository = create_obsidian_index_repositories(session=session)
-            obsidian = create_obsidian_runtime(
+            obsidian = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(vault_path),
-                alexandria_root="Alexandria",
             )
-            await obsidian.notes.save_note(
-                _save("Filter Source", "ctx_filter_source", "See [[ctx_absent]].")
+            await save_note(
+                obsidian.notes,
+                _save("Filter Source", "ctx_filter_source", "See [[ctx_absent]]."),
             )
-            await obsidian.notes.save_note(
-                _save("Quiet", "ctx_quiet", "No links here.")
+            await save_note(
+                obsidian.notes, _save("Quiet", "ctx_quiet", "No links here.")
             )
             service, rebuild = _issue_services(database=database, session=session)
             rebuild_report = await rebuild.rebuild()
             assert rebuild_report.status == "completed"
             filtered = await service.list_issues(
-                ObsidianGraphIssueListQuery(code="ambiguous_target_note", limit=50)
+                ObsidianGraphIssueListQuery(
+                    code="ambiguous_target_note",
+                    limit=50,
+                    source_note_id=None,
+                    source_path=None,
+                    cursor=None,
+                )
             )
             page = await service.list_issues(
-                ObsidianGraphIssueListQuery(code="missing_target_note", limit=50)
+                ObsidianGraphIssueListQuery(
+                    code="missing_target_note",
+                    limit=50,
+                    source_note_id=None,
+                    source_path=None,
+                    cursor=None,
+                )
             )
             invalid = "not-raised"
             try:
-                await service.list_issues(ObsidianGraphIssueListQuery(limit=0))
+                await service.list_issues(
+                    ObsidianGraphIssueListQuery(
+                        limit=0,
+                        code=None,
+                        source_note_id=None,
+                        source_path=None,
+                        cursor=None,
+                    )
+                )
             except ObsidianGraphIssueListValidationError:
                 invalid = "raised"
             return (
@@ -218,34 +220,17 @@ def test_graph_issue_list_filters_and_paginates(tmp_path: Path) -> None:
 def test_graph_issue_query_rejects_invalid_limit() -> None:
     """Out-of-bounds limits must be rejected before any compute."""
     with pytest.raises(ObsidianGraphIssueListValidationError):
-        ObsidianGraphIssueListQuery(limit=0)
+        ObsidianGraphIssueListQuery(
+            limit=0, code=None, source_note_id=None, source_path=None, cursor=None
+        )
     with pytest.raises(ObsidianGraphIssueListValidationError):
-        ObsidianGraphIssueListQuery(limit=201)
+        ObsidianGraphIssueListQuery(
+            limit=201, code=None, source_note_id=None, source_path=None, cursor=None
+        )
 
 
 def test_graph_issue_list_uses_cached_reader_without_sql_or_compute() -> None:
     """When a projection reader is wired, listing serves cached details directly."""
-
-    class _FailingSource(IObsidianGraphProjectionSourceRepository):
-        async def list_projection_notes(
-            self,
-        ) -> tuple[ObsidianGraphProjectionSourceNote, ...]:
-            raise AssertionError("cached issue listing must not query source notes")
-
-        async def list_projection_edges(
-            self,
-        ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
-            raise AssertionError("cached issue listing must not query source edges")
-
-    class _FailingCompute(IObsidianGraphProjectionComputeProvider):
-        def compute(
-            self,
-            notes: tuple[ObsidianGraphProjectionSourceNote, ...],
-            edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
-            batch_size: int,
-        ):  # type: ignore[override]
-            del notes, edges, batch_size
-            raise AssertionError("cached issue listing must not recompute projection")
 
     async def scenario() -> tuple[list[str], str | None, str | None]:
         repository = FakeObsidianGraphProjectionRepository()
@@ -281,14 +266,21 @@ def test_graph_issue_list_uses_cached_reader_without_sql_or_compute() -> None:
             ),
         )
         service = ObsidianGraphIssueListService(
-            source=_FailingSource(),
-            compute_provider=_FailingCompute(),
-            projection_status=lambda: pytest.fail("projection_status should not run"),
             reader=repository,
         )
-        first_page = await service.list_issues(ObsidianGraphIssueListQuery(limit=1))
+        first_page = await service.list_issues(
+            ObsidianGraphIssueListQuery(
+                limit=1, code=None, source_note_id=None, source_path=None, cursor=None
+            )
+        )
         second_page = await service.list_issues(
-            ObsidianGraphIssueListQuery(limit=1, cursor=first_page.next_cursor)
+            ObsidianGraphIssueListQuery(
+                limit=1,
+                cursor=first_page.next_cursor,
+                code=None,
+                source_note_id=None,
+                source_path=None,
+            )
         )
         return (
             [first_page.issues[0].edge_id, second_page.issues[0].edge_id],
@@ -300,64 +292,3 @@ def test_graph_issue_list_uses_cached_reader_without_sql_or_compute() -> None:
     assert edge_ids == ["edge-1", "edge-2"]
     assert next_cursor == "edge-1"
     assert run_id == "cached-run"
-
-
-def test_graph_issue_list_recomputes_from_lightweight_source_when_reader_unwired(
-    tmp_path: Path,
-) -> None:
-    """When no projection reader is wired, listing recomputes from lightweight source rows."""
-
-    async def scenario() -> tuple[list[str], str | None]:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
-        session = database.session()
-        vault_path = tmp_path / "fallback-issue-vault"
-        (vault_path / "Alexandria").mkdir(parents=True)
-        try:
-            repository = create_obsidian_index_repositories(session=session)
-            obsidian = create_obsidian_runtime(
-                repository=repository,
-                vault_path=str(vault_path),
-                alexandria_root="Alexandria",
-            )
-            await obsidian.notes.save_note(
-                _save(
-                    "Fallback Source",
-                    "ctx_fallback_source",
-                    "See [[ctx_fallback_missing]] for details.",
-                )
-            )
-            compute = create_native_obsidian_graph_projection_compute_provider()
-            source = SqlAlchemyObsidianGraphProjectionSource(session=session)
-            repositories = create_postgresql_obsidian_graph_projection_repositories(
-                database=database,
-                compute_provider=compute,
-            )
-            rebuild = ObsidianGraphProjectionRebuildService(
-                source_builder=ObsidianGraphProjectionSourceBuilder(
-                    source=source,
-                    compute_provider=compute,
-                ),
-                reader=repositories.reader,
-                writer=repositories.writer,
-                index_maintenance_coordinator=IndexMaintenanceCoordinator(),
-                run_id_factory=lambda: "fallback-run",
-            )
-            await rebuild.rebuild()
-            unwired_service = ObsidianGraphIssueListService(
-                source=source,
-                compute_provider=compute,
-                projection_status=rebuild.status,
-                reader=None,
-            )
-            result = await unwired_service.list_issues(
-                ObsidianGraphIssueListQuery(code="missing_target_note", limit=50)
-            )
-            return [item.source_note_id for item in result.issues], result.run_id
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    sources, run_id = anyio.run(scenario)
-    assert sources == ["ctx_fallback_source"]
-    assert run_id == "fallback-run"

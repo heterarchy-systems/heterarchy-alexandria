@@ -17,6 +17,7 @@ class MemoryTemporalState:
     context_id: str
     recorded_at: datetime
     observed_at: datetime | None
+    available_at: datetime | None
     valid_from: datetime | None
     valid_to: datetime | None
     is_current: bool

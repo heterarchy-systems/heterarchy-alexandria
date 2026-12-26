@@ -22,35 +22,18 @@ class JsonFormatter(logging.Formatter):
         service_context: JsonLogServiceContext,
         include_error_stack: bool,
     ) -> None:
-        """Initialize a JSON formatter instance.
-
-        Args:
-            service_context: See function signature.
-            include_error_stack: See function signature.
-
-        Returns:
-            None.
-        """
         super().__init__()
         self._service_context = service_context
         self._include_error_stack = include_error_stack
 
     def format(self, record: logging.LogRecord) -> str:
-        """Encode a log record as a JSON string.
-
-        Args:
-            record: See function signature.
-
-        Returns:
-            Return value.
-        """
+        """Encode a log record as a JSON string."""
         payload = build_log_payload(
             record=record,
             service_context=self._service_context,
             include_error_stack=self._include_error_stack,
         )
-        encoded_payload = dumps_json(flatten_log_payload(payload)).decode("utf-8")
-        return encoded_payload
+        return dumps_json(flatten_log_payload(payload)).decode("utf-8")
 
 
 def configure_logging(app_config: AppConfig) -> None:
@@ -59,12 +42,6 @@ def configure_logging(app_config: AppConfig) -> None:
     This function directly inspects and normalizes handler state so repeated calls
     do not register duplicate handlers and existing JSON handlers use current
     application metadata and policy.
-
-    Args:
-        app_config: Application configuration values.
-
-    Returns:
-        None.
     """
     level_name = app_config.app_log_level.upper()
     log_level = logging.getLevelNamesMapping().get(level_name, logging.INFO)

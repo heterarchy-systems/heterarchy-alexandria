@@ -8,6 +8,8 @@ from pathlib import Path
 import anyio
 import pytest
 from fastapi import HTTPException
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
 from app.memory.application.contexts.records.context_service_ports import (
@@ -40,7 +42,7 @@ from app.operations.interface.schemas.operations.steward.memory_steward_compact_
     CurrentCompactPayload,
     MemoryStewardCompactRefreshRequest,
     RagStatusPayload,
-    ReadinessSummaryPayload,
+    ReadinessToolOutputPayload,
 )
 from app.shared.exceptions.memory_compact_exceptions import MemoryCompactValidationError
 
@@ -79,9 +81,19 @@ class _StubContextReadiness(ContextReadinessPort):
 def _valid_compact_body(project: str = "heterarchy-alexandria") -> str:
     draft = refresh_compact_payload(
         project=project,
-        readiness=ReadinessSummaryPayload(
+        readiness=ReadinessToolOutputPayload(
             ready=False,
             status="needs_attention",
+            project=None,
+            current_memory_compact=CurrentCompactPayload(
+                id=None,
+                project=None,
+                status=None,
+                updated_at=None,
+                age_days=None,
+                max_age_days=None,
+            ),
+            current_memory_compact_review=None,
             rag=RagStatusPayload(
                 fts="HEALTHY",
                 vector="HEALTHY",
@@ -98,6 +110,8 @@ def _valid_compact_body(project: str = "heterarchy-alexandria") -> str:
                 detail_path="/obsidian/notes/source-1",
             ),
         ),
+        semantic_template=None,
+        final_markdown=None,
     )
     return draft.markdown_body
 
@@ -112,6 +126,7 @@ def _service(
         repository=ObsidianMemoryCompactRepository(
             vault_path=tmp_path / "vault",
             relative_dir="Alexandria/Memory Compacts",
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         ),
         source_reader=DeterministicCompactSourceReader(
             sources
@@ -143,6 +158,9 @@ def test_steward_compact_service_reports_missing_then_refreshes_to_ready(
             project="heterarchy-alexandria",
             apply=True,
             covered_to="2026-07-15T00:00:00Z",
+            source_refs=None,
+            semantic_template=None,
+            final_markdown=None,
         )
         return (
             initial.model_dump(mode="json"),
@@ -184,6 +202,9 @@ def test_steward_compact_service_blocks_apply_when_rag_unhealthy_or_unavailable(
             apply=True,
             force=True,
             covered_to="2026-07-15T00:00:00Z",
+            source_refs=None,
+            semantic_template=None,
+            final_markdown=None,
         )
         unavailable = await unavailable_steward.readiness(
             project="heterarchy-alexandria"
@@ -217,7 +238,8 @@ def test_steward_compact_service_blocks_current_apply_on_source_drift_but_allows
             },
         )
         created = await compact_service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="heterarchy-alexandria",
                 covered_from=datetime(2026, 7, 1, tzinfo=UTC),
                 covered_to=datetime(2026, 7, 15, tzinfo=UTC),
@@ -229,6 +251,7 @@ def test_steward_compact_service_blocks_current_apply_on_source_drift_but_allows
                         source_id="source-1",
                         title="Canonical architecture note",
                         detail_path="/obsidian/notes/source-1",
+                        source_hash=None,
                     )
                 ],
             )
@@ -247,12 +270,18 @@ def test_steward_compact_service_blocks_current_apply_on_source_drift_but_allows
             project="heterarchy-alexandria",
             apply=True,
             covered_to="2099-01-01T00:00:00Z",
+            source_refs=None,
+            semantic_template=None,
+            final_markdown=None,
         )
         draft_repair = await drifted_steward.refresh_current_compact(
             project="heterarchy-alexandria",
             apply=True,
             draft_only=True,
             covered_to="2099-01-01T00:00:00Z",
+            source_refs=None,
+            semantic_template=None,
+            final_markdown=None,
         )
         return (
             blocked.model_dump(mode="json"),
@@ -267,6 +296,47 @@ def test_steward_compact_service_blocks_current_apply_on_source_drift_but_allows
     draft_created = draft_payload["created"]
     assert isinstance(draft_created, dict)
     assert draft_created["status"] == "DRAFT"
+
+
+def test_readiness_reports_a_current_compact_whose_source_changed_as_stale(
+    tmp_path: Path,
+) -> None:
+    """A source edited after the compact was written must raise the stale warning."""
+
+    async def scenario() -> tuple[ReadinessToolOutputPayload, ...]:
+        steward, compact_service = _service(tmp_path)
+        await compact_service.create(
+            build(
+                MemoryCompactCreate,
+                project="heterarchy-alexandria",
+                covered_from=datetime(2026, 7, 1, tzinfo=UTC),
+                covered_to=datetime(2026, 7, 15, tzinfo=UTC),
+                markdown_body=_valid_compact_body(),
+                status=MemoryCompactStatus.CURRENT,
+                source_refs=[
+                    MemoryCompactSourceRefCreate(
+                        source_type="obsidian_note",
+                        source_id="source-1",
+                        title="Canonical architecture note",
+                        detail_path="/obsidian/notes/source-1",
+                        source_hash="evidence-v1",
+                    )
+                ],
+            )
+        )
+        drifted_steward, _ = _service(tmp_path, sources={"source-1": "evidence-v2"})
+        return (
+            await steward.readiness(project="heterarchy-alexandria"),
+            await drifted_steward.readiness(project="heterarchy-alexandria"),
+        )
+
+    unchanged, drifted = anyio.run(scenario)
+
+    assert unchanged.warnings == ()
+    assert drifted.warnings == (
+        "current_memory_compact_stale",
+        "current_memory_compact_review_blocked",
+    )
 
 
 def test_steward_compact_service_rejects_invalid_covered_to_as_400_validation_error(
@@ -284,6 +354,9 @@ def test_steward_compact_service_rejects_invalid_covered_to_as_400_validation_er
                 project="heterarchy-alexandria",
                 apply=True,
                 covered_to="not-a-timestamp",
+                source_refs=None,
+                semantic_template=None,
+                final_markdown=None,
             )
         with pytest.raises(HTTPException) as exc_info:
             await memory_steward_refresh_current_compact(
@@ -303,7 +376,7 @@ def test_refresh_compact_payload_supports_semantic_template_and_exact_final_mark
     None
 ):
     """Refresh drafts link source refs, isolate project templates, and preserve final markdown."""
-    readiness = ReadinessSummaryPayload(
+    readiness = ReadinessToolOutputPayload(
         ready=False,
         status="NEEDS_ATTENTION",
         rag=RagStatusPayload(fts="HEALTHY", vector="HEALTHY", embedding="HEALTHY"),
@@ -315,12 +388,17 @@ def test_refresh_compact_payload_supports_semantic_template_and_exact_final_mark
             age_days=9_000,
             max_age_days=30,
         ),
+        project=None,
+        current_memory_compact_review=None,
         warnings=("current_memory_compact_stale",),
     )
     default_draft = refresh_compact_payload(
         project="heterarchy-alexandria",
         readiness=readiness,
         covered_to="2026-07-15T00:00:00Z",
+        source_refs=None,
+        semantic_template=None,
+        final_markdown=None,
     )
     assert default_draft.source_refs
     for source_ref in default_draft.source_refs:
@@ -348,6 +426,7 @@ def test_refresh_compact_payload_supports_semantic_template_and_exact_final_mark
             "risks_blockers": "- Source freshness remains to be verified.",
             "next_actions": "- Read the supplied evidence source before promotion.",
         },
+        final_markdown=None,
     )
     assert "Evidence source one" in templated.markdown_body
     assert "heterarchy-alexandria" not in templated.markdown_body
@@ -368,5 +447,7 @@ def test_refresh_compact_payload_supports_semantic_template_and_exact_final_mark
         readiness=readiness,
         covered_to="2026-07-15T00:00:00Z",
         final_markdown=final_markdown,
+        source_refs=None,
+        semantic_template=None,
     )
     assert exact.markdown_body == final_markdown

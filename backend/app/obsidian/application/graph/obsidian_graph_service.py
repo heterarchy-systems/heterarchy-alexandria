@@ -23,12 +23,6 @@ class ObsidianGraphService:
         repository: IObsidianIndexNoteRepository,
         graph_reader: IObsidianGraphProjectionReader | None,
     ) -> None:
-        """Initialize ObsidianGraphService state and dependencies.
-
-        Args:
-            repository: Indexed note persistence reader.
-            graph_reader: Optional active graph projection reader.
-        """
         self._repository = repository
         self._graph_reader = graph_reader
 
@@ -37,14 +31,7 @@ class ObsidianGraphService:
         note_id: str,
         limit: int = 10,
     ) -> list[ObsidianRelatedNote]:
-        """Return graph-related notes for one stable note id.
-
-        Args:
-            note_id: Stable source/target note id.
-            limit: Maximum related-note count.
-        Returns:
-            Ranked graph-related notes.
-        """
+        """Return graph-related notes for one stable note id."""
         graph_reader = self._require_graph_reader()
         note = await self._repository.get_by_id(note_id)
         if note is None:
@@ -56,11 +43,7 @@ class ObsidianGraphService:
         )
 
     def _require_graph_reader(self) -> IObsidianGraphProjectionReader:
-        """Return the configured active graph projection reader.
-
-        Returns:
-            Active graph projection reader.
-        """
+        """Return the configured active graph projection reader."""
         if self._graph_reader is None:
             raise ObsidianGraphUnavailableError(
                 "Obsidian graph projection is unavailable; rebuild the PostgreSQL/Rust "
@@ -74,13 +57,6 @@ class ObsidianGraphService:
         note_id: str,
         limit: int,
     ) -> list[ObsidianRelatedNote]:
-        """Execute hydrate related.
-
-        Args:
-            graph_reader: Active graph projection reader.
-            note_id: Identifier for note.
-            limit: Maximum number of items to process or return.
-        """
         graph_results = await graph_reader.related_notes(
             note_id=note_id,
             limit=limit,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from datetime import datetime
 
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
@@ -14,6 +14,7 @@ from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextRecallLifecycleStatus,
     ContextScope,
+    MemoryFunction,
     RagStrategy,
 )
 
@@ -23,11 +24,7 @@ class ContextReadinessPort(ABC):
 
     @abstractmethod
     async def rag_health_with_index_status(self) -> RagDependencyHealth:
-        """Return retrieval health including persisted index status.
-
-        Returns:
-            Current Context retrieval dependency health.
-        """
+        """Return retrieval health including persisted index status."""
 
 
 class ContextEmbeddingReindexPort(ABC):
@@ -38,19 +35,8 @@ class ContextEmbeddingReindexPort(ABC):
         self,
         limit: int = 100,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> ContextReindexResult:
-        """Reindex one bounded batch of Context embeddings.
-
-        Args:
-            limit: Maximum chunks scanned in one batch.
-            force: Whether current embeddings should also be rebuilt.
-            note_ids: Optional compile-driven note restriction for sources
-                that support it.
-
-        Returns:
-            Bounded Context embedding reindex result.
-        """
+        """Reindex one bounded batch of Context embeddings."""
 
 
 class ContextRecoveryPort(ContextReadinessPort, ContextEmbeddingReindexPort, ABC):
@@ -64,32 +50,23 @@ class ContextTemporalSearchPort(ABC):
     async def search(
         self,
         query: str,
+        *,
         strategy: RagStrategy = RagStrategy.HYBRID,
         limit: int = 5,
-        project: str | None = None,
-        kind: ContextKind | None = None,
-        include_scopes: list[ContextScope] | None = None,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
+        project: str | None,
+        kind: ContextKind | None,
+        include_scopes: list[ContextScope] | None,
+        workspace_id: str | None,
+        agent_id: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
+        prefer_memory_functions: list[MemoryFunction] | None,
+        created_after: datetime | None,
+        created_before: datetime | None,
+        report_period: str | None = None,
+        include_vector_candidates: bool = False,
+        known_at: datetime | None = None,
+        entity: str | None = None,
     ) -> ContextPack:
-        """Return ranked Context matches for one query.
-
-        Args:
-            query: Search query text.
-            strategy: Requested retrieval strategy.
-            limit: Maximum matches.
-            project: Optional project filter.
-            kind: Optional Context kind filter.
-            include_scopes: Optional recall scope filters.
-            workspace_id: Optional workspace filter.
-            agent_id: Optional agent filter.
-            user_id: Optional user filter.
-            session_id: Optional session filter.
-            include_lifecycle_statuses: Optional administrative lifecycle filter.
-
-        Returns:
-            Ranked Context pack with retrieval warnings and evidence.
-        """
+        """Return ranked Context matches for one query."""

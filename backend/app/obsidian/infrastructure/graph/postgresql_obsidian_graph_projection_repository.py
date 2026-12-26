@@ -134,12 +134,7 @@ class _IndexedGraphProjection:
         """Return the bounded undirected k-hop subgraph around seed note ids.
 
         Args:
-            seed_note_ids: Seed note identities starting at hop depth zero.
-            max_depth: Maximum undirected hop distance to expand.
             extra_note_ids: Additional note identities always included in the node set.
-
-        Returns:
-            Induced subgraph over visited neighborhood and extra note identities.
         """
         bounded_depth = max(0, max_depth)
         visited: set[str] = set()
@@ -184,20 +179,14 @@ class _PublishedGraphProjectionState:
         self,
         database: Database,
         compute_provider: IObsidianGraphProjectionComputeProvider,
-        batch_size: int = 500,
     ) -> None:
         """Own cold loading and publication for the paired capabilities.
 
         Args:
             database: Application-owned database supplying scoped sessions.
-            compute_provider: Rust-backed projection builder.
-            batch_size: Maximum source rows per projection batch.
         """
-        if batch_size <= 0:
-            raise ValueError("batch_size must be greater than zero")
         self._database = database
         self._compute_provider = compute_provider
-        self._batch_size = batch_size
         self._snapshot: _PublishedSnapshot | None = None
         self._cold_load_lock = asyncio.Lock()
 
@@ -219,7 +208,6 @@ class _PublishedGraphProjectionState:
                 builder = ObsidianGraphProjectionSourceBuilder(
                     source=SqlAlchemyObsidianGraphProjectionSource(session),
                     compute_provider=self._compute_provider,
-                    batch_size=self._batch_size,
                 )
                 built = await builder.build()
             run_id = "postgresql-current"
@@ -242,21 +230,12 @@ class _PublishedGraphProjectionState:
             self._snapshot = loaded
             return loaded
 
-    async def ensure_state(self) -> ObsidianGraphProjectionState:
-        """Return the active published projection state."""
-        return (await self.ensure_snapshot()).state
-
     def publish(
         self,
         state: ObsidianGraphProjectionState,
         issue_details: tuple[ObsidianGraphIssueDetail, ...] = (),
     ) -> None:
-        """Replace the active state and cached diagnostics without yielding.
-
-        Args:
-            state: Complete state ready for readers.
-            issue_details: Edge-level diagnostic details for the published run.
-        """
+        """Replace the active state and cached diagnostics without yielding."""
         self._snapshot = _PublishedSnapshot(
             state=state,
             indexed=_IndexedGraphProjection.from_projection(state.projection),
@@ -276,47 +255,20 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
         self._published = published
 
     async def state(self) -> ObsidianGraphProjectionState:
-        """Return a defensive copy of the active run and projection.
-
-        Returns:
-            Published run metadata and stable node/edge tuples.
-        """
-        state = await self._published.ensure_state()
-        return ObsidianGraphProjectionState(
-            initialized=state.initialized,
-            run_id=state.run_id,
-            projection_version=state.projection_version,
-            projection=ObsidianGraphProjection(
-                nodes=state.projection.nodes,
-                edges=state.projection.edges,
-            ),
-            issue_total=state.issue_total,
-            issue_counts=state.issue_counts,
-        )
+        """Return the active run and its immutable projection."""
+        return (await self._published.ensure_snapshot()).state
 
     async def related_notes(
         self,
         note_id: str,
         limit: int,
     ) -> tuple[ObsidianGraphRelatedNote, ...]:
-        """Rank relations from the projection captured before native work.
-
-        Args:
-            note_id: Stable identity whose neighbors are requested.
-            limit: Maximum ranked neighbors to return.
-
-        Returns:
-            Ranked relations from the captured published state.
-        """
+        """Rank relations from the projection captured before native work."""
         snapshot = await self._published.ensure_snapshot()
         ego_projection = snapshot.indexed.ego_subgraph(note_id)
 
         def read_related_notes() -> tuple[ObsidianGraphRelatedNote, ...]:
-            """Read the captured ego subgraph through the Rust adapter.
-
-            Returns:
-                Ranked native relation results.
-            """
+            """Read the captured ego subgraph through the Rust adapter."""
             return related_notes(
                 projection=ego_projection, note_id=note_id, limit=limit
             )
@@ -328,23 +280,12 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
         self,
         note_ids: tuple[str, ...],
     ) -> tuple[ObsidianGraphContextEvidence, ...]:
-        """Read evidence from the projection captured before native work.
-
-        Args:
-            note_ids: Recalled identities allowed in the evidence.
-
-        Returns:
-            Native evidence restricted to the requested identities.
-        """
+        """Read evidence from the projection captured before native work."""
         snapshot = await self._published.ensure_snapshot()
         induced_projection = snapshot.indexed.induced_subgraph(note_ids)
 
         def read_context_evidence() -> tuple[ObsidianGraphContextEvidence, ...]:
-            """Read captured evidence through the Rust adapter.
-
-            Returns:
-                Native evidence from the captured projection.
-            """
+            """Read captured evidence through the Rust adapter."""
             return context_evidence(projection=induced_projection, note_ids=note_ids)
 
         return await run_critical_sync(read_context_evidence)
@@ -358,12 +299,7 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
         """Return the bounded undirected k-hop subgraph around seed note ids.
 
         Args:
-            seed_note_ids: Starting note identities for bounded BFS expansion.
-            max_depth: Maximum undirected hop distance from seed notes.
             extra_note_ids: Additional note identities always included in the subgraph.
-
-        Returns:
-            Induced active subgraph over visited neighborhood and extra notes.
         """
         snapshot = await self._published.ensure_snapshot()
         return snapshot.indexed.neighborhood_subgraph(
@@ -375,11 +311,7 @@ class PostgreSqlObsidianGraphProjectionReader(IObsidianGraphProjectionReader):
     async def issue_details(
         self,
     ) -> tuple[str | None, tuple[ObsidianGraphIssueDetail, ...]]:
-        """Return the active projection run id and cached edge-level issue details.
-
-        Returns:
-            Pair of active projection run id and sorted cached issue details.
-        """
+        """Return the active projection run id and cached edge-level issue details."""
         snapshot = await self._published.ensure_snapshot()
         return snapshot.state.run_id, snapshot.issue_details
 
@@ -408,10 +340,6 @@ class PostgreSqlObsidianGraphProjectionWriter(IObsidianGraphProjectionWriter):
 
         Args:
             run_id: Nonblank application-owned run identity.
-            projection_version: Positive contract version to publish.
-            projection: Complete healthy projection snapshot.
-            issue_counts: Diagnostic counts for the published run.
-            issue_details: Edge-level diagnostic details for the published run.
         """
         if not run_id.strip():
             raise ValueError("run_id must not be blank")
@@ -435,14 +363,8 @@ class PostgreSqlObsidianGraphProjectionWriter(IObsidianGraphProjectionWriter):
 def create_postgresql_obsidian_graph_projection_repositories(
     database: Database,
     compute_provider: IObsidianGraphProjectionComputeProvider,
-    batch_size: int = 500,
 ) -> ObsidianGraphProjectionRepositories:
     """Compose paired capabilities over one published-state owner.
-
-    Args:
-        database: Application database supplying cold-load sessions.
-        compute_provider: Rust-backed source projection compute.
-        batch_size: Maximum source rows per projection batch.
 
     Returns:
         Reader and writer sharing the same active projection.
@@ -450,7 +372,6 @@ def create_postgresql_obsidian_graph_projection_repositories(
     published = _PublishedGraphProjectionState(
         database=database,
         compute_provider=compute_provider,
-        batch_size=batch_size,
     )
     return ObsidianGraphProjectionRepositories(
         reader=PostgreSqlObsidianGraphProjectionReader(published),
@@ -461,14 +382,7 @@ def create_postgresql_obsidian_graph_projection_repositories(
 def _issue_counts(
     issues: tuple[ObsidianGraphProjectionIssue, ...],
 ) -> tuple[ObsidianGraphProjectionIssueCount, ...]:
-    """Count source diagnostics in stable code order.
-
-    Args:
-        issues: Non-fatal source diagnostics.
-
-    Returns:
-        Counts ordered by diagnostic code.
-    """
+    """Count source diagnostics in stable code order."""
     counts = Counter(issue.code for issue in issues)
     return tuple(
         ObsidianGraphProjectionIssueCount(code=code, count=count)
@@ -481,15 +395,7 @@ def _stamp_issue_details(
     *,
     run_id: str | None,
 ) -> tuple[ObsidianGraphIssueDetail, ...]:
-    """Normalize cached issue details to edge-id order and active run id.
-
-    Args:
-        issue_details: Source issue details to sort and stamp.
-        run_id: Active projection run identifier.
-
-    Returns:
-        Sorted tuple of issue details carrying the active run identifier.
-    """
+    """Normalize cached issue details to edge-id order and active run id."""
     if not issue_details:
         return ()
     stamped = (

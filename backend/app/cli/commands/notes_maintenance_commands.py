@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-import app.cli.maintenance_command_context as maintenance_command_context
+from app.cli import maintenance_command_context
 from app.cli.gateways.notes_http_gateway import NotesMaintenanceHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
 
@@ -56,19 +56,7 @@ class NotesMaintenanceCommands:
             ),
         ] = None,
     ) -> int:
-        """Repair note frontmatter (preserving body bytes) or full raw source behind CAS.
-
-        Args:
-            path: Vault-relative Markdown path.
-            expected_content_hash: Observed raw-source SHA-256 hash.
-            frontmatter_json: Optional inline replacement frontmatter JSON or ``@path``.
-            frontmatter_file: Optional file path or ``-`` for frontmatter JSON.
-            raw: Optional inline raw Markdown source.
-            raw_file: Optional file path or ``-`` for raw Markdown source.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Repair note frontmatter (preserving body bytes) or full raw source behind CAS."""
         replacement_frontmatter = InputPayloadReader.read_json_object(
             frontmatter_json,
             frontmatter_file,
@@ -136,24 +124,11 @@ class NotesMaintenanceCommands:
             ),
         ] = None,
     ) -> int:
-        """Preview or apply safe vault note moves with automatic link rewriting.
-
-        Args:
-            moves_json: Optional inline JSON array or ``@path`` of move descriptors.
-            moves_file: Optional file path or ``-`` for JSON move descriptors.
-            apply: Execute moves when True; return dry-run move plan when False.
-            report_path: Optional report output path when applying.
-            reindex: Whether to reindex after applying moves.
-            verification_query: Optional verification query when applying.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Preview or apply safe vault note moves with automatic link rewriting."""
         moves = InputPayloadReader.read_string_map_list(
             moves_json,
             moves_file,
             field_name="moves",
-            required=True,
         )
         if moves is None:
             raise ValueError("One of --moves-json or --moves-file is required")

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 import anyio
 import pytest
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
@@ -47,7 +48,7 @@ def test_coordinator_is_reentrant_for_one_task_and_rejects_parallel_work() -> No
     """Nested work may proceed, while a second operation fails fast."""
 
     async def scenario() -> tuple[str, str]:
-        coordinator = IndexMaintenanceCoordinator()
+        coordinator = create_test_index_maintenance_coordinator()
         entered = anyio.Event()
         release = anyio.Event()
         conflict = ""
@@ -85,7 +86,7 @@ def test_write_operation_waits_until_active_maintenance_releases() -> None:
     """Canonical writes queue instead of racing an active maintenance writer."""
 
     async def scenario() -> list[str]:
-        coordinator = IndexMaintenanceCoordinator()
+        coordinator = create_test_index_maintenance_coordinator()
         maintenance_entered = anyio.Event()
         release_maintenance = anyio.Event()
         write_entered = anyio.Event()
@@ -128,7 +129,9 @@ def test_postgres_mode_allows_independent_short_writes_to_overlap() -> None:
     """Compatible short writers should not be globally serialized on PostgreSQL."""
 
     async def scenario() -> tuple[int, list[str]]:
-        coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+        coordinator = create_test_index_maintenance_coordinator(
+            allow_concurrent_writes=True
+        )
         first_entered = anyio.Event()
         second_entered = anyio.Event()
         release = anyio.Event()
@@ -169,7 +172,9 @@ def test_waiting_maintenance_prevents_new_writer_starvation() -> None:
     """Once maintenance queues, later writers should wait behind it."""
 
     async def scenario() -> list[str]:
-        coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+        coordinator = create_test_index_maintenance_coordinator(
+            allow_concurrent_writes=True
+        )
         first_writer_entered = anyio.Event()
         release_first_writer = anyio.Event()
         maintenance_entered = anyio.Event()
@@ -232,7 +237,9 @@ def test_cancelling_last_waiting_maintenance_wakes_shared_writers() -> None:
     """All queued shared writers proceed when the last exclusive waiter cancels."""
 
     async def scenario() -> tuple[int, str | None]:
-        coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+        coordinator = create_test_index_maintenance_coordinator(
+            allow_concurrent_writes=True
+        )
         first_shared_entered = anyio.Event()
         release_first_shared = anyio.Event()
         exclusive_started = anyio.Event()
@@ -365,6 +372,35 @@ def test_process_lock_busy_and_cancellation_release_local_lease() -> None:
     assert active is None
 
 
+def test_second_cancellation_during_release_does_not_leak_the_lease() -> None:
+    """A task cancelled again while its release waits for the lock still releases."""
+
+    async def scenario() -> str | None:
+        coordinator = create_test_index_maintenance_coordinator()
+        entered = asyncio.Event()
+
+        async def holder() -> None:
+            async with coordinator.operation("holder"):
+                entered.set()
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(holder())
+        await entered.wait()
+        async with coordinator._local_state._condition:
+            task.cancel()
+            for _ in range(3):
+                await asyncio.sleep(0)
+            assert not task.done()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        async with coordinator.operation("next", wait=False):
+            return coordinator.active_operation
+
+    assert anyio.run(scenario) == "next"
+
+
 def test_process_lock_does_not_relabel_body_blocking_io_error() -> None:
     """A caller's BlockingIOError is not a process-lock acquisition failure."""
 
@@ -392,7 +428,9 @@ def test_shared_writer_cannot_upgrade_to_exclusive_maintenance() -> None:
     """A nested maintenance step must enter through an exclusive outer operation."""
 
     async def scenario() -> str:
-        coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+        coordinator = create_test_index_maintenance_coordinator(
+            allow_concurrent_writes=True
+        )
         async with coordinator.write_operation("note-write"):
             with pytest.raises(RuntimeError) as exc_info:
                 async with coordinator.operation("vault-reindex", wait=True):

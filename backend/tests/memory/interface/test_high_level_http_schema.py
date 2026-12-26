@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Final
 
 from dependency_injector import providers
 from fastapi.testclient import TestClient
@@ -51,13 +50,18 @@ def test_recall_json_timestamps_reach_typed_application_requests() -> None:
     recall_fake = _RecallHttpFake()
     with (
         app.state.container.recall_service.override(providers.Object(recall_fake)),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
         recall_response = client.post(
             "/memory/recall",
             json={
                 "query": " historical decision ",
                 "as_of": "2026-09-08T00:00:00Z",
+                "known_at": "2026-09-10T09:00:00+09:00",
+                "exact_selector": {"note_id": "saved-edition"},
+                "exact_only": True,
             },
         )
 
@@ -65,13 +69,17 @@ def test_recall_json_timestamps_reach_typed_application_requests() -> None:
     payload = recall_response.json()
     assert payload["outcome"] == "SEARCH_EXHAUSTED"
     assert payload["trace"]["skipped_scopes"] == ["PROJECT:identity_unavailable"]
+    assert recall_fake.requests[0].exact_only
+    assert recall_fake.requests[0].known_at == datetime(2026, 9, 10, tzinfo=UTC)
     assert recall_fake.requests[0].query == "historical decision"
     assert recall_fake.requests[0].as_of == datetime(2026, 9, 8, tzinfo=UTC)
 
 
 def test_high_level_http_bodies_reject_extra_fields_and_invalid_hash() -> None:
     """Boundary migration preserves strict rejection before application effects."""
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False
+    ) as client:
         extra = client.post(
             "/memory/recall",
             json={"query": "query", "unexpected": True},

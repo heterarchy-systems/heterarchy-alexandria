@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from app.platform.config.maintenance_config import StatusCacheConfig
 from app.platform.middleware.status_cache import InMemoryStatusCacheMiddleware
@@ -302,3 +306,128 @@ def test_steward_readiness_caches_by_query_string_and_invalidates_all_variants()
             ]
             == "MISS"
         )
+
+
+def test_write_during_a_status_read_prevents_storing_the_older_state() -> None:
+    """A GET that read before the write must not repopulate the evicted cache."""
+    app = FastAPI()
+    app.add_middleware(
+        InMemoryStatusCacheMiddleware,
+        config=StatusCacheConfig(
+            _env_file=None, cache_enabled=True, graph_status_ttl_seconds=5
+        ),
+    )
+    state = {"version": 1}
+
+    async def scenario() -> tuple[dict[str, int], httpx.Response]:
+        read_done = asyncio.Event()
+        release_read = asyncio.Event()
+
+        @app.get("/obsidian/graph/projection/status")
+        async def graph_status() -> dict[str, int]:
+            observed = dict(state)
+            if not read_done.is_set():
+                read_done.set()
+                await release_read.wait()
+            return observed
+
+        @app.post("/obsidian/graph/projection/rebuild")
+        async def rebuild() -> dict[str, bool]:
+            state["version"] = 2
+            return {"ok": True}
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            slow_read = asyncio.create_task(
+                client.get("/obsidian/graph/projection/status")
+            )
+            await read_done.wait()
+            await client.post("/obsidian/graph/projection/rebuild")
+            release_read.set()
+            stale = (await slow_read).json()
+            return stale, await client.get("/obsidian/graph/projection/status")
+
+    stale, fresh = asyncio.run(scenario())
+
+    assert stale == {"version": 1}
+    assert fresh.json() == {"version": 2}
+    assert fresh.headers["X-Alexandria-Cache"] == "MISS"
+
+
+def test_write_evicts_before_its_response_reaches_the_caller() -> None:
+    """A read sent as soon as the write is acknowledged must not see old state."""
+    responses: list[bytes] = []
+    state = {"version": b"1"}
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["method"] == "POST":
+            state["version"] = b"2"
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json")],
+            }
+        )
+        await send({"type": "http.response.body", "body": state["version"]})
+
+    middleware = InMemoryStatusCacheMiddleware(
+        app, config=StatusCacheConfig(_env_file=None, cache_enabled=True)
+    )
+
+    async def receive() -> Message:
+        return {"type": "http.request"}
+
+    async def read() -> None:
+        async def collect(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                responses.append(message["body"])
+
+        await middleware(_scope("GET", "status"), receive, collect)
+
+    async def read_when_acknowledged(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            await read()
+
+    async def scenario() -> None:
+        await read()
+        await middleware(_scope("POST", "rebuild"), receive, read_when_acknowledged)
+
+    asyncio.run(scenario())
+
+    assert responses == [b"1", b"2"]
+
+
+def _scope(method: str, action: str) -> Scope:
+    return {
+        "type": "http",
+        "method": method,
+        "path": f"/obsidian/graph/projection/{action}",
+        "query_string": b"",
+    }
+
+
+def test_expired_query_variants_are_dropped_when_a_new_response_is_stored() -> None:
+    """Arbitrary query strings must not grow the cache beyond live entries."""
+    now = 0.0
+    app = FastAPI()
+
+    @app.get("/obsidian/graph/projection/status")
+    async def graph_status() -> dict[str, bool]:
+        return {"ok": True}
+
+    middleware = InMemoryStatusCacheMiddleware(
+        app,
+        config=StatusCacheConfig(
+            _env_file=None, cache_enabled=True, graph_status_ttl_seconds=5
+        ),
+        clock=lambda: now,
+    )
+    with TestClient(middleware) as client:
+        for index in range(20):
+            client.get(f"/obsidian/graph/projection/status?probe={index}")
+        now = 6.0
+        client.get("/obsidian/graph/projection/status?probe=last")
+
+    assert len(middleware._entries) == 1

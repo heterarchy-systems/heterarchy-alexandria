@@ -28,17 +28,12 @@ def open_regular_leaf(
     parent_fd: int,
     name: str,
     *,
-    expected: FileSignature | None = None,
+    expected: FileSignature | None,
 ) -> tuple[int, FileSignature]:
     """Open a regular no-follow leaf and compare descriptor-relative evidence.
 
     Args:
-        parent_fd: Open descriptor for the trusted parent directory.
         name: Single leaf component relative to the parent descriptor.
-        expected: Optional signature captured during a prior inspection.
-
-    Returns:
-        The opened file descriptor and signature captured from that descriptor.
     """
     validate_component(name)
     before = stat_child(parent_fd, name)
@@ -68,17 +63,12 @@ def read_regular_leaf(
     parent_fd: int,
     name: str,
     *,
-    expected: FileSignature | None = None,
+    expected: FileSignature | None,
 ) -> tuple[bytes, FileSignature]:
     """Read one regular file and reject leaf changes around the read.
 
     Args:
-        parent_fd: Open descriptor for the trusted parent directory.
         name: Single leaf component relative to the parent descriptor.
-        expected: Optional signature captured during a prior inspection.
-
-    Returns:
-        The file bytes and signature validated around the complete read.
     """
     descriptor, signature = open_regular_leaf(parent_fd, name, expected=expected)
     try:
@@ -102,13 +92,7 @@ def validate_asset_digest(
     digest: AssetDigest,
     metadata: AssetMetadata | None,
 ) -> None:
-    """Check declared length and all available immutable identities.
-
-    Args:
-        asset: Captured cache entry whose blob name may encode an identity.
-        digest: Incrementally calculated content identities.
-        metadata: Optional remote identity requirements for this asset.
-    """
+    """Check declared length and all available immutable identities."""
     if metadata is not None:
         if digest.size != metadata.size:
             cache_error("conflicting cached asset length")
@@ -142,10 +126,6 @@ def asset_hash_requirements(
 ) -> tuple[bool, bool]:
     """Select only the raw/LFS or Git identities required for one asset.
 
-    Args:
-        asset: Captured cache entry whose blob name may encode an identity.
-        metadata: Optional remote identity requirements for this asset.
-
     Returns:
         Whether to compute raw SHA-256 and Git blob SHA-1, respectively.
     """
@@ -166,22 +146,15 @@ def stream_regular_leaf(
     sink: SinkProtocol | None,
     need_sha256: bool,
     need_git_sha1: bool,
-    expected_size: int | None = None,
+    expected_size: int | None,
 ) -> AssetDigest:
     """Stream one captured regular file in fixed chunks and validate its evidence.
 
     Args:
-        parent_fd: Open descriptor for the trusted parent directory.
         name: Single leaf component relative to the parent descriptor.
-        expected: Signature captured during asset inspection.
-        asset_name: Fixed logical asset name supplied to the receiver.
         sink: Optional caller-owned bounded streaming receiver.
         need_sha256: Compute the raw-content SHA-256 digest when true.
         need_git_sha1: Compute the Git blob SHA-1 identity when true.
-        expected_size: Optional length required by remote metadata.
-
-    Returns:
-        The length and requested digests validated against file evidence.
     """
     descriptor, signature = open_regular_leaf(parent_fd, name, expected=expected)
     try:

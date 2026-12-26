@@ -42,8 +42,8 @@ class _FakeReader:
     async def read_note_by_path(self, path: str) -> _FakeNote:
         return self._notes[path]
 
-    async def list_identity_candidates(self, project: str) -> None:
-        del project
+    async def list_identity_candidates(self, project: str, entity: str) -> None:
+        del project, entity
         return None
 
 

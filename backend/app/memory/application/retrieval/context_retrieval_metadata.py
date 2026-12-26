@@ -54,14 +54,7 @@ class ContextLifecycleMetadata:
 
 
 def retrieval_metadata(match: ContextSearchMatch) -> ContextRetrievalMetadata:
-    """Return the single canonical metadata derivation for one search match.
-
-    Args:
-        match: Retrieved Context match.
-
-    Returns:
-        Typed canonical retrieval metadata.
-    """
+    """Return the single canonical metadata derivation for one search match."""
     return ContextRetrievalMetadata(
         canonical_context_id=canonical_context_id(match.context),
         lifecycle_status=lifecycle_status(match.context),
@@ -72,14 +65,7 @@ def retrieval_metadata(match: ContextSearchMatch) -> ContextRetrievalMetadata:
 
 
 def canonical_context_id(context: ContextRecord) -> str:
-    """Return a storage-native identifier without retrieval namespacing.
-
-    Args:
-        context: Context read model.
-
-    Returns:
-        Canonical storage identifier.
-    """
+    """Return a storage-native identifier without retrieval namespacing."""
     value = context.context_metadata.get("canonical_context_id")
     if isinstance(value, str) and value:
         return value
@@ -90,14 +76,7 @@ def canonical_context_id(context: ContextRecord) -> str:
 
 
 def lifecycle_status(context: ContextRecord) -> ContextRecallLifecycleStatus:
-    """Return the lifecycle state represented by one Context read model.
-
-    Args:
-        context: Context read model.
-
-    Returns:
-        Canonical recall lifecycle status.
-    """
+    """Return the lifecycle state represented by one Context read model."""
     value = context.context_metadata.get("lifecycle_status")
     if isinstance(value, str) and value:
         return ContextRecallLifecycleStatus(value.upper())
@@ -107,14 +86,7 @@ def lifecycle_status(context: ContextRecord) -> ContextRecallLifecycleStatus:
 
 
 def provenance_metadata(context: ContextRecord) -> ContextProvenanceMetadata:
-    """Return typed provenance, falling back to the Context creator fields.
-
-    Args:
-        context: Context read model whose metadata contains optional provenance.
-
-    Returns:
-        Normalized generalized provenance metadata.
-    """
+    """Return typed provenance, falling back to the Context creator fields."""
     raw = context.context_metadata.get("provenance")
     provenance = raw if isinstance(raw, dict) else {}
     return ContextProvenanceMetadata(
@@ -141,14 +113,7 @@ def provenance_metadata(context: ContextRecord) -> ContextProvenanceMetadata:
 
 
 def lifecycle_metadata(context: ContextRecord) -> ContextLifecycleMetadata:
-    """Return typed lifecycle and integrity metadata for one Context.
-
-    Args:
-        context: Context read model whose metadata contains lifecycle fields.
-
-    Returns:
-        Normalized lifecycle, integrity, and supersede metadata.
-    """
+    """Return typed lifecycle and integrity metadata for one Context."""
     return ContextLifecycleMetadata(
         status=lifecycle_status(context),
         content_hash=_MetadataFieldDecoder.optional_text(
@@ -171,14 +136,7 @@ class _RetrievalSignalResolver:
 
     @staticmethod
     def retrieval_strategy(match: ContextSearchMatch) -> RagStrategy:
-        """Return the strategy evidenced by populated source scores.
-
-        Args:
-            match: Retrieved Context match.
-
-        Returns:
-            Effective retrieval strategy for the match.
-        """
+        """Return the strategy evidenced by populated source scores."""
         if match.graph_score is not None:
             return RagStrategy.AUTO
         if match.fts_score is not None and match.vector_score is not None:
@@ -189,14 +147,7 @@ class _RetrievalSignalResolver:
 
     @staticmethod
     def source_actor_id(context: ContextRecord) -> str:
-        """Return creator provenance without conflating it with retrieval source.
-
-        Args:
-            context: Context read model.
-
-        Returns:
-            Creator actor identifier.
-        """
+        """Return creator provenance without conflating it with retrieval source."""
         provenance = context.context_metadata.get("provenance")
         if isinstance(provenance, dict):
             value = provenance.get("source_actor_id")
@@ -212,9 +163,6 @@ class _MetadataFieldDecoder:
     def optional_text(value: JSONValue) -> str | None:
         """Extract a stripped non-empty string from a JSON value.
 
-        Args:
-            value: Raw JSON metadata field value.
-
         Returns:
             Stripped non-empty string, or None when absent or blank.
         """
@@ -225,14 +173,7 @@ class _MetadataFieldDecoder:
 
     @classmethod
     def text_tuple(cls, value: JSONValue) -> tuple[str, ...]:
-        """Extract a tuple of stripped non-empty strings from a JSON sequence.
-
-        Args:
-            value: Raw JSON metadata field value.
-
-        Returns:
-            Tuple of normalized string entries.
-        """
+        """Extract a tuple of stripped non-empty strings from a JSON sequence."""
         if not isinstance(value, (list, tuple)):
             return ()
         return tuple(
@@ -244,9 +185,6 @@ class _MetadataFieldDecoder:
     @staticmethod
     def positive_int(value: JSONValue) -> int | None:
         """Extract a positive integer from a JSON value, excluding booleans.
-
-        Args:
-            value: Raw JSON metadata field value.
 
         Returns:
             Positive integer >= 1, or None when invalid.
@@ -260,10 +198,6 @@ class _MetadataFieldDecoder:
         cls, value: JSONValue, enum_type: type[EnumType]
     ) -> EnumType | None:
         """Parse an optional case-insensitive enum member from a JSON string.
-
-        Args:
-            value: Raw JSON metadata field value.
-            enum_type: Target enumeration class.
 
         Returns:
             Parsed enum member, or None when absent or unrecognized.

@@ -8,14 +8,22 @@ from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelector,
+    RecallLogicalIdentitySelector,
+    RecallNoteIdSelector,
+    RecallPathSelector,
     RecallRequest,
 )
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextRecallLifecycleStatus,
     ContextScope,
+    RagStrategy,
 )
 from app.memory.domain.event_enum.recall_enums import RecallScopeMode
+from app.memory.interface.schemas.context.context_search_schema import (
+    RecallEntity,
+    ReportPeriod,
+)
 from app.obsidian.interface.schemas.obsidian.obsidian_logical_identity_schema import (
     ObsidianLogicalIdentitySchema,
 )
@@ -33,22 +41,20 @@ class RecallExactSelectorRequest(StrictSchemaModel):
 
     note_id: Annotated[
         str | None,
-        Field(
-            description="Canonical note identifier for exact recall.", max_length=512
-        ),
+        Field(description="Note ID.", max_length=512),
         exclude_none_field(),
     ] = None
     path: Annotated[
         str | None,
         Field(
-            description="Canonical vault-relative path for exact recall.",
+            description="Vault-relative path.",
             max_length=2048,
         ),
         exclude_none_field(),
     ] = None
     logical_identity: Annotated[
         ObsidianLogicalIdentitySchema | None,
-        Field(description="Logical report identity for exact recall."),
+        Field(description="Report identity."),
         exclude_none_field(),
     ] = None
 
@@ -64,6 +70,10 @@ class RecallExactSelectorRequest(StrictSchemaModel):
     @model_validator(mode="after")
     def require_selector(self) -> RecallExactSelectorRequest:
         """Require one concrete exact selector."""
+        self._validate_identity()
+        return self
+
+    def _validate_identity(self) -> None:
         selected = sum(
             (
                 self.note_id is not None,
@@ -75,18 +85,20 @@ class RecallExactSelectorRequest(StrictSchemaModel):
             raise ValueError(
                 "exact_selector requires exactly one of note_id, path, or logical_identity"
             )
-        return self
 
     def to_contract(self) -> RecallExactSelector:
         """Convert the boundary selector into its typed domain contract."""
-        return RecallExactSelector(
-            note_id=self.note_id,
-            path=self.path,
-            logical_identity=(
-                None
-                if self.logical_identity is None
-                else self.logical_identity.to_identity()
-            ),
+        self._validate_identity()
+        if self.note_id is not None:
+            return RecallNoteIdSelector(note_id=self.note_id)
+        if self.path is not None:
+            return RecallPathSelector(path=self.path)
+        if self.logical_identity is not None:
+            return RecallLogicalIdentitySelector(
+                logical_identity=self.logical_identity.to_identity()
+            )
+        raise ValueError(
+            "exact_selector requires exactly one of note_id, path, or logical_identity"
         )
 
 
@@ -96,19 +108,19 @@ class RecallRequestSchema(StrictSchemaModel):
     query: Annotated[
         str,
         StringConstraints(strict=True, min_length=1, max_length=10000),
-        Field(description="Natural-language query for high-level recall."),
+        Field(description="Recall query."),
     ]
     limit: Annotated[
         int,
-        Field(description="Maximum recalled contexts.", ge=1, le=50),
+        Field(ge=1, le=50),
     ] = 5
     scope_mode: Annotated[
         RecallScopeMode,
-        Field(description="Scope identity resolution mode for high-level recall."),
+        Field(description="STRICT requires explicit private identities."),
     ] = RecallScopeMode.AUTO
     include_scopes: Annotated[
         list[ContextScope],
-        Field(description="Optional explicit scope lanes for STRICT recall."),
+        Field(description="Only search these scopes."),
     ] = schema_list_default()
     project: Annotated[
         str | None,
@@ -117,46 +129,67 @@ class RecallRequestSchema(StrictSchemaModel):
     ] = None
     workspace_id: Annotated[
         str | None,
-        Field(description="Workspace identity for recall.", max_length=512),
+        Field(max_length=512),
         exclude_none_field(),
     ] = None
     agent_id: Annotated[
         str | None,
-        Field(description="Agent identity for recall.", max_length=512),
+        Field(max_length=512),
         exclude_none_field(),
     ] = None
     session_id: Annotated[
         str | None,
-        Field(description="Session identity for recall.", max_length=512),
+        Field(max_length=512),
         exclude_none_field(),
     ] = None
     user_id: Annotated[
         str | None,
-        Field(description="User identity for recall.", max_length=512),
+        Field(max_length=512),
         exclude_none_field(),
     ] = None
     related_projects: Annotated[
         list[str],
-        Field(description="Bounded related project expansion inputs.", max_length=4),
+        Field(max_length=4),
     ] = schema_list_default()
     exact_selector: Annotated[
         RecallExactSelectorRequest | None,
-        Field(description="Optional exact canonical selector."),
+        Field(description="One ID, path or logical key."),
+        exclude_none_field(),
+    ] = None
+    exact_only: Annotated[
+        bool,
+        Field(
+            description="Require exact_selector. Never search on a miss.",
+            exclude_if=lambda value: not value,
+        ),
+    ] = False
+    strategy: Annotated[
+        RagStrategy,
+        Field(exclude_if=lambda value: value == RagStrategy.HYBRID),
+    ] = RagStrategy.HYBRID
+    report_period: Annotated[ReportPeriod | None, exclude_none_field()] = None
+    entity: Annotated[
+        RecallEntity | None,
+        Field(description="Exact entity in project-note frontmatter."),
+        exclude_none_field(),
+    ] = None
+    known_at: Annotated[
+        AwareTimestamp | None,
+        Field(description="Cutoff for as_of. Dated contexts only."),
         exclude_none_field(),
     ] = None
     as_of: Annotated[
         AwareTimestamp | None,
-        Field(description="Historical instant for temporal recall."),
+        Field(description="Validity instant."),
         exclude_none_field(),
     ] = None
     kind: Annotated[
         ContextKind | None,
-        Field(description="Optional Context kind filter."),
         exclude_none_field(),
     ] = None
     include_lifecycle_statuses: Annotated[
         list[ContextRecallLifecycleStatus],
-        Field(description="Optional lifecycle eligibility filter."),
+        Field(description="Lifecycle filter."),
     ] = schema_list_default()
 
     @field_validator(
@@ -200,7 +233,12 @@ class RecallRequestSchema(StrictSchemaModel):
                 if self.exact_selector is None
                 else self.exact_selector.to_contract()
             ),
+            exact_only=self.exact_only,
             as_of=self.as_of,
+            known_at=self.known_at,
+            report_period=self.report_period,
+            entity=self.entity,
+            strategy=enum_value(self.strategy, RagStrategy, "strategy"),
             kind=(
                 None
                 if self.kind is None

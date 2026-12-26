@@ -6,6 +6,7 @@ from datetime import datetime
 
 from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.entities.temporal_recall_entities import MemoryTemporalState
+from app.memory.domain.event_enum.context_enums import ContextKind
 from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 
 
@@ -17,12 +18,7 @@ def state_is_valid_at(
     """Return whether one Context was valid at the requested instant.
 
     Args:
-        state: Canonical frontmatter temporal state, if present.
-        context: Indexed Context record.
         as_of: Target point-in-time UTC instant.
-
-    Returns:
-        True when the Context was valid at ``as_of``.
     """
     if state is None:
         return context.created_at <= as_of
@@ -36,6 +32,39 @@ def state_is_valid_at(
     return state.valid_to is None or as_of <= state.valid_to
 
 
+def revision_known_at(
+    state: MemoryTemporalState | None,
+    context: ContextRecord,
+    cutoff: datetime,
+    seen_at: datetime | None,
+) -> bool:
+    """Require both source availability and local evidence for this exact revision."""
+    if (
+        state is None
+        or state.available_at is None
+        or seen_at is None
+        or state.superseded_by
+        or context.is_archived
+    ):
+        return False
+    # Derived compacts do not prove the dates of all their inputs.
+    if (
+        context.kind in (ContextKind.COMPACT, ContextKind.USAGE)
+        or context.context_metadata.get("authority") == "DERIVED"
+        or context.context_metadata.get("compact_granularity")
+        or not context.context_metadata.get("content_hash")
+    ):
+        return False
+    return (
+        state.available_at <= cutoff
+        and seen_at <= cutoff
+        and state.recorded_at <= cutoff
+        and context.created_at <= cutoff
+        and context.updated_at <= cutoff
+        and (state.observed_at is None or state.observed_at <= cutoff)
+    )
+
+
 def state_is_current(
     state: MemoryTemporalState | None,
     context: ContextRecord,
@@ -44,14 +73,20 @@ def state_is_current(
     """Return whether one Context is the current valid memory at ``now``.
 
     Args:
-        state: Canonical frontmatter temporal state, if present.
-        context: Indexed Context record.
         now: Current UTC evaluation instant.
 
     Returns:
         True when the Context is active, un-superseded, and valid at ``now``.
     """
-    if context.is_archived:
+    if context.is_archived or context.context_metadata.get(
+        "lifecycle_status", "active"
+    ).lower() not in {
+        "active",
+        "current",
+        "saved",
+        "saved_with_warnings",
+        "redacted_and_saved",
+    }:
         return False
     if state is None:
         return context.created_at <= now
@@ -72,10 +107,6 @@ def include_temporal_match(
     """Apply the selected temporal perspective to one Context match.
 
     Args:
-        mode: Requested temporal lens (CURRENT, HISTORICAL, or ALL).
-        state: Canonical frontmatter temporal state, if present.
-        context: Indexed Context record.
-        as_of: Target historical instant.
         now: Current UTC evaluation instant.
 
     Returns:

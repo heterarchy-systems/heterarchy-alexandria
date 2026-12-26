@@ -8,11 +8,12 @@ from contextlib import asynccontextmanager
 from dependency_injector import containers, providers
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.memory.application.contexts.graph.context_graph_candidate_expansion_service import (
     ContextGraphCandidateExpansionService,
 )
 from app.memory.application.retrieval.recall.recall_service import RecallService
-from app.memory.containers import MemoryContainer
+from app.memory.containers import MaintenanceMemoryContainer, MemoryContainer
 from app.memory.domain.repositories.contexts.graph.context_graph_candidate_expansion_provider import (
     IContextGraphCandidateExpansionProvider,
 )
@@ -61,7 +62,7 @@ from app.platform.config.maintenance_config import (
     MaintenanceQueueConfig,
     StatusCacheConfig,
 )
-from app.platform.config.mcp_config import McpApiConfig, McpConfig
+from app.platform.config.mcp_config import McpConfig
 from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.config.vault_config import VaultConfig
 from app.shared.application.index_maintenance_coordinator import (
@@ -78,12 +79,6 @@ async def initialize_database(database_url: str) -> AsyncGenerator[Database]:
 
     Application lifecycle health probes own connectivity checks. Constructing
     the engine must not make canonical source reads depend on PostgreSQL uptime.
-
-    Args:
-        database_url: Async SQLAlchemy database URL used to create the resource.
-
-    Yields:
-        Database: Initialized database resource for the application lifecycle.
     """
     database = Database(database_url=database_url)
     try:
@@ -95,14 +90,7 @@ async def initialize_database(database_url: str) -> AsyncGenerator[Database]:
 def create_operational_readiness_cache(
     config: StatusCacheConfig,
 ) -> OperationalReadinessCache:
-    """Create a process-local monotonic TTL readiness cache or no-op fallback.
-
-    Args:
-        config: Validated in-memory status cache settings.
-
-    Returns:
-        In-memory TTL or disabled operational-readiness cache.
-    """
+    """Create a process-local monotonic TTL readiness cache or no-op fallback."""
     if not config.cache_enabled:
         return NoopOperationalReadinessCache()
     return InMemoryOperationalReadinessCache(
@@ -111,14 +99,7 @@ def create_operational_readiness_cache(
 
 
 def create_session(database: Database) -> AsyncSession:
-    """Create a request-local async SQLAlchemy session from Database.
-
-    Args:
-        database: Initialized PostgreSQL database coordinator.
-
-    Returns:
-        Request-scoped or new AsyncSession.
-    """
+    """Create a request-local async SQLAlchemy session from Database."""
     return database.session()
 
 
@@ -126,9 +107,6 @@ def create_index_maintenance_coordinator(
     database: Database,
 ) -> IndexMaintenanceCoordinator:
     """Create one process and cross-process index write coordinator.
-
-    Args:
-        database: Initialized PostgreSQL database resource.
 
     Returns:
         Coordinator bound to the database-specific advisory lock when applicable.
@@ -143,14 +121,7 @@ def create_index_maintenance_coordinator(
 
 
 def create_secret_cipher(config: AppConfig) -> SecretCipher:
-    """Create the provider secret cipher from typed service settings.
-
-    Args:
-        config: Typed service configuration.
-
-    Returns:
-        SecretCipher: Configured credential cipher.
-    """
+    """Create the provider secret cipher from typed service settings."""
     settings = SecretCipherSettings(
         app_name=config.app_name,
         app_env=config.app_env,
@@ -162,14 +133,7 @@ def create_secret_cipher(config: AppConfig) -> SecretCipher:
 def create_graph_signal_provider(
     reader: IObsidianGraphProjectionReader,
 ) -> IContextGraphSignalProvider:
-    """Create Context graph evidence over the active PostgreSQL/Rust projection.
-
-    Args:
-        reader: PostgreSQL graph projection reader.
-
-    Returns:
-        Context graph signal provider.
-    """
+    """Create Context graph evidence over the active PostgreSQL/Rust projection."""
     return ObsidianGraphContextSignalService(reader=reader)
 
 
@@ -178,16 +142,7 @@ def create_graph_candidate_expansion_provider(
     selector: IObsidianGraphCandidateSelectionComputeProvider,
     session: AsyncSession,
 ) -> IContextGraphCandidateExpansionProvider:
-    """Create the measured AUTO-only multi-hop graph expansion provider.
-
-    Args:
-        reader: PostgreSQL graph projection reader.
-        selector: Native Rust graph candidate selection compute provider.
-        session: Request-scoped SQLAlchemy async session.
-
-    Returns:
-        Context graph candidate expansion provider.
-    """
+    """Create the measured AUTO-only multi-hop graph expansion provider."""
     return ContextGraphCandidateExpansionService(
         projection_reader=reader,
         selector=selector,
@@ -198,15 +153,7 @@ def create_graph_candidate_expansion_provider(
 def maintenance_embedding_config(
     config: EmbeddingConfig, queue: MaintenanceQueueConfig
 ) -> EmbeddingConfig:
-    """Use the maintenance thread budget with the API's embedding model settings.
-
-    Args:
-        config: Application embedding configuration.
-        queue: Validated maintenance queue settings.
-
-    Returns:
-        Embedding configuration for background reindexing.
-    """
+    """Use the maintenance thread budget with the API's embedding model settings."""
     return config.model_copy(update={"rag_embedding_threads": queue.embedding_threads})
 
 
@@ -215,7 +162,6 @@ class ApplicationContainer(containers.DeclarativeContainer):
 
     wiring_config = containers.WiringConfiguration(
         packages=[
-            "app.connections.interface.routers",
             "app.memory.interface.routers",
             "app.obsidian.interface.routers",
             "app.operations.interface.routers",
@@ -246,7 +192,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
     )
     auto_embedding_mutation_hook = providers.Factory(
         create_auto_embedding_mutation_hook,
-        submitter=maintenance_job_submitter,
+        queue_state=maintenance_job_submitter,
     )
     db_session = providers.Factory(create_session, database=database)
     index_maintenance_coordinator = providers.Resource(
@@ -286,16 +232,13 @@ class ApplicationContainer(containers.DeclarativeContainer):
         index_maintenance_coordinator=index_maintenance_coordinator,
     )
     maintenance_memory = providers.Container(
-        MemoryContainer,
+        MaintenanceMemoryContainer,
         db_session=db_session,
         embedding_config=providers.Singleton(
             maintenance_embedding_config,
             config=embedding_config,
             queue=maintenance_queue_config,
         ),
-        vault_config=vault_config,
-        graph_signal_provider=providers.Object(None),
-        graph_candidate_expansion_provider=providers.Object(None),
         index_maintenance_coordinator=index_maintenance_coordinator,
     )
     obsidian = providers.Container(
@@ -315,6 +258,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         create_obsidian_exact_selector_resolver,
         obsidian_runtime=obsidian.obsidian_runtime,
         canonical_identity_service=obsidian.canonical_identity_service,
+        revisions=memory.revisions,
     )
     recall_service = providers.Factory(
         RecallService,

@@ -31,6 +31,30 @@ class LocalMcpOAuthSettings:
     approval_key: str = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OperatorBootstrapKeyProof:
+    """Explicit proof that the operator bootstrap approval key was verified."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PairingCodeHashProof:
+    """Proof requiring atomic DB verification and consumption of a 64-hex hash."""
+
+    code_hash: str
+
+    def __post_init__(self) -> None:
+        """Reject empty or non-SHA-256 pairing-code hashes at construction."""
+        if len(self.code_hash) != 64 or any(
+            ch not in "0123456789abcdef" for ch in self.code_hash
+        ):
+            raise ValueError(
+                "pairing code_hash must be a 64-character lowercase hex SHA-256 digest"
+            )
+
+
+type LocalOAuthApprovalProof = OperatorBootstrapKeyProof | PairingCodeHashProof
+
+
 @dataclass(frozen=True, slots=True)
 class LocalOAuthPairingCode:
     """One-time local approval code returned only at creation time."""

@@ -35,22 +35,12 @@ class ContextVectorRecallService:
         search_sources: list[IContextSearchSource],
         retrieval_kernel_provider: IContextRetrievalKernelProvider,
     ) -> None:
-        """Initialize vector recall dependencies.
-
-        Args:
-            provider: Optional embedding provider.
-            search_sources: Configured Context retrieval sources.
-            retrieval_kernel_provider: Single authoritative retrieval-ranking provider.
-        """
         self._provider = provider
         self._search_sources = search_sources
         self._retrieval_kernel_provider = retrieval_kernel_provider
 
     def should_precompute_query_embedding(self, query: str) -> bool:
         """Return whether a cold query embedding can be precomputed off-thread.
-
-        Args:
-            query: Search query text.
 
         Returns:
             True when a provider is configured and no cached or in-flight vector exists.
@@ -69,9 +59,6 @@ class ContextVectorRecallService:
 
     async def embed_query(self, query: str) -> tuple[float, ...] | None:
         """Compute or reuse one validated query embedding with single-flight caching.
-
-        Args:
-            query: Search query text.
 
         Returns:
             Normalized query vector tuple, or None when no provider is configured.
@@ -114,18 +101,9 @@ class ContextVectorRecallService:
         self,
         query: str,
         recall_filter: ContextRecallFilter,
-        query_embedding: tuple[float, ...] | None = None,
+        query_embedding: tuple[float, ...] | None,
     ) -> list[ContextSearchMatch]:
-        """Search configured sources with one query embedding.
-
-        Args:
-            query: Search query text.
-            recall_filter: Validated recall and scope filters.
-            query_embedding: Optional precomputed query embedding tuple.
-
-        Returns:
-            Ranked vector matches across configured sources.
-        """
+        """Search configured sources with one query embedding."""
         provider = self._provider
         if provider is None:
             return []

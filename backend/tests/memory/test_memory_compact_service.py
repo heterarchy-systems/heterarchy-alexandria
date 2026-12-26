@@ -7,6 +7,8 @@ from pathlib import Path
 
 import anyio
 import pytest
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
@@ -24,7 +26,10 @@ from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
 from app.obsidian.infrastructure.markdown.frontmatter import parse_markdown_document
-from app.shared.exceptions.memory_compact_exceptions import MemoryCompactValidationError
+from app.shared.exceptions.memory_compact_exceptions import (
+    MemoryCompactReviewConflictError,
+    MemoryCompactValidationError,
+)
 
 
 def _service(
@@ -35,6 +40,7 @@ def _service(
         repository=ObsidianMemoryCompactRepository(
             vault_path=vault_path,
             relative_dir="Alexandria/Memory Compacts",
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         ),
         source_reader=DeterministicCompactSourceReader(
             {"ctx-hash": "hash-before", **(source_hashes or {})}
@@ -92,7 +98,8 @@ def _compact_body(
 
 
 def _create(status: MemoryCompactStatus) -> MemoryCompactCreate:
-    return MemoryCompactCreate(
+    return build(
+        MemoryCompactCreate,
         project="heterarchy-alexandria",
         covered_from=datetime(2026, 5, 1, tzinfo=UTC),
         covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -139,7 +146,8 @@ def test_memory_compact_writes_obsidian_property_links_for_note_sources(
     async def scenario() -> str:
         service = _service(tmp_path / "vault")
         payload = _create(MemoryCompactStatus.CURRENT)
-        payload = MemoryCompactCreate(
+        payload = build(
+            MemoryCompactCreate,
             project=payload.project,
             covered_from=payload.covered_from,
             covered_to=payload.covered_to,
@@ -151,6 +159,7 @@ def test_memory_compact_writes_obsidian_property_links_for_note_sources(
                     source_id="ctx-source",
                     title="Source",
                     detail_path="Alexandria/Contexts/Source.md",
+                    source_hash=None,
                 )
             ],
         )
@@ -175,7 +184,8 @@ def test_memory_compact_service_supersedes_previous_current_when_new_current_cre
         first = await service.create(_create(MemoryCompactStatus.CURRENT))
         second_payload = _create(MemoryCompactStatus.CURRENT)
         second = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project=second_payload.project,
                 covered_from=datetime(2026, 5, 11, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 15, tzinfo=UTC),
@@ -189,7 +199,12 @@ def test_memory_compact_service_supersedes_previous_current_when_new_current_cre
         )
         current = await service.current(project="heterarchy-alexandria")
         previous = await service.get(first.id)
-        listed, total = await service.list_compacts(project="heterarchy-alexandria")
+        listed, total = await service.list_compacts(
+            project="heterarchy-alexandria",
+            status=None,
+            covered_after=None,
+            covered_before=None,
+        )
 
         assert total == 2
         assert current.id == second.id
@@ -208,7 +223,8 @@ def test_memory_compact_current_supersede_is_isolated_by_project(
         service = _service(tmp_path / "vault")
         project_a_first = await service.create(_create(MemoryCompactStatus.CURRENT))
         project_b = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="other-project",
                 covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -218,7 +234,8 @@ def test_memory_compact_current_supersede_is_isolated_by_project(
             )
         )
         default_project = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project=None,
                 covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -228,7 +245,8 @@ def test_memory_compact_current_supersede_is_isolated_by_project(
             )
         )
         await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="heterarchy-alexandria",
                 covered_from=datetime(2026, 5, 11, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 15, tzinfo=UTC),
@@ -281,7 +299,8 @@ def test_memory_compact_service_reuses_existing_compact_for_same_signature(
 
     async def scenario() -> tuple[str, str, int, int, str]:
         service = _service(tmp_path / "vault")
-        payload = MemoryCompactCreate(
+        payload = build(
+            MemoryCompactCreate,
             project="heterarchy-alexandria",
             covered_from=datetime(2026, 5, 1, tzinfo=UTC),
             covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -291,7 +310,8 @@ def test_memory_compact_service_reuses_existing_compact_for_same_signature(
         )
         first = await service.create(payload)
         duplicate = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project=payload.project,
                 covered_from=payload.covered_from,
                 covered_to=payload.covered_to,
@@ -300,7 +320,12 @@ def test_memory_compact_service_reuses_existing_compact_for_same_signature(
                 source_refs=[_source_ref("ctx-a"), _source_ref("ctx-b")],
             )
         )
-        _listed, total = await service.list_compacts(project="heterarchy-alexandria")
+        _listed, total = await service.list_compacts(
+            project="heterarchy-alexandria",
+            status=None,
+            covered_after=None,
+            covered_before=None,
+        )
         current = await service.current(project="heterarchy-alexandria")
         note_paths = list(
             (tmp_path / "vault" / "Alexandria" / "Memory Compacts").rglob("*.md")
@@ -325,7 +350,8 @@ def test_memory_compact_service_rejects_blank_source_ref_fields(
         service = _service(tmp_path / "vault")
         with pytest.raises(MemoryCompactValidationError, match="source ref"):
             await service.create(
-                MemoryCompactCreate(
+                build(
+                    MemoryCompactCreate,
                     project="heterarchy-alexandria",
                     covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                     covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -337,6 +363,7 @@ def test_memory_compact_service_rejects_blank_source_ref_fields(
                             source_id=" ",
                             title="Context source",
                             detail_path="/memory/contexts/ctx-1",
+                            source_hash=None,
                         )
                     ],
                 )
@@ -358,11 +385,13 @@ def test_memory_compact_service_deduplicates_source_refs_by_stable_key(
             source_id=duplicate_a.source_id,
             title="Same source with alternate title",
             detail_path=duplicate_a.detail_path,
+            source_hash=None,
         )
         unique = _source_ref("ctx-unique")
 
         compact = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="heterarchy-alexandria",
                 covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -389,7 +418,8 @@ def test_memory_compact_service_preserves_source_hash_evidence(
     async def scenario() -> tuple[str | None, str]:
         service = _service(tmp_path / "vault")
         compact = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="heterarchy-alexandria",
                 covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -453,7 +483,8 @@ def test_memory_compact_service_create_current_requires_evidence_summary_ref_lin
         )
         with pytest.raises(MemoryCompactValidationError) as exc_info:
             await service.create(
-                MemoryCompactCreate(
+                build(
+                    MemoryCompactCreate,
                     project="heterarchy-alexandria",
                     covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                     covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -481,7 +512,8 @@ def test_memory_compact_service_create_current_requires_passing_review(
         service = _service(tmp_path / "vault")
         with pytest.raises(MemoryCompactValidationError) as exc_info:
             await service.create(
-                MemoryCompactCreate(
+                build(
+                    MemoryCompactCreate,
                     project="heterarchy-alexandria",
                     covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                     covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -493,6 +525,7 @@ def test_memory_compact_service_create_current_requires_passing_review(
                             source_id="ctx-broken",
                             title="Broken context source",
                             detail_path="broken:/memory/contexts/ctx-broken",
+                            source_hash=None,
                         )
                     ],
                 )
@@ -514,7 +547,8 @@ def test_memory_compact_service_mark_current_requires_passing_review(
     async def scenario() -> tuple[str, MemoryCompactStatus]:
         service = _service(tmp_path / "vault")
         draft = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="heterarchy-alexandria",
                 covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                 covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -526,20 +560,19 @@ def test_memory_compact_service_mark_current_requires_passing_review(
                         source_id="ctx-broken",
                         title="Broken context source",
                         detail_path="broken:/memory/contexts/ctx-broken",
+                        source_hash=None,
                     )
                 ],
             )
         )
-        with pytest.raises(MemoryCompactValidationError) as exc_info:
-            await service.mark_current(draft.id)
+        with pytest.raises(MemoryCompactReviewConflictError) as exc_info:
+            await service.mark_current(draft.id, expected_review_hash="a" * 64)
         loaded = await service.get(draft.id)
         return str(exc_info.value), loaded.status
 
     error_message, loaded_status = anyio.run(scenario)
 
-    assert error_message == (
-        "Current memory compact review failed: blocked: source_ref_broken:ctx-broken"
-    )
+    assert "re-review before applying" in error_message
     assert loaded_status is MemoryCompactStatus.DRAFT
 
 
@@ -550,7 +583,8 @@ def test_current_memory_compact_requires_source_refs(tmp_path: Path) -> None:
         service = _service(tmp_path / "vault")
         with pytest.raises(MemoryCompactValidationError, match="source refs"):
             await service.create(
-                MemoryCompactCreate(
+                build(
+                    MemoryCompactCreate,
                     project="heterarchy-alexandria",
                     covered_from=datetime(2026, 5, 1, tzinfo=UTC),
                     covered_to=datetime(2026, 5, 10, tzinfo=UTC),
@@ -609,7 +643,8 @@ Archived lifecycle copy.
         )
         service = _service(vault)
         current = await service.create(
-            MemoryCompactCreate(
+            build(
+                MemoryCompactCreate,
                 project="heterarchy-alexandria",
                 covered_from=datetime(2026, 7, 16, tzinfo=UTC),
                 covered_to=datetime(2026, 7, 16, 1, tzinfo=UTC),
@@ -623,7 +658,12 @@ Archived lifecycle copy.
         )
 
         duplicate = await service.get("duplicate-compact")
-        listed, total = await service.list_compacts(project="heterarchy-alexandria")
+        listed, total = await service.list_compacts(
+            project="heterarchy-alexandria",
+            status=None,
+            covered_after=None,
+            covered_before=None,
+        )
 
         assert duplicate.status is MemoryCompactStatus.ARCHIVED
         return total, [(item.id, item.status) for item in listed], current.id

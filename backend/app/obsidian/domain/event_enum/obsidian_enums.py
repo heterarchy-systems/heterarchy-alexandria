@@ -5,6 +5,21 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+class ContextPublicationField(StrEnum):
+    """Stable ordering for publication identity on save, review and native reindex."""
+
+    FAMILY = "report_family"
+    ENTITY = "entity"
+    DATE = "date"
+    WEEK = "week"
+    EDITION = "edition"
+    KIND = "context_kind"
+    FUNCTION = "memory_function"
+    VALID_FROM = "valid_from"
+    VALID_TO = "valid_to"
+    AVAILABLE_AT = "available_at"
+
+
 class ObsidianIdentityResolution(StrEnum):
     """Outcome of canonical report identity resolution."""
 
@@ -109,14 +124,7 @@ class ObsidianContextLifecycleStatus(StrEnum):
         cls,
         value: str,
     ) -> ObsidianContextLifecycleStatus:
-        """Normalize frontmatter text into a lifecycle status enum.
-
-        Args:
-            value: Raw lifecycle status text.
-
-        Returns:
-            Matching lifecycle status enum.
-        """
+        """Normalize frontmatter text into a lifecycle status enum."""
         normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
         return cls(normalized)
 

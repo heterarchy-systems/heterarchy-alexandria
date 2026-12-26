@@ -19,14 +19,7 @@ def now_utc() -> datetime:
 
 
 def aware_utc_datetime(value: datetime) -> datetime:
-    """Return a timezone-aware UTC datetime.
-
-    Args:
-        value: Datetime from an internal or persistence boundary.
-
-    Returns:
-        UTC-aware datetime. Naive values are interpreted as UTC.
-    """
+    """Return a timezone-aware UTC datetime."""
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
@@ -40,12 +33,7 @@ def enum_value[EnumValue: StrEnum](
     """Return a typed string enum from an interface payload value.
 
     Args:
-        value: Interface payload value to validate.
         enum_type: Target ``StrEnum`` subclass.
-        field_name: Field name used in validation errors.
-
-    Returns:
-        EnumValue: Enum instance matching the input value.
 
     Raises:
         BoundaryValidationError: When the value is not a valid enum string.

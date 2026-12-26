@@ -5,11 +5,6 @@ from __future__ import annotations
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.obsidian.domain.entities.obsidian_note import ObsidianIndexError
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
-from app.operations.application.readiness.policy.operational_subsystem_snapshots import (
-    graph_snapshot_from_status,
-    rag_snapshot,
-    vault_snapshot,
-)
 from app.operations.domain.entities.operational_readiness import (
     OperationalDatabaseSnapshot,
     OperationalRagSnapshot,
@@ -19,16 +14,6 @@ from app.operations.domain.event_enum.operational_readiness_enums import (
     OperationalReadinessNextAction as _NextAction,
     OperationalReadinessStatus,
     OperationalReadinessWarningCode as _WarnCode,
-)
-
-__all__ = (
-    "graph_snapshot_from_status",
-    "next_actions",
-    "rag_snapshot",
-    "readiness_blockers",
-    "readiness_status",
-    "readiness_warnings",
-    "vault_snapshot",
 )
 
 _BLOCKING_WARNING_CODES = frozenset(
@@ -51,16 +36,7 @@ def readiness_warnings(
     vault: OperationalVaultSnapshot,
     rag: OperationalRagSnapshot,
 ) -> list[str]:
-    """Collect readiness warning codes across subsystem snapshots.
-
-    Args:
-        database: Database readiness snapshot.
-        vault: Vault readiness snapshot.
-        rag: RAG readiness snapshot.
-
-    Returns:
-        Ordered list of warning code strings.
-    """
+    """Collect readiness warning codes across subsystem snapshots."""
     warnings: list[str] = []
     if not database.reachable:
         warnings.append(_WarnCode.DATABASE_UNREACHABLE.value)
@@ -100,35 +76,16 @@ def readiness_warnings(
 
 
 def readiness_blockers(warnings: list[str]) -> list[str]:
-    """Filter warning codes down to those that block operational readiness.
-
-    Args:
-        warnings: Collected readiness warning codes.
-
-    Returns:
-        Subset of warning codes that block readiness.
-    """
+    """Filter warning codes down to those that block operational readiness."""
     return [warning for warning in warnings if warning in _BLOCKING_WARNING_CODES]
 
 
 def readiness_status(
-    database: OperationalDatabaseSnapshot,
-    vault: OperationalVaultSnapshot,
     rag: OperationalRagSnapshot,
     warnings: list[str],
 ) -> OperationalReadinessStatus:
-    """Classify overall operational readiness status from subsystem evidence.
+    """Classify overall operational readiness status from subsystem evidence."""
 
-    Args:
-        database: Database readiness snapshot.
-        vault: Vault readiness snapshot.
-        rag: RAG readiness snapshot.
-        warnings: Collected readiness warning codes.
-
-    Returns:
-        Classified operational readiness status.
-    """
-    del database, vault
     if readiness_blockers(warnings):
         return OperationalReadinessStatus.BLOCKED
     if (
@@ -147,17 +104,9 @@ def readiness_status(
 
 def next_actions(
     warnings: list[str],
-    index_errors: tuple[ObsidianIndexError, ...] = (),
+    index_errors: tuple[ObsidianIndexError, ...],
 ) -> list[str]:
-    """Recommend next operator actions for the given readiness warnings.
-
-    Args:
-        warnings: Collected readiness warning codes.
-        index_errors: Persisted Obsidian index errors, if any.
-
-    Returns:
-        Ordered list of recommended operator actions.
-    """
+    """Recommend next operator actions for the given readiness warnings."""
     actions: list[str] = []
     warning_set = set(warnings)
     if {
@@ -185,14 +134,7 @@ def next_actions(
 def _index_error_actions(
     index_errors: tuple[ObsidianIndexError, ...],
 ) -> list[str]:
-    """Recommend operator actions for specific Obsidian index error codes.
-
-    Args:
-        index_errors: Persisted Obsidian index errors.
-
-    Returns:
-        Ordered list of recommended index-error remediation actions.
-    """
+    """Recommend operator actions for specific Obsidian index error codes."""
     if not index_errors:
         return [_NextAction.INSPECT_OBSIDIAN_INDEX_ERRORS.value]
     codes = {error.error_code for error in index_errors}

@@ -8,6 +8,7 @@ from app.memory.application.memory_compacts.review.memory_compact_review_contrac
     MemoryCompactReviewResult,
     MemoryCompactSourceObservation,
 )
+from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactReviewVerdict,
 )
@@ -26,9 +27,6 @@ _CURRENT_REQUIRED_SECTIONS: tuple[tuple[str, str], ...] = (
 def missing_current_sections(markdown_body: str) -> list[str]:
     """Return required CURRENT headings absent from one Markdown body.
 
-    Args:
-        markdown_body: Candidate Memory Compact Markdown.
-
     Returns:
         Human-readable missing section names.
     """
@@ -45,9 +43,6 @@ def missing_current_sections(markdown_body: str) -> list[str]:
 
 def ensure_review_passes(review: MemoryCompactReviewResult) -> None:
     """Reject a Memory Compact review that does not pass the rubric.
-
-    Args:
-        review: Structured Memory Compact review result.
 
     Raises:
         MemoryCompactValidationError: If the review verdict is not PASS with a 20/20 score.
@@ -67,11 +62,6 @@ def ensure_review_passes(review: MemoryCompactReviewResult) -> None:
 
 
 def _normalize_section_heading(value: str) -> str:
-    """Normalize section heading.
-
-    Returns:
-        Normalized section heading.
-    """
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
@@ -86,9 +76,13 @@ def ensure_current_sources_publishable(
     Raises:
         MemoryCompactValidationError: For private or workspace source disclosure.
     """
-    private = {"AGENT", "USER", "SESSION", "WORKSPACE"}
+    public = {ContextScope.GLOBAL.value, ContextScope.PROJECT.value}
     if any(
-        observation.source_scope in private or observation.source_visibility in private
+        not observation.available
+        or any(
+            value is not None and value.strip().upper() not in public
+            for value in (observation.source_scope, observation.source_visibility)
+        )
         for observation in observations
     ):
         raise MemoryCompactValidationError("CURRENT_PRIVATE_SOURCE_NOT_PUBLISHABLE")

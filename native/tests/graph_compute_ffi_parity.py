@@ -1,4 +1,4 @@
-"""Real PyO3 graph projection and algorithm parity against the frozen corpus."""
+"""Real PyO3 graph projection parity against the frozen corpus."""
 
 from __future__ import annotations
 
@@ -39,18 +39,14 @@ def main() -> int:
     cases = [_require_object(value) for value in _require_list(corpus, "cases")]
     with tempfile.TemporaryDirectory(prefix="heterarchy-alexandria-native-") as directory:
         module = _load_native_module(Path(directory))
-        if module.compute_contract_version() != 1:
-            raise AssertionError("native compute contract version must be 1")
+        if module.compute_contract_version() != 2:
+            raise AssertionError("native compute contract version must be 2")
         for case in cases:
             request = {
                 "contract_version": 1,
-                "graph_compute_version": 1,
-                "batch_size": _require_int(case, "batch_size"),
+                "graph_compute_version": 2,
                 "source_notes": _require_list(case, "source_notes"),
                 "source_edges": _require_list(case, "source_edges"),
-                "previous_projection": case.get("previous_projection"),
-                "traversal_requests": _require_list(case, "traversal_requests"),
-                "lineage_requests": _require_list(case, "lineage_requests"),
             }
             raw_response = module.compute_graph_json(
                 json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
@@ -89,16 +85,13 @@ def _compare_native_case(
     case_id = _require_string(case, "case_id")
     if response.get("contract_version") != 1:
         raise AssertionError(f"{case_id}: native contract version mismatch")
-    if response.get("graph_compute_version") != 1:
+    if response.get("graph_compute_version") != 2:
         raise AssertionError(f"{case_id}: native graph compute version mismatch")
     expected = _require_object(case["expected"])
     for field in (
         "projection",
-        "batches",
         "issues",
         "metrics",
-        "structural_diagnostics",
-        "analysis",
     ):
         if response.get(field) != expected.get(field):
             raise AssertionError(f"{case_id}: native graph field {field} mismatch")
@@ -168,13 +161,6 @@ def _require_string(container: Mapping[str, JsonValue], key: str) -> str:
     value = container.get(key)
     if not isinstance(value, str):
         raise TypeError(f"expected JSON string at {key}")
-    return value
-
-
-def _require_int(container: Mapping[str, JsonValue], key: str) -> int:
-    value = container.get(key)
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise TypeError(f"expected JSON integer at {key}")
     return value
 
 

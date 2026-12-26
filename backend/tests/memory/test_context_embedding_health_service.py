@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import anyio
 import pytest
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
+from tests.memory.noop_collaborators import (
+    NoopContextEmbeddingBatchTransaction,
+    StubContextSearchSource,
 )
 
 from app.memory.application.contexts.embedding import (
@@ -15,6 +15,7 @@ from app.memory.application.contexts.embedding import (
 )
 from app.memory.application.contexts.embedding.context_embedding_health_service import (
     ContextEmbeddingHealthService,
+    RecallHealthTtlCache,
 )
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
@@ -22,24 +23,16 @@ from app.memory.application.contexts.embedding.context_embedding_service import 
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
-from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
-    FakeEmbeddingProvider,
-)
-from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
-from app.memory.domain.contracts.context_recall_contracts import (
-    ContextFtsRecall,
-    ContextVectorRecall,
-)
 from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
     ContextEmbeddingSourceStatus,
-    ContextSearchMatch,
 )
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
 )
-from app.shared.types.extra_types import JSONObject
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
+)
 
 
 def _provider() -> FakeEmbeddingProvider:
@@ -75,6 +68,7 @@ def test_recall_health_skips_expensive_source_diagnostics(
         provider=_provider(),
         vector_retrieval_enabled=True,
         search_sources=[],
+        health_cache=RecallHealthTtlCache(),
     )
 
     health = anyio.run(service.recall_health)
@@ -101,6 +95,7 @@ def test_recall_health_preserves_reindex_degradation(
         provider=_provider(),
         vector_retrieval_enabled=True,
         search_sources=[],
+        health_cache=RecallHealthTtlCache(),
     )
 
     health = anyio.run(service.recall_health)
@@ -152,6 +147,7 @@ def test_diagnostic_health_derives_index_status_from_source_diagnostics(
         provider=_provider(),
         vector_retrieval_enabled=True,
         search_sources=[],
+        health_cache=RecallHealthTtlCache(),
     )
 
     health = anyio.run(service.health_with_index_status)
@@ -171,65 +167,23 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
     state = [RagHealthState.REINDEX_REQUIRED]
     probe_calls = {"count": 0}
 
-    class _IndexSource(IContextSearchSource):
-        async def search_fts(
-            self, recall: ContextFtsRecall
-        ) -> list[ContextSearchMatch]:
-            del recall
-            return []
-
-        async def search_vector(
-            self, recall: ContextVectorRecall
-        ) -> list[ContextSearchMatch]:
-            del recall
-            return []
-
-        async def chunks_missing_embeddings(
-            self,
-            *,
-            model_name: str,
-            dimensions: int,
-            fingerprint_key: str,
-            limit: int,
-            force: bool = False,
-            note_ids: Sequence[str] | None = None,
-        ) -> list[ContextChunkRecord]:
-            del model_name, dimensions, fingerprint_key, limit, force, note_ids
-            return []
-
+    class _IndexSource(StubContextSearchSource):
         async def embedding_index_status(
             self,
             *,
-            model_name: str,
-            dimensions: int,
             fingerprint_key: str,
         ) -> RagHealthState:
-            del model_name, dimensions, fingerprint_key
+            del fingerprint_key
             probe_calls["count"] += 1
             return state[0]
-
-        async def embedding_source_status(
-            self,
-            *,
-            model_name: str,
-            dimensions: int,
-            fingerprint_key: str,
-            current_fingerprint: JSONObject,
-        ) -> ContextEmbeddingSourceStatus:
-            del model_name, dimensions, fingerprint_key, current_fingerprint
-            raise AssertionError("unused")
-
-        async def update_chunk_embeddings(
-            self,
-            updates: list[ContextChunkEmbeddingUpdate],
-        ) -> int:
-            return len(updates)
 
     embedding_service = ContextEmbeddingService(
         provider=_provider(),
         vector_retrieval_enabled=True,
         search_sources=[_IndexSource()],
-        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
+        batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        health_cache=RecallHealthTtlCache(),
     )
 
     async def scenario() -> None:

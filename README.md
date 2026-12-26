@@ -39,11 +39,11 @@ FastAPI + MCP      → Core 5 agent memory tools (/mcp/) + operator REST/CLI on 
 
 | Group | Primary Commands | Purpose |
 | :--- | :--- | :--- |
-| `mcp` | `smoke-tools` | Verify MCP endpoint and Core 5 tool registration |
+| `mcp` | `smoke-tools` | Verify Core 5 registration and requested input paths |
 | `notes` | `read`, `create`, `update`, `repair`, `move-plan` | Raw note CRUD (`POST /obsidian/notes/update` with `upsert: true` for create-or-update), anchor patching, frontmatter/raw repair (`POST /obsidian/notes/repair`), and safe moves |
 | `compact` | `readiness`, `refresh`, `get`, `edit`, `review`, `apply` | CURRENT Memory Compact lifecycle and 20-point quality review |
 | `graph` | `care`, `relate` | Graph projection status, rebuilds, broken-link issues, and edges |
-| `ops` | `readiness`, `rag-status`, `verify`, `recover`, `reindex`, `queue` | 4-subsystem readiness (`database`, `vault`, `graph`, `rag`), incremental vault rebuild, and embedding queue |
+| `ops` | `readiness`, `rag-status`, `verify`, `memory-review`, `procedure-review`, `recover`, `reindex`, `queue` | Health, read-only project and evidence reviews, incremental vault rebuild and embedding queue |
 
 ---
 
@@ -97,7 +97,9 @@ ALEXANDRIA_POSTGRES_PASSWORD=replace-with-a-private-local-password
 cd backend && make install-local
 
 heterarchy-alexandria ops readiness
-heterarchy-alexandria mcp smoke-tools
+heterarchy-alexandria mcp smoke-tools \
+  --required-input alexandria_context_brief.report_period \
+  --required-input alexandria_recall.request.exact_only
 curl -fsS http://127.0.0.1:8000/health/ready
 ```
 
@@ -116,7 +118,18 @@ Configure `SERVICE_MCP_AUTH_MODE` in `module_setting_envs/mcp_settings.env`:
 
 ---
 
+For a dedicated authenticated **read-only** HTTP MCP deployment, append a
+single `alexandria:read-project:<URL-encoded-project>` to the existing required
+OAuth scope list. See [agent memory operations](docs/agent-memory-platform.md)
+for access boundaries, exact reads, historical editions and evaluation.
+
 ## Maintenance & Operations
+
+Read the [memory operations guide](docs/agent-memory-platform.md) before
+using corrections or historical evidence. Install the matching Python and
+native builds and upgrade the database first. Dated shared Context revisions
+now have a dedicated retention table. An index-only backup omitting that
+table cannot restore the history of overwritten text.
 
 - **Incremental Vault & Graph Rebuild**:
   ```bash

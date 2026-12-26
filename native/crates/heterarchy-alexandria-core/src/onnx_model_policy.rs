@@ -81,19 +81,13 @@ pub(crate) enum FieldValue<'a> {
     Other,
 }
 
-/// Admit only embedded ONNX protobuf models with no external tensor references
-/// and no ORT `EPContext` nodes along the reviewed ONNX message paths.
-///
-/// The schema is pinned to ONNX v1.22.0 / IR 1 through 13. The iterative walk
-/// retains borrowed protobuf slices, skips tensor payload bytes without
-/// inspecting them, and has no arbitrary nesting-depth limit.
+/// Admit embedded ONNX models (v1.22.0 / IR 1..=13) without external tensor
+/// data or ORT `EPContext` nodes, walking borrowed protobuf slices iteratively.
 ///
 /// # Errors
 ///
-/// Returns a stable, sanitized [`EmbeddedOnnxModelError`] when the input is
-/// malformed, uses an unsupported format or IR version, omits required model
-/// metadata, references external tensor data, contains an `EPContext` node, or
-/// cannot reserve traversal-frame memory.
+/// Returns [`EmbeddedOnnxModelError`] on malformed protobuf, unsupported format
+/// or IR version, missing metadata, external data, `EPContext` nodes, or OOM.
 pub fn validate_embedded_onnx_model(input: &[u8]) -> Result<(), EmbeddedOnnxModelError> {
     if input
         .get(4..8)

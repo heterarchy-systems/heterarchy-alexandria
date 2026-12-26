@@ -21,15 +21,5 @@ class IObsidianGraphProjectionComputeProvider(ABC):
         self,
         notes: tuple[ObsidianGraphProjectionSourceNote, ...],
         edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
-        batch_size: int,
     ) -> ObsidianGraphProjectionSourceSnapshot:
-        """Return a deterministic source snapshot without persistence effects.
-
-        Args:
-            notes: Lightweight note rows loaded by the Python repository boundary.
-            edges: Lightweight edge rows loaded by the Python repository boundary.
-            batch_size: Maximum nodes and edges per projection write batch.
-
-        Returns:
-            Existing projection source snapshot DTO.
-        """
+        """Return a deterministic source snapshot without persistence effects."""

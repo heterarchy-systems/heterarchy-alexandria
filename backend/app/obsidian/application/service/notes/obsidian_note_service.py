@@ -31,12 +31,10 @@ from app.obsidian.application.service.notes.obsidian_write_target_resolver impor
 )
 from app.obsidian.application.service.obsidian_service_ports import ObsidianSearchPort
 from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianSaveNote,
     ObsidianSearchQuery,
     ObsidianWriteNote,
 )
 from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianNote,
     ObsidianNoteWriteResult,
     ObsidianReindexResult,
     ObsidianSearchHit,
@@ -44,6 +42,7 @@ from app.obsidian.domain.entities.obsidian_note import (
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
+    ObsidianWriteMode,
     ObsidianWriteOperation,
 )
 from app.obsidian.domain.repositories.index import (
@@ -69,19 +68,13 @@ class ObsidianNoteService(ObsidianSearchPort):
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
-        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
+        on_chunks_mutated: Callable[[], Awaitable[None]],
     ) -> None:
         """Create the canonical note service.
 
         Args:
-            repository: Rebuildable PostgreSQL index repository.
-            vault_config_store: Runtime vault location provider.
-            reindex: Vault index refresh callback.
-            mark_context_superseded: Context lifecycle reconciliation callback.
-            index_maintenance_coordinator: Process-wide rebuildable-index write lane.
             source_snapshot: Source-owned bounded Markdown snapshot callback.
-            source_scan_limit: Maximum source files to scan for ID fallback reads.
-            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
+            on_chunks_mutated: Required hook invoked after chunk mutations.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
@@ -182,45 +175,17 @@ class ObsidianNoteService(ObsidianSearchPort):
         """Search Obsidian notes through the PostgreSQL index.
 
         Args:
-            query: Search filters and query text.
             refresh: Whether to re-scan the vault before querying.
-
-        Returns:
-            Ranked search hits.
         """
         if refresh:
             await self._reindex()
         return await self._repository.search.search(query)
 
-    async def save_note(self, payload: ObsidianSaveNote) -> ObsidianNote:
-        """Create or replace one Alexandria-managed Markdown note.
-
-        Args:
-            payload: Save request with body and metadata.
-
-        Returns:
-            Saved note loaded through the index.
-        """
-        async with self._index_maintenance_coordinator.operation(
-            name="obsidian_note_mutation", wait=True
-        ):
-            commit = await self._writer.save_note_serialized(payload=payload)
-        if commit.mutated and self._on_chunks_mutated is not None:
-            await self._on_chunks_mutated()
-        return commit.note
-
     async def write_note(
         self,
         command: ObsidianWriteNote,
     ) -> ObsidianNoteWriteResult:
-        """Execute an explicit create, update, or upsert without identity guessing.
-
-        Args:
-            command: Explicit create, update, or upsert note command.
-
-        Returns:
-            Structured write outcome and projection pipeline status.
-        """
+        """Execute an explicit create, update, or upsert without identity guessing."""
         async with self._index_maintenance_coordinator.operation(
             name="obsidian_explicit_note_write", wait=True
         ):
@@ -233,13 +198,14 @@ class ObsidianNoteService(ObsidianSearchPort):
                 payload=payload,
                 existing_note=existing,
                 frontmatter_mode=command.frontmatter_mode,
+                require_cas_on_existing=command.write_mode is ObsidianWriteMode.UPDATE,
             )
             note, mutated, source_hash = (
                 commit.note,
                 commit.mutated,
                 commit.source_hash,
             )
-        if mutated and self._on_chunks_mutated is not None:
+        if mutated:
             await self._on_chunks_mutated()
         operation = expected_operation if mutated else ObsidianWriteOperation.UNCHANGED
         return ObsidianNoteWriteResult(

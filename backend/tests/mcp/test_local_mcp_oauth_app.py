@@ -10,18 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.config_test_data import application_container
 
-from app.main import app as default_app, create_app
+from app.main import app as default_app
+from app.main import create_app
 from app.shared.infrastructure.database import Database
 
 ISSUER = "http://localhost"
 RESOURCE = "http://localhost/mcp"
 APPROVAL_KEY = "local-approval-key-with-32-characters"
-_ROUTER_PACKAGES = [
-    "app.connections.interface.routers",
-    "app.memory.interface.routers",
-    "app.obsidian.interface.routers",
-    "app.operations.interface.routers",
-]
 
 
 def test_create_app_exposes_local_oauth_routes_without_shadowing_rest_routes(
@@ -32,8 +27,7 @@ def test_create_app_exposes_local_oauth_routes_without_shadowing_rest_routes(
     database_url = os.environ["DATABASE_URL"]
 
     async def prepare_database() -> None:
-        database = Database(database_url=database_url, create_schema=True)
-        await database.initialize()
+        database = Database(database_url=database_url)
         await database.shutdown()
 
     anyio.run(prepare_database)
@@ -78,7 +72,7 @@ def test_create_app_exposes_local_oauth_routes_without_shadowing_rest_routes(
                 headers={"host": "alexandria.example"},
             )
     finally:
-        default_app.state.container.wire(packages=_ROUTER_PACKAGES)
+        default_app.state.container.wire()
 
     assert root.status_code == 200
     assert root.json()["service"] == "heterarchy-alexandria"

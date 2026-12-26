@@ -51,9 +51,10 @@ class ObsidianContextIdentity:
     memory_function: MemoryFunction | None
     created_at: datetime | None
     updated_at: datetime | None
-    recorded_at: datetime | None = None
-    observed_at: datetime | None = None
-    valid_from: datetime | None = None
-    valid_to: datetime | None = None
-    reconciliation_candidate_id: str | None = None
+    recorded_at: datetime | None
+    observed_at: datetime | None
+    valid_from: datetime | None
+    valid_to: datetime | None
+    available_at: datetime | None
+    reconciliation_candidate_id: str | None
     conflict_set_ids: tuple[str, ...] = ()

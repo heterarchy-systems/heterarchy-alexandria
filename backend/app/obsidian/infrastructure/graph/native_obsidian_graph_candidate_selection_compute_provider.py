@@ -36,8 +36,7 @@ from app.shared.infrastructure.native_compute.native_wire_values import (
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 from app.shared.types.extra_types import JSONValue
 
-_NATIVE_GRAPH_COMPUTE_VERSION = 1
-_AUTHORITY = "rust:graph_compute:candidate_selection:v1"
+_NATIVE_GRAPH_COMPUTE_VERSION = 2
 _ERROR = "NATIVE_GRAPH_CANDIDATE_SELECTION_OUTPUT_ERROR"
 
 
@@ -91,14 +90,7 @@ class NativeGraphCandidateSelectionModule(NativeComputeContractModule, Protocol)
     """Native extension surface required by graph candidate selection."""
 
     def select_graph_projection_candidates_json(self, payload: bytes) -> bytes:
-        """Select graph candidates from one strict coarse JSON request.
-
-        Args:
-            payload: Strict candidate-selection request payload.
-
-        Returns:
-            Strict candidate-selection result payload.
-        """
+        """Select graph candidates from one strict coarse JSON request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,15 +100,6 @@ class NativeObsidianGraphCandidateSelectionComputeProvider(
     """Map active graph snapshots through authoritative Rust candidate selection."""
 
     native_module: NativeGraphCandidateSelectionModule
-
-    @property
-    def authority(self) -> str:
-        """Return the deterministic candidate-selection authority identifier.
-
-        Returns:
-            Stable Rust graph candidate-selection authority identifier.
-        """
-        return _AUTHORITY
 
     def select_candidates(
         self,
@@ -130,15 +113,7 @@ class NativeObsidianGraphCandidateSelectionComputeProvider(
         """Select a relevance-bounded candidate set in one native call.
 
         Args:
-            projection: Immutable active graph projection loaded by Python.
-            requests: Bounded graph traversal requests in caller order.
-            primary_note_ids: Existing ranked primary note identities needing title evidence.
-            query: Original retrieval query used for title relevance.
-            max_candidates: Maximum selected candidate count.
             min_shared_trigrams: Minimum shared query/title trigram count.
-
-        Returns:
-            Strict traversal trace and bounded selected candidate identities.
 
         Raises:
             ValueError: If native output violates the selection contract.
@@ -168,24 +143,13 @@ class NativeObsidianGraphCandidateSelectionComputeProvider(
 def create_native_obsidian_graph_candidate_selection_compute_provider() -> (
     NativeObsidianGraphCandidateSelectionComputeProvider
 ):
-    """Create the fail-closed native graph candidate-selection provider.
-
-    Returns:
-        Native Rust graph candidate-selection provider.
-    """
+    """Create the fail-closed native graph candidate-selection provider."""
     module = cast(NativeGraphCandidateSelectionModule, load_native_compute_module())
     return NativeObsidianGraphCandidateSelectionComputeProvider(native_module=module)
 
 
 def _projection_wire(projection: ObsidianGraphProjection) -> _ProjectionWire:
-    """Map one active graph projection to the strict native wire.
-
-    Args:
-        projection: Active graph projection.
-
-    Returns:
-        JSON-compatible typed projection payload.
-    """
+    """Map one active graph projection to the strict native wire."""
     return _ProjectionWire(
         nodes=[_node_wire(node) for node in projection.nodes],
         edges=[_edge_wire(edge) for edge in projection.edges],
@@ -193,14 +157,7 @@ def _projection_wire(projection: ObsidianGraphProjection) -> _ProjectionWire:
 
 
 def _node_wire(node: ObsidianGraphProjectionNode) -> _ProjectionNodeWire:
-    """Map one projected node to the strict native wire.
-
-    Args:
-        node: Active projection node.
-
-    Returns:
-        Typed JSON-compatible native node payload.
-    """
+    """Map one projected node to the strict native wire."""
     return _ProjectionNodeWire(
         note_id=node.note_id,
         relative_path=node.relative_path,
@@ -213,12 +170,6 @@ def _node_wire(node: ObsidianGraphProjectionNode) -> _ProjectionNodeWire:
 
 def _edge_wire(edge: ObsidianGraphProjectionEdge) -> _ProjectionEdgeWire:
     """Map one resolved projected edge to the strict native wire.
-
-    Args:
-        edge: Active projection edge.
-
-    Returns:
-        Typed JSON-compatible native edge payload.
 
     Raises:
         ValueError: If the active projection contains an unresolved target.
@@ -240,14 +191,7 @@ def _edge_wire(edge: ObsidianGraphProjectionEdge) -> _ProjectionEdgeWire:
 
 
 def _request_wire(request: ObsidianGraphTraversalRequest) -> _TraversalRequestWire:
-    """Map one traversal request to the strict native wire.
-
-    Args:
-        request: Typed traversal request.
-
-    Returns:
-        Typed JSON-compatible traversal request payload.
-    """
+    """Map one traversal request to the strict native wire."""
     return _TraversalRequestWire(
         request_id=request.request_id,
         start_note_id=request.start_note_id,
@@ -266,16 +210,6 @@ def _decode_selection(
     max_candidates: int,
 ) -> ObsidianGraphCandidateSelectionResult:
     """Decode and validate one complete native candidate-selection result.
-
-    Args:
-        value: Decoded native JSON value.
-        projection: Active projection supplied to the native call.
-        requests: Traversal requests supplied to the native call.
-        primary_note_ids: Primary ids requiring same-call title evidence.
-        max_candidates: Requested candidate bound.
-
-    Returns:
-        Strict graph traversal, candidate, and primary relevance result.
 
     Raises:
         ValueError: If any native output invariant or identity check fails.
@@ -312,13 +246,6 @@ def _decode_traversals(
 ) -> tuple[ObsidianGraphTraversalResult, ...]:
     """Decode traversal results and preserve caller request identities.
 
-    Args:
-        value: Decoded traversal result array.
-        requests: Original traversal requests in caller order.
-
-    Returns:
-        Strict traversal results in request order.
-
     Raises:
         ValueError: If count or request identities differ from the input.
     """
@@ -338,12 +265,6 @@ def _decode_traversals(
 def _traversal(value: JSONValue) -> ObsidianGraphTraversalResult:
     """Decode one strict graph traversal result.
 
-    Args:
-        value: Decoded traversal JSON value.
-
-    Returns:
-        Typed graph traversal result.
-
     Raises:
         ValueError: If any required traversal field has an invalid type.
     """
@@ -360,12 +281,6 @@ def _traversal(value: JSONValue) -> ObsidianGraphTraversalResult:
 def _visit(value: JSONValue) -> ObsidianGraphTraversalVisit:
     """Decode one strict traversal visit.
 
-    Args:
-        value: Decoded visit JSON value.
-
-    Returns:
-        Typed traversal visit.
-
     Raises:
         ValueError: If note identity or depth is invalid.
     """
@@ -378,12 +293,6 @@ def _visit(value: JSONValue) -> ObsidianGraphTraversalVisit:
 
 def _candidate(value: JSONValue) -> ObsidianGraphSelectedCandidate:
     """Decode one selected candidate and validate relevance evidence.
-
-    Args:
-        value: Decoded candidate JSON value.
-
-    Returns:
-        Typed selected graph candidate.
 
     Raises:
         ValueError: If graph distance, support, or trigram evidence is invalid.
@@ -415,12 +324,6 @@ def _candidate(value: JSONValue) -> ObsidianGraphSelectedCandidate:
 
 def _candidate_path_hop(value: JSONValue) -> ObsidianGraphCandidatePathHop:
     """Decode one Rust-owned selected-candidate shortest-path hop.
-
-    Args:
-        value: Decoded path-hop JSON value.
-
-    Returns:
-        Strict typed path-hop evidence.
 
     Raises:
         ValueError: If any path-hop field is invalid.
@@ -456,8 +359,6 @@ def _validate_candidate_path(
     """Fail closed when Rust candidate path evidence is incomplete or discontinuous.
 
     Args:
-        note_id: Selected candidate note identity.
-        min_depth: Rust-selected minimum graph distance.
         path_hops: Rust-owned shortest-path hops.
 
     Raises:
@@ -476,12 +377,6 @@ def _validate_candidate_path(
 
 def _title_relevance(value: JSONValue) -> ObsidianGraphTitleRelevance:
     """Decode same-call title relevance for one primary note.
-
-    Args:
-        value: Decoded title relevance JSON value.
-
-    Returns:
-        Typed primary title relevance evidence.
 
     Raises:
         ValueError: If trigram counts violate bounded relevance invariants.
@@ -504,11 +399,6 @@ def _validate_candidate_identities(
     requests: tuple[ObsidianGraphTraversalRequest, ...],
 ) -> None:
     """Fail closed on duplicate, external, or seed candidate identities.
-
-    Args:
-        candidates: Decoded native selected candidates.
-        projection: Active projection used for the native call.
-        requests: Traversal requests whose start nodes are protected seeds.
 
     Raises:
         ValueError: If candidate identities violate the projection contract.
@@ -546,13 +436,6 @@ def _integer(value: dict[str, JSONValue], key: str) -> int:
 
 def _boolean(value: dict[str, JSONValue], name: str) -> bool:
     """Read one required boolean field.
-
-    Args:
-        value: Decoded JSON object.
-        name: Required field name.
-
-    Returns:
-        Boolean field value.
 
     Raises:
         ValueError: If the field is missing or not boolean.

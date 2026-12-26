@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from sqlalchemy import bindparam
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql.elements import ClauseElement
 
@@ -13,7 +12,6 @@ from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     obsidian_scope_recall_clause,
 )
-from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
     build_obsidian_fts_query,
 )
@@ -30,15 +28,19 @@ def test_postgres_obsidian_fts_uses_base_tables_and_jsonb_tags() -> None:
         limit=5,
         project="heterarchy-alexandria",
         tags=("evidence",),
+        alexandria_type=None,
+        excluded_alexandria_types=None,
+        included_statuses=None,
+        excluded_path_prefixes=None,
+        extra_file_predicate=None,
+        original_query_text=None,
     )
 
     assert query is not None
     sql = _compile(query.statement)
     lowered = sql.lower()
 
-    assert "from obsidian_chunks join obsidian_files" in lowered
     assert "obsidian_fts_alias_notes as materialized" in lowered
-    assert "obsidian_fts_chunk_matches as materialized" in lowered
     assert "obsidian_fts_note_scores as materialized" in lowered
     assert "obsidian_fts_candidate_notes" in lowered
     assert "obsidian_chunks.search_document" in lowered
@@ -57,54 +59,21 @@ def test_postgres_obsidian_fts_uses_base_tables_and_jsonb_tags() -> None:
 
 def test_postgres_obsidian_fts_matches_function_words_exactly() -> None:
     """Function words must not prefix-expand into huge GIN posting lists."""
-    query = build_obsidian_fts_query("How to rebuild the graph", limit=5)
+    query = build_obsidian_fts_query(
+        "How to rebuild the graph",
+        limit=5,
+        alexandria_type=None,
+        excluded_alexandria_types=None,
+        included_statuses=None,
+        excluded_path_prefixes=None,
+        project=None,
+        tags=None,
+        extra_file_predicate=None,
+        original_query_text=None,
+    )
 
     assert query is not None
     assert "How & to & rebuild:* & the & graph:*" in query.parameters.values()
-
-
-def test_postgres_obsidian_fts_pushes_extra_file_predicate_into_ctes() -> None:
-    """Caller file predicates should be pushed inside alias, chunk, and note CTEs."""
-    extra_predicate = ObsidianFileORM.source == bindparam("extra_source_sentinel")
-    query = build_obsidian_fts_query(
-        "운영 안정성",
-        limit=5,
-        project="heterarchy-alexandria",
-        extra_file_predicate=extra_predicate,
-    )
-
-    assert query is not None
-    lowered = _compile(query.statement).lower()
-    predicate_sql = "obsidian_files.source = %(extra_source_sentinel)s"
-
-    cte_markers = sorted(
-        (
-            (lowered.index("obsidian_fts_alias_notes as materialized"), "alias_notes"),
-            (
-                lowered.index("obsidian_fts_chunk_matches as materialized"),
-                "chunk_matches",
-            ),
-            (lowered.index("obsidian_fts_note_scores as materialized"), "note_scores"),
-        )
-    )
-    final_select_start = lowered.index(
-        "select obsidian_chunks.id, obsidian_chunks.note_id",
-        cte_markers[-1][0],
-    )
-    sections = {
-        name: lowered[
-            start : (
-                cte_markers[index + 1][0]
-                if index + 1 < len(cte_markers)
-                else final_select_start
-            )
-        ]
-        for index, (start, name) in enumerate(cte_markers)
-    }
-
-    assert predicate_sql in sections["alias_notes"]
-    assert predicate_sql in sections["chunk_matches"]
-    assert sections["note_scores"].count(predicate_sql) >= 2
 
 
 def test_postgres_recall_filters_use_stored_recall_columns_without_json_parsing() -> (
@@ -125,6 +94,12 @@ def test_postgres_recall_filters_use_stored_recall_columns_without_json_parsing(
         limit=5,
         included_statuses=["current", "active"],
         extra_file_predicate=scope_predicate,
+        alexandria_type=None,
+        excluded_alexandria_types=None,
+        excluded_path_prefixes=None,
+        project=None,
+        tags=None,
+        original_query_text=None,
     )
 
     assert query is not None

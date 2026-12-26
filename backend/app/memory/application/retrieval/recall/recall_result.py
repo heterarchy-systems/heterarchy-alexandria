@@ -7,7 +7,12 @@ from collections.abc import Sequence
 from app.memory.application.retrieval.context_retrieval_metadata import (
     canonical_context_id,
 )
-from app.memory.application.retrieval.recall.recall_policy import RecallMatchPolicy
+from app.memory.application.retrieval.ranking.vector_scoring import (
+    MIN_VECTOR_EVIDENCE_SCORE,
+)
+from app.memory.application.retrieval.recall.recall_policy import (
+    RecallMatchPolicy,
+)
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.entities.recall import (
@@ -22,7 +27,6 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallOutcome,
     RecallProjectAffinity,
     RecallRoute,
-    RecallScopeMode,
     RecallStageStatus,
 )
 
@@ -34,18 +38,7 @@ def with_provenance(
     exact_contribution: str | None,
     temporal_eligible: bool | None,
 ) -> RecallMatch:
-    """Build one bounded provenance wrapper from existing search evidence.
-
-    Args:
-        match: Underlying Context search match.
-        route: Recall stage route that produced the match.
-        affinity: Project affinity classification for the stage.
-        exact_contribution: Optional exact-selector kind that matched.
-        temporal_eligible: Whether the match satisfied temporal eligibility.
-
-    Returns:
-        Recall match paired with bounded provenance metadata.
-    """
+    """Build one bounded provenance wrapper from existing search evidence."""
     return RecallMatch(
         match=match,
         provenance=RecallProvenance(
@@ -72,7 +65,11 @@ def with_provenance(
             lifecycle_eligible=RecallMatchPolicy.lifecycle_eligible(match),
             temporal_eligible=temporal_eligible,
             title_alias_contribution=(
-                "ALIAS" if "declared Obsidian alias" in match.why_retrieved else None
+                "TITLE"
+                if match.title_match
+                else "ALIAS"
+                if "declared Obsidian alias" in match.why_retrieved
+                else None
             ),
         ),
     )
@@ -80,8 +77,6 @@ def with_provenance(
 
 def build_recall_result(
     request: RecallRequest,
-    *,
-    scope_mode: RecallScopeMode,
     recall_scopes: tuple[ContextScope, ...],
     stages: Sequence[RecallStageTrace],
     skipped_scopes: Sequence[str],
@@ -89,30 +84,23 @@ def build_recall_result(
     warnings: Sequence[str],
     degraded_subsystems: Sequence[str],
     effective_strategy: RagStrategy,
-    fallback_routes: tuple[RecallRoute, ...] = (),
+    fallback_routes: tuple[RecallRoute, ...],
 ) -> RecallResult:
-    """Deduplicate matches and freeze the bounded result contract.
-
-    Args:
-        request: Validated recall request.
-        scope_mode: Effective scope resolution mode.
-        recall_scopes: Resolved scopes included in recall.
-        stages: Ordered stage execution traces.
-        skipped_scopes: Scope markers skipped during resolution.
-        raw_matches: Candidate matches collected across stages.
-        warnings: Diagnostic warnings collected across stages.
-        degraded_subsystems: Degraded subsystem identifiers.
-        effective_strategy: Effective RAG strategy for the recall cascade.
-        fallback_routes: Fallback routes attempted during recall.
-
-    Returns:
-        Frozen high-level recall result entity.
-    """
+    """Deduplicate matches and freeze the bounded result contract."""
+    if request.strategy is RagStrategy.VECTOR_ONLY:
+        # Defer the floor until kind, scope, source and time have eliminated invalid hits.
+        evidence = [
+            item
+            for item in raw_matches
+            if item.match.vector_score is None
+            or item.match.vector_score >= MIN_VECTOR_EVIDENCE_SCORE
+        ]
+        raw_matches = evidence or raw_matches
     deduped = RecallMatchPolicy.deduplicate_matches(
         matches=raw_matches, limit=request.limit
     )
-    confident = RecallMatchPolicy.has_confident(deduped)
-    if confident:
+    confidence = RecallMatchPolicy.assess(matches=raw_matches, returned=deduped)
+    if confidence.matched:
         outcome = RecallOutcome.MATCHED
     elif degraded_subsystems:
         outcome = RecallOutcome.DEGRADED_SEARCH
@@ -120,6 +108,16 @@ def build_recall_result(
         outcome = RecallOutcome.NO_CONFIDENT_MATCH
     else:
         outcome = RecallOutcome.SEARCH_EXHAUSTED
+    if confidence.warning:
+        warnings = (*warnings, confidence.warning)
+    elif (
+        outcome is RecallOutcome.NO_CONFIDENT_MATCH
+        and effective_strategy is RagStrategy.VECTOR_ONLY
+    ):
+        warnings = (
+            *warnings,
+            "Unverified semantic candidates only. Check the original sources.",
+        )
     all_warnings = tuple(dict.fromkeys(item for item in warnings if item))
     trace = RecallTrace(
         stages=tuple(stages),
@@ -140,7 +138,7 @@ def build_recall_result(
     )
     return RecallResult(
         query=request.query,
-        scope_mode=scope_mode,
+        scope_mode=request.scope_mode,
         recall_scopes=recall_scopes,
         effective_strategy=effective_strategy,
         outcome=outcome,

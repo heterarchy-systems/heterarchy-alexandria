@@ -13,11 +13,9 @@ from dependency_injector import providers
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from tests.config_test_data import application_container
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
 
 from app.main import create_app
-from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
-    FakeEmbeddingProvider,
-)
 from app.memory.domain.entities.context_read_models import ContextReindexResult
 from app.operations.application.maintenance_job_queue import (
     MaintenanceSubmissionRateLimitError,
@@ -111,6 +109,7 @@ def test_postgres_queue_enqueue_dedup_and_window_rate_limit() -> None:
             assert await worker_store.complete_succeeded(
                 job_id=first.job_id,
                 attempt=claimed.attempt,
+                lease_owner=claimed.lease_owner,
                 result=EmbeddingReindexJobResult(scanned=4, updated=4, skipped=0),
             )
 
@@ -208,6 +207,47 @@ def test_postgres_worker_skip_locked_claim_and_fenced_lease_renewal() -> None:
     anyio.run(scenario)
 
 
+def test_postgres_worker_completion_by_wrong_owner_leaves_job_unchanged() -> None:
+    """The right attempt is not enough to complete a job another worker owns."""
+
+    async def scenario() -> None:
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        config = _queue_config(lease_seconds=10.0)
+        queue = PostgresMaintenanceJobQueue(database=database, config=config)
+        worker_store = PostgresMaintenanceJobWorkerStore(
+            database=database, config=config
+        )
+        try:
+            job = await queue.enqueue(_request(source_id="wrong-owner"))
+            claimed = await worker_store.claim_next("worker-a")
+            assert claimed is not None
+            before = await queue.get(job.job_id)
+
+            succeeded = await worker_store.complete_succeeded(
+                job_id=job.job_id,
+                attempt=claimed.attempt,
+                lease_owner="worker-b",
+                result=EmbeddingReindexJobResult(scanned=1, updated=1, skipped=0),
+            )
+            failed = await worker_store.complete_failed(
+                job_id=job.job_id,
+                attempt=claimed.attempt,
+                lease_owner="worker-b",
+                error_summary="not my job",
+            )
+
+            assert succeeded is False
+            assert failed is None
+            assert await queue.get(job.job_id) == before
+            assert await worker_store.renew_lease(
+                job_id=job.job_id, attempt=claimed.attempt, lease_owner="worker-a"
+            )
+        finally:
+            await database.shutdown()
+
+    anyio.run(scenario)
+
+
 def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() -> None:
     """Expired RUNNING leases are reclaimed with incremented attempt, fencing out stale workers."""
 
@@ -233,11 +273,13 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
             assert claim_b.job.job_id == enqueued.job_id
             assert claim_b.attempt == 2
 
-            # Stale worker-a wakes up and tries both completion paths; both must be fenced out.
+            # A stale attempt is fenced out even with the current owner: a worker keeps
+            # its owner name when it reclaims its own expired job.
             assert (
                 await worker_store.complete_succeeded(
                     job_id=enqueued.job_id,
                     attempt=1,
+                    lease_owner=claim_b.lease_owner,
                     result=EmbeddingReindexJobResult(scanned=1, updated=1, skipped=0),
                 )
                 is False
@@ -246,6 +288,7 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
                 await worker_store.complete_failed(
                     job_id=enqueued.job_id,
                     attempt=1,
+                    lease_owner=claim_b.lease_owner,
                     error_summary="stale failure",
                 )
                 is None
@@ -402,6 +445,7 @@ def test_postgres_three_attempt_dead_letter_http_retry_and_in_process_worker(
                 outcome = await worker_store.complete_failed(
                     job_id=job.job_id,
                     attempt=claimed.attempt,
+                    lease_owner=claimed.lease_owner,
                     error_summary=f"RuntimeError: boom-{expected_attempt}",
                 )
                 assert outcome is expected_status
@@ -426,7 +470,7 @@ def test_postgres_three_attempt_dead_letter_http_retry_and_in_process_worker(
         app.state.container.maintenance_memory.context_maintenance_service.override(
             providers.Object(fake_maintenance)
         ),
-        TestClient(app) as client,
+        TestClient(app, base_url="http://localhost") as client,
     ):
         dlq_list = client.get("/operations/maintenance/dead-letters")
         assert dlq_list.status_code == 200

@@ -10,10 +10,11 @@ import anyio
 from app.memory.application.retrieval.obsidian_exact_selector_resolver import (
     ObsidianExactSelectorResolver,
 )
-from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
-from app.memory.domain.contracts.recall_contracts import RecallExactSelector
+from app.memory.domain.contracts.recall_contracts import (
+    RecallLogicalIdentitySelector,
+    RecallPathSelector,
+)
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
-from app.memory.domain.event_enum.context_enums import ContextScope
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
 )
@@ -73,6 +74,7 @@ class _IdentityFake:
     async def resolve_logical_identity(
         self,
         identity: ObsidianLogicalIdentity,
+        active_only: bool = True,
     ) -> ObsidianCanonicalIdentityResult:
         return ObsidianCanonicalIdentityResult(
             canonical_report_family=identity.report,
@@ -81,6 +83,7 @@ class _IdentityFake:
             existing_note_id=self.note.note_id,
             aliases=(),
             resolution="EXISTING_CANONICAL_FAMILY",
+            source_payload=None,
         )
 
 
@@ -107,6 +110,7 @@ def _note() -> ObsidianNote:
         size_bytes=32,
         modified_at=NOW,
         indexed_at=None,
+        source_hash=None,
     )
 
 
@@ -125,25 +129,12 @@ def _resolver(
     return resolver, reader
 
 
-def _scope() -> ScopeIdentity:
-    return ScopeIdentity(
-        include_scopes=(ContextScope.PROJECT, ContextScope.GLOBAL),
-        project="alexandria",
-        workspace_id=None,
-        agent_id=None,
-        user_id=None,
-        session_id=None,
-    )
-
-
 def test_exact_path_preserves_unindexed_projection_truth() -> None:
     note = _note()
     resolver, source = _resolver(note)
 
     async def scenario() -> tuple[ContextSearchMatch, ...]:
-        return await resolver.resolve(
-            RecallExactSelector(path=note.relative_path), _scope()
-        )
+        return await resolver.resolve(RecallPathSelector(path=note.relative_path))
 
     matches = anyio.run(scenario)
     assert len(matches) == 1
@@ -165,8 +156,7 @@ def test_exact_logical_identity_uses_canonical_identity_service() -> None:
 
     async def scenario() -> tuple[ContextSearchMatch, ...]:
         return await resolver.resolve(
-            RecallExactSelector(logical_identity=identity),
-            _scope(),
+            RecallLogicalIdentitySelector(logical_identity=identity),
         )
 
     matches = anyio.run(scenario)

@@ -15,6 +15,7 @@ from app.obsidian.application.notes.lifecycle.obsidian_context_identity import (
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianContextDuplicateQuery,
     ObsidianSaveNote,
+    context_publication,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
@@ -41,18 +42,7 @@ async def apply_context_save_policy(
     body: str,
     repository: IObsidianIndexNoteRepository,
 ) -> ContextSavePolicyResult:
-    """Validate Context identity, relations, and duplicate content.
-
-    Args:
-        payload: Original typed save request.
-        note_id: Resolved canonical note identifier.
-        frontmatter: Redacted generated frontmatter.
-        body: Canonical Markdown body.
-        repository: Rebuildable note index used for relation lookups.
-
-    Returns:
-        Normalized frontmatter, supersede target, and optional duplicate result.
-    """
+    """Validate Context identity, relations, and duplicate content."""
     explicit_scope = frontmatter.get("scope")
     if not isinstance(explicit_scope, str) or not explicit_scope.strip():
         raise ObsidianValidationError(
@@ -75,6 +65,8 @@ async def apply_context_save_policy(
     duplicate = await repository.find_context_duplicate(
         ObsidianContextDuplicateQuery(
             excluded_note_id=note_id,
+            publication=context_publication(candidate_frontmatter),
+            visibility=identity.visibility.value,
             scope=identity.scope.value,
             project=identity.project,
             workspace_id=identity.workspace_id,
@@ -91,22 +83,31 @@ async def apply_context_save_policy(
     )
 
 
+def _same_owner(note: ObsidianNote, identity: ObsidianContextIdentity) -> bool:
+    """A replacement must not transfer ownership or make a private source public."""
+    fields = note.frontmatter
+    return (
+        note.alexandria_type is AlexandriaNoteType.CONTEXT
+        and note.project == identity.project
+        and fields.get("scope") == identity.scope.value
+        and fields.get("visibility", fields.get("scope")) == identity.visibility.value
+        and fields.get("workspace_id") == identity.workspace_id
+        and fields.get("agent_id") == identity.agent_id
+        and fields.get("user_id") == identity.user_id
+        and fields.get("session_id") == identity.session_id
+    )
+
+
 async def _validate_supersede_relations(
     identity: ObsidianContextIdentity,
     note_id: str,
     repository: IObsidianIndexNoteRepository,
 ) -> None:
-    """Validate supersede relations.
-
-    Args:
-        note_id: Identifier for note.
-    """
     supersedes_context_id = identity.supersedes_context_id
     if supersedes_context_id is not None:
         superseded_context = await repository.get_by_id(supersedes_context_id)
-        if (
-            superseded_context is None
-            or superseded_context.alexandria_type is not AlexandriaNoteType.CONTEXT
+        if superseded_context is None or not _same_owner(
+            note=superseded_context, identity=identity
         ):
             raise ObsidianValidationError(
                 "INVALID_SUPERSEDE: superseded Context does not exist"
@@ -129,7 +130,7 @@ async def _validate_supersede_relations(
     )
     if (
         replacement_context is None
-        or replacement_context.alexandria_type is not AlexandriaNoteType.CONTEXT
+        or not _same_owner(note=replacement_context, identity=identity)
         or replacement_target != note_id
     ):
         raise ObsidianValidationError(

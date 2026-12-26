@@ -66,15 +66,6 @@ class LocalMcpOAuthProvider(
         secret_cipher: SecretCipher,
         settings: LocalMcpOAuthSettings,
     ) -> None:
-        """Create the local OAuth provider.
-
-        Args:
-            clients: Durable client registration and connection store.
-            authorizations: Durable local approval request store.
-            grants: Durable authorization-code and token store.
-            secret_cipher: AES-GCM cipher for dynamic client secrets.
-            settings: OAuth endpoint and expiry policy.
-        """
         self._clients = clients
         self._authorizations = authorizations
         self._grants = grants
@@ -83,12 +74,7 @@ class LocalMcpOAuthProvider(
 
     @override
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        """Load one registered OAuth client.
-
-        Args:
-            client_id: Value supplied to get_client.
-        Returns:
-            OAuthClientInformationFull | None: Value produced by get_client."""
+        """Load one registered OAuth client."""
         record = await self._clients.get_client(client_id=client_id)
         if record is None:
             return None
@@ -108,10 +94,7 @@ class LocalMcpOAuthProvider(
 
     @override
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        """Persist one SDK-validated dynamic client registration.
-
-        Args:
-            client_info: Value supplied to register_client."""
+        """Persist one SDK-validated dynamic client registration."""
         client_id = client_info.client_id
         if client_id is None:
             raise ValueError("OAuth client registration requires client_id")
@@ -140,13 +123,7 @@ class LocalMcpOAuthProvider(
         client: OAuthClientInformationFull,
         params: AuthorizationParams,
     ) -> str:
-        """Create a pending local approval request and return its browser URL.
-
-        Args:
-            client: Value supplied to authorize.
-            params: Value supplied to authorize.
-        Returns:
-            str: Value produced by authorize."""
+        """Create a pending local approval request and return its browser URL."""
         client_id = client.client_id
         if client_id is None:
             raise AuthorizeError(
@@ -194,13 +171,7 @@ class LocalMcpOAuthProvider(
         client: OAuthClientInformationFull,
         authorization_code: str,
     ) -> AuthorizationCode | None:
-        """Load one unconsumed authorization code for SDK PKCE validation.
-
-        Args:
-            client: Value supplied to load_authorization_code.
-            authorization_code: Value supplied to load_authorization_code.
-        Returns:
-            AuthorizationCode | None: Value produced by load_authorization_code."""
+        """Load one unconsumed authorization code for SDK PKCE validation."""
         record = await self._grants.get_authorization_code(
             raw_code=authorization_code,
             code_hash=hash_opaque_value(authorization_code),
@@ -225,13 +196,7 @@ class LocalMcpOAuthProvider(
         client: OAuthClientInformationFull,
         authorization_code: AuthorizationCode,
     ) -> OAuthToken:
-        """Consume one code and atomically issue an access/refresh pair.
-
-        Args:
-            client: Value supplied to exchange_authorization_code.
-            authorization_code: Value supplied to exchange_authorization_code.
-        Returns:
-            OAuthToken: Value produced by exchange_authorization_code."""
+        """Consume one code and atomically issue an access/refresh pair."""
         if authorization_code.client_id != client.client_id:
             raise TokenError(
                 "invalid_grant",
@@ -267,13 +232,7 @@ class LocalMcpOAuthProvider(
         client: OAuthClientInformationFull,
         refresh_token: str,
     ) -> RefreshToken | None:
-        """Load one active refresh token by opaque value.
-
-        Args:
-            client: Value supplied to load_refresh_token.
-            refresh_token: Value supplied to load_refresh_token.
-        Returns:
-            RefreshToken | None: Value produced by load_refresh_token."""
+        """Load one active refresh token by opaque value."""
         record = await self._grants.get_token(
             raw_token=refresh_token,
             token_hash=hash_opaque_value(refresh_token),
@@ -296,14 +255,7 @@ class LocalMcpOAuthProvider(
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        """Rotate one refresh-token family and issue a replacement pair.
-
-        Args:
-            client: Value supplied to exchange_refresh_token.
-            refresh_token: Value supplied to exchange_refresh_token.
-            scopes: Value supplied to exchange_refresh_token.
-        Returns:
-            OAuthToken: Value produced by exchange_refresh_token."""
+        """Rotate one refresh-token family and issue a replacement pair."""
         if refresh_token.client_id != client.client_id:
             raise TokenError(
                 "invalid_grant",
@@ -335,12 +287,7 @@ class LocalMcpOAuthProvider(
 
     @override
     async def load_access_token(self, token: str) -> AccessToken | None:
-        """Verify one opaque bearer token against the durable token store.
-
-        Args:
-            token: Value supplied to load_access_token.
-        Returns:
-            AccessToken | None: Value produced by load_access_token."""
+        """Verify one opaque bearer token against the durable token store."""
         record = await self._grants.get_token(
             raw_token=token,
             token_hash=hash_opaque_value(token),
@@ -359,10 +306,7 @@ class LocalMcpOAuthProvider(
 
     @override
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        """Revoke the complete access/refresh family for one opaque token.
-
-        Args:
-            token: Value supplied to revoke_token."""
+        """Revoke the complete access/refresh family for one opaque token."""
         await self._grants.revoke_token_family(
             token_hash=hash_opaque_value(token.token),
             now=current_epoch_seconds(),

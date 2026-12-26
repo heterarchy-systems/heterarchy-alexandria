@@ -36,4 +36,4 @@ class McpProtectedResourceMetadata(StrictSchemaModel):
         Field(
             description="Resource documentation for this MCP protected resource metadata."
         ),
-    ] = None
+    ]

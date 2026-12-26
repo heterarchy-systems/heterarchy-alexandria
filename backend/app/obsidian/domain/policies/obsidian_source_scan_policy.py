@@ -39,6 +39,3 @@ class ObsidianSourceScanPolicy:
             <= 0
         ):
             raise ValueError("source scan limits must be greater than zero")
-
-
-DEFAULT_OBSIDIAN_SOURCE_SCAN_POLICY = ObsidianSourceScanPolicy()

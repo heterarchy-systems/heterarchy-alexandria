@@ -9,10 +9,11 @@ import httpx
 from app.cli.type_validate.mcp_protocol_payload_contracts import (
     McpSmokeToolsResultPayload,
     decode_mcp_json_response,
-    mcp_tool_names,
+    mcp_input_schema_path_status,
+    mcp_tool_schemas,
 )
 from app.mcp_server.backend_api_client import AlexandriaApiError
-from app.platform.config.mcp_config import McpApiConfig
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.shared.types.extra_types import JSONValue
 
 
@@ -24,18 +25,15 @@ class McpToolSmokeChecker:
         settings: McpApiConfig,
         mcp_url: str | None,
         required_tools: Sequence[str],
+        required_inputs: Sequence[str] = (),
     ) -> None:
-        """Initialize McpToolSmokeChecker state and dependencies."""
         self._settings = settings
         self._endpoint = mcp_url or f"{settings.base_url.rstrip('/')}/mcp"
         self._required_tools = tuple(required_tools)
+        self._required_inputs = tuple(required_inputs)
 
     async def run(self) -> JSONValue:
-        """Return smoke-check status for the configured MCP endpoint.
-
-        Returns:
-            JSON-compatible smoke-check payload.
-        """
+        """Return smoke-check status for the configured MCP endpoint."""
         headers = self._headers()
         try:
             async with httpx.AsyncClient(
@@ -80,34 +78,50 @@ class McpToolSmokeChecker:
         except httpx.RequestError as exc:
             raise AlexandriaApiError(0, str(exc)) from exc
 
-        tool_names = mcp_tool_names(decode_mcp_json_response(tools_response.text))
-        missing = [tool for tool in self._required_tools if tool not in tool_names]
+        schemas = mcp_tool_schemas(decode_mcp_json_response(tools_response.text))
+        missing = [name for name in self._required_tools if name not in schemas]
+        missing_inputs: list[str] = []
+        invalid_inputs: list[str] = []
+        for required_input in self._required_inputs:
+            parts = required_input.split(".")
+            if len(parts) < 2 or any(not part for part in parts):
+                invalid_inputs.append(required_input)
+                continue
+            tool_name, *field_path = parts
+            if tool_name not in schemas:
+                missing_inputs.append(required_input)
+                continue
+            path_status = mcp_input_schema_path_status(
+                schema=schemas[tool_name], field_path=field_path
+            )
+            if path_status is False:
+                missing_inputs.append(required_input)
+            elif path_status is None:
+                invalid_inputs.append(required_input)
+
         result = McpSmokeToolsResultPayload(
-            ok=not missing,
+            ok=not missing and not missing_inputs and not invalid_inputs,
             mcp_url=self._endpoint,
             required_tools=self._required_tools,
             missing_tools=tuple(missing),
-            tool_count=len(tool_names),
+            tool_count=len(schemas),
+            required_inputs=self._required_inputs or None,
+            missing_inputs=tuple(missing_inputs) if self._required_inputs else None,
+            invalid_inputs=tuple(invalid_inputs) if self._required_inputs else None,
         )
-        return result.model_dump(mode="json")
+        return result.model_dump(mode="json", exclude_none=True)
 
     def _headers(self) -> dict[str, str]:
-        headers = {
+        return {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
-        return headers
 
     def _session_headers(
         self,
         headers: dict[str, str],
         session_id: str | None,
     ) -> dict[str, str]:
-        """Execute session headers.
-
-        Args:
-            session_id: Identifier for session.
-        """
         list_headers = dict(headers)
         if session_id:
             list_headers["mcp-session-id"] = session_id

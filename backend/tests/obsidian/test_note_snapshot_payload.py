@@ -74,7 +74,9 @@ def test_real_native_snapshot_matches_full_source_mapping(
     path = _write_source(tmp_path, relative_path, frontmatter, body)
 
     full = note_index_from_path(path, relative_path, alexandria_root="Alexandria")
-    snapshot = note_snapshot_payload_from_path(path, relative_path)
+    snapshot = note_snapshot_payload_from_path(
+        path, relative_path, max_source_bytes=None
+    )
 
     assert full is not None
     assert snapshot is not None
@@ -85,8 +87,15 @@ def test_real_native_snapshot_matches_full_source_mapping(
     assert snapshot.chunks == ()
     assert snapshot.edges == ()
     assert authoritative_note_from_path(
-        tmp_path, relative_path, "Alexandria"
-    ) == authoritative_note_from_index(full)
+        tmp_path,
+        relative_path,
+        "Alexandria",
+        indexed=None,
+        expected_note_id=None,
+        index_error=None,
+    ) == authoritative_note_from_index(
+        full, indexed=None, expected_note_id=None, index_error=None
+    )
     if note_type is AlexandriaNoteType.JOB_PLAN:
         assert full.edges
 
@@ -109,7 +118,9 @@ def test_real_native_full_and_snapshot_reject_invalid_managed_frontmatter(
 
     for build in (
         lambda: note_index_from_path(path, relative_path, alexandria_root="Alexandria"),
-        lambda: note_snapshot_payload_from_path(path, relative_path),
+        lambda: note_snapshot_payload_from_path(
+            path, relative_path, max_source_bytes=None
+        ),
     ):
         with pytest.raises(ValueError, match="FRONTMATTER_PARSE_ERROR"):
             build()
@@ -129,13 +140,15 @@ def test_real_native_full_and_snapshot_reject_secret_frontmatter(
 
     for build in (
         lambda: note_index_from_path(path, relative_path, alexandria_root="Alexandria"),
-        lambda: note_snapshot_payload_from_path(path, relative_path),
+        lambda: note_snapshot_payload_from_path(
+            path, relative_path, max_source_bytes=None
+        ),
     ):
         with pytest.raises(ValueError, match="FRONTMATTER_SECRET_DETECTED"):
             build()
 
 
-def test_real_native_full_and_snapshot_enforce_source_byte_limit(
+def test_snapshot_enforces_source_byte_limit(
     tmp_path: Path,
 ) -> None:
     """Bounded source reads fail consistently before native parsing."""
@@ -144,21 +157,10 @@ def test_real_native_full_and_snapshot_enforce_source_byte_limit(
     path = tmp_path / relative_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
-    max_source_bytes = len(source.encode("utf-8")) - 1
-
-    for build in (
-        lambda: note_index_from_path(
-            path,
-            relative_path,
-            alexandria_root="Alexandria",
-            max_source_bytes=max_source_bytes,
-        ),
-        lambda: note_snapshot_payload_from_path(
-            path, relative_path, max_source_bytes=max_source_bytes
-        ),
-    ):
-        with pytest.raises(ValueError, match="SOURCE_SCAN_LIMIT_EXCEEDED"):
-            build()
+    with pytest.raises(ValueError, match="SOURCE_SCAN_LIMIT_EXCEEDED"):
+        note_snapshot_payload_from_path(
+            path, relative_path, max_source_bytes=len(source.encode("utf-8")) - 1
+        )
 
 
 def test_source_snapshot_cache_never_outlives_a_rewrite_or_leaks_caller_mutation(

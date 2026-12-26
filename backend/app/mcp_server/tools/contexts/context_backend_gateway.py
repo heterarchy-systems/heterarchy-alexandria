@@ -14,15 +14,7 @@ async def alexandria_context_brief(
     client: AlexandriaApiClient,
     request: ContextBriefRequest,
 ) -> JSONValue:
-    """Build a budgeted model-delivery context brief through the backend API.
-
-    Args:
-        client: Backend HTTP client.
-        request: Validated Context brief boundary contract.
-
-    Returns:
-        Backend budgeted brief response payload.
-    """
+    """Build a budgeted model-delivery context brief through the backend API."""
     payload = schema_payload(request, exclude_none=True)
     if payload.get("include_scopes") == []:
         del payload["include_scopes"]

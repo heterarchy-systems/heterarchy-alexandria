@@ -51,9 +51,7 @@ class LocalOAuthClientRepository:
         """Persist one dynamic OAuth client registration.
 
         Args:
-            client_id: Registered client identifier.
             client_secret_ciphertext: Encrypted client secret, when one exists.
-            metadata: SDK client metadata stored with the registration.
             issued_at: Registration issue epoch.
             secret_expires_at: Client-secret expiry epoch, when one exists.
         """
@@ -71,9 +69,6 @@ class LocalOAuthClientRepository:
 
     async def get_client(self, client_id: str) -> LocalOAuthClientRecord | None:
         """Load one dynamic OAuth client registration.
-
-        Args:
-            client_id: Registered client identifier.
 
         Returns:
             The registered client record, or None when it is absent.
@@ -98,9 +93,6 @@ class LocalOAuthClientRepository:
 
         Args:
             now: Current epoch used to classify token expiry.
-
-        Returns:
-            Operator-visible client connection records without token material.
         """
         async with self._session_factory() as session:
             client_rows = tuple(
@@ -131,12 +123,7 @@ class LocalOAuthClientRepository:
         """Extend active refresh tokens from their current expiry.
 
         Args:
-            client_id: Registered OAuth client identifier.
-            extension_seconds: Duration added to each active refresh-token expiry.
             now: Current epoch; expired refresh tokens require reconnect.
-
-        Returns:
-            Number of refresh-token rows extended.
         """
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
@@ -162,14 +149,7 @@ class LocalOAuthClientRepository:
             return len(rows)
 
     async def delete_client(self, client_id: str) -> bool:
-        """Hard-delete one OAuth client and its linked rows atomically.
-
-        Args:
-            client_id: Registered OAuth client identifier.
-
-        Returns:
-            Whether a client registration row was removed.
-        """
+        """Hard-delete one OAuth client and its linked rows atomically."""
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
             row = await session.get(entity=McpOAuthClientORM, ident=client_id)
@@ -198,12 +178,7 @@ class LocalOAuthConnectionProjection:
         """Build a connection record from one client and its token rows.
 
         Args:
-            client_row: Client registration row.
-            token_rows: Token rows associated with the client.
             now: Current epoch used to classify token expiry.
-
-        Returns:
-            Public-safe connection state for the client.
         """
         refresh_rows = tuple(
             row
@@ -263,9 +238,6 @@ class LocalOAuthConnectionProjection:
         Args:
             unrevoked_refresh_rows: Refresh-token rows that are not revoked.
             active_refresh_rows: Unrevoked refresh tokens that have not expired.
-
-        Returns:
-            The public connection status for the client.
         """
         if active_refresh_rows:
             return LocalOAuthClientConnectionStatus.CONNECTED
@@ -281,11 +253,7 @@ class LocalOAuthConnectionProjection:
         """Select scopes from the latest relevant token or client metadata.
 
         Args:
-            metadata: Persisted SDK client metadata.
             token_row: Latest relevant refresh-token row, when available.
-
-        Returns:
-            Token scopes or the client's metadata scope fallback.
         """
         if token_row is not None:
             return tuple(token_row.scopes)
@@ -303,9 +271,6 @@ class LocalOAuthConnectionProjection:
     ) -> McpOAuthTokenORM | None:
         """Return the first row with the greatest creation epoch.
 
-        Args:
-            token_rows: Candidate token rows in the original query order.
-
         Returns:
             Latest token row, or None when there are no rows.
         """
@@ -316,9 +281,6 @@ class LocalOAuthConnectionProjection:
     @staticmethod
     def max_expires_at(token_rows: tuple[McpOAuthTokenORM, ...]) -> int | None:
         """Return the greatest token expiry in a group.
-
-        Args:
-            token_rows: Token rows to inspect.
 
         Returns:
             Greatest expiry epoch, or None when there are no rows.
@@ -331,10 +293,6 @@ class LocalOAuthConnectionProjection:
     def metadata_text(metadata: JSONObject, key: str) -> str | None:
         """Return non-empty text metadata for a key.
 
-        Args:
-            metadata: Persisted SDK client metadata.
-            key: Metadata key to read.
-
         Returns:
             Non-empty string value, or None for absent or non-text values.
         """
@@ -344,9 +302,6 @@ class LocalOAuthConnectionProjection:
 
 def _frozen_mapping(value: JSONObject) -> Mapping[str, JSONValue]:
     """Freeze the metadata mapping while retaining its JSON values.
-
-    Args:
-        value: Persisted client metadata.
 
     Returns:
         A read-only outer mapping over the original JSON values.

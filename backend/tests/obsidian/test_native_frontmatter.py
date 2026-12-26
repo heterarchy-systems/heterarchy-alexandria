@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+
 from app.obsidian.infrastructure.markdown.native_frontmatter import (
     NativeMarkdownDocumentParser,
 )

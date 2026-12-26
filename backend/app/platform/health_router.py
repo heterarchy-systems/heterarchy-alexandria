@@ -14,7 +14,6 @@ from app.platform.schemas.health_schema import (
     ready_payload_from_snapshot,
 )
 from app.shared.serialization.model_codec import dumps_model
-from app.shared.utils.http_helpers.readiness import status_code_from_ready
 from app.shared.utils.http_helpers.response_headers import json_response
 
 DependencyHealthRefresher = Callable[[], Awaitable[None]]
@@ -23,17 +22,12 @@ DependencyHealthRefresher = Callable[[], Awaitable[None]]
 def install_health_routes(
     app: FastAPI,
     lifecycle: LifecycleState,
-    refresh_dependency_health: DependencyHealthRefresher | None = None,
+    refresh_dependency_health: DependencyHealthRefresher,
 ) -> None:
     """Register FastAPI health endpoints on the application.
 
     Args:
-        app: FastAPI app where endpoints are registered.
-        lifecycle: Process-local lifecycle state.
-        refresh_dependency_health: Optional callback to refresh dependency status before ready.
-
-    Returns:
-        None.
+        refresh_dependency_health: Required callback to refresh dependency status before ready.
     """
 
     @app.get("/health/live", response_model=LiveHealthPayload)
@@ -50,6 +44,7 @@ def install_health_routes(
         return json_response(
             payload=dumps_model(payload),
             status_code=status.HTTP_200_OK,
+            headers=None,
         )
 
     @app.get("/health/ready", response_model=ReadyHealthPayload)
@@ -62,11 +57,15 @@ def install_health_routes(
         Returns:
             Return value.
         """
-        if refresh_dependency_health is not None:
-            await refresh_dependency_health()
+        await refresh_dependency_health()
         snapshot = lifecycle.snapshot()
         payload = ready_payload_from_snapshot(snapshot)
         return json_response(
             payload=dumps_model(payload),
-            status_code=status_code_from_ready(snapshot.ready),
+            status_code=(
+                status.HTTP_200_OK
+                if snapshot.ready
+                else status.HTTP_503_SERVICE_UNAVAILABLE
+            ),
+            headers=None,
         )

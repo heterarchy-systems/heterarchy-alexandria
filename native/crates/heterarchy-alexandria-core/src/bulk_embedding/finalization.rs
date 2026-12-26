@@ -29,8 +29,10 @@ pub fn finalize_embedding_batch(
         ));
     }
 
+    let batch_count = preparation.batches.len();
     let mut records = Vec::with_capacity(preparation.metrics.item_count);
-    for (prepared_batch, inference_batch) in preparation.batches.iter().zip(inference_batches) {
+    for (prepared_batch, inference_batch) in preparation.batches.into_iter().zip(inference_batches)
+    {
         validate_batch_identity(prepared_batch.batch_index, inference_batch.batch_index)?;
         if inference_batch.vectors.len() != prepared_batch.items.len() {
             return Err(BulkEmbeddingError::batch(
@@ -44,16 +46,20 @@ pub fn finalize_embedding_batch(
                 prepared_batch.batch_index,
             ));
         }
-        for (item, vector) in prepared_batch.items.iter().zip(inference_batch.vectors) {
+        for (item, vector) in prepared_batch
+            .items
+            .into_iter()
+            .zip(inference_batch.vectors)
+        {
             validate_vector(
                 prepared_batch.batch_index,
-                item,
+                &item,
                 &vector,
                 preparation.model.dimensions,
             )?;
             records.push(EmbeddingRecord {
                 input_index: item.input_index,
-                item_id: item.item_id.clone(),
+                item_id: item.item_id,
                 dimensions: vector.len(),
                 vector,
             });
@@ -64,16 +70,15 @@ pub fn finalize_embedding_batch(
     let vector_value_count = records
         .len()
         .checked_mul(preparation.model.dimensions)
-        .ok_or_else(|| BulkEmbeddingError {
-            code: BulkEmbeddingErrorCode::NumericOverflow,
-            message: "embedding vector scalar count overflow".to_owned(),
-            batch_index: None,
-            input_index: None,
-            item_id: None,
+        .ok_or_else(|| {
+            BulkEmbeddingError::request(
+                BulkEmbeddingErrorCode::NumericOverflow,
+                "embedding vector scalar count overflow",
+            )
         })?;
     let metrics = BulkEmbeddingResultMetrics {
         item_count: records.len(),
-        batch_count: preparation.batches.len(),
+        batch_count,
         dimensions: preparation.model.dimensions,
         vector_value_count,
     };
@@ -128,16 +133,15 @@ fn validate_vector(
 fn validate_contiguous_order(records: &[EmbeddingRecord]) -> Result<(), BulkEmbeddingError> {
     for (expected, record) in records.iter().enumerate() {
         if record.input_index != expected {
-            return Err(BulkEmbeddingError {
-                code: BulkEmbeddingErrorCode::CardinalityMismatch,
-                message: format!(
+            return Err(BulkEmbeddingError::flattened_item(
+                BulkEmbeddingErrorCode::CardinalityMismatch,
+                format!(
                     "embedding output order is not contiguous: expected input {expected}, found {}",
                     record.input_index
                 ),
-                batch_index: None,
-                input_index: Some(record.input_index),
-                item_id: Some(record.item_id.clone()),
-            });
+                record.input_index,
+                record.item_id.clone(),
+            ));
         }
     }
     Ok(())

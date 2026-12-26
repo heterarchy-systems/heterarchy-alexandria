@@ -22,6 +22,9 @@ from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
 from app.operations.application.readiness.operational_database_probe import (
     OperationalDatabaseProbe,
 )
+from app.operations.application.readiness.operational_readiness_cache import (
+    NoopOperationalReadinessCache,
+)
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
 )
@@ -166,15 +169,14 @@ def test_operational_readiness_reports_ready_when_all_dependencies_are_healthy(
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                readiness_cache=NoopOperationalReadinessCache(),
             )
 
             snapshot = await service.snapshot()
@@ -231,15 +233,14 @@ def test_operational_readiness_blocks_when_rag_strategy_is_not_hybrid(
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_components_fts_only_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                readiness_cache=NoopOperationalReadinessCache(),
             )
 
             snapshot = await service.snapshot()
@@ -270,15 +271,14 @@ def test_operational_readiness_blocks_when_rag_health_reports_warnings(
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_healthy_components_warning_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                readiness_cache=NoopOperationalReadinessCache(),
             )
 
             snapshot = await service.snapshot()
@@ -302,15 +302,14 @@ def test_operational_readiness_degrades_to_fts_only_when_embedding_reindex_requi
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             service = OperationalReadinessService(
                 database=database,
                 context_service=_FakeContextService(_degraded_embedding_rag()),
                 obsidian_vault=_FakeObsidianService(_obsidian_status(tmp_path)),
                 graph_projection_service=HealthyGraphProjectionService(),
+                readiness_cache=NoopOperationalReadinessCache(),
             )
 
             snapshot = await service.snapshot()
@@ -341,9 +340,7 @@ def test_operational_readiness_blocks_when_vault_has_index_errors(
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             service = OperationalReadinessService(
                 database=database,
@@ -352,6 +349,7 @@ def test_operational_readiness_blocks_when_vault_has_index_errors(
                     _obsidian_status(tmp_path, stale=1, errors=1)
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
+                readiness_cache=NoopOperationalReadinessCache(),
             )
 
             snapshot = await service.snapshot()
@@ -380,9 +378,7 @@ def test_operational_readiness_routes_frontmatter_errors_to_repair_planning(
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             index_error = ObsidianIndexError(
                 note_path="Alexandria/Contexts/Broken.md",
@@ -402,6 +398,7 @@ def test_operational_readiness_routes_frontmatter_errors_to_repair_planning(
                     )
                 ),
                 graph_projection_service=HealthyGraphProjectionService(),
+                readiness_cache=NoopOperationalReadinessCache(),
             )
             return (await service.snapshot()).next_actions
         finally:

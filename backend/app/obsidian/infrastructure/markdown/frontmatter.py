@@ -36,14 +36,7 @@ class MarkdownDocument:
 
 
 def parse_markdown_document(text: str) -> MarkdownDocument:
-    """Parse Markdown through the Rust document-analysis authority.
-
-    Args:
-        text: Markdown file content.
-
-    Returns:
-        Immutable parsed document mapped to the existing Python DTO.
-    """
+    """Parse Markdown through the Rust document-analysis authority."""
     # local import justified: avoids a public-API/native-adapter import cycle.
     from app.obsidian.infrastructure.markdown.native_frontmatter import (
         create_native_markdown_document_parser,
@@ -53,15 +46,7 @@ def parse_markdown_document(text: str) -> MarkdownDocument:
 
 
 def render_markdown_document(frontmatter: JSONObject, body: str) -> str:
-    """Render frontmatter and body into one Markdown document.
-
-    Args:
-        frontmatter: JSON-compatible frontmatter values.
-        body: Markdown body content.
-
-    Returns:
-        Complete Markdown document.
-    """
+    """Render frontmatter and body into one Markdown document."""
     lines = [FRONTMATTER_DELIMITER]
     for key, value in frontmatter.items():
         lines.extend(_render_frontmatter_value(key, value))
@@ -82,12 +67,6 @@ def frontmatter_json_text(value: JSONValue) -> str:
 
     The native parser splits logical lines on NEL, U+2028 and U+2029, which
     JSON leaves unescaped; escaping them keeps the value on one line.
-
-    Args:
-        value: JSON-compatible nested value.
-
-    Returns:
-        JSON text without raw line-separator characters.
     """
     text = dumps_json(value).decode("utf-8")
     for raw, escaped in _JSON_LINE_SEPARATOR_ESCAPES.items():
@@ -97,9 +76,6 @@ def frontmatter_json_text(value: JSONValue) -> str:
 
 def render_frontmatter_block(frontmatter: JSONObject) -> str:
     """Render one complete frontmatter block, terminating delimiter included.
-
-    Args:
-        frontmatter: JSON-compatible frontmatter values in output order.
 
     Returns:
         Frontmatter block text ending with the closing delimiter and newline,
@@ -117,9 +93,6 @@ def split_frontmatter_region(text: str) -> tuple[str | None, str]:
 
     The split is delimiter-based, so documents whose frontmatter fails YAML
     parsing still yield their exact body bytes for frontmatter-only repair.
-
-    Args:
-        text: Complete Markdown document text.
 
     Returns:
         Tuple of the frontmatter block text (``None`` when the document has no
@@ -150,13 +123,6 @@ def update_frontmatter_scalars(
     replacements: Mapping[str, JSONPrimitive],
 ) -> str:
     """Update top-level scalar fields without rewriting unknown YAML structure.
-
-    Args:
-        text: Complete Markdown document with frontmatter.
-        replacements: Top-level scalar values to replace or append.
-
-    Returns:
-        Markdown with all unrelated frontmatter bytes and body lines preserved.
 
     Raises:
         ValueError: If the document has no complete frontmatter block.
@@ -200,14 +166,7 @@ def update_frontmatter_scalars(
 
 
 def frontmatter_json(frontmatter: Mapping[str, FrontmatterValue]) -> JSONObject:
-    """Convert parsed frontmatter values into a JSON payload.
-
-    Args:
-        frontmatter: Parsed frontmatter map.
-
-    Returns:
-        JSON-compatible frontmatter payload.
-    """
+    """Convert parsed frontmatter values into a JSON payload."""
     payload: JSONObject = {}
     for key, value in frontmatter.items():
         payload[key] = _json_value(value)
@@ -219,10 +178,6 @@ def frontmatter_text(
     key: str,
 ) -> str | None:
     """Read one scalar frontmatter value.
-
-    Args:
-        frontmatter: Parsed frontmatter map.
-        key: Field to read.
 
     Returns:
         String value, or None for absent/non-scalar values.
@@ -237,15 +192,7 @@ def frontmatter_list(
     frontmatter: Mapping[str, FrontmatterValue],
     key: str,
 ) -> list[str]:
-    """Read one list frontmatter value.
-
-    Args:
-        frontmatter: Parsed frontmatter map.
-        key: Field to read.
-
-    Returns:
-        List of string values.
-    """
+    """Read one list frontmatter value."""
     value = frontmatter.get(key)
     if isinstance(value, tuple):
         return [item for item in value if isinstance(item, str)]
@@ -259,9 +206,6 @@ def _freeze_frontmatter(
 ) -> Mapping[str, FrontmatterValue]:
     """Deep-freeze parsed frontmatter values.
 
-    Args:
-        frontmatter: Parsed scalar and sequence values.
-
     Returns:
         Read-only mapping with tuple sequence values.
     """
@@ -272,11 +216,6 @@ def _freeze_frontmatter(
 
 
 def _render_frontmatter_value(key: str, value: JSONValue) -> list[str]:
-    """Render frontmatter value.
-
-    Returns:
-        Rendered frontmatter value.
-    """
     if isinstance(value, list | tuple):
         if not value:
             return [f"{key}: []"]
@@ -306,11 +245,6 @@ def _yaml_scalar(value: JSONPrimitive) -> str:
 
 
 def _can_render_plain(value: str) -> bool:
-    """Return whether render plain.
-
-    Returns:
-        Whether render plain.
-    """
     if not value:
         return False
     if value == "~" or value.lower() in {"true", "false", "null"}:
@@ -332,12 +266,5 @@ def _json_value(value: FrontmatterValue) -> JSONValue:
 
 
 def timestamp_text(value: datetime) -> str:
-    """Render a timestamp as an ISO-8601 string.
-
-    Args:
-        value: Datetime to render.
-
-    Returns:
-        ISO formatted datetime.
-    """
+    """Render a timestamp as an ISO-8601 string."""
     return value.isoformat().replace("+00:00", "Z")

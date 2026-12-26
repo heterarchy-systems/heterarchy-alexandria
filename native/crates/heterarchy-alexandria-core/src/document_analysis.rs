@@ -36,6 +36,10 @@ impl DocumentId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
 }
 
 /// Caller-selected vault-relative path used only for result correlation.
@@ -59,9 +63,13 @@ impl RelativeVaultPath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
 }
 
-fn validate_identity(field_name: &str, value: &str) -> Result<(), BatchValidationError> {
+pub(crate) fn validate_identity(field_name: &str, value: &str) -> Result<(), BatchValidationError> {
     if value.trim().is_empty() {
         return Err(BatchValidationError::new(format!(
             "{field_name} must not be blank"
@@ -477,7 +485,7 @@ fn split_logical_lines(text: &str) -> Vec<LogicalLine<'_>> {
 
 fn parse_frontmatter_lines(lines: &[LogicalLine<'_>]) -> Result<Vec<FrontmatterEntry>, ParseError> {
     let mut entries = Vec::<FrontmatterEntry>::new();
-    let mut keys = BTreeSet::<String>::new();
+    let mut keys = BTreeSet::<&str>::new();
     let mut active_list_index = None::<usize>;
 
     for line in lines {
@@ -509,7 +517,7 @@ fn parse_frontmatter_lines(lines: &[LogicalLine<'_>]) -> Result<Vec<FrontmatterE
         if key.is_empty() {
             continue;
         }
-        if !keys.insert(key.to_owned()) {
+        if !keys.insert(key) {
             return Err(ParseError::frontmatter(format!(
                 "FRONTMATTER_PARSE_ERROR: duplicate top-level key: {key}"
             )));
@@ -579,14 +587,13 @@ fn parse_scalar(raw: &str) -> FrontmatterScalar {
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
         return FrontmatterScalar::String(value[1..value.len() - 1].to_owned());
     }
-    let lower = value.to_ascii_lowercase();
-    if value.is_empty() || matches!(lower.as_str(), "null" | "~") {
+    if value.is_empty() || value == "~" || value.eq_ignore_ascii_case("null") {
         return FrontmatterScalar::Null;
     }
-    if lower == "true" {
+    if value.eq_ignore_ascii_case("true") {
         return FrontmatterScalar::Boolean(true);
     }
-    if lower == "false" {
+    if value.eq_ignore_ascii_case("false") {
         return FrontmatterScalar::Boolean(false);
     }
     if is_integer_lexeme(value) {

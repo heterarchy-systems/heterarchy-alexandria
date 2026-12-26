@@ -9,6 +9,10 @@ from pathlib import Path
 
 import anyio
 import pytest
+from tests.in_process_index_lock import (
+    InProcessOnlyLock,
+    create_test_index_maintenance_coordinator,
+)
 
 from app.obsidian.application.notes.writing import obsidian_note_persistence
 from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
@@ -23,6 +27,7 @@ from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
+from app.platform.composition.operations import noop_chunk_mutation_hook
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -66,7 +71,7 @@ def test_raw_repair_rollback_preserves_external_edits(
         raise AssertionError("rollback does not record a metadata-index error")
 
     monkeypatch.setattr(
-        obsidian_note_persistence, "persist_and_index", fail_after_persist
+        obsidian_note_persistence, "persist_existing_cas_and_index", fail_after_persist
     )
     repair = ObsidianNoteRepair(
         repository=object(),
@@ -75,8 +80,9 @@ def test_raw_repair_rollback_preserves_external_edits(
             default_alexandria_root="Alexandria",
             config_path=None,
         ),
-        index_maintenance_coordinator=IndexMaintenanceCoordinator(),
+        index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         record_index_error=unexpected_index_error,
+        on_chunks_mutated=noop_chunk_mutation_hook,
     )
     expected_error = (
         ObsidianWriteConflictError if external_edit else ObsidianValidationError
@@ -102,7 +108,9 @@ def test_single_note_body_patch_and_repairs_use_shared_write_operation(
 
     class _RecordingCoordinator(IndexMaintenanceCoordinator):
         def __init__(self) -> None:
-            super().__init__(allow_concurrent_writes=True)
+            super().__init__(
+                process_lock=InProcessOnlyLock(), allow_concurrent_writes=True
+            )
             self.write_operations: list[str] = []
 
         @asynccontextmanager
@@ -136,12 +144,14 @@ def test_single_note_body_patch_and_repairs_use_shared_write_operation(
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
         record_index_error=ignore_error,
+        on_chunks_mutated=noop_chunk_mutation_hook,
     )
     repair = ObsidianNoteRepair(
         repository=object(),
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
         record_index_error=ignore_error,
+        on_chunks_mutated=noop_chunk_mutation_hook,
     )
 
     async def scenario() -> None:

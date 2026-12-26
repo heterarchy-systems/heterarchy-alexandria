@@ -42,14 +42,7 @@ class NativeDocumentAnalysisModule(NativeComputeContractModule, Protocol):
     """Native extension surface required by frontmatter parsing."""
 
     def analyze_document_batch_json(self, payload: bytes) -> bytes:
-        """Analyze one strict JSON document batch.
-
-        Args:
-            payload: Strict native document-analysis request JSON.
-
-        Returns:
-            Strict native document-analysis result JSON.
-        """
+        """Analyze one strict JSON document batch."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,12 +53,6 @@ class NativeMarkdownDocumentParser:
 
     def parse(self, text: str) -> MarkdownDocument:
         """Return Python-compatible parsed frontmatter and body.
-
-        Args:
-            text: Complete Markdown document.
-
-        Returns:
-            Existing immutable MarkdownDocument DTO.
 
         Raises:
             ValueError: If native parsing fails or the wire contract drifts.
@@ -87,21 +74,12 @@ class NativeMarkdownDocumentParser:
 
 
 def create_native_markdown_document_parser() -> NativeMarkdownDocumentParser:
-    """Create a fail-closed Markdown parser over the shared native module.
-
-    Returns:
-        Native Markdown document parser.
-    """
+    """Create a fail-closed Markdown parser over the shared native module."""
     module = cast(NativeDocumentAnalysisModule, load_native_compute_module())
     return NativeMarkdownDocumentParser(module)
 
 
 def _decode_document(value: JSONValue) -> MarkdownDocument:
-    """Decode document.
-
-    Returns:
-        Decoded document.
-    """
     root = _object(value, "root")
     if (
         root.get("contract_version") != 1
@@ -146,9 +124,6 @@ def decode_native_frontmatter_entries(
 
     Args:
         value: Native ``frontmatter`` array from a document-analysis result.
-
-    Returns:
-        Ordered Python-compatible frontmatter mapping.
 
     Raises:
         ValueError: If the native tagged-value contract is malformed.

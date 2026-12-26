@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import (
     Select,
@@ -50,14 +48,7 @@ _EMBEDDING_UPDATE_BATCH_SIZE = 200
 def _current_embedding_condition(
     fingerprint_key: str,
 ) -> ColumnElement[bool]:
-    """Return the single current-embedding predicate for indexed Obsidian chunks.
-
-    Args:
-        fingerprint_key: Current embedding generation fingerprint key.
-
-    Returns:
-        SQL predicate matching chunks embedded with the active fingerprint.
-    """
+    """Return the single current-embedding predicate for indexed Obsidian chunks."""
     return and_(
         ObsidianChunkORM.embedding.is_not(None),
         ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
@@ -68,9 +59,6 @@ def _stale_embedding_condition(
     fingerprint_key: str,
 ) -> ColumnElement[bool]:
     """Return the single stale-embedding predicate for indexed Obsidian chunks.
-
-    Args:
-        fingerprint_key: Current embedding generation fingerprint key.
 
     Returns:
         SQL predicate matching chunks missing or mismatched with the active fingerprint.
@@ -107,45 +95,24 @@ class ObsidianContextEmbeddingStore:
     """Manage embeddings for indexed Obsidian Context chunks."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize the shared async database session.
-
-        Args:
-            session: Active async database session.
-        """
+        """Initialize the shared async database session."""
         self._session = session
 
     async def chunks_missing_embeddings(
         self,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         limit: int,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> list[ContextChunkRecord]:
-        """Return indexed Obsidian chunks missing current embedding metadata.
+        """Return indexed Obsidian chunks missing current embedding metadata."""
 
-        Args:
-            model_name: Current embedding model name.
-            dimensions: Current embedding dimensions.
-            fingerprint_key: Current embedding generation fingerprint key.
-            limit: Maximum chunks to scan.
-            force: Whether to rebuild existing embeddings even if metadata matches.
-            note_ids: Optional compile-driven note restriction.
-
-        Returns:
-            Obsidian chunks mapped into Context RAG chunk read models.
-        """
-        del model_name, dimensions
         statement = (
             select(ObsidianChunkORM, ObsidianFileORM.title)
             .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
             .where(*_default_recall_visibility_conditions())
             .where(ObsidianChunkORM.token_count > 0)
+            .limit(limit)
         )
-        if note_ids is not None:
-            statement = statement.where(ObsidianChunkORM.note_id.in_(note_ids))
-        statement = statement.limit(limit)
         if not force:
             statement = statement.where(_stale_embedding_condition(fingerprint_key))
         statement = statement.order_by(
@@ -164,8 +131,6 @@ class ObsidianContextEmbeddingStore:
 
     async def embedding_index_status(
         self,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
         """Return whether indexed Obsidian chunks allow active vector recall.
@@ -175,16 +140,8 @@ class ObsidianContextEmbeddingStore:
         with zero chunks matching ``fingerprint_key``. Newly written pending chunks
         (``embedding_fingerprint_key IS NULL``) alongside existing matching chunks
         keep the active vector index ``HEALTHY`` while background embedding runs.
-
-        Args:
-            model_name: Current embedding model name.
-            dimensions: Current embedding dimensions.
-            fingerprint_key: Current embedding generation fingerprint key.
-
-        Returns:
-            ``HEALTHY`` when active vector recall is safe, otherwise ``REINDEX_REQUIRED``.
         """
-        del model_name, dimensions
+
         has_incompatible = or_(
             _fingerprint_branch(
                 ObsidianChunkORM.embedding_fingerprint_key < fingerprint_key
@@ -215,23 +172,11 @@ class ObsidianContextEmbeddingStore:
 
     async def embedding_source_status(
         self,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         current_fingerprint: JSONObject,
     ) -> ContextEmbeddingSourceStatus:
-        """Return single-pass source-level Obsidian embedding fingerprint diagnostics.
+        """Return single-pass source-level Obsidian embedding fingerprint diagnostics."""
 
-        Args:
-            model_name: Current embedding model name.
-            dimensions: Current embedding dimensions.
-            fingerprint_key: Current embedding generation fingerprint key.
-            current_fingerprint: Current timestamp-free fingerprint payload.
-
-        Returns:
-            Obsidian source embedding diagnostics without vector column detoasting.
-        """
-        del model_name, dimensions
         grouped_rows = (
             await self._session.execute(
                 select(
@@ -254,15 +199,13 @@ class ObsidianContextEmbeddingStore:
         missing = 0
         incompatible = 0
         raw_keys: list[str] = []
-        for raw_key, raw_count in grouped_rows:
-            count = int(raw_count or 0)
+        for raw_key, count in grouped_rows:
             total += count
             if raw_key is None:
                 missing += count
             else:
-                key_text = str(raw_key)
-                raw_keys.append(key_text)
-                if key_text == fingerprint_key:
+                raw_keys.append(raw_key)
+                if raw_key == fingerprint_key:
                     current += count
                 else:
                     incompatible += count
@@ -296,9 +239,6 @@ class ObsidianContextEmbeddingStore:
 
         Args:
             updates: Embedding updates keyed by prefixed Obsidian chunk id.
-
-        Returns:
-            Number of Obsidian chunks updated.
         """
         if not updates:
             return 0

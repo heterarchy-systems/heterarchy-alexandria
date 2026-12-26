@@ -7,8 +7,10 @@ from pathlib import Path
 
 import anyio
 from sqlalchemy import select
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
     ObsidianSearchQuery,
@@ -38,18 +40,17 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
     async def scenario() -> tuple[str, JSONObject, JSONObject, int, int]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
-        service = create_obsidian_runtime(
+        service = create_test_obsidian_runtime(
             repository=create_obsidian_index_repositories(session=session),
             vault_path=str(tmp_path / "vault"),
-            alexandria_root="Alexandria",
         )
         try:
-            saved = await service.notes.save_note(
-                ObsidianSaveNote(
+            saved = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
                     title="Dogfood Metadata Round Trip",
                     body=(
                         "# Dogfood Metadata Round Trip\n\n"
@@ -76,7 +77,7 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
                         "evidence_refs": ("E-MKT-001", "E-MKT-002"),
                         "artifact_refs": (),
                     },
-                )
+                ),
             )
             raw_path = tmp_path / "vault" / saved.relative_path
             raw_markdown = raw_path.read_text(encoding="utf-8")
@@ -91,6 +92,7 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
                     query="Dogfood Metadata Round Trip",
                     project="Evidence Intelligence",
                     tags=("Evidence Intelligence", "2026-07-29"),
+                    alexandria_type=None,
                 ),
                 refresh=False,
             )
@@ -98,6 +100,7 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
                 ObsidianSearchQuery(
                     query="Dogfood Metadata Round Trip",
                     project="Evidence Intelligence",
+                    alexandria_type=None,
                 ),
                 refresh=False,
             )

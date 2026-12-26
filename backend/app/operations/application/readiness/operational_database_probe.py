@@ -16,19 +16,10 @@ class OperationalDatabaseProbe:
     """Build the database portion of an operational readiness snapshot."""
 
     def __init__(self, database: Database) -> None:
-        """Initialize the database probe.
-
-        Args:
-            database: Shared database coordinator.
-        """
         self._database = database
 
     async def snapshot(self) -> OperationalDatabaseSnapshot:
-        """Capture the operational database readiness snapshot.
-
-        Returns:
-            Current operational database snapshot.
-        """
+        """Capture the operational database readiness snapshot."""
         try:
             async with self._database.session_factory()() as session:
                 await session.execute(text("SELECT 1"))
@@ -52,9 +43,6 @@ async def _schema_version(
     session: AsyncSession,
 ) -> str | None:
     """Query the current Alembic migration version from PostgreSQL.
-
-    Args:
-        session: Active async SQLAlchemy session.
 
     Returns:
         Alembic revision string, `"unknown"` if the version table is absent, or None.

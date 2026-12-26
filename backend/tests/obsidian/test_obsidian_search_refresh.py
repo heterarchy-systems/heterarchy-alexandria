@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import anyio
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
 from app.obsidian.application.service.notes.obsidian_note_service import (
     ObsidianNoteService,
@@ -28,9 +29,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
+from app.platform.composition.operations import noop_chunk_mutation_hook
 
 
 class _SearchRepository(IObsidianIndexSearchRepository):
@@ -61,6 +60,8 @@ def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None
             files_indexed=0,
             files_skipped=0,
             stale_marked=0,
+            plan_fingerprint=None,
+            policy_version=None,
         )
 
     async def mark_context_superseded(**_: str) -> None:
@@ -76,7 +77,8 @@ def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None
         vault_config_store=vault_config_store,
         reindex=reindex,
         mark_context_superseded=mark_context_superseded,
-        index_maintenance_coordinator=IndexMaintenanceCoordinator(),
+        index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
+        on_chunks_mutated=noop_chunk_mutation_hook,
         source_snapshot=ObsidianVaultInventoryService(
             vault_config_store
         ).source_snapshot,
@@ -85,7 +87,9 @@ def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None
 
     async def scenario() -> None:
         try:
-            query = ObsidianSearchQuery(query="graph")
+            query = ObsidianSearchQuery(
+                query="graph", alexandria_type=None, project=None
+            )
             await service.search(query)
             await service.search(query, refresh=True)
         finally:

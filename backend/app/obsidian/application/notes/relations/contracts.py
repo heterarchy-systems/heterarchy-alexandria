@@ -46,14 +46,7 @@ class RelationReferencePayload(TypedDict, closed=True):
 
 
 def normalize_request(request: ObsidianRelateRequest) -> ObsidianRelateRequest:
-    """Normalize request identifiers and validate an optional source CAS hash.
-
-    Args:
-        request: Caller-provided relation intent.
-
-    Returns:
-        Canonicalized relation request.
-    """
+    """Normalize request identifiers and validate an optional source CAS hash."""
     expected = request.expected_source_hash
     if expected is not None:
         expected = expected.strip().lower()
@@ -73,11 +66,7 @@ def normalize_request(request: ObsidianRelateRequest) -> ObsidianRelateRequest:
 
 
 def validate_request(request: ObsidianRelateRequest) -> None:
-    """Reject unsupported relation intent before any read or write.
-
-    Args:
-        request: Normalized relation intent.
-    """
+    """Reject unsupported relation intent before any read or write."""
     if request.source_note_id == request.target_note_id:
         raise ObsidianRelateSelfEdgeError(request.source_note_id)
     if request.relation is ObsidianRelationType.WIKILINK:
@@ -85,27 +74,20 @@ def validate_request(request: ObsidianRelateRequest) -> None:
 
 
 def validate_source_hash(request: ObsidianRelateRequest, actual: str) -> None:
-    """Apply the caller's explicit source compare-and-swap token.
-
-    Args:
-        request: Normalized relation intent.
-        actual: Current canonical source content hash.
-    """
+    """Apply the caller's explicit source compare-and-swap token."""
     if (
         request.expected_source_hash is not None
         and actual != request.expected_source_hash
     ):
         raise ObsidianWriteConflictError(
             "OBSIDIAN_WRITE_CONFLICT: expected source content hash does not match "
-            "the current note"
+            "the current note",
+            current_content_hash=None,
         )
 
 
 def relate_request_hash(request: ObsidianRelateRequest) -> str:
     """Return a deterministic immutable intent hash for replay fencing.
-
-    Args:
-        request: Normalized relation intent.
 
     Returns:
         Canonical SHA-256 digest of the four persisted identity fields.
@@ -121,32 +103,23 @@ def relate_request_hash(request: ObsidianRelateRequest) -> str:
 
 
 def issue(
-    *,
     code: RelationIssueCode,
     cause: str,
     affected_capability: RelationIssueCapability,
-    retryable: bool,
     safe_next_action: str,
-    recovery_run_id: str | None = None,
+    recovery_run_id: str | None,
 ) -> ObsidianRelateIssue:
     """Build one bounded actionable relation issue.
 
     Args:
-        code: Stable relation issue identifier.
         cause: Secret-safe explanation of the observed failure.
-        affected_capability: Relation capability affected by the issue.
-        retryable: Whether the caller can safely retry with the same key.
-        safe_next_action: Recommended bounded recovery action.
         recovery_run_id: Relevant graph recovery run, when known.
-
-    Returns:
-        Typed issue evidence with the established wire strings.
     """
     return ObsidianRelateIssue(
         code=code.value,
         cause=cause,
         affected_capability=affected_capability.value,
-        retryable=retryable,
+        retryable=True,
         safe_next_action=safe_next_action,
         recovery_run_id=recovery_run_id,
     )

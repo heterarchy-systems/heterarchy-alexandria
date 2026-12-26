@@ -1,4 +1,4 @@
-"""Feature-owned lifecycle enums."""
+"""Process lifecycle and database health states."""
 
 from __future__ import annotations
 
@@ -11,3 +11,12 @@ class LifecycleStatus(StrEnum):
     STARTING = "starting"
     RUNNING = "running"
     STOPPING = "stopping"
+
+
+class DatabaseHealthStatus(StrEnum):
+    """Database health as reported by the readiness endpoint."""
+
+    STARTING = "starting"
+    OK = "ok"
+    DRAINING = "draining"
+    UNAVAILABLE = "unavailable"

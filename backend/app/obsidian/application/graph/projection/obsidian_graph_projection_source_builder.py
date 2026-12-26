@@ -35,42 +35,20 @@ class ObsidianGraphProjectionSourceBuilder(
         self,
         source: IObsidianGraphProjectionSourceRepository,
         compute_provider: IObsidianGraphProjectionComputeProvider,
-        batch_size: int = 500,
     ) -> None:
-        """Create the projection source builder.
-
-        Args:
-            source: Read-only typed projection source.
-            compute_provider: Explicit deterministic projection compute authority.
-            batch_size: Maximum nodes and edges included in each batch.
-
-        Raises:
-            ValueError: When the requested batch size is not positive.
-        """
-        if batch_size <= 0:
-            raise ValueError("batch_size must be greater than zero")
+        """Create the projection source builder."""
         self._source = source
-        self._batch_size = batch_size
         self._compute_provider = compute_provider
 
     async def build(self) -> ObsidianGraphProjectionSourceSnapshot:
-        """Load the current index state and return its computed projection snapshot.
-
-        Returns:
-            Immutable projection, explicit source issues, and edge issue details.
-        """
+        """Load the current index state and return its computed projection snapshot."""
         notes = await self._source.list_projection_notes()
         edges = await self._source.list_projection_edges()
         compute_provider = self._compute_provider
-        batch_size = self._batch_size
 
         def compute_projection() -> ObsidianGraphProjectionSourceSnapshot:
-            """Compute projection snapshot and broken-edge issue details off-loop.
-
-            Returns:
-                Computed projection snapshot enriched with issue details.
-            """
-            computed = compute_provider.compute(notes, edges, batch_size)
+            """Compute projection snapshot and broken-edge issue details off-loop."""
+            computed = compute_provider.compute(notes=notes, edges=edges)
             if computed.issue_details or not computed.issues:
                 return computed
             details = build_graph_issue_details(computed.issues, notes, edges)
@@ -86,20 +64,8 @@ def build_graph_issue_details(
     issues: tuple[ObsidianGraphProjectionIssue, ...],
     notes: tuple[ObsidianGraphProjectionSourceNote, ...],
     edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
-    *,
-    projection_run_id: str | None = None,
 ) -> tuple[ObsidianGraphIssueDetail, ...]:
-    """Build sorted edge-level diagnostic details from computed projection issues.
-
-    Args:
-        issues: Non-fatal issues emitted by deterministic graph compute.
-        notes: Source notes keyed by note identity for source title resolution.
-        edges: Source edges keyed by edge identity for broken-link detail.
-        projection_run_id: Optional active projection run identifier.
-
-    Returns:
-        Sorted immutable issue details in ascending edge-id order.
-    """
+    """Build sorted edge-level diagnostic details from computed projection issues."""
     if not any(issue.edge_id is not None for issue in issues):
         return ()
     edge_by_id = {edge["edge_id"]: edge for edge in edges}
@@ -129,7 +95,7 @@ def build_graph_issue_details(
             target_path=edge["target_path"],
             relation=edge["relation"],
             detail=issue.detail,
-            projection_run_id=projection_run_id,
+            projection_run_id=None,
         )
         for (issue, edge), issue_id in zip(matched, issue_ids, strict=True)
     ]

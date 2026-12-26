@@ -42,10 +42,6 @@ async def load_checkpoint(
 ) -> ObsidianRelateCheckpoint | None:
     """Load a relation checkpoint through AnyIO's bounded worker lane.
 
-    Args:
-        store: Store constructed once for the caller invocation.
-        key: Durable idempotency checkpoint key.
-
     Returns:
         Typed persisted checkpoint, or None when absent.
     """
@@ -60,13 +56,7 @@ async def save_checkpoint(
     key: str,
     record: ObsidianRelateCheckpoint,
 ) -> None:
-    """Save one relation checkpoint and own the worker through completion.
-
-    Args:
-        store: Same store instance used to read this invocation's checkpoint.
-        key: Durable idempotency checkpoint key.
-        record: Typed checkpoint persisted in the established format.
-    """
+    """Save one relation checkpoint and own the worker through completion."""
     await run_critical_sync(
         partial(
             store.save_typed,

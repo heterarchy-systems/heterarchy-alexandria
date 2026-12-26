@@ -30,18 +30,16 @@ class ObsidianGraphIssueDetailResponse(StrictSchemaModel):
     source_path: Annotated[str, Field(description="Source note vault-relative path.")]
     source_title: Annotated[
         str | None, Field(description="Source note title when known.")
-    ] = None
+    ]
     target_path: Annotated[
         str, Field(description="Unresolved or ambiguous target path.")
     ]
     relation: Annotated[str, Field(description="Edge relation name.")]
-    detail: Annotated[str | None, Field(description="Bounded diagnostic detail.")] = (
-        None
-    )
+    detail: Annotated[str | None, Field(description="Bounded diagnostic detail.")]
     projection_run_id: Annotated[
         str | None,
         Field(description="Projection run that produced the issue."),
-    ] = None
+    ]
 
     @classmethod
     def from_entity(
@@ -73,11 +71,11 @@ class ObsidianGraphIssueListResponse(StrictSchemaModel):
     next_cursor: Annotated[
         str | None,
         Field(description="Cursor for the next page; None when exhausted."),
-    ] = None
+    ]
     run_id: Annotated[
         str | None,
         Field(description="Projection run id backing this issue listing."),
-    ] = None
+    ]
 
     @classmethod
     def from_entity(

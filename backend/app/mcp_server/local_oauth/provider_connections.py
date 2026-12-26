@@ -20,23 +20,13 @@ class LocalMcpOAuthConnectionService:
         clients: LocalOAuthClientRepository,
         settings: LocalMcpOAuthSettings,
     ) -> None:
-        """Create the local connection manager.
-
-        Args:
-            clients: Durable client registration and connection store.
-            settings: Local access and refresh token policy.
-        """
         self._clients = clients
         self._settings = settings
 
     async def list_client_connections(
         self,
     ) -> tuple[LocalOAuthClientConnectionRecord, ...]:
-        """List OAuth clients without exposing bearer tokens.
-
-        Returns:
-            Public-safe client connection records.
-        """
+        """List OAuth clients without exposing bearer tokens."""
         return await self._clients.list_client_connections(now=current_epoch_seconds())
 
     async def extend_client_connection(
@@ -44,9 +34,6 @@ class LocalMcpOAuthConnectionService:
         client_id: str,
     ) -> LocalOAuthClientConnectionRecord | None:
         """Extend an active refresh-token window.
-
-        Args:
-            client_id: Registered OAuth client id.
 
         Returns:
             Updated connection record, or None when it is inactive.
@@ -64,14 +51,7 @@ class LocalMcpOAuthConnectionService:
         return await self._client_connection(client_id=client_id)
 
     async def delete_client_connection(self, client_id: str) -> bool:
-        """Delete one client and all related credential state.
-
-        Args:
-            client_id: Registered OAuth client id.
-
-        Returns:
-            Whether the client aggregate existed and was deleted.
-        """
+        """Delete one client and all related credential state."""
         return await self._clients.delete_client(client_id=client_id)
 
     async def _client_connection(
@@ -79,9 +59,6 @@ class LocalMcpOAuthConnectionService:
         client_id: str,
     ) -> LocalOAuthClientConnectionRecord | None:
         """Read back one connection after its refresh-token extension.
-
-        Args:
-            client_id: Registered OAuth client id.
 
         Returns:
             Updated public-safe connection record, or None if it expired.

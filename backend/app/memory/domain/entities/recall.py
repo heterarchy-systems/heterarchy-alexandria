@@ -35,7 +35,7 @@ class RecallProvenance:
     index_revision: str | None
     lifecycle_eligible: bool
     temporal_eligible: bool | None
-    title_alias_contribution: str | None = None
+    title_alias_contribution: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

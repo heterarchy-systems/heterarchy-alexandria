@@ -19,7 +19,7 @@ class MemoryCompactSourceRefCreate:
     source_id: str
     title: str
     detail_path: str
-    source_hash: str | None = None
+    source_hash: str | None
 
 
 @dataclass(slots=True, kw_only=True)
@@ -32,12 +32,12 @@ class MemoryCompactCreate:
     markdown_body: str
     status: MemoryCompactStatus
     source_refs: tuple[MemoryCompactSourceRefCreate, ...]
-    review_verdict: MemoryCompactReviewVerdict | None = None
-    review_score: int | None = None
-    review_max_score: int | None = None
-    reviewed_at: datetime | None = None
-    reviewed_body_hash: str | None = None
-    review_receipt_hash: str | None = None
+    review_verdict: MemoryCompactReviewVerdict | None
+    review_score: int | None
+    review_max_score: int | None
+    reviewed_at: datetime | None
+    reviewed_body_hash: str | None
+    review_receipt_hash: str | None
 
     def __post_init__(self) -> None:
         """Normalize source references to the immutable internal representation."""

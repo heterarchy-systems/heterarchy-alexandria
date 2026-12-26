@@ -12,11 +12,6 @@ class ObsidianGraphIssueListValidationError(ValueError):
     """Invalid graph issue list query."""
 
     def __init__(self, message: str) -> None:
-        """Initialize the validation error.
-
-        Args:
-            message: Human-readable bounded message.
-        """
         super().__init__(message)
         self.message = message
 
@@ -28,11 +23,11 @@ class ObsidianGraphIssueListQuery:
     Cursor is the last edge id of the previous page; ``None`` starts a scan.
     """
 
-    code: str | None = None
-    source_note_id: str | None = None
-    source_path: str | None = None
+    code: str | None
+    source_note_id: str | None
+    source_path: str | None
     limit: int = _ISSUE_LIST_DEFAULT_LIMIT
-    cursor: str | None = None
+    cursor: str | None
 
     def __post_init__(self) -> None:
         """Validate bounded list query fields."""
@@ -52,11 +47,6 @@ class ObsidianGraphIssueListQuery:
                 raise ObsidianGraphIssueListValidationError(
                     f"GRAPH_ISSUE_QUERY_INVALID: {name} must not be blank"
                 )
-
-    @property
-    def max_limit(self) -> int:
-        """Return the maximum allowed page size."""
-        return _ISSUE_LIST_MAX_LIMIT
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -86,5 +76,5 @@ class ObsidianGraphIssueListResult:
     """One bounded page of graph issues plus keyset pagination state."""
 
     issues: tuple[ObsidianGraphIssueDetail, ...]
-    next_cursor: str | None = None
-    run_id: str | None = None
+    next_cursor: str | None
+    run_id: str | None

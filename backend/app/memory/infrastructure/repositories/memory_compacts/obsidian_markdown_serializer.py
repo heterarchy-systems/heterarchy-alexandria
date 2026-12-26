@@ -20,14 +20,7 @@ from app.shared.types.types_convert_utils import aware_utc_datetime
 
 
 def serialize_compact(compact: MemoryCompact) -> str:
-    """Serialize one Memory Compact entity into an Obsidian Markdown note.
-
-    Args:
-        compact: Memory Compact entity to write.
-
-    Returns:
-        Markdown note text with YAML frontmatter followed directly by the body.
-    """
+    """Serialize one Memory Compact entity into an Obsidian Markdown note."""
     source_refs: list[JSONValue] = [
         {
             "id": source_ref.id,

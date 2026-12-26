@@ -6,15 +6,10 @@ from contextlib import suppress
 from typing import cast
 
 import anyio
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
-)
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
 
 from app.memory.application.contexts.embedding.context_vector_recall_service import (
     ContextVectorRecallService,
-)
-from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
-    FakeEmbeddingProvider,
 )
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
@@ -25,6 +20,9 @@ from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
+)
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
 )
 
 
@@ -58,7 +56,7 @@ def test_cancelled_vector_recall_waits_for_query_embedding_before_propagating() 
     service = ContextVectorRecallService(
         provider=provider,
         search_sources=[cast(IContextSearchSource, source)],
-        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
     )
     recall_filter = ContextRecallFilter(
         limit=5,
@@ -72,10 +70,14 @@ def test_cancelled_vector_recall_waits_for_query_embedding_before_propagating() 
             session_id=None,
         ),
         lifecycle_statuses=None,
+        created_after=None,
+        created_before=None,
     )
 
     async def scenario() -> None:
-        search_task = asyncio.create_task(service.search("query", recall_filter))
+        search_task = asyncio.create_task(
+            service.search("query", recall_filter, query_embedding=None)
+        )
         try:
             assert await asyncio.to_thread(provider.started.wait, timeout=3)
             search_task.cancel()

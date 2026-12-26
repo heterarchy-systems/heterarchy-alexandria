@@ -14,6 +14,8 @@ from app.obsidian.application.service.notes.obsidian_canonical_identity_service 
 )
 from app.obsidian.application.service.obsidian_service_ports import ObsidianReadPort
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
+    LogicalIdentitySelector,
+    NoteIdSelector,
     ObsidianVerifiedUpsertSelector,
     ObsidianVerifiedUpsertVerification,
 )
@@ -28,7 +30,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 )
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
-    ObsidianValidationError,
 )
 
 
@@ -53,7 +54,7 @@ class VerifiedUpsertReadback:
         selector: ObsidianVerifiedUpsertSelector,
     ) -> ObsidianVerifiedUpsertVerification:
         """Diagnose source, identity, index, and duplicate evidence in one read."""
-        if selector.identity is not None:
+        if isinstance(selector, LogicalIdentitySelector):
             resolution = (
                 await self._canonical_identity_service.resolve_logical_identity(
                     selector.identity
@@ -83,15 +84,12 @@ class VerifiedUpsertReadback:
             canonical_resolved = (
                 resolution.resolution == ObsidianIdentityResolution.EXISTING
             )
-        elif selector.note_id is not None:
+        elif isinstance(selector, NoteIdSelector):
             note = await self._reader.read_note(note_id=selector.note_id)
             duplicate_safe = True
             canonical_resolved = True
         else:
-            path = selector.path
-            if path is None:
-                raise ObsidianValidationError("verified upsert selector is empty")
-            note = await self._reader.read_note_by_path(relative_path=path)
+            note = await self._reader.read_note_by_path(relative_path=selector.path)
             duplicate_safe = True
             canonical_resolved = True
         return ObsidianVerifiedUpsertVerification(
@@ -128,7 +126,9 @@ class VerifiedUpsertReadback:
         """
         payload = resolution.source_payload
         if payload is not None:
-            return authoritative_note_from_index(payload)
+            return authoritative_note_from_index(
+                payload, indexed=None, expected_note_id=None, index_error=None
+            )
         return await self.read_path_if_present(resolution.canonical_path)
 
     async def verify_replay_candidate(

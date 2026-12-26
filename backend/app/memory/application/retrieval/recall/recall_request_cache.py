@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -65,19 +65,7 @@ def cached_scope_identity(
     user_id: str | None,
     session_id: str | None,
 ) -> ScopeIdentity:
-    """Validate and cache a scope identity once per active recall request scope.
-
-    Args:
-        include_scopes: Requested recall scopes.
-        project: Optional project identity.
-        workspace_id: Optional workspace identity.
-        agent_id: Optional agent identity.
-        user_id: Optional user identity.
-        session_id: Optional session identity.
-
-    Returns:
-        Validated immutable scope identity.
-    """
+    """Validate and cache a scope identity once per active recall request scope."""
     cache = _ACTIVE_RECALL_CACHE.get()
     if cache is None:
         return validated_scope_identity(
@@ -112,14 +100,11 @@ def cached_scope_identity(
 
 
 @contextmanager
-def recall_request_cache_scope() -> Iterator[RecallRequestCache]:
+def recall_request_cache_scope() -> Generator[RecallRequestCache]:
     """Activate a request-scoped cache for one recall cascade.
 
     Reuses the already-active cache when entered re-entrantly within the same
     request so nested retrieval helpers share health, query vector, and filter caches.
-
-    Yields:
-        Active request-scoped cache bound to the current async context.
     """
     existing = _ACTIVE_RECALL_CACHE.get()
     if existing is not None:

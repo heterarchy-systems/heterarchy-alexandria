@@ -25,23 +25,7 @@ class ObsidianIndexCompilationStore(IObsidianIndexCompilationRepository):
     """Read bounded previous-state inputs for native compilation."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Create the query store.
-
-        Args:
-            session: Active async database session.
-        """
         self._session = session
-
-    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
-        """Return every indexed note identity in the rebuildable projection.
-
-        Returns:
-            (note_id, relative_path) pairs for all indexed notes.
-        """
-        rows = await self._session.execute(
-            select(ObsidianFileORM.note_id, ObsidianFileORM.relative_path)
-        )
-        return tuple((note_id, path) for note_id, path in rows.all())
 
     async def list_incremental_document_states(
         self,

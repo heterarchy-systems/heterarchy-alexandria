@@ -14,6 +14,8 @@ from typing import Protocol
 
 import anyio
 import pytest
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
@@ -56,6 +58,7 @@ class _RaceWideningRepository(ObsidianMemoryCompactRepository):
         super().__init__(
             vault_path=vault_path,
             relative_dir="Alexandria/Memory Compacts",
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         )
         self._create_gate = create_gate
 
@@ -95,12 +98,14 @@ def _payload(*, reverse_sources: bool) -> MemoryCompactCreate:
             source_id=source_id,
             title=f"Context {source_id}",
             detail_path=f"/memory/contexts/{source_id}",
+            source_hash=None,
         )
         for source_id in ("ctx-a", "ctx-b")
     ]
     if reverse_sources:
         source_refs.reverse()
-    return MemoryCompactCreate(
+    return build(
+        MemoryCompactCreate,
         project="heterarchy-alexandria",
         covered_from=datetime(2026, 8, 1, tzinfo=UTC),
         covered_to=datetime(2026, 8, 10, tzinfo=UTC),
@@ -192,6 +197,7 @@ def test_identical_compact_creation_completes_at_high_same_loop_concurrency(
                 repository=ObsidianMemoryCompactRepository(
                     vault_path=vault_path,
                     relative_dir="Alexandria/Memory Compacts",
+                    index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
                 ),
                 source_reader=DeterministicCompactSourceReader(),
             )
@@ -321,6 +327,7 @@ def test_creation_guard_waits_for_cancelled_persistence_worker(
             repository=ObsidianMemoryCompactRepository(
                 vault_path=vault_path,
                 relative_dir="Alexandria/Memory Compacts",
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             ),
             source_reader=DeterministicCompactSourceReader(),
         )
@@ -328,6 +335,7 @@ def test_creation_guard_waits_for_cancelled_persistence_worker(
             repository=ObsidianMemoryCompactRepository(
                 vault_path=vault_path,
                 relative_dir="Alexandria/Memory Compacts",
+                index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
             ),
             source_reader=DeterministicCompactSourceReader(),
         )

@@ -12,6 +12,9 @@ from pathlib import Path
 from app.memory.infrastructure.repositories.memory_compacts.obsidian_markdown_path_policy import (
     resolve_base_dir,
 )
+from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
+    create_directory_durably,
+)
 from app.shared.infrastructure.critical_task import run_critical_sync
 
 _CREATION_LOCK_NAME = ".memory-compact-creation.lock"
@@ -30,12 +33,7 @@ class MemoryCompactCreationLock:
     """
 
     def __init__(self, vault_path: str | Path, relative_dir: str | Path) -> None:
-        """Resolve the concept-owned lock beside canonical compact notes.
-
-        Args:
-            vault_path: Obsidian vault root path.
-            relative_dir: Relative folder for Memory Compact notes.
-        """
+        """Resolve the concept-owned lock beside canonical compact notes."""
         base_dir = resolve_base_dir(vault_path, relative_dir)
         self._path = base_dir / _CREATION_LOCK_NAME
         self._owner_task: asyncio.Task[None] | None = None
@@ -97,9 +95,6 @@ class MemoryCompactCreationLock:
     async def _acquire_without_cancellation_leak(self) -> int:
         """Open and lock the creation lock file without leaking descriptors on cancellation.
 
-        Returns:
-            Locked OS file descriptor for the creation lock file.
-
         Raises:
             asyncio.CancelledError: If the task is cancelled while opening or waiting for the lock.
             BaseException: If locking fails after opening the file descriptor.
@@ -107,11 +102,7 @@ class MemoryCompactCreationLock:
         descriptor: int | None = None
 
         def open_descriptor() -> int:
-            """Open the lock file descriptor and capture it for cancellation cleanup.
-
-            Returns:
-                Opened OS file descriptor.
-            """
+            """Open the lock file descriptor and capture it for cancellation cleanup."""
             nonlocal descriptor
             descriptor = self._open_descriptor()
             return descriptor
@@ -134,12 +125,8 @@ class MemoryCompactCreationLock:
             raise
 
     def _open_descriptor(self) -> int:
-        """Create parent directories and open the lock file descriptor.
-
-        Returns:
-            Opened read-write OS file descriptor.
-        """
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        """Create parent directories and open the lock file descriptor."""
+        create_directory_durably(self._path.parent)
         return os.open(self._path, os.O_CREAT | os.O_RDWR, 0o600)
 
 

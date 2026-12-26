@@ -32,7 +32,6 @@ class ObsidianVaultReindexService:
 
         Args:
             vault_service: Canonical vault lifecycle and reindex owner.
-            graph_projection_rebuild_service: PostgreSQL graph projection rebuild service.
         """
         self._vault_service = vault_service
         self._graph_projection_rebuild_service = graph_projection_rebuild_service
@@ -43,9 +42,6 @@ class ObsidianVaultReindexService:
         The underlying services each own their maintenance lease. Calling them
         sequentially here ensures the graph projection reads the fresh PostgreSQL index
         source after the vault reindex lock has been released.
-
-        Returns:
-            Combined vault-index and graph-projection rebuild report.
         """
         vault_index = await self._vault_service.reindex()
         graph_projection = await self._graph_projection_rebuild_service.rebuild()

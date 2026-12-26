@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from typing import Final
 
@@ -78,6 +79,28 @@ class VerifiedUpsertCheckpoints:
                 checkpoint,
                 _CHECKPOINT_ADAPTER,
             )
+        )
+
+    async def save_unknown(
+        self,
+        store: ObsidianCheckpointRunStore,
+        checkpoint_key: str,
+        intent: ObsidianVerifiedUpsertCheckpoint,
+        note: ObsidianNote | None,
+        warning: str,
+    ) -> None:
+        """Fence an unresolved outcome with the last observed source, if any."""
+        await self.save(
+            store=store,
+            checkpoint_key=checkpoint_key,
+            checkpoint=replace(
+                intent,
+                state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
+                note_id=None if note is None else note.note_id,
+                content_hash=None if note is None else note.content_hash,
+                version=None if note is None else self._mapper.note_version(note),
+                warnings=(warning,),
+            ),
         )
 
     async def save_completed(

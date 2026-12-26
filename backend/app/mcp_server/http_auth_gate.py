@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+from typing import Protocol
 
 from starlette.types import Scope
 
@@ -15,41 +16,38 @@ from app.mcp_server.type_validate.oauth.auth_contracts import (
     McpHttpAuthResult,
 )
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import (
-    McpAuthMode,
     OAuthBearerErrorCode,
 )
 
 
-class McpHttpAuthGate:
-    """Authorize public MCP HTTP requests with no-auth or OAuth2 Bearer mode."""
+# protocol-contract: structural-seam
+class McpHttpAuthGate(Protocol):
+    """Authorize one ASGI request before it reaches the mounted MCP server."""
 
-    def __init__(
-        self,
-        auth_mode: McpAuthMode,
-        verifier: OAuthBearerTokenVerifier | None = None,
-    ) -> None:
-        """Initialize McpHttpAuthGate state and dependencies.
+    async def authorize(self, scope: Scope) -> McpHttpAuthResult:
+        """Return the authorization decision for one ASGI scope."""
+        ...
 
-        Args:
-            auth_mode: Auth mode used by this operation.
-            verifier: Verifier used by this operation.
-        """
-        self._auth_mode = auth_mode
+
+class NoopMcpHttpAuthGate:
+    """Allow requests directly when no outer bearer-JWT gate applies."""
+
+    async def authorize(self, scope: Scope) -> McpHttpAuthResult:
+        """Permit every ASGI request without consulting an external verifier."""
+        del scope
+        return McpHttpAuthResult(allowed=True)
+
+
+class BearerJwtMcpHttpAuthGate:
+    """Authorize public MCP HTTP requests with a required OAuth2 JWT verifier."""
+
+    def __init__(self, verifier: OAuthBearerTokenVerifier) -> None:
         self._verifier = verifier
 
     async def authorize(self, scope: Scope) -> McpHttpAuthResult:
-        """Authorize one ASGI request before it reaches the MCP server.
-
-        Args:
-            scope: ASGI request scope.
-
-        Returns:
-            Authorization result.
-        """
-        if self._auth_mode is McpAuthMode.NONE or scope["type"] != "http":
+        """Authorize one ASGI HTTP request using a bearer JWT token."""
+        if scope["type"] != "http":
             return McpHttpAuthResult(allowed=True)
-        if self._verifier is None:
-            return self._deny(scope, OAuthBearerErrorCode.INVALID_REQUEST)
         token = _bearer_token(scope)
         if token is None:
             return self._deny(scope, OAuthBearerErrorCode.INVALID_REQUEST)
@@ -64,15 +62,6 @@ class McpHttpAuthGate:
         scope: Scope,
         error_code: OAuthBearerErrorCode,
     ) -> McpHttpAuthResult:
-        """Execute deny.
-
-        Args:
-            scope: Scope used by this operation.
-            error_code: Error code used by this operation.
-
-        Returns:
-            McpHttpAuthResult result produced by deny.
-        """
         return McpHttpAuthResult(
             allowed=False,
             status_code=HTTPStatus.UNAUTHORIZED,
@@ -82,14 +71,6 @@ class McpHttpAuthGate:
 
 
 def _bearer_token(scope: Scope) -> str | None:
-    """Execute bearer token.
-
-    Args:
-        scope: Scope used by this operation.
-
-    Returns:
-        str | None result produced by bearer token.
-    """
     headers = dict(scope.get("headers", []))
     raw_authorization = headers.get(b"authorization")
     if raw_authorization is None:
@@ -106,15 +87,6 @@ def _bearer_token(scope: Scope) -> str | None:
 
 
 def _www_authenticate(scope: Scope, error_code: OAuthBearerErrorCode) -> str:
-    """Execute www authenticate.
-
-    Args:
-        scope: Scope used by this operation.
-        error_code: Error code used by this operation.
-
-    Returns:
-        str result produced by www authenticate.
-    """
     metadata_url = f"{_request_origin(scope)}{MCP_OAUTH_PROTECTED_RESOURCE_PATH}"
     return (
         f'Bearer resource_metadata="{metadata_url}", '
@@ -124,14 +96,6 @@ def _www_authenticate(scope: Scope, error_code: OAuthBearerErrorCode) -> str:
 
 
 def _request_origin(scope: Scope) -> str:
-    """Execute request origin.
-
-    Args:
-        scope: Scope used by this operation.
-
-    Returns:
-        str result produced by request origin.
-    """
     headers = dict(scope.get("headers", []))
     forwarded_proto = _header_text(headers, b"x-forwarded-proto")
     forwarded_host = _header_text(headers, b"x-forwarded-host")
@@ -141,15 +105,6 @@ def _request_origin(scope: Scope) -> str:
 
 
 def _header_text(headers: dict[bytes, bytes], key: bytes) -> str | None:
-    """Execute header text.
-
-    Args:
-        headers: Headers used by this operation.
-        key: Key used by this operation.
-
-    Returns:
-        str | None result produced by header text.
-    """
     value = headers.get(key)
     if value is None:
         return None

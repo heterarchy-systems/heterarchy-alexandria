@@ -16,9 +16,6 @@ class IMemoryCompactQueryRepository(ABC):
     async def get(self, compact_id: str) -> MemoryCompact | None:
         """Read one compact by id.
 
-        Args:
-            compact_id: Memory Compact identifier.
-
         Returns:
             Matching compact, or None when absent.
         """
@@ -26,29 +23,17 @@ class IMemoryCompactQueryRepository(ABC):
     @abstractmethod
     async def list_compacts(
         self,
-        project: str | None = None,
-        status: MemoryCompactStatus | None = None,
-        covered_after: datetime | None = None,
-        covered_before: datetime | None = None,
+        project: str | None,
+        status: MemoryCompactStatus | None,
+        covered_after: datetime | None,
+        covered_before: datetime | None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[MemoryCompact], int]:
-        """List compacts and total count.
-
-        Args:
-            project: Project filter.
-            status: Lifecycle status filter.
-            covered_after: Coverage-overlap lower bound.
-            covered_before: Coverage-overlap upper bound.
-            limit: Maximum number of rows to return.
-            offset: Number of rows to skip.
-
-        Returns:
-            Page of compacts and total matching count.
-        """
+        """List compacts and total count."""
 
     @abstractmethod
-    async def current(self, project: str | None = None) -> MemoryCompact | None:
+    async def current(self, project: str | None) -> MemoryCompact | None:
         """Read the current compact for a project.
 
         Args:

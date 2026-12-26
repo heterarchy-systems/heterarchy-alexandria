@@ -12,16 +12,12 @@ type EmbeddingVector = tuple[float, ...]
 
 def normalize_embedding_vector(
     vector: Iterable[float | int],
-    expected_dimensions: int | None = None,
+    expected_dimensions: int | None,
 ) -> EmbeddingVector:
     """Normalize a finite embedding vector into an immutable tuple.
 
     Args:
-        vector: Ordered integer or floating-point values, normalized to floats.
         expected_dimensions: Required vector length when known.
-
-    Returns:
-        Finite immutable embedding values.
 
     Raises:
         ValueError: If the vector is empty, non-finite, or has the wrong size.

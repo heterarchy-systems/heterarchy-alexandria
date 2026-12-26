@@ -31,18 +31,10 @@ class IMemoryCompactCreationRepository(
 
         Args:
             project: Exact project scope, including the default ``None`` project.
-            status: Exact lifecycle status to inspect.
-
-        Returns:
-            Matching canonical Memory Compact entities in newest-first order.
         """
         raise NotImplementedError
 
     @abstractmethod
     def creation_guard(self) -> AbstractAsyncContextManager[None]:
-        """Coordinate one complete duplicate-check and create operation.
-
-        Returns:
-            Async context manager serializing creation for the canonical store.
-        """
+        """Coordinate one complete duplicate-check and create operation."""
         raise NotImplementedError

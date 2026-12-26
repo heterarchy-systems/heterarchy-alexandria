@@ -45,7 +45,6 @@ class ArtifactStaging:
 
         Args:
             directory: Session-owned trusted directory descriptor owner.
-            name: Random private staging directory name below the model cache.
             descriptor: Open staging directory descriptor transferred to this owner.
             signature: Directory entry evidence captured when it was opened.
         """
@@ -58,9 +57,6 @@ class ArtifactStaging:
     @contextmanager
     def create_file(self, name: str) -> Generator[BinaryIO]:
         """Create one fixed-name staged file and fsync it before closing.
-
-        Args:
-            name: Single staged asset filename.
 
         Yields:
             A binary stream owned by the staging context.
@@ -117,7 +113,6 @@ class ArtifactStaging:
         """Atomically create one no-clobber hard link into the blob directory.
 
         Args:
-            stage_name: Validated filename in this staging directory.
             blob_fd: Borrowed descriptor for the model blob directory.
             blob_name: Validated immutable content digest filename.
         """

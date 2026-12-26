@@ -186,7 +186,7 @@ curl -fsS \
 Create or update notes through `alexandria_verified_upsert` or `heterarchy-alexandria notes {create,update}`, and rebuild the index after manual vault edits:
 
 ```bash
-heterarchy-alexandria ops recover --reindex-vault
+heterarchy-alexandria ops recover
 ```
 
 ## 6. Core 5 MCP tools and CLI workflows
@@ -208,7 +208,7 @@ Raw note maintenance, safe moves, graph audits, and reindex workflows run throug
 The intended agent flow is:
 
 ```text
-context_brief / recall → read_note → verified_upsert / relate (or CLI notes / graph) → ops recover --reindex-vault if edited manually
+context_brief / recall → read_note → verified_upsert / relate (or CLI notes / graph) → ops recover if edited manually
 ```
 
 ## 7. Graph relation contract
@@ -256,5 +256,5 @@ Observed result:
 
 - Do not save raw secrets/API keys/tokens into Obsidian notes.
 - Treat Obsidian Markdown as canonical; PostgreSQL indexes and projections are rebuildable.
-- Resolve conflicts in Obsidian first, then run `POST /obsidian/index/rebuild` or `heterarchy-alexandria ops recover --reindex-vault`.
+- Resolve conflicts in Obsidian first, then run `POST /obsidian/index/rebuild` or `heterarchy-alexandria ops recover`.
 - Keep frontend/Next.js removed unless product direction explicitly changes.

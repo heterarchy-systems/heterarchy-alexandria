@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import tempfile
 from pathlib import Path
 from typing import Annotated, TypeVar
 
 from pydantic import Field, TypeAdapter, ValidationError
 
+from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
+    atomic_write_bytes,
+)
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianCheckpointRecoveryRequiredError,
 )
@@ -36,19 +37,11 @@ class ObsidianCheckpointRunStore:
     """Persist non-canonical checkpoint and receipt state outside the managed Markdown root."""
 
     def __init__(self, vault_path: Path) -> None:
-        """Initialize ObsidianCheckpointRunStore state and dependencies.
-
-        Args:
-            vault_path: Active Obsidian vault root path.
-        """
         # Preserve on-disk directory name backing 10,335 live vault checkpoint/receipt files.
         self._root = vault_path / ".alexandria" / "report-bundle-runs"
 
     def load(self, idempotency_key: str) -> JSONObject | None:
         """Load one checkpoint by an opaque idempotency key hash.
-
-        Args:
-            idempotency_key: Opaque operation key used to derive the checkpoint path.
 
         Returns:
             Decoded JSON object record, or None when the checkpoint file does not exist.
@@ -69,33 +62,10 @@ class ObsidianCheckpointRunStore:
         return value
 
     def save(self, idempotency_key: str, record: JSONObject) -> None:
-        """Atomically replace one credential-free operation checkpoint.
-
-        Args:
-            idempotency_key: Opaque operation key used to derive the checkpoint path.
-            record: JSON-serializable checkpoint payload.
-        """
-        self._root.mkdir(parents=True, exist_ok=True)
-        destination = self._path(idempotency_key)
-        descriptor, temporary_name = tempfile.mkstemp(
-            dir=self._root,
-            prefix=f".{destination.stem}.",
-            suffix=".tmp",
+        """Atomically replace one credential-free operation checkpoint."""
+        atomic_write_bytes(
+            path=self._path(idempotency_key), content=dumps_pretty_json(record)
         )
-        temporary = Path(temporary_name)
-        try:
-            with os.fdopen(fd=descriptor, mode="wb") as handle:
-                handle.write(dumps_pretty_json(record))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(src=temporary, dst=destination)
-            directory_descriptor = os.open(path=self._root, flags=os.O_RDONLY)
-            try:
-                os.fsync(directory_descriptor)
-            finally:
-                os.close(directory_descriptor)
-        finally:
-            temporary.unlink(missing_ok=True)
 
     def load_typed(
         self,
@@ -108,7 +78,6 @@ class ObsidianCheckpointRunStore:
         durable recovery and can never be treated as fresh mutation admission.
 
         Args:
-            idempotency_key: Opaque operation key used for the checkpoint path.
             adapter: Pydantic adapter for the operation-owned checkpoint type.
 
         Returns:
@@ -148,8 +117,6 @@ class ObsidianCheckpointRunStore:
         """Serialize one typed checkpoint through its explicit adapter.
 
         Args:
-            idempotency_key: Opaque operation key used for the checkpoint path.
-            record: Typed operation checkpoint.
             adapter: Pydantic adapter for the operation-owned checkpoint type.
         """
         encoded = adapter.dump_python(record, mode="json")

@@ -42,22 +42,14 @@ class SourceProbe:
     exists: bool
     root_exists: bool
     readable: bool
-    warning: str | None = None
+    warning: str | None
 
 
 def vault_snapshot_from_probe(
     location: ObsidianVaultLocation,
     probe: SourceProbe,
 ) -> OperationalVaultSnapshot:
-    """Build source evidence with unknown metadata counts.
-
-    Args:
-        location: Configured Obsidian vault location.
-        probe: Bounded source-directory availability probe result.
-
-    Returns:
-        Vault snapshot with unknown metadata counts.
-    """
+    """Build source evidence with unknown metadata counts."""
     return OperationalVaultSnapshot(
         exists=probe.exists,
         readable=probe.readable,
@@ -77,11 +69,7 @@ async def probe_vault_source(
     """Probe the configured vault source directory and build a vault snapshot.
 
     Args:
-        obsidian_vault: Obsidian readiness port providing vault location.
         vault_status: Optional indexed vault status when reachable.
-
-    Returns:
-        Tuple of vault snapshot, index errors, and optional source warning code.
     """
     if vault_status is None:
         try:
@@ -116,14 +104,7 @@ async def probe_vault_source(
 
 
 async def probe_source_location(location: ObsidianVaultLocation) -> SourceProbe:
-    """Probe one source directory through the bounded framework worker lane.
-
-    Args:
-        location: Configured Obsidian vault location.
-
-    Returns:
-        Bounded source-directory availability probe result.
-    """
+    """Probe one source directory through the bounded framework worker lane."""
     return await anyio.to_thread.run_sync(
         partial(_probe_source_location_sync, location),
         limiter=anyio.to_thread.current_default_thread_limiter(),
@@ -131,14 +112,7 @@ async def probe_source_location(location: ObsidianVaultLocation) -> SourceProbe:
 
 
 def _probe_source_location_sync(location: ObsidianVaultLocation) -> SourceProbe:
-    """Read at most one directory entry to prove source availability.
-
-    Args:
-        location: Configured Obsidian vault location.
-
-    Returns:
-        Bounded source-directory availability probe result.
-    """
+    """Read at most one directory entry to prove source availability."""
     try:
         vault = resolve_vault_path(location.vault_path)
         root = resolve_note_path(vault, location.alexandria_root)
@@ -173,15 +147,11 @@ def _probe_source_location_sync(location: ObsidianVaultLocation) -> SourceProbe:
             readable=False,
             warning=OperationalReadinessWarningCode.SOURCE_UNREADABLE.value,
         )
-    return SourceProbe(exists=True, root_exists=True, readable=True)
+    return SourceProbe(exists=True, root_exists=True, readable=True, warning=None)
 
 
 def unknown_rag_health() -> RagDependencyHealth:
-    """Return typed RAG diagnostics without asserting healthy or empty state.
-
-    Returns:
-        Degraded RAG dependency health fallback.
-    """
+    """Return typed RAG diagnostics without asserting healthy or empty state."""
     return RagDependencyHealth(
         fts=RagHealthState.DEGRADED,
         vector=RagHealthState.DEGRADED,

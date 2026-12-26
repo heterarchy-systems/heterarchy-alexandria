@@ -6,12 +6,15 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
+from app.memory.domain.event_enum.context_enums import ContextKind, MemoryFunction
 from app.memory.domain.types.context_payload_types import ContextProvenancePayload
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_service import (
     ObsidianVerifiedUpsertService,
@@ -23,10 +26,10 @@ from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
 )
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
+    LogicalIdentitySelector,
     ObsidianVerifiedProjectionStatus,
     ObsidianVerifiedUpsertOperation,
     ObsidianVerifiedUpsertRequest,
-    ObsidianVerifiedUpsertSelector,
 )
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
@@ -43,11 +46,15 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
-from app.shared.exceptions.obsidian_exceptions import ObsidianWriteConflictError
+from app.shared.exceptions.obsidian_exceptions import (
+    ObsidianIdempotencyConflictError,
+    ObsidianIdentityConflictError,
+    ObsidianWriteConflictError,
+)
 from app.shared.infrastructure.database import Database
 from app.shared.infrastructure.postgres_advisory_lock import PostgresAdvisoryLock
 
@@ -93,7 +100,7 @@ def _real_service(
             namespace="heterarchy-alexandria:test-verified-upsert",
         )
     )
-    obsidian = create_obsidian_runtime(
+    obsidian = create_test_obsidian_runtime(
         repository=repository,
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
@@ -128,9 +135,7 @@ def test_verified_upsert_real_markdown_postgres_replay_and_cas(
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_path = tmp_path / "real-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
@@ -161,6 +166,160 @@ def test_verified_upsert_real_markdown_postgres_replay_and_cas(
     anyio.run(scenario)
 
 
+def test_verified_upsert_dated_context_preserves_edition(tmp_path: Path) -> None:
+    """Dated Context replay is stable and CAS cannot replace its edition."""
+
+    async def scenario() -> None:
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        session = database.session()
+        vault_path = tmp_path / "dated-context-vault"
+        (vault_path / "Alexandria").mkdir(parents=True)
+        try:
+            service, obsidian = _real_service(database, session, vault_path)
+            dated = replace(
+                _request(key="dated-create", body="fact"),
+                alexandria_type=AlexandriaNoteType.CONTEXT,
+                available_at=datetime(2026, 9, 8, 12, tzinfo=UTC),
+                context_kind=ContextKind.BUG_ROOT_CAUSE,
+                memory_function=MemoryFunction.EXPERIENTIAL,
+            )
+            created = await service.upsert(dated)
+            replay = await service.upsert(
+                replace(dated, idempotency_key="dated-replay")
+            )
+            with pytest.raises(ObsidianIdempotencyConflictError):
+                await service.upsert(
+                    replace(dated, memory_function=MemoryFunction.PROCEDURAL)
+                )
+            with pytest.raises(ObsidianWriteConflictError, match="distinct identity"):
+                await service.upsert(
+                    replace(
+                        dated,
+                        idempotency_key="dated-cas-edit",
+                        body="changed",
+                        expected_content_hash=created.content_hash,
+                    )
+                )
+            # A separate edition can legitimately have byte-identical content.
+            repeat = await service.upsert(
+                replace(
+                    dated,
+                    identity=replace(dated.identity, edition="final"),
+                    idempotency_key="dated-final",
+                )
+            )
+            assert repeat.note_id != created.note_id
+            rebuilt = await obsidian.vault.reindex()
+            assert rebuilt.files_seen == 2 and not rebuilt.error_details
+            assert (
+                await obsidian.notes.reader.read_note(note_id=repeat.note_id)
+            ).frontmatter["edition"] == "final"
+            note = await obsidian.notes.reader.read_note(note_id=created.note_id)
+        finally:
+            await session.close()
+            await database.shutdown()
+
+        assert created.operation is ObsidianVerifiedUpsertOperation.CREATED
+        assert replay.operation is ObsidianVerifiedUpsertOperation.IDEMPOTENT_REPLAY
+        assert note.body.strip() == "fact"
+        assert note.frontmatter["available_at"] == "2026-09-08T12:00:00+00:00"
+        assert note.frontmatter["memory_function"] == "EXPERIENTIAL"
+        assert note.frontmatter["context_kind"] == "BUG_ROOT_CAUSE"
+
+    anyio.run(scenario)
+
+
+def test_verified_upsert_rejects_private_project_identity_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Project upserts refuse private owners and restricted visibility safely."""
+
+    async def scenario() -> None:
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        session = database.session()
+        vault_path = tmp_path / "private-context-vault"
+        (vault_path / "Alexandria").mkdir(parents=True)
+        try:
+            service, obsidian = _real_service(database, session, vault_path)
+            created = await service.upsert(
+                _request(key="private-seed", body="private-source-body")
+            )
+            note = await obsidian.notes.reader.read_note(note_id=created.note_id)
+            private_values = (
+                ("workspace_id", "other-workspace"),
+                ("visibility", "USER"),
+                ("visibility", False),
+            )
+            for field_name, field_value in private_values:
+                private_note = replace(
+                    note,
+                    frontmatter={**note.frontmatter, field_name: field_value},
+                )
+
+                async def read_private_note(
+                    _resolution: object,
+                    note: ObsidianNote = private_note,
+                ) -> ObsidianNote:
+                    return note
+
+                monkeypatch.setattr(
+                    service._readback,
+                    "read_existing_for_resolution",
+                    read_private_note,
+                )
+                with pytest.raises(ObsidianIdentityConflictError) as conflict:
+                    await service.upsert(
+                        _request(
+                            key=f"private-{field_name}-{field_value}",
+                            body="private-source-body",
+                        )
+                    )
+                assert "private-source-body" not in str(conflict.value)
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    anyio.run(scenario)
+
+
+def test_verified_upsert_over_a_context_conflicts_on_first_call_and_retry(
+    tmp_path: Path,
+) -> None:
+    """A type conflict leaves no checkpoint that would turn the retry into recovery."""
+
+    async def scenario() -> None:
+        database = Database(
+            database_url=os.environ["DATABASE_URL"],
+        )
+        session = database.session()
+        vault_path = tmp_path / "context-vault"
+        (vault_path / "Alexandria").mkdir(parents=True)
+        try:
+            service, obsidian = _real_service(database, session, vault_path)
+            context = await service.upsert(
+                replace(
+                    _request(key="context", body="fact"),
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                )
+            )
+            retype = _request(
+                key="retype", body="changed", expected=context.content_hash
+            )
+            for _ in range(2):
+                with pytest.raises(ObsidianIdentityConflictError):
+                    await service.upsert(retype)
+            retained = await obsidian.notes.reader.read_note(context.note_id)
+        finally:
+            await session.close()
+            await database.shutdown()
+
+        assert retained.alexandria_type is AlexandriaNoteType.CONTEXT
+        assert retained.content_hash == context.content_hash
+
+    anyio.run(scenario)
+
+
 def test_verified_upsert_real_postgres_lock_serializes_distinct_retries(
     tmp_path: Path,
 ) -> None:
@@ -169,9 +328,7 @@ def test_verified_upsert_real_postgres_lock_serializes_distinct_retries(
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session_a = database.session()
         session_b = database.session()
         vault_path = tmp_path / "concurrent-vault"
@@ -207,9 +364,7 @@ def test_verified_upsert_unknown_outcome_source_deletion_blocks_retry(
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_path = tmp_path / "recovery-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
@@ -250,16 +405,14 @@ def test_verified_upsert_fsync_failure_keeps_source_outcome_unknown(
         if path.name in {"ETH", "09"}:
             raise OSError(f"directory fsync failed after atomic replace: {path}")
 
-    monkeypatch.setattr(atomic_markdown_write, "_sync_directory", fail_directory_sync)
+    monkeypatch.setattr(atomic_markdown_write, "sync_directory", fail_directory_sync)
 
     async def scenario() -> tuple[
         ObsidianVerifiedProjectionStatus, bool, tuple[str, ...], bool
     ]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_path = tmp_path / "fsync-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
@@ -303,9 +456,7 @@ def test_verified_upsert_verify_reads_real_source_without_mutation_lease(
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_path = tmp_path / "verify-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
@@ -313,7 +464,7 @@ def test_verified_upsert_verify_reads_real_source_without_mutation_lease(
             service, _ = _real_service(database, session, vault_path)
             await service.upsert(_request(key="verify-1", body="fact"))
             result = await service.verify(
-                ObsidianVerifiedUpsertSelector(
+                LogicalIdentitySelector(
                     identity=ObsidianLogicalIdentity(
                         project="Project",
                         report="Morning Read",
@@ -346,9 +497,7 @@ def test_verified_upsert_readback_accepts_redacted_body_but_rejects_real_drift(
     async def scenario() -> tuple[str, str]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_path = tmp_path / "redaction-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
