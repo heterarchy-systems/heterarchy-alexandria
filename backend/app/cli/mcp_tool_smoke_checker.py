@@ -28,7 +28,9 @@ class McpToolSmokeChecker:
         required_inputs: Sequence[str] = (),
     ) -> None:
         self._settings = settings
-        self._endpoint = mcp_url or f"{settings.base_url.rstrip('/')}/mcp"
+        endpoint = mcp_url or f"{settings.base_url.rstrip('/')}/mcp"
+        # Older setup examples used /mcp/ which redirects on POST.
+        self._endpoint = endpoint[:-1] if endpoint.endswith("/mcp/") else endpoint
         self._required_tools = tuple(required_tools)
         self._required_inputs = tuple(required_inputs)
 

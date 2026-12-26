@@ -134,6 +134,9 @@ def test_cli_smoke_distinguishes_missing_inputs_without_calling_tools(
     ]
 
     def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/mcp/":
+            return httpx.Response(307, headers={"Location": "/mcp"})
+        assert request.url.path == "/mcp"
         method = loads_json(request.content.decode())["method"]
         calls.append(method)
         if method == "initialize":
@@ -159,7 +162,7 @@ def test_cli_smoke_distinguishes_missing_inputs_without_calling_tools(
     assert cli.main(base) == 0
     assert loads_json(capsys.readouterr().out) == {
         "ok": True,
-        "mcp_url": "http://backend:8000/mcp/",
+        "mcp_url": "http://backend:8000/mcp",
         "tool_count": 3,
         "required_tools": ["brief"],
         "missing_tools": [],

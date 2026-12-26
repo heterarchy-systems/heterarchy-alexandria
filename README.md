@@ -21,7 +21,7 @@
 Obsidian Markdown  → human-editable source of truth (canonical notes)
 PostgreSQL 17      → lexical/pgvector indexes, graph rows, compacts, OAuth, maintenance queue
 Rust native core   → deterministic chunking, hashing, graph compute, retrieval kernel, FastEmbed
-FastAPI + MCP      → Core 5 agent memory tools (/mcp/) + operator REST/CLI on 127.0.0.1:8000
+FastAPI + MCP      → Core 5 agent memory tools (/mcp) + operator REST/CLI on 127.0.0.1:8000
 ```
 
 ---
@@ -29,7 +29,7 @@ FastAPI + MCP      → Core 5 agent memory tools (/mcp/) + operator REST/CLI on 
 ## Architecture at a Glance
 
 - **Two-service runtime**: `alexandria-postgres` (PostgreSQL + pgvector) and `alexandria-backend` (FastAPI + Streamable HTTP MCP + in-process maintenance worker). No external cache or message broker is required.
-- **Core 5 MCP tools** (`POST /mcp/`): narrow, high-signal interface for agents.
+- **Core 5 MCP tools** (`POST /mcp`): narrow, high-signal interface for agents.
   - `alexandria_context_brief` — bounded hybrid retrieval brief
   - `alexandria_recall` — multi-scope / project-isolated recall
   - `alexandria_read_note` — exact note or raw Markdown read
@@ -109,7 +109,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 Configure `SERVICE_MCP_AUTH_MODE` in `module_setting_envs/mcp_settings.env`:
 
-1. **`none` (default, localhost only)**: direct access at `http://127.0.0.1:8000/mcp/` without bearer tokens.
+1. **`none` (default, localhost only)**: direct access at `http://127.0.0.1:8000/mcp` without bearer tokens.
 2. **`local_oauth2` (public HTTPS with local browser approval)**: built-in OAuth 2.1 Authorization Code + PKCE server.
    - Set `SERVICE_MCP_LOCAL_APPROVAL_KEY`, `SERVICE_SECRET_ENCRYPTION_KEY`, `SERVICE_MCP_OAUTH_ISSUER`, and `SERVICE_MCP_OAUTH_RESOURCE`.
    - Open `http://127.0.0.1:8000/connect` locally to generate a one-time pairing code when approving a remote MCP client (e.g., ChatGPT).

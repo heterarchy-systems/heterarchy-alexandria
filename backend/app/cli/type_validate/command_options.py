@@ -23,7 +23,7 @@ McpUrlOption = Annotated[
     str | None,
     typer.Option(
         "--mcp-url",
-        help="MCP endpoint URL. Defaults to ALEXANDRIA_API_URL + /mcp/.",
+        help="MCP endpoint URL. Defaults to ALEXANDRIA_API_URL + /mcp.",
     ),
 ]
 RequiredToolOption = Annotated[
