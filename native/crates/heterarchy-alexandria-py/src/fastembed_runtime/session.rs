@@ -150,7 +150,24 @@ impl<T> InferenceGate<T> {
 /// Provider-owned initialized multilingual-E5 inference session.
 #[pyclass(frozen, module = "heterarchy_alexandria_native")]
 pub(crate) struct MultilingualE5Session {
-    gate: InferenceGate<TextEmbedding>,
+    gate: Option<InferenceGate<TextEmbedding>>,
+}
+
+impl Drop for MultilingualE5Session {
+    fn drop(&mut self) {
+        // Freeing ORT weights takes hundreds of milliseconds. At interpreter shutdown
+        // try_attach can decline and the owned gate then drops with the closure.
+        let gate = self.gate.take();
+        let _ = Python::try_attach(|py| py.detach(move || drop(gate)));
+    }
+}
+
+impl MultilingualE5Session {
+    fn gate(&self) -> Result<&InferenceGate<TextEmbedding>, String> {
+        self.gate
+            .as_ref()
+            .ok_or_else(|| "embedding session already released".to_owned())
+    }
 }
 
 #[pymethods]
@@ -160,7 +177,7 @@ impl MultilingualE5Session {
         python
             .detach(|| {
                 validate_query_input(query_input)?;
-                self.gate.with_query(QUERY_LOCK_POISONED_ERROR, |model| {
+                self.gate()?.with_query(QUERY_LOCK_POISONED_ERROR, |model| {
                     infer_validated_query_input(model, query_input)
                 })
             })
@@ -180,7 +197,7 @@ impl MultilingualE5Session {
                     |preparation, batch_size| {
                         infer_prepared_batches_with_gate(
                             preparation,
-                            &self.gate,
+                            self.gate()?,
                             batch_size,
                             |model, inputs, size| model.embed(inputs, Some(size)).map_err(|_| ()),
                         )
@@ -428,7 +445,7 @@ pub(super) fn initialize_session(
                 .to_owned()
         })?;
     Ok(MultilingualE5Session {
-        gate: InferenceGate::new(model),
+        gate: Some(InferenceGate::new(model)),
     })
 }
 

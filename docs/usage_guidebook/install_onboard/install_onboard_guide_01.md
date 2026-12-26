@@ -36,7 +36,7 @@ heterarchy-alexandria compact readiness --project heterarchy-alexandria
 ## 확인
 
 ```bash
-heterarchy-alexandria mcp smoke-tools --mcp-url "$ALEXANDRIA_API_URL/mcp/"
+heterarchy-alexandria mcp smoke-tools --mcp-url "$ALEXANDRIA_API_URL/mcp"
 ```
 
 성공 기준:

@@ -12,7 +12,6 @@ base=alexandria-image-smoke-$$
 network=$base
 backend=$base-backend
 postgres=$base-postgres
-fixture=$(mktemp -d "$root/.alexandria-image-smoke.XXXXXX")
 cleanup() {
     local code=$?
     trap - EXIT
@@ -22,29 +21,20 @@ cleanup() {
     docker stop --time 10 "$backend" "$postgres" >/dev/null 2>&1 || true
     docker container rm --volumes "$backend" "$postgres" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
-    unlink "$fixture/settings"
-    rmdir "$fixture"
     exit "$code"
 }
 trap cleanup EXIT
 
 vector_enabled=${ALEXANDRIA_SMOKE_VECTOR_ENABLED:-false}
 model_cache_dir=${ALEXANDRIA_SMOKE_MODEL_CACHE_DIR:-}
-{
-    printf 'set -a\n'
-    for module in app vault mcp memory; do
-        cat "$root/module_setting_envs/${module}_settings.env.example"
-    done
-    cat <<SETTINGS
-DATABASE_URL=postgresql://postgres:smoke-only@postgres:5432/alexandria
-SERVICE_RAG_VECTOR_ENABLED=${vector_enabled}
-SERVICE_OBSIDIAN_VAULT_PATH=/tmp/vault
-SERVICE_APP_VERSION=0.0.0
-SERVICE_RUNTIME_REVISION=prior-secret-revision
-SERVICE_RUNTIME_BUILD_TIMESTAMP=prior-secret-timestamp
-set +a
-SETTINGS
-} > "$fixture/settings"
+mounts=()
+for module in app vault mcp memory; do
+    file="${module}_settings.env"
+    mounts+=(--mount "type=bind,source=$root/module_setting_envs/$file.example,target=/module_setting_envs/$file,readonly")
+done
+if [[ -n "$model_cache_dir" ]]; then
+    mounts+=(--mount "type=bind,source=$model_cache_dir,target=/app/.fastembed_cache,readonly")
+fi
 
 docker network create --internal "$network" >/dev/null
 docker run -d --name "$postgres" --network "$network" --network-alias postgres \
@@ -60,27 +50,13 @@ for attempt in {1..30}; do
 done
 [[ "$db_ready" == true ]]
 
-start_app() {
-    local -a mounts=(
-        --mount "type=bind,source=$fixture/settings,target=/run/secrets/settings,readonly"
-    )
-    if [[ -n "$model_cache_dir" ]]; then
-        mounts+=(--mount "type=bind,source=$model_cache_dir,target=/app/.fastembed_cache,readonly")
-    fi
-    # Mirror backend/Dockerfile CMD directly; the internal network has no egress
-    # so vector-enabled smoke runs must supply ALEXANDRIA_SMOKE_MODEL_CACHE_DIR.
-    docker run -d --pull=never --name "$1" --network "$network" \
-        "${mounts[@]}" \
-        --entrypoint /bin/sh "$image" -ec '
-            set -a
-            . /run/secrets/settings
-            set +a
-            mkdir -p /tmp/vault
-            /app/.venv/bin/alembic upgrade head
-            exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
-        ' >/dev/null
-}
-start_app "$backend"
+# Exercise the image CMD with file settings, as in Compose. Never source them as shell code.
+docker run -d --pull=never --name "$backend" --network "$network" \
+    "${mounts[@]}" --tmpfs /tmp/vault \
+    -e DATABASE_URL=postgresql://postgres:smoke-only@postgres:5432/alexandria \
+    -e SERVICE_RAG_VECTOR_ENABLED="$vector_enabled" \
+    -e SERVICE_OBSIDIAN_VAULT_PATH=/tmp/vault \
+    "$image" >/dev/null
 app_ready=false
 for attempt in {1..40}; do
     if docker exec "$backend" curl -fsS --max-time 3 http://127.0.0.1:8000/health/ready 2>/dev/null |
@@ -95,27 +71,36 @@ done
 
 revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
 timestamp=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.created"}}' "$image")
-docker exec "$backend" /bin/sh -ec 'tr "\000" "\n" </proc/1/environ' |
-    jq -Rse --arg version "$version" --arg revision "$revision" --arg timestamp "$timestamp" '
-        split("\n") | index("SERVICE_APP_VERSION=" + $version) != null and
-        index("SERVICE_RUNTIME_REVISION=" + $revision) != null and
-        index("SERVICE_RUNTIME_BUILD_TIMESTAMP=" + $timestamp) != null' >/dev/null
+docker exec -i "$backend" /app/.venv/bin/python - "$version" "$revision" "$timestamp" <<'PY'
+import sys
+from importlib.metadata import version
+
+from app.platform.config.app_config import AppConfig
+
+settings = AppConfig()
+assert version("heterarchy-alexandria") == sys.argv[1]
+assert settings.runtime_revision == sys.argv[2]
+assert settings.runtime_build_timestamp == sys.argv[3]
+PY
 
 job_id=$(docker exec "$backend" curl -fsS --max-time 10 \
     -H 'content-type: application/json' \
     -d '{"requested_by":"container-smoke","source_id":"image-smoke","limit":1}' \
     http://127.0.0.1:8000/operations/maintenance/embedding-reindex/jobs | jq -er '.job_id')
 
+request=$(jq -cn --arg id "$job_id" '{job_ids: [$id]}')
 for attempt in {1..45}; do
-    job=$(docker exec "$backend" curl -fsS --max-time 10 \
-        "http://127.0.0.1:8000/operations/maintenance/jobs/$job_id")
-    case "$(jq -er '.status' <<<"$job")" in
+    status=$(docker exec "$backend" curl -fsS --max-time 10 \
+        -H 'content-type: application/json' -d "$request" \
+        http://127.0.0.1:8000/operations/maintenance/jobs/batch-status |
+        jq -er --arg id "$job_id" '.jobs[] | select(.job_id == $id) | .status')
+    case "$status" in
         SUCCEEDED)
             printf 'Alexandria %s backend, PostgreSQL, release provenance and in-process job consumer verified.\n' "$version"
             exit 0
             ;;
         FAILED|DEAD_LETTER)
-            printf 'The smoke maintenance job failed: %s\n' "$job" >&2
+            printf 'The smoke maintenance job failed: %s\n' "$status" >&2
             exit 1
             ;;
     esac

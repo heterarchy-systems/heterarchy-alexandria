@@ -61,10 +61,11 @@ runtime_revision:
 		git rev-parse HEAD; \
 		exit 0; \
 	fi; \
+	hashes="$$(git ls-files --others --exclude-standard -- $$paths | git hash-object --stdin-paths)"; \
 	{ \
 		git rev-parse HEAD; \
 		git diff --binary HEAD -- $$paths; \
-		for path in $$untracked; do printf '%s\n' "$$path"; git hash-object "$$path"; done; \
+		printf '%s\n' "$$untracked" "$$hashes"; \
 	} | shasum -a 256 | awk '{print "worktree-" substr($$1, 1, 24)}'
 
 runtime_rebuild:

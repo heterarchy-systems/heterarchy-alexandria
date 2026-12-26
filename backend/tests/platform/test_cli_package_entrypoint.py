@@ -14,7 +14,9 @@ def test_cli_help_does_not_load_the_http_client_or_rich_stack() -> None:
             sys.executable,
             "-c",
             "import sys; from app.cli import main; code = main(['notes', '--help']); "
-            "heavy = sorted({'httpx', 'anyio', 'rich', 'pydantic_settings'} & set(sys.modules)); "
+            "heavy = sorted({'httpx', 'anyio', 'rich', 'pydantic_settings', "
+            "'app.mcp_server.server_runtime', 'app.mcp_server.tools.contexts.context_backend_gateway'} "
+            "& set(sys.modules)); "
             "print('HEAVY', heavy); raise SystemExit(code)",
         ],
         check=False,

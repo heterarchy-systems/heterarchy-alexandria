@@ -30,19 +30,6 @@ RUN cargo build \
 
 FROM python:3.14.7-slim-trixie AS runtime
 
-ARG ALEXANDRIA_BUILD_REVISION
-ARG ALEXANDRIA_BUILD_TIMESTAMP=unknown
-
-RUN case "${ALEXANDRIA_BUILD_REVISION}" in \
-        ""|unknown|unset|none) echo "ALEXANDRIA_BUILD_REVISION must identify the built source tree" >&2; exit 2 ;; \
-    esac
-
-LABEL org.opencontainers.image.revision=${ALEXANDRIA_BUILD_REVISION}
-LABEL org.opencontainers.image.created=${ALEXANDRIA_BUILD_TIMESTAMP}
-
-ENV SERVICE_RUNTIME_REVISION=${ALEXANDRIA_BUILD_REVISION} \
-    SERVICE_RUNTIME_BUILD_TIMESTAMP=${ALEXANDRIA_BUILD_TIMESTAMP}
-
 WORKDIR /app
 
 # Install uv without pip.
@@ -54,6 +41,8 @@ RUN apt-get update \
 ENV PATH="/root/.local/bin:$PATH"
 
 COPY backend/pyproject.toml backend/uv.lock* ./
+RUN uv sync --locked --no-dev --no-install-project
+
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/app ./app
 COPY backend/migrations ./migrations
@@ -66,5 +55,19 @@ RUN uv sync --locked --no-dev \
     && native_site="$('/app/.venv/bin/python' -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" \
     && mv /tmp/heterarchy_alexandria_native.so "${native_site}/heterarchy_alexandria_native.so" \
     && /app/.venv/bin/python -c "import heterarchy_alexandria_native as native; assert native.compute_contract_version() == 2"
+
+# Seal after installing dependencies so a new revision can reuse unchanged layers.
+ARG ALEXANDRIA_BUILD_REVISION
+ARG ALEXANDRIA_BUILD_TIMESTAMP=unknown
+
+RUN case "${ALEXANDRIA_BUILD_REVISION}" in \
+        ""|unknown|unset|none) echo "ALEXANDRIA_BUILD_REVISION must identify the built source tree" >&2; exit 2 ;; \
+    esac
+
+LABEL org.opencontainers.image.revision=${ALEXANDRIA_BUILD_REVISION}
+LABEL org.opencontainers.image.created=${ALEXANDRIA_BUILD_TIMESTAMP}
+
+ENV SERVICE_RUNTIME_REVISION=${ALEXANDRIA_BUILD_REVISION} \
+    SERVICE_RUNTIME_BUILD_TIMESTAMP=${ALEXANDRIA_BUILD_TIMESTAMP}
 
 CMD ["sh", "-c", "/app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000"]

@@ -143,7 +143,7 @@ PostgreSQL index and Rust graph compute path.
 The FastAPI app exposes Streamable HTTP MCP at:
 
 ```text
-http://127.0.0.1:8000/mcp/
+http://127.0.0.1:8000/mcp
 ```
 
 Configure the MCP client with that endpoint. The installed CLI exposes the

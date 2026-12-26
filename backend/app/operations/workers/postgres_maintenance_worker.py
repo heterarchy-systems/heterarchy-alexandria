@@ -8,10 +8,15 @@ import os
 import socket
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
+from time import monotonic
 
 from app.container import ApplicationContainer
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
+)
+from app.memory.infrastructure.providers.native_fastembed_embedding_provider import (
+    NativeFastEmbedEmbeddingProvider,
 )
 from app.operations.application.maintenance_job_queue import (
     MaintenanceQueueUnavailableError,
@@ -34,9 +39,13 @@ from app.platform.composition.operations import (
 )
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
 from app.platform.lifecycle.provider_resolution import resolve_provider
+from app.shared.infrastructure.critical_task import run_critical_sync
 from app.shared.infrastructure.database import Database
 
 logger = logging.getLogger(__name__)
+
+# Keep the separate indexing model warm across bursts without pinning it overnight.
+_MODEL_IDLE_SECONDS = 300
 
 
 @asynccontextmanager
@@ -118,6 +127,7 @@ async def _worker_loop(
         database: Shared PostgreSQL coordinator for job execution scopes.
     """
     lease_owner = f"{socket.gethostname()}-{os.getpid()}-{worker_index}"
+    last_job_end: float | None = None
     while not stop_event.is_set():
         wakeup_event.clear()
         try:
@@ -144,7 +154,19 @@ async def _worker_loop(
                 await _interruptible_sleep(
                     stop_event, min(config.poll_interval_seconds, 2.0)
                 )
+            finally:
+                last_job_end = monotonic()
             continue
+        if (
+            last_job_end is not None
+            and monotonic() - last_job_end >= _MODEL_IDLE_SECONDS
+        ):
+            provider = container.maintenance_memory.embedding_provider()
+            if isinstance(provider, NativeFastEmbedEmbeddingProvider):
+                await run_critical_sync(
+                    partial(provider.release_idle_session, last_job_end)
+                )
+            last_job_end = None
         await _wait_for_wakeup_or_stop(
             stop_event=stop_event,
             wakeup_event=wakeup_event,

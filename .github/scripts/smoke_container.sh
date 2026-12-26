@@ -28,7 +28,7 @@ assert_label org.opencontainers.image.version "$expected_version"
 assert_label org.opencontainers.image.revision "$expected_revision"
 assert_label org.opencontainers.image.created "$expected_created"
 
-docker run --rm --pull=never --platform linux/arm64 \
+docker run --rm -i --pull=never --platform linux/arm64 \
   --entrypoint /app/.venv/bin/python \
   "$image_ref" - "$expected_version" "$expected_revision" <<'PY'
 import hashlib
