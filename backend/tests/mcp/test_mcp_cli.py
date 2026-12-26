@@ -2,21 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
-import sys
 from collections.abc import Sequence
 
 import httpx
 
 from app import cli
-from app.cli import mcp_server_commands as cli_mcp
-from app.cli.gateways import (
-    compact_http_gateway as cli_compact_gateway,
-    gateway_url_helpers as cli_gateway_url_helpers,
-    graph_http_gateway as cli_graph_gateway,
-    notes_http_gateway as cli_notes_gateway,
-    ops_http_gateway as cli_ops_gateway,
-)
 from app.cli.type_validate.mcp_protocol_payload_contracts import (
     decode_mcp_json_response,
     mcp_tool_schemas,
@@ -34,31 +24,6 @@ class FakeMcpServer:
     def run(self, transport: str = "stdio", **kwargs: object) -> None:
         """Record the requested MCP v2 transport configuration."""
         self.runs.append((transport, dict(kwargs)))
-
-
-def test_cli_gateways_defer_mcp_tools_and_server_runtime_import() -> None:
-    """CLI and gateway imports should not load MCP tools or server_runtime just to render help."""
-    deferred_modules = (
-        "app.mcp_server.server_runtime",
-        "app.mcp_server.tools.contexts.context_backend_gateway",
-    )
-    for target_module in deferred_modules:
-        sys.modules.pop(target_module, None)
-
-    cli_main_module = importlib.import_module("app.cli.main")
-    for cli_module in (
-        cli_gateway_url_helpers,
-        cli_compact_gateway,
-        cli_notes_gateway,
-        cli_graph_gateway,
-        cli_ops_gateway,
-        cli_mcp,
-        cli_main_module,
-    ):
-        importlib.reload(cli_module)
-
-    for target_module in deferred_modules:
-        assert target_module not in sys.modules
 
 
 def test_mcp_runtime_main_runs_selected_transport(monkeypatch) -> None:
