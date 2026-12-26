@@ -246,7 +246,7 @@ mod tests {
     fn adapter_selects_a_small_title_relevant_graph_candidate_set() {
         let payload = br#"{
             "contract_version":1,
-            "graph_compute_version":1,
+            "graph_compute_version":2,
             "projection":{
                 "nodes":[
                     {"note_id":"seed","relative_path":"Contexts/seed.md","alexandria_type":"context","title":"Migration Plan","status":"active","project":null},
@@ -289,7 +289,7 @@ mod tests {
     fn adapter_reads_related_notes_and_context_evidence_with_strict_versions() {
         let payload = br#"{
             "contract_version":1,
-            "graph_compute_version":1,
+            "graph_compute_version":2,
             "projection":{
                 "nodes":[
                     {"note_id":"source","relative_path":"Contexts/source.md","alexandria_type":"context","title":"Source","status":"active","project":null},
@@ -312,7 +312,7 @@ mod tests {
             Err(error) => unreachable!("graph projection read emitted invalid JSON: {error}"),
         };
         assert_eq!(decoded["contract_version"], 1);
-        assert_eq!(decoded["graph_compute_version"], 1);
+        assert_eq!(decoded["graph_compute_version"], 2);
         assert_eq!(decoded["related_notes"][0]["direction"], "outgoing");
         assert_eq!(decoded["related_notes"][0]["score"], 1.0);
         assert_eq!(decoded["context_evidence"][0]["signal"], "resume_path");
@@ -323,7 +323,7 @@ mod tests {
     fn adapter_rejects_projection_read_unknown_fields_and_versions() {
         let payload = br#"{
             "contract_version":1,
-            "graph_compute_version":1,
+            "graph_compute_version":2,
             "projection":{"nodes":[],"edges":[]},
             "related_note_id":null,
             "limit":1,
@@ -337,7 +337,7 @@ mod tests {
 
         let version_payload = br#"{
             "contract_version":1,
-            "graph_compute_version":2,
+            "graph_compute_version":1,
             "projection":{"nodes":[],"edges":[]},
             "related_note_id":null,
             "limit":1,
@@ -346,6 +346,6 @@ mod tests {
         let Err(version_error) = compute_graph_projection_read_payload(version_payload) else {
             unreachable!("unknown graph projection read version must fail");
         };
-        assert!(version_error.contains("expected graph compute version 1, found 2"));
+        assert!(version_error.contains("expected graph compute version 2, found 1"));
     }
 }

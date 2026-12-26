@@ -55,7 +55,7 @@ class ContextRecord:
     archived_at: datetime | None
     access_count: int
     is_archived: bool
-    memory_function: MemoryFunction | None = None
+    memory_function: MemoryFunction | None
 
     def __post_init__(self) -> None:
         """Normalize mutable collection inputs to immutable read-model values."""
@@ -102,8 +102,9 @@ class ContextSearchMatch:
     fts_score: float | None
     vector_score: float | None
     why_retrieved: str
-    graph_score: float | None = None
+    graph_score: float | None
     graph_evidence: tuple[ContextGraphEvidence, ...] = field(default_factory=tuple)
+    title_match: bool = False
 
     def __post_init__(self) -> None:
         """Normalize graph evidence to an immutable tuple."""
@@ -174,6 +175,7 @@ class ContextPack:
     warnings: tuple[str, ...]
     recall_scopes: tuple[ContextScope, ...]
     matches: tuple[ContextSearchMatch, ...]
+    title_candidates_truncated: bool = False
 
     def __post_init__(self) -> None:
         """Normalize context-pack collections to immutable values."""

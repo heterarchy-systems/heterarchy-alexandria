@@ -20,12 +20,6 @@ def stop_on_termination_signal(stop_event: asyncio.Event) -> Generator[None]:
     connections, so a worker that waits for it keeps consuming during the whole
     drain. The server's own handler is chained rather than replaced, so its
     shutdown sequence is unchanged.
-
-    Args:
-        stop_event: Event that tells the consumers to stop receiving.
-
-    Yields:
-        Control while the chained handlers are installed.
     """
     if threading.current_thread() is not threading.main_thread():
         yield

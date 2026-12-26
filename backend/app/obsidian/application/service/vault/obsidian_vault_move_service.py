@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -27,6 +28,10 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianVaultMoveSkip,
     ObsidianVaultMoveVerification,
 )
+from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
+    create_directory_durably,
+    sync_directory,
+)
 from app.obsidian.infrastructure.markdown.paths import NOTE_SUFFIX, resolve_note_path
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
@@ -34,6 +39,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
+from app.shared.infrastructure.critical_task import run_critical_sync
 
 
 # protocol-contract: structural-seam
@@ -45,15 +51,7 @@ class ObsidianVaultSearchHook(Protocol):
         query: ObsidianSearchQuery,
         refresh: bool = True,
     ) -> list[ObsidianSearchHit]:
-        """Search indexed notes.
-
-        Args:
-            query: Query used by this operation.
-            refresh: Whether to refresh source state before the operation.
-
-        Returns:
-            list[ObsidianSearchHit] result produced by call.
-        """
+        """Search indexed notes."""
 
 
 class ObsidianVaultMoveService:
@@ -64,38 +62,27 @@ class ObsidianVaultMoveService:
         vault_config_store: ObsidianVaultConfigStore,
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
         search: ObsidianVaultSearchHook,
-        index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
-        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
+        index_maintenance_coordinator: IndexMaintenanceCoordinator,
+        on_chunks_mutated: Callable[[], Awaitable[None]],
     ) -> None:
         """Create the move service.
 
         Args:
-            vault_config_store: Runtime vault location provider.
-            reindex: Callback that rebuilds the Obsidian index.
             search: Callback that verifies indexed search after moves.
-            index_maintenance_coordinator: Shared source mutation ownership.
-            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
+            index_maintenance_coordinator: Required shared source mutation ownership.
+            on_chunks_mutated: Required hook invoked after chunk mutations.
         """
         self._vault_config_store = vault_config_store
         self._reindex = reindex
         self._search = search
-        self._index_maintenance_coordinator = (
-            index_maintenance_coordinator or IndexMaintenanceCoordinator()
-        )
+        self._index_maintenance_coordinator = index_maintenance_coordinator
         self._on_chunks_mutated = on_chunks_mutated
 
     async def plan(
         self,
         request: ObsidianVaultMovePlanRequest,
     ) -> ObsidianVaultMovePlan:
-        """Build a dry-run move plan without mutating the vault.
-
-        Args:
-            request: Requested safe moves.
-
-        Returns:
-            Safety-validated move plan.
-        """
+        """Build a dry-run move plan without mutating the vault."""
         vault_path = self._vault_config_store.current().vault_path
         moves: list[ObsidianVaultMoveCandidate] = []
         skipped: list[ObsidianVaultMoveSkip] = []
@@ -124,55 +111,56 @@ class ObsidianVaultMoveService:
         self,
         request: ObsidianVaultMoveApplyRequest,
     ) -> ObsidianVaultMoveReport:
-        """Safely apply a move plan, reindex, verify, and write reports.
-
-        Args:
-            request: Move application request.
-
-        Returns:
-            Markdown/JSON report metadata.
-        """
+        """Safely apply a move plan, reindex, verify, and write reports."""
         config = self._vault_config_store.current()
-        plan = await self.plan(ObsidianVaultMovePlanRequest(moves=request.moves))
         report_paths = vault_move_report_paths(
             vault_path=config.vault_path,
             alexandria_root=config.alexandria_root,
             request=request,
         )
         ensure_vault_move_report_available(report_paths)
-        moved: list[ObsidianVaultMoveApplied] = []
-        skipped = list(plan.skipped)
-        applicable_moves = _applicable_vault_moves(
-            vault_path=config.vault_path,
-            moves=plan.moves,
-            skipped=skipped,
-        )
-        source_roots: set[Path] = set()
-        for move in applicable_moves:
-            source = resolve_note_path(config.vault_path, move.source_path)
-            destination = resolve_note_path(config.vault_path, move.destination_path)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            source_roots.add(source.parent)
-            source.replace(destination)
-            moved.append(
-                ObsidianVaultMoveApplied(
-                    source_path=move.source_path,
-                    destination_path=move.destination_path,
-                    reason=move.reason,
-                )
-            )
         reindex_status = "skipped"
-        verification_hits = 0
-        if request.reindex:
-            result = await self._reindex()
-            reindex_status = "succeeded" if not result.errors else "failed"
-            if request.verification_query is not None:
-                hits = await self._search(
-                    ObsidianSearchQuery(query=request.verification_query, limit=10),
-                    refresh=False,
+        async with self._index_maintenance_coordinator.operation(
+            "obsidian_vault_move", wait=True
+        ):
+            plan = await self.plan(ObsidianVaultMovePlanRequest(moves=request.moves))
+            skipped = list(plan.skipped)
+            applicable_moves = _applicable_vault_moves(
+                vault_path=config.vault_path,
+                moves=plan.moves,
+                skipped=skipped,
+            )
+            try:
+                moved, blocked = await run_critical_sync(
+                    partial(_move_notes_durably, config.vault_path, applicable_moves)
                 )
-                verification_hits = len(hits)
-        if moved and self._on_chunks_mutated is not None:
+            except OSError:
+                # Some notes may already have their new path, so the index must follow.
+                if request.reindex:
+                    await self._reindex()
+                    await self._on_chunks_mutated()
+                raise
+            skipped.extend(blocked)
+            if request.reindex:
+                result = await self._reindex()
+                reindex_status = "succeeded" if not result.errors else "failed"
+        source_roots = {
+            resolve_note_path(config.vault_path, move.source_path).parent
+            for move in moved
+        }
+        verification_hits = 0
+        if request.reindex and request.verification_query is not None:
+            hits = await self._search(
+                ObsidianSearchQuery(
+                    query=request.verification_query,
+                    limit=10,
+                    alexandria_type=None,
+                    project=None,
+                ),
+                refresh=False,
+            )
+            verification_hits = len(hits)
+        if moved:
             await self._on_chunks_mutated()
         verification = ObsidianVaultMoveVerification(
             source_root_loose_notes_remaining=_loose_note_count(source_roots),
@@ -182,23 +170,70 @@ class ObsidianVaultMoveService:
         status = (
             "succeeded" if moved and not skipped else "partial" if moved else "failed"
         )
-        report_markdown_path, report_json_path = write_vault_move_report(
-            report_paths=report_paths,
-            status=status,
-            moved=tuple(moved),
-            skipped=tuple(skipped),
-            verification=verification,
+        report_markdown_path, report_json_path = await run_critical_sync(
+            partial(
+                write_vault_move_report,
+                report_paths=report_paths,
+                status=status,
+                moved=moved,
+                skipped=tuple(skipped),
+                verification=verification,
+            )
         )
         return ObsidianVaultMoveReport(
             status=status,
             hard_delete_performed=False,
-            moved=tuple(moved),
+            moved=moved,
             skipped=tuple(skipped),
             ambiguous=tuple(plan.ambiguous),
             verification=verification,
             report_markdown_path=report_markdown_path,
             report_json_path=report_json_path,
         )
+
+
+def _move_notes_durably(
+    vault_path: Path, moves: Sequence[ObsidianVaultMoveCandidate]
+) -> tuple[tuple[ObsidianVaultMoveApplied, ...], tuple[ObsidianVaultMoveSkip, ...]]:
+    """Rename notes, then sync the new names before the old names disappear.
+
+    Returns:
+        Moves that were renamed, and moves blocked by the vault as it is now.
+    """
+    moved: list[ObsidianVaultMoveApplied] = []
+    blocked: list[ObsidianVaultMoveSkip] = []
+    source_directories: set[Path] = set()
+    destination_directories: set[Path] = set()
+    for move in moves:
+        # Only a check right before the rename sees earlier moves of this batch.
+        issue = _move_safety_issue(vault_path=vault_path, move=_move_request(move))
+        if issue is not None:
+            blocked.append(issue)
+            continue
+        source = resolve_note_path(vault_path, move.source_path)
+        destination = resolve_note_path(vault_path, move.destination_path)
+        create_directory_durably(destination.parent)
+        source.replace(destination)
+        moved.append(
+            ObsidianVaultMoveApplied(
+                source_path=move.source_path,
+                destination_path=move.destination_path,
+                reason=move.reason,
+            )
+        )
+        source_directories.add(source.parent)
+        destination_directories.add(destination.parent)
+    for directory in (*destination_directories, *source_directories):
+        sync_directory(directory)
+    return tuple(moved), tuple(blocked)
+
+
+def _move_request(move: ObsidianVaultMoveCandidate) -> ObsidianVaultMoveRequest:
+    return ObsidianVaultMoveRequest(
+        source_path=move.source_path,
+        destination_path=move.destination_path,
+        reason=move.reason,
+    )
 
 
 def _move_safety_issue(
@@ -229,26 +264,19 @@ def _applicable_vault_moves(
     skipped: list[ObsidianVaultMoveSkip],
 ) -> list[ObsidianVaultMoveCandidate]:
     applicable: list[ObsidianVaultMoveCandidate] = []
-    seen_sources: set[str] = set()
-    seen_destinations: set[str] = set()
+    seen_sources: set[Path] = set()
+    seen_destinations: set[Path] = set()
     for move in moves:
-        request = ObsidianVaultMoveRequest(
-            source_path=move.source_path,
-            destination_path=move.destination_path,
-            reason=move.reason,
-        )
-        if move.source_path in seen_sources:
-            skipped.append(_move_skip(request, "duplicate_source"))
+        source = resolve_note_path(vault_path, move.source_path)
+        destination = resolve_note_path(vault_path, move.destination_path)
+        if source in seen_sources:
+            skipped.append(_move_skip(_move_request(move), "duplicate_source"))
             continue
-        if move.destination_path in seen_destinations:
-            skipped.append(_move_skip(request, "duplicate_destination"))
+        if destination in seen_destinations:
+            skipped.append(_move_skip(_move_request(move), "duplicate_destination"))
             continue
-        issue = _move_safety_issue(vault_path=vault_path, move=request)
-        if issue is not None:
-            skipped.append(issue)
-            continue
-        seen_sources.add(move.source_path)
-        seen_destinations.add(move.destination_path)
+        seen_sources.add(source)
+        seen_destinations.add(destination)
         applicable.append(move)
     return applicable
 

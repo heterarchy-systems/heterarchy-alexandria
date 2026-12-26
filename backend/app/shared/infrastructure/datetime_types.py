@@ -21,7 +21,6 @@ class UTCDateTime(TypeDecorator[datetime]):
     cache_ok = True
 
     def __init__(self) -> None:
-        """Initialize the type with timezone-aware SQLAlchemy storage metadata."""
         super().__init__(timezone=True)
 
     def process_bind_param(
@@ -30,10 +29,6 @@ class UTCDateTime(TypeDecorator[datetime]):
         dialect: Dialect,
     ) -> datetime | None:
         """Normalize outbound values and reject naive application datetimes.
-
-        Args:
-            value: Application datetime value being bound to SQL.
-            dialect: SQLAlchemy dialect executing the bind.
 
         Returns:
             UTC-aware datetime for storage, or None for nullable columns.
@@ -51,10 +46,6 @@ class UTCDateTime(TypeDecorator[datetime]):
         dialect: Dialect,
     ) -> datetime | None:
         """Restore inbound database values as UTC-aware datetimes.
-
-        Args:
-            value: Datetime value read from the database driver.
-            dialect: SQLAlchemy dialect that returned the value.
 
         Returns:
             UTC-aware datetime, or None for nullable columns.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 
 from app.mcp_server.backend_api_client import AlexandriaApiClient
-from app.platform.config.mcp_config import McpApiConfig
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.shared.serialization.orjson_codec import dumps_json
 from app.shared.types.extra_types import JSONValue
 
@@ -18,9 +18,6 @@ def make_mcp_client(
     Args:
         response_payload: JSON body returned for each request. Defaults to the
             generic successful response used by gateway contract tests.
-
-    Returns:
-        Client and its recorded backend requests.
     """
     calls: list[httpx.Request] = []
     payload = {"ok": True} if response_payload is None else response_payload

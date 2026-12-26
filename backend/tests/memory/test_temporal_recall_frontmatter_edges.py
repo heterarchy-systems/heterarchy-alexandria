@@ -31,6 +31,7 @@ from app.memory.domain.event_enum.context_enums import (
     ContextScope,
     ContextSourceType,
     ContextStorageStatus,
+    MemoryFunction,
     RagStrategy,
 )
 from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
@@ -45,16 +46,24 @@ class _UnusedTemporalSearchPort(ContextTemporalSearchPort):
     async def search(
         self,
         query: str,
+        *,
         strategy: RagStrategy = RagStrategy.HYBRID,
         limit: int = 10,
-        project: str | None = None,
-        kind: ContextKind | None = None,
-        include_scopes: list[ContextScope] | None = None,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
+        project: str | None,
+        kind: ContextKind | None,
+        include_scopes: list[ContextScope] | None,
+        workspace_id: str | None,
+        agent_id: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
+        prefer_memory_functions: list[MemoryFunction] | None,
+        created_after: datetime | None,
+        created_before: datetime | None,
+        report_period: str | None = None,
+        include_vector_candidates: bool = False,
+        known_at: datetime | None = None,
+        entity: str | None = None,
     ) -> ContextPack:
         del (
             query,
@@ -68,6 +77,10 @@ class _UnusedTemporalSearchPort(ContextTemporalSearchPort):
             user_id,
             session_id,
             include_lifecycle_statuses,
+            prefer_memory_functions,
+            created_after,
+            created_before,
+            entity,
         )
         raise AssertionError("apply_view must not execute a backend search")
 
@@ -108,6 +121,7 @@ def _context_match(
         archived_at=None,
         access_count=0,
         is_archived=False,
+        memory_function=None,
     )
     return ContextSearchMatch(
         context=context,
@@ -126,6 +140,7 @@ def _context_match(
         fts_score=0.9,
         vector_score=None,
         why_retrieved="fixture",
+        graph_score=None,
     )
 
 
@@ -178,6 +193,14 @@ def test_future_valid_to_remains_current_while_expired_valid_to_is_filtered() ->
             MemoryTemporalRecallRequest(
                 query="temporal policy",
                 mode=MemoryTemporalRecallMode.CURRENT,
+                as_of=None,
+                known_at=None,
+                project=None,
+                kind=None,
+                workspace_id=None,
+                agent_id=None,
+                user_id=None,
+                session_id=None,
             ),
         )
 
@@ -220,6 +243,14 @@ def test_frontmatter_relation_and_supersede_ids_never_double_prefix_obsidian() -
             MemoryTemporalRecallRequest(
                 query="temporal policy",
                 mode=MemoryTemporalRecallMode.ALL,
+                as_of=None,
+                known_at=None,
+                project=None,
+                kind=None,
+                workspace_id=None,
+                agent_id=None,
+                user_id=None,
+                session_id=None,
             ),
         )
 
@@ -255,6 +286,13 @@ def test_historical_recall_without_valid_from_enforces_recorded_at_cutoff() -> N
                 query="temporal policy",
                 mode=MemoryTemporalRecallMode.HISTORICAL,
                 as_of=as_of,
+                known_at=None,
+                project=None,
+                kind=None,
+                workspace_id=None,
+                agent_id=None,
+                user_id=None,
+                session_id=None,
             ),
         )
         return [item.match.context.id for item in result.matches]

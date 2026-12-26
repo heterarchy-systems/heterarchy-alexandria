@@ -66,9 +66,7 @@ class ArtifactPublisher:
         """Publish immutable blobs and links after all downloads validate.
 
         Args:
-            revision: Validated model commit revision for the snapshot directory.
             locations: Asset evidence captured before download and staging.
-            staged_assets: Validated staged files that still need publication.
             staging: Owner of staged files and their directory descriptor.
         """
         if not staged_assets:
@@ -79,6 +77,7 @@ class ArtifactPublisher:
         blob_directory = self._directory.open_directory_chain(
             ("blobs",),
             create=True,
+            expected=None,
         )
         if blob_directory is None:
             cache_error("model blob directory could not be created")
@@ -106,6 +105,7 @@ class ArtifactPublisher:
         snapshots = self._directory.open_directory_chain(
             ("snapshots",),
             create=True,
+            expected=None,
         )
         if snapshots is None:
             cache_error("snapshot directory could not be created")
@@ -114,6 +114,7 @@ class ArtifactPublisher:
             snapshot = self._directory.open_directory_chain(
                 ("snapshots", revision),
                 create=True,
+                expected=None,
             )
             if snapshot is None:
                 cache_error("snapshot revision directory could not be created")
@@ -133,6 +134,7 @@ class ArtifactPublisher:
                     parent = self._directory.open_directory_chain(
                         parent_components,
                         create=True,
+                        expected=None,
                     )
                     if parent is None:
                         cache_error("snapshot asset directory could not be created")
@@ -147,6 +149,7 @@ class ArtifactPublisher:
                             self._reader.stream_cached_asset(
                                 current,
                                 metadata=staged.metadata,
+                                sink=None,
                             )
                             continue
                         target = posixpath.relpath(
@@ -179,7 +182,6 @@ class ArtifactPublisher:
 
         Args:
             blob_fd: Borrowed descriptor for the model blob directory.
-            staged: Validated staged file and expected remote content identity.
         """
         entry = stat_child(blob_fd, staged.blob_name)
         if entry is None:

@@ -70,29 +70,19 @@ class ObsidianFtsBatchQuery:
 def build_obsidian_fts_query(
     query_text: str,
     limit: int,
-    alexandria_type: AlexandriaNoteType | None = None,
-    excluded_alexandria_types: Sequence[AlexandriaNoteType] | None = None,
-    excluded_statuses: list[str] | None = None,
-    included_statuses: list[str] | None = None,
-    excluded_path_prefixes: list[str] | None = None,
-    project: str | None = None,
-    tags: Sequence[str] | None = None,
+    alexandria_type: AlexandriaNoteType | None,
+    excluded_alexandria_types: Sequence[AlexandriaNoteType] | None,
+    included_statuses: list[str] | None,
+    excluded_path_prefixes: list[str] | None,
+    project: str | None,
+    tags: Sequence[str] | None,
     *,
-    extra_file_predicate: ColumnElement[bool] | None = None,
-    original_query_text: str | None = None,
+    extra_file_predicate: ColumnElement[bool] | None,
+    original_query_text: str | None,
 ) -> ObsidianFtsQuery | None:
     """Build a bound PostgreSQL full-text query from validated search input.
 
     Args:
-        query_text: User search text.
-        limit: Maximum number of ranked chunk matches.
-        alexandria_type: Optional note type filter.
-        excluded_alexandria_types: Note types to exclude.
-        excluded_statuses: Note statuses to exclude.
-        included_statuses: Note statuses to include.
-        excluded_path_prefixes: Vault path prefixes to exclude.
-        project: Optional project filter.
-        tags: Optional required tags.
         extra_file_predicate: Optional additional filter over ``obsidian_files``
             pushed into candidate selection and note scoring.
         original_query_text: Optional unreduced user query text used for exact
@@ -117,7 +107,6 @@ def build_obsidian_fts_query(
         parameters,
         alexandria_type,
         excluded_alexandria_types,
-        excluded_statuses,
         included_statuses,
         excluded_path_prefixes,
         project,
@@ -125,25 +114,14 @@ def build_obsidian_fts_query(
         extra_file_predicate,
     )
     alias_notes = _alias_notes_cte(file_conditions)
-    chunk_matches = (
-        select(
-            ObsidianChunkORM.id.label("chunk_id"),
-            ObsidianChunkORM.note_id.label("note_id"),
-            func.ts_rank_cd(ObsidianChunkORM.search_document, query).label(
-                "chunk_rank"
-            ),
-        )
-        .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-        .where(ObsidianChunkORM.search_document.op("@@")(query), *file_conditions)
-        .cte("obsidian_fts_chunk_matches")
-        .prefix_with("MATERIALIZED")
-    )
+    # Gate and score each distinct note once, even when many chunks match.
+    chunk_hit = ObsidianChunkORM.search_document.op("@@")(query)
     candidate_notes = union(
         select(ObsidianFileORM.note_id).where(
-            ObsidianFileORM.search_document.op("@@")(query), *file_conditions
+            ObsidianFileORM.search_document.op("@@")(query)
         ),
         select(alias_notes.c.note_id),
-        select(chunk_matches.c.note_id),
+        select(ObsidianChunkORM.note_id).where(chunk_hit),
     ).subquery("obsidian_fts_candidate_notes")
     note_scores = (
         select(ObsidianFileORM.note_id, *_note_score_columns(query, alias_notes))
@@ -153,14 +131,14 @@ def build_obsidian_fts_query(
         .cte("obsidian_fts_note_scores")
         .prefix_with("MATERIALIZED")
     )
-    rank = _combined_fts_rank(chunk_matches.c.chunk_rank, note_scores)
+    rank = _combined_fts_rank(
+        func.ts_rank_cd(ObsidianChunkORM.search_document, query), note_scores
+    )
     ranked_chunks = (
         select(ObsidianChunkORM.id, ObsidianChunkORM.note_id, rank)
-        .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
         .join(note_scores, note_scores.c.note_id == ObsidianChunkORM.note_id)
-        .outerjoin(chunk_matches, chunk_matches.c.chunk_id == ObsidianChunkORM.id)
-        .where(_chunk_eligible_clause(note_scores, chunk_matches))
-        .order_by(rank.desc())
+        .where(or_(note_scores.c.include_all_chunks.is_(True), chunk_hit))
+        .order_by(rank.desc(), ObsidianChunkORM.chunk_index, ObsidianChunkORM.note_id)
         .limit(bindparam("limit"))
     )
     return ObsidianFtsQuery(statement=ranked_chunks, parameters=parameters)
@@ -169,31 +147,15 @@ def build_obsidian_fts_query(
 def build_obsidian_fts_batch_query(
     query_texts: Sequence[str],
     limit: int,
-    alexandria_type: AlexandriaNoteType | None = None,
-    excluded_alexandria_types: Sequence[AlexandriaNoteType] | None = None,
-    excluded_statuses: list[str] | None = None,
-    included_statuses: list[str] | None = None,
-    excluded_path_prefixes: list[str] | None = None,
-    project: str | None = None,
-    tags: Sequence[str] | None = None,
-    *,
-    extra_file_predicate: ColumnElement[bool] | None = None,
-    original_query_text: str | None = None,
+    included_statuses: list[str],
+    excluded_path_prefixes: list[str],
+    extra_file_predicate: ColumnElement[bool],
+    original_query_text: str | None,
 ) -> ObsidianFtsBatchQuery | None:
     """Build a single parameterized PostgreSQL FTS query over ordered variants.
 
     Args:
-        query_texts: Ordered lexical query variants from broad to focused.
-        limit: Maximum number of ranked chunk matches for the winning variant.
-        alexandria_type: Optional note type filter.
-        excluded_alexandria_types: Note types to exclude.
-        excluded_statuses: Note statuses to exclude.
-        included_statuses: Note statuses to include.
-        excluded_path_prefixes: Vault path prefixes to exclude.
-        project: Optional project filter.
-        tags: Optional required tags.
-        extra_file_predicate: Optional additional filter over ``obsidian_files``.
-        original_query_text: Optional unreduced user query text for title/alias boost.
+        extra_file_predicate: Additional filter over ``obsidian_files``.
 
     Returns:
         Bound multi-variant PostgreSQL FTS query, or None when no tokens remain.
@@ -212,8 +174,15 @@ def build_obsidian_fts_batch_query(
         if original_query_text is not None
         else query_texts[deduped[0][0]]
     )
+    # A & B already covers A & B & C in the OR prefilter. Keep every original
+    # variant for first-match selection and ranking.
+    groups = {frozenset(tsq.split(" & ")): tsq for _, tsq in deduped}
     parameters: dict[str, ObsidianFtsParameter] = {
-        "combined_query": " | ".join(f"({tsq})" for _, tsq in deduped),
+        "combined_query": " | ".join(
+            f"({tsq})"
+            for terms, tsq in groups.items()
+            if not any(other < terms for other in groups)
+        ),
         "exact_title": exact_text.strip().lower(),
         "exact_alias": normalized_alias(exact_text),
         "limit": limit,
@@ -221,14 +190,13 @@ def build_obsidian_fts_batch_query(
     }
     file_conditions = build_file_conditions(
         parameters,
-        alexandria_type,
-        excluded_alexandria_types,
-        excluded_statuses,
-        included_statuses,
-        excluded_path_prefixes,
-        project,
-        tags,
-        extra_file_predicate,
+        alexandria_type=None,
+        excluded_alexandria_types=None,
+        included_statuses=included_statuses,
+        excluded_path_prefixes=excluded_path_prefixes,
+        project=None,
+        tags=None,
+        extra_file_predicate=extra_file_predicate,
     )
     combined_tsq = func.to_tsquery(
         literal_column("'simple'"), bindparam("combined_query")
@@ -290,11 +258,10 @@ def build_obsidian_fts_batch_query(
             rank,
             note_scores.c.variant_order,
         )
-        .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
         .join(note_scores, note_scores.c.note_id == ObsidianChunkORM.note_id)
         .outerjoin(chunk_matches, chunk_matches.c.chunk_id == ObsidianChunkORM.id)
         .where(_chunk_eligible_clause(note_scores, chunk_matches))
-        .order_by(rank.desc())
+        .order_by(rank.desc(), ObsidianChunkORM.chunk_index, ObsidianChunkORM.note_id)
         .limit(bindparam("limit"))
     )
     return ObsidianFtsBatchQuery(statement=ranked_chunks, parameters=parameters)

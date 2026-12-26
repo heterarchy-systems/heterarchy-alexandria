@@ -11,6 +11,7 @@ from fastapi import (
     Depends,
     status,
 )
+from pydantic import TypeAdapter
 
 from app.container import ApplicationContainer
 from app.obsidian.application.notes.writing.obsidian_note_repair import (
@@ -20,14 +21,18 @@ from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
     ObsidianNoteResponse,
 )
 from app.obsidian.interface.schemas.obsidian.notes.obsidian_source_schema import (
+    ObsidianFrontmatterNoteRepairRequest,
     ObsidianFrontmatterRepairResponse,
     ObsidianNoteRepairRequest,
 )
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.exceptions.route_exceptions import OBSIDIAN_ROUTE_EXCEPTION_MAPPING
-from app.shared.type_validation.strict_json_body import model_validate_json_body
+from app.shared.type_validation.strict_json_body import type_adapter_json_body
 
 router = APIRouter()
+_NOTE_REPAIR_REQUEST_ADAPTER: TypeAdapter[ObsidianNoteRepairRequest] = TypeAdapter(
+    ObsidianNoteRepairRequest
+)
 
 
 @router.post(
@@ -46,7 +51,7 @@ router = APIRouter()
 async def repair_obsidian_note(
     request: Annotated[
         ObsidianNoteRepairRequest,
-        Depends(model_validate_json_body(ObsidianNoteRepairRequest)),
+        Depends(type_adapter_json_body(_NOTE_REPAIR_REQUEST_ADAPTER)),
     ],
     service: Annotated[
         ObsidianNoteRepair,
@@ -65,15 +70,13 @@ async def repair_obsidian_note(
     Raises:
         ValueError: When neither raw_content nor replacement_frontmatter is present.
     """
-    if request.replacement_frontmatter is not None:
+    if isinstance(request, ObsidianFrontmatterNoteRepairRequest):
         result = await service.repair_note_frontmatter(
             path=request.path,
             expected_content_hash=request.expected_content_hash,
             replacement_frontmatter=request.replacement_frontmatter,
         )
         return ObsidianFrontmatterRepairResponse.from_entity(result)
-    if request.raw_content is None:
-        raise ValueError("raw_content is required when replacement_frontmatter is None")
     note = await service.repair_note_raw(
         path=request.path,
         expected_content_hash=request.expected_content_hash,

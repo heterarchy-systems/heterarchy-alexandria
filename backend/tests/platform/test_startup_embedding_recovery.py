@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -14,7 +15,8 @@ from dependency_injector import providers
 from fastapi.testclient import TestClient
 from tests.config_test_data import application_container
 
-from app.main import app as default_app, create_app
+from app.main import app as default_app
+from app.main import create_app
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
@@ -35,14 +37,11 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceJobKind,
     MaintenanceJobStatus,
 )
+from app.platform.composition.operations import (
+    EnabledMaintenanceQueue,
+    noop_chunk_mutation_hook,
+)
 from app.shared.infrastructure.database import Database
-
-_ROUTER_PACKAGES = [
-    "app.connections.interface.routers",
-    "app.memory.interface.routers",
-    "app.obsidian.interface.routers",
-    "app.operations.interface.routers",
-]
 
 
 class _GatedWarmupEmbeddingProvider(EmbeddingProvider):
@@ -80,21 +79,19 @@ class _SpyMaintenanceJobSubmitter(MaintenanceJobSubmitter):
     """Record startup durable auto-embedding enqueue calls."""
 
     def __init__(self) -> None:
+        self.wakeup_event = asyncio.Event()
         self.enqueued = Event()
-        self.auto_enqueue_sources: list[str] = []
+        self.auto_enqueue_count = 0
 
-    async def enqueue_auto_embedding_reindex(
-        self,
-        source_id: str = "obsidian_vault",
-    ) -> MaintenanceJobSnapshot | None:
-        self.auto_enqueue_sources.append(source_id)
+    async def enqueue_auto_embedding_reindex(self) -> MaintenanceJobSnapshot:
+        self.auto_enqueue_count += 1
         now = datetime.now(UTC)
         snapshot = MaintenanceJobSnapshot(
             job_id="startup-auto-job",
             kind=MaintenanceJobKind.EMBEDDING_REINDEX,
             status=MaintenanceJobStatus.QUEUED,
             requested_by="auto-note-mutation",
-            source_id=source_id,
+            source_id="obsidian_vault",
             limit=250,
             force=False,
             attempts=0,
@@ -102,6 +99,10 @@ class _SpyMaintenanceJobSubmitter(MaintenanceJobSubmitter):
             submitted_at=now,
             available_at=now,
             deduplicated=False,
+            started_at=None,
+            finished_at=None,
+            error_summary=None,
+            result=None,
         )
         self.enqueued.set()
         return snapshot
@@ -188,8 +189,7 @@ def test_create_app_warms_provider_and_enqueues_durable_recovery_without_blockin
     database_url = os.environ["DATABASE_URL"]
 
     async def prepare_database() -> None:
-        database = Database(database_url=database_url, create_schema=True)
-        await database.initialize()
+        database = Database(database_url=database_url)
         await database.shutdown()
 
     anyio.run(prepare_database)
@@ -204,6 +204,7 @@ def test_create_app_warms_provider_and_enqueues_durable_recovery_without_blockin
     warmup_provider = _GatedWarmupEmbeddingProvider()
     maintenance_health = _FakeContextMaintenanceService(missing_rows=2)
     submitter = _SpyMaintenanceJobSubmitter()
+    queue_state = EnabledMaintenanceQueue(queue=submitter)
 
     async def resolve_maintenance_health() -> _FakeContextMaintenanceService:
         return maintenance_health
@@ -217,9 +218,9 @@ def test_create_app_warms_provider_and_enqueues_durable_recovery_without_blockin
                 providers.Coroutine(resolve_maintenance_health)
             ),
             app.state.container.maintenance_job_submitter.override(
-                providers.Object(submitter)
+                providers.Object(queue_state)
             ),
-            TestClient(app) as client,
+            TestClient(app, base_url="http://localhost") as client,
         ):
             assert warmup_provider.warmup_started.wait(timeout=2)
             ready_response = client.get("/health/ready")
@@ -228,10 +229,10 @@ def test_create_app_warms_provider_and_enqueues_durable_recovery_without_blockin
             assert submitter.enqueued.wait(timeout=2)
     finally:
         warmup_provider.allow_warmup_finish.set()
-        default_app.state.container.wire(packages=_ROUTER_PACKAGES)
+        default_app.state.container.wire()
 
     assert warmup_provider.queries == ["warmup"]
-    assert submitter.auto_enqueue_sources == ["obsidian_vault"]
+    assert submitter.auto_enqueue_count == 1
 
 
 def test_create_app_skips_startup_enqueue_when_no_missing_or_stale_embeddings(
@@ -250,6 +251,7 @@ def test_create_app_skips_startup_enqueue_when_no_missing_or_stale_embeddings(
     app = create_app(container)
     maintenance_health = _FakeContextMaintenanceService(missing_rows=0, stale_rows=0)
     submitter = _SpyMaintenanceJobSubmitter()
+    queue_state = EnabledMaintenanceQueue(queue=submitter)
 
     async def resolve_maintenance_health() -> _FakeContextMaintenanceService:
         return maintenance_health
@@ -260,39 +262,21 @@ def test_create_app_skips_startup_enqueue_when_no_missing_or_stale_embeddings(
                 providers.Coroutine(resolve_maintenance_health)
             ),
             app.state.container.maintenance_job_submitter.override(
-                providers.Object(submitter)
+                providers.Object(queue_state)
             ),
-            TestClient(app) as client,
+            TestClient(app, base_url="http://localhost") as client,
         ):
             assert client.get("/health/ready").status_code == 200
             assert maintenance_health.checked.wait(timeout=2)
     finally:
-        default_app.state.container.wire(packages=_ROUTER_PACKAGES)
+        default_app.state.container.wire()
 
-    assert submitter.auto_enqueue_sources == []
+    assert submitter.auto_enqueue_count == 0
 
 
-def test_obsidian_context_reindex_hook_delegates_to_on_chunks_mutated() -> None:
-    """Vault reindex embedding hook delegates directly to the durable mutation callback."""
-    calls: list[str] = []
+def test_vault_reindex_hook_is_absent_unless_enabled_with_a_real_queue() -> None:
+    async def enqueue() -> None: ...
 
-    async def on_chunks_mutated() -> None:
-        calls.append("enqueued")
-
-    assert (
-        _build_context_reindex_hook(enabled=False, on_chunks_mutated=on_chunks_mutated)
-        is None
-    )
-    assert _build_context_reindex_hook(enabled=True, on_chunks_mutated=None) is None
-
-    hook = _build_context_reindex_hook(
-        enabled=True,
-        on_chunks_mutated=on_chunks_mutated,
-    )
-    assert hook is not None
-
-    async def invoke() -> None:
-        await hook(("note-1", "note-2"))
-
-    anyio.run(invoke)
-    assert calls == ["enqueued"]
+    assert _build_context_reindex_hook(False, enqueue) is None
+    assert _build_context_reindex_hook(True, noop_chunk_mutation_hook) is None
+    assert _build_context_reindex_hook(True, enqueue) is enqueue

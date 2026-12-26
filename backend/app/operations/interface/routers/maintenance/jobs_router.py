@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.container import ApplicationContainer
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterNotFoundError,
-    MaintenanceJobSubmitter,
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.domain.entities.maintenance_job import MaintenanceJobRequest
@@ -33,6 +32,7 @@ from app.operations.interface.schemas.operations.maintenance.job_schema import (
     MaintenanceJobsResponse,
     MaintenanceQueueStatusResponse,
 )
+from app.platform.composition.operations import MaintenanceQueueState
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.type_validation.strict_json_body import model_validate_json_body
 
@@ -48,7 +48,7 @@ async def get_maintenance_jobs(
         Depends(model_validate_json_body(MaintenanceJobsRequest)),
     ],
     submitter: Annotated[
-        MaintenanceJobSubmitter | None,
+        MaintenanceQueueState,
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceJobsResponse:
@@ -96,7 +96,7 @@ async def enqueue_embedding_reindex_job(
     ],
     response: Response,
     submitter: Annotated[
-        MaintenanceJobSubmitter | None,
+        MaintenanceQueueState,
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceJobResponse:
@@ -142,7 +142,7 @@ async def enqueue_embedding_reindex_job(
 @inject
 async def get_maintenance_queue_status(
     submitter: Annotated[
-        MaintenanceJobSubmitter | None,
+        MaintenanceQueueState,
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceQueueStatusResponse:
@@ -169,7 +169,7 @@ async def get_maintenance_queue_status(
 @inject
 async def list_maintenance_dead_letters(
     submitter: Annotated[
-        MaintenanceJobSubmitter | None,
+        MaintenanceQueueState,
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -201,7 +201,7 @@ async def list_maintenance_dead_letters(
 async def get_maintenance_dead_letter(
     job_id: str,
     submitter: Annotated[
-        MaintenanceJobSubmitter | None,
+        MaintenanceQueueState,
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceJobResponse:
@@ -238,7 +238,7 @@ async def retry_maintenance_dead_letter(
         Depends(model_validate_json_body(MaintenanceDeadLetterRetryRequest)),
     ],
     submitter: Annotated[
-        MaintenanceJobSubmitter | None,
+        MaintenanceQueueState,
         Depends(Provide[ApplicationContainer.maintenance_job_submitter]),
     ],
 ) -> MaintenanceDeadLetterRetryResponse:

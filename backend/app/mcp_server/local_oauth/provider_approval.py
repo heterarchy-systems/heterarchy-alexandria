@@ -15,8 +15,11 @@ from mcp.server.auth.provider import (
 
 from app.mcp_server.local_oauth.contracts import (
     LocalMcpOAuthSettings,
+    LocalOAuthApprovalProof,
     LocalOAuthAuthorizationRequestRecord,
     LocalOAuthPairingCode,
+    OperatorBootstrapKeyProof,
+    PairingCodeHashProof,
 )
 from app.mcp_server.local_oauth.persistence.local_oauth_authorization_repository import (
     LocalOAuthAuthorizationRepository,
@@ -43,12 +46,6 @@ class LocalMcpOAuthApprovalService:
         authorizations: LocalOAuthAuthorizationRepository,
         settings: LocalMcpOAuthSettings,
     ) -> None:
-        """Initialize approval state dependencies.
-
-        Args:
-            authorizations: Durable local approval request store.
-            settings: Local approval and token lifetime policy.
-        """
         self._authorizations = authorizations
         self._settings = settings
 
@@ -56,12 +53,7 @@ class LocalMcpOAuthApprovalService:
         self,
         request_id: str,
     ) -> LocalOAuthAuthorizationRequestRecord:
-        """Return one valid approval request for the local browser screen.
-
-        Args:
-            request_id: Value supplied to pending_authorization.
-        Returns:
-            LocalOAuthAuthorizationRequestRecord: Value produced by pending_authorization."""
+        """Return one valid approval request for the local browser screen."""
         record = await self._authorizations.get_authorization_request(
             request_id=request_id
         )
@@ -99,15 +91,9 @@ class LocalMcpOAuthApprovalService:
         request_id: str,
         approval_code: str,
     ) -> str:
-        """Approve one request with a single-use code or bootstrap operator key.
-
-        Args:
-            request_id: Value supplied to approve_authorization.
-            approval_code: One-time pairing code or bootstrap operator key.
-        Returns:
-            str: Value produced by approve_authorization."""
+        """Approve one request with a single-use code or bootstrap operator key."""
         record = await self.pending_authorization(request_id)
-        pairing_code_hash = self._pairing_code_hash(approval_code)
+        approval_proof = self._approval_proof(approval_code)
         code = new_opaque_value()
         now = current_epoch_seconds()
         issued = await self._authorizations.approve_authorization_request(
@@ -117,7 +103,7 @@ class LocalMcpOAuthApprovalService:
             code_expires_at=now + self._settings.authorization_code_ttl_seconds,
             now=now,
             max_approval_attempts=self._settings.max_approval_attempts,
-            pairing_code_hash=pairing_code_hash,
+            approval_proof=approval_proof,
         )
         if issued is None:
             await self._raise_failed_approval(request_id)
@@ -132,19 +118,13 @@ class LocalMcpOAuthApprovalService:
         request_id: str,
         approval_code: str,
     ) -> str:
-        """Deny one request with a single-use code or bootstrap operator key.
-
-        Args:
-            request_id: Value supplied to deny_authorization.
-            approval_code: One-time pairing code or bootstrap operator key.
-        Returns:
-            str: Value produced by deny_authorization."""
+        """Deny one request with a single-use code or bootstrap operator key."""
         record = await self.pending_authorization(request_id)
         denied = await self._authorizations.deny_authorization_request(
             request_id=request_id,
             now=current_epoch_seconds(),
             max_approval_attempts=self._settings.max_approval_attempts,
-            pairing_code_hash=self._pairing_code_hash(approval_code),
+            approval_proof=self._approval_proof(approval_code),
         )
         if not denied:
             await self._raise_failed_approval(request_id)
@@ -155,28 +135,18 @@ class LocalMcpOAuthApprovalService:
             state=record.state,
         )
 
-    def _pairing_code_hash(self, approval_code: str) -> str | None:
-        """Execute pairing code hash.
-
-        Args:
-            approval_code: Approval code used by this operation.
-
-        Returns:
-            str | None result produced by pairing code hash.
-        """
+    def _approval_proof(self, approval_code: str) -> LocalOAuthApprovalProof:
+        """Construct an explicit discriminated approval proof from operator input."""
         if hmac.compare_digest(
             approval_code.encode("utf-8"),
             self._settings.approval_key.encode("utf-8"),
         ):
-            return None
-        return hash_opaque_value(_normalize_pairing_code(approval_code))
+            return OperatorBootstrapKeyProof()
+        return PairingCodeHashProof(
+            code_hash=hash_opaque_value(_normalize_pairing_code(approval_code))
+        )
 
     async def _raise_failed_approval(self, request_id: str) -> None:
-        """Execute raise failed approval.
-
-        Args:
-            request_id: Identifier for request.
-        """
         attempts = await self._authorizations.record_failed_approval(
             request_id=request_id,
             now=current_epoch_seconds(),
@@ -199,34 +169,17 @@ class LocalMcpOAuthApprovalService:
 
 
 def new_opaque_value() -> str:
-    """Create a new opaque approval value.
-
-    Returns:
-        New opaque approval value.
-    """
+    """Create a new opaque approval value."""
     return secrets.token_urlsafe(32)
 
 
 def _pairing_code() -> str:
-    """Execute pairing code.
-
-    Returns:
-        str result produced by pairing code.
-    """
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     compact = "".join(secrets.choice(alphabet) for _ in range(8))
     return f"{compact[:4]}-{compact[4:]}"
 
 
 def _normalize_pairing_code(value: str) -> str:
-    """Normalize pairing code.
-
-    Args:
-        value: Value being processed.
-
-    Returns:
-        Normalized pairing code.
-    """
     compact = "".join(character for character in value.upper() if character.isalnum())
     if len(compact) != 8:
         return compact
@@ -234,21 +187,10 @@ def _normalize_pairing_code(value: str) -> str:
 
 
 def hash_opaque_value(value: str) -> str:
-    """Hash an opaque approval value.
-
-    Args:
-        value: Value to transform.
-
-    Returns:
-        Stable hash of the opaque approval value.
-    """
+    """Hash an opaque approval value."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def current_epoch_seconds() -> int:
-    """Return the current Unix epoch time in seconds.
-
-    Returns:
-        Current Unix epoch time in seconds.
-    """
+    """Return the current Unix epoch time in seconds."""
     return int(time.time())

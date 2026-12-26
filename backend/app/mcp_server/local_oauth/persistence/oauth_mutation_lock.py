@@ -15,9 +15,6 @@ _OAUTH_MUTATION_KEY = postgres_advisory_lock_key(
 async def lock_oauth_mutation(session: AsyncSession) -> None:
     """Serialize a mutation before it reads state in its owned transaction.
 
-    Args:
-        session: Fresh session inside the repository's transaction context.
-
     Raises:
         RuntimeError: Transaction isolation cannot provide post-lock fresh reads.
 

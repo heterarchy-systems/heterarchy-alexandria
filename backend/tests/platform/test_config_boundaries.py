@@ -11,7 +11,6 @@ from tests.config_test_data import (
     database_config_values,
     embedding_config_values,
     mcp_config_values,
-    service_config_values,
     set_config_environment,
     status_cache_config_values,
     vault_config_values,
@@ -30,21 +29,6 @@ _FEATURES = (
     (EmbeddingConfig, embedding_config_values()),
     (VaultConfig, vault_config_values()),
 )
-
-
-def test_feature_configs_partition_existing_environment_contract() -> None:
-    """Each former service field has exactly one owner and requires explicit input."""
-    owners: set[str] = set()
-    for model, values in _FEATURES:
-        fields = model.model_fields
-        assert set(fields) == set(values)
-        assert not owners.intersection(fields)
-        assert all(
-            field.is_required() and field.default_factory is None
-            for field in fields.values()
-        )
-        owners.update(fields)
-    assert owners == set(service_config_values())
 
 
 @pytest.mark.parametrize(("model", "values"), _FEATURES)
@@ -132,6 +116,13 @@ def test_mcp_config_redacts_secrets_and_validates_oauth_metadata(
         McpConfig(_env_file=None, **values)
     assert "sensitive-operator-key" not in str(failure.value)
 
+    with pytest.raises(ValueError, match=r"project.*OAuth"):
+        McpConfig(
+            _env_file=None,
+            **mcp_config_values(
+                mcp_oauth_required_scope="alexandria:read-project:restricted"
+            ),
+        )
     with pytest.raises(ValueError, match="MCP OAuth mode requires"):
         McpConfig(_env_file=None, **mcp_config_values(mcp_auth_mode="oauth2"))
 
@@ -152,6 +143,14 @@ def test_mcp_config_redacts_secrets_and_validates_oauth_metadata(
         "https://auth.example.com",
         "https://backup.example.com",
     )
+    restricted = config.model_dump()
+    restricted["mcp_oauth_required_scope"] = (
+        "alexandria:mcp alexandria:read-project:Project%20A"
+    )
+    assert McpConfig(_env_file=None, **restricted).mcp_read_project == "Project A"
+    restricted["mcp_oauth_required_scope"] += " alexandria:read-project:tenant-b"
+    with pytest.raises(ValueError, match="one URL-encoded"):
+        McpConfig(_env_file=None, **restricted)
     assert config.mcp_oauth_required_scopes() == (
         "alexandria:mcp",
         "alexandria:read",

@@ -56,14 +56,14 @@ impl ChunkPolicy {
 
 /// One already-read title/body pair submitted for deterministic chunking.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChunkDocumentInput {
+pub struct ChunkDocumentInput<'text> {
     document_id: DocumentId,
     relative_path: RelativeVaultPath,
-    title: String,
-    content: String,
+    title: &'text str,
+    content: &'text str,
 }
 
-impl ChunkDocumentInput {
+impl<'text> ChunkDocumentInput<'text> {
     /// Create one typed Markdown chunking input.
     ///
     /// # Errors
@@ -72,8 +72,8 @@ impl ChunkDocumentInput {
     pub fn new(
         document_id: DocumentId,
         relative_path: RelativeVaultPath,
-        title: String,
-        content: String,
+        title: &'text str,
+        content: &'text str,
     ) -> Result<Self, ChunkBatchError> {
         let combined_bytes = title
             .len()
@@ -96,12 +96,12 @@ impl ChunkDocumentInput {
 
 /// Coarse-grained Markdown chunking request.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChunkBatch {
+pub struct ChunkBatch<'text> {
     policy: ChunkPolicy,
-    documents: Vec<ChunkDocumentInput>,
+    documents: Vec<ChunkDocumentInput<'text>>,
 }
 
-impl ChunkBatch {
+impl<'text> ChunkBatch<'text> {
     /// Validate batch cardinality and aggregate bytes.
     ///
     /// # Errors
@@ -109,7 +109,7 @@ impl ChunkBatch {
     /// Returns an error when the request exceeds deterministic safety bounds.
     pub fn new(
         policy: ChunkPolicy,
-        documents: Vec<ChunkDocumentInput>,
+        documents: Vec<ChunkDocumentInput<'text>>,
     ) -> Result<Self, ChunkBatchError> {
         if documents.len() > MAX_DOCUMENTS_PER_BATCH {
             return Err(ChunkBatchError::new(format!(
@@ -259,7 +259,7 @@ pub struct ChunkBatchResult {
 ///
 /// Returns an error only when the repository-owned constant regex cannot be
 /// compiled, which indicates a build-time invariant defect rather than user data.
-pub fn chunk_batch(batch: ChunkBatch) -> Result<ChunkBatchResult, ChunkBatchError> {
+pub fn chunk_batch(batch: ChunkBatch<'_>) -> Result<ChunkBatchResult, ChunkBatchError> {
     let heading_pattern = HEADING_PATTERN.get_or_init(|| Regex::new(HEADING_PATTERN_TEXT));
     let heading_pattern = heading_pattern.as_ref().map_err(|error| {
         ChunkBatchError::new(format!("invalid canonical heading regex: {error}"))
@@ -279,7 +279,7 @@ pub fn chunk_batch(batch: ChunkBatch) -> Result<ChunkBatchResult, ChunkBatchErro
 }
 
 fn chunk_document(
-    document: ChunkDocumentInput,
+    document: ChunkDocumentInput<'_>,
     policy: ChunkPolicy,
     heading_pattern: &Regex,
 ) -> ChunkDocumentOutcome {
@@ -289,8 +289,8 @@ fn chunk_document(
         title,
         content,
     } = document;
-    let source = SelectedSource::select(&title, &content);
-    match split_selected_source(&source, &title, policy, heading_pattern) {
+    let source = SelectedSource::select(title, content);
+    match split_selected_source(&source, title, policy, heading_pattern) {
         Ok(chunks) => ChunkDocumentOutcome::Success {
             document_id,
             relative_path,
@@ -381,17 +381,17 @@ impl<'text> SelectedSource<'text> {
     }
 }
 
-#[derive(Debug, Clone)]
-struct HeadingMatch {
+#[derive(Debug)]
+struct HeadingMatch<'text> {
     start_char: usize,
     level: usize,
-    heading: String,
+    heading: &'text str,
 }
 
-#[derive(Debug, Clone)]
-struct Section {
-    heading: Option<String>,
-    heading_path: Vec<String>,
+#[derive(Debug)]
+struct Section<'text> {
+    heading: &'text str,
+    heading_path: Vec<&'text str>,
     char_start: usize,
     char_end: usize,
 }
@@ -418,11 +418,11 @@ fn split_selected_source(
     Ok(chunks)
 }
 
-fn sections_for_text(
-    normalized: &IndexedText<'_>,
-    title: &str,
+fn sections_for_text<'text>(
+    normalized: &IndexedText<'text>,
+    title: &'text str,
     heading_pattern: &Regex,
-) -> Result<Vec<Section>, ChunkBatchError> {
+) -> Result<Vec<Section<'text>>, ChunkBatchError> {
     let mut matches = Vec::new();
     for captures in heading_pattern.captures_iter(normalized.text) {
         let complete = captures
@@ -438,13 +438,13 @@ fn sections_for_text(
         matches.push(HeadingMatch {
             start_char,
             level: markers.as_str().chars().count(),
-            heading: trim_python_whitespace(heading.as_str()).to_owned(),
+            heading: trim_python_whitespace(heading.as_str()),
         });
     }
 
     if matches.is_empty() {
         return Ok(vec![Section {
-            heading: Some(title.to_owned()),
+            heading: title,
             heading_path: fallback_heading_path(title),
             char_start: 0,
             char_end: normalized.characters.len(),
@@ -456,18 +456,18 @@ fn sections_for_text(
         let (char_start, char_end) =
             trimmed_bounds(&normalized.characters, 0, matches[0].start_char);
         sections.push(Section {
-            heading: Some(title.to_owned()),
+            heading: title,
             heading_path: fallback_heading_path(title),
             char_start,
             char_end,
         });
     }
 
-    let mut hierarchy = Vec::<String>::new();
+    let mut hierarchy = Vec::<&str>::new();
     for (index, heading_match) in matches.iter().enumerate() {
         let target_parent_depth = heading_match.level.saturating_sub(1);
         hierarchy.truncate(target_parent_depth.min(hierarchy.len()));
-        hierarchy.push(heading_match.heading.clone());
+        hierarchy.push(heading_match.heading);
         let section_end = matches
             .get(index.saturating_add(1))
             .map_or(normalized.characters.len(), |next| next.start_char);
@@ -477,7 +477,7 @@ fn sections_for_text(
             section_end,
         );
         sections.push(Section {
-            heading: Some(heading_match.heading.clone()),
+            heading: heading_match.heading,
             heading_path: hierarchy.clone(),
             char_start,
             char_end,
@@ -486,18 +486,18 @@ fn sections_for_text(
     Ok(sections)
 }
 
-fn fallback_heading_path(title: &str) -> Vec<String> {
+fn fallback_heading_path(title: &str) -> Vec<&str> {
     if title.is_empty() {
         Vec::new()
     } else {
-        vec![title.to_owned()]
+        vec![title]
     }
 }
 
 fn split_section(
     source: &SelectedSource<'_>,
     normalized: &IndexedText<'_>,
-    section: &Section,
+    section: &Section<'_>,
     policy: ChunkPolicy,
     chunks: &mut Vec<ChunkRecord>,
 ) -> Result<(), ChunkingFailure> {
@@ -544,8 +544,12 @@ fn split_section(
             let source_byte_end = source.original.byte_offset(source_char_end);
             chunks.push(ChunkRecord {
                 chunk_index: chunks.len(),
-                heading: section.heading.clone(),
-                heading_path: section.heading_path.clone(),
+                heading: Some(section.heading.to_owned()),
+                heading_path: section
+                    .heading_path
+                    .iter()
+                    .map(|heading| (*heading).to_owned())
+                    .collect(),
                 content: normalized
                     .slice(normalized_char_start, normalized_char_end)
                     .to_owned(),
@@ -638,7 +642,7 @@ mod tests {
     };
     use crate::document_analysis::{DocumentId, RelativeVaultPath};
 
-    fn input(title: &str, content: &str) -> ChunkDocumentInput {
+    fn input<'text>(title: &'text str, content: &'text str) -> ChunkDocumentInput<'text> {
         let document_id = match DocumentId::new("case".to_owned()) {
             Ok(value) => value,
             Err(error) => unreachable!("valid identity rejected: {error}"),
@@ -647,12 +651,7 @@ mod tests {
             Ok(value) => value,
             Err(error) => unreachable!("valid path rejected: {error}"),
         };
-        match ChunkDocumentInput::new(
-            document_id,
-            relative_path,
-            title.to_owned(),
-            content.to_owned(),
-        ) {
+        match ChunkDocumentInput::new(document_id, relative_path, title, content) {
             Ok(value) => value,
             Err(error) => unreachable!("valid chunk input rejected: {error}"),
         }

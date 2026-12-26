@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-import app.cli.maintenance_command_context as maintenance_command_context
+from app.cli import maintenance_command_context
 from app.cli.gateways.compact_http_gateway import (
     CompactDraftHttpGateway,
     CompactHttpGateway,
@@ -30,16 +30,7 @@ class CompactStewardCommands:
         project: ProjectOption = None,
         max_compact_age_days: MaxCompactAgeDaysOption = 30,
     ) -> int:
-        """Inspect Memory Steward compact readiness.
-
-        Args:
-            project: Optional project scope filter.
-            max_compact_age_days: Maximum acceptable age for CURRENT compact freshness.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Inspect Memory Steward compact readiness."""
         return maintenance_command_context.run_api_command(
             lambda client: CompactHttpGateway(client).readiness(
                 project=project,
@@ -105,25 +96,7 @@ class CompactStewardCommands:
             ),
         ] = None,
     ) -> int:
-        """Plan or apply a CURRENT or DRAFT Memory Compact refresh.
-
-        Args:
-            project: Optional project scope filter.
-            max_compact_age_days: Maximum acceptable age for CURRENT compact freshness.
-            apply: Persist the generated compact when refresh is required or forced.
-            force: Refresh even when readiness is already fresh.
-            covered_to: Optional deterministic ISO-8601 coverage end timestamp.
-            draft_only: Create a DRAFT artifact for semantic editing.
-            source_refs_json: Optional inline JSON array or ``@path`` of source refs.
-            source_refs_file: Optional file path or ``-`` for source refs JSON.
-            semantic_template: Optional inline semantic template text or JSON map.
-            semantic_template_file: Optional file path or ``-`` for semantic template.
-            final_markdown: Optional inline final Markdown body.
-            final_markdown_file: Optional file path or ``-`` for final Markdown body.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Plan or apply a CURRENT or DRAFT Memory Compact refresh."""
         source_refs = InputPayloadReader.read_json_object_list(
             source_refs_json,
             source_refs_file,
@@ -188,20 +161,7 @@ class CompactStewardCommands:
             typer.Option("--offset", help="Pagination offset when listing."),
         ] = 0,
     ) -> int:
-        """Read the CURRENT compact, read one compact by id, or list paginated compacts.
-
-        Args:
-            project: Optional project scope filter.
-            compact_id: Optional exact compact identifier.
-            list_artifacts: Whether to list paginated compact artifacts.
-            status: Optional lifecycle filter for listing.
-            limit: Maximum number of listed artifacts.
-            offset: Pagination offset for listing.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Read the CURRENT compact, read one compact by id, or list paginated compacts."""
         return maintenance_command_context.run_api_command(
             lambda client: CompactHttpGateway(client).get_compact(
                 project=project,
@@ -246,22 +206,11 @@ class CompactDraftCommands:
             ),
         ] = None,
     ) -> int:
-        """Replace a DRAFT compact body behind its exact snapshot hash fence.
-
-        Args:
-            compact_id: Canonical draft identifier.
-            expected_draft_hash: Prior draft snapshot hash fence.
-            body: Optional inline Markdown body.
-            body_file: Optional file path or ``-`` for stdin Markdown body.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Replace a DRAFT compact body behind its exact snapshot hash fence."""
         markdown_body = InputPayloadReader.read_text(
             body,
             body_file,
             field_name="body",
-            required=True,
         )
         if markdown_body is None:
             raise ValueError("One of --body or --body-file is required")
@@ -281,15 +230,7 @@ class CompactDraftCommands:
             typer.Option("--compact-id", help="Memory Compact identifier to review."),
         ],
     ) -> int:
-        """Review a Memory Compact draft against the 20/20 quality rubric.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Review a Memory Compact draft against the 20/20 quality rubric."""
         return maintenance_command_context.run_api_command(
             lambda client: CompactDraftHttpGateway(client).review_draft(
                 compact_id=compact_id
@@ -310,16 +251,7 @@ class CompactDraftCommands:
             ),
         ],
     ) -> int:
-        """Promote a reviewed Memory Compact draft to CURRENT behind its receipt fence.
-
-        Args:
-            compact_id: Reviewed Memory Compact identifier.
-            expected_review_hash: Review receipt hash from prior review.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Promote a reviewed Memory Compact draft to CURRENT behind its receipt fence."""
         return maintenance_command_context.run_api_command(
             lambda client: CompactDraftHttpGateway(client).apply_reviewed(
                 compact_id=compact_id,

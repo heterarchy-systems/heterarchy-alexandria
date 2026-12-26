@@ -16,6 +16,7 @@ from app.obsidian.domain.entities.obsidian_note import (
 )
 from app.operations.application.readiness.operational_readiness_cache import (
     InMemoryOperationalReadinessCache,
+    NoopOperationalReadinessCache,
     OperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_readiness_service import (
@@ -98,6 +99,7 @@ async def _fresh_snapshot(
         context_service=_CountingContextService(),
         obsidian_vault=_CountingObsidianService(tmp_path),
         graph_projection_service=HealthyGraphProjectionService(),
+        readiness_cache=NoopOperationalReadinessCache(),
     )
     return await service.snapshot()
 
@@ -108,9 +110,7 @@ def test_cache_hit_skips_authoritative_dependency_probes(tmp_path: Path) -> None
     async def scenario() -> tuple[bool, int, int, int, int]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             cached = await _fresh_snapshot(database=database, tmp_path=tmp_path)
             context_service = _CountingContextService()
@@ -144,9 +144,7 @@ def test_cache_miss_stores_one_fresh_snapshot(tmp_path: Path) -> None:
     async def scenario() -> tuple[int, int, int, int, bool]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             context_service = _CountingContextService()
             obsidian_service = _CountingObsidianService(tmp_path)
@@ -173,7 +171,7 @@ def test_cache_miss_stores_one_fresh_snapshot(tmp_path: Path) -> None:
     assert anyio.run(scenario) == (1, 1, 1, 1, True)
 
 
-def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl_and_clear(
+def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl(
     tmp_path: Path,
 ) -> None:
     """InMemoryOperationalReadinessCache serves hits within monotonic TTL and expires deterministically."""
@@ -186,9 +184,7 @@ def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl_and_clear(
 
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             snapshot = await _fresh_snapshot(database=database, tmp_path=tmp_path)
             cache = InMemoryOperationalReadinessCache(ttl_seconds=5.0, clock=fake_clock)
@@ -201,11 +197,6 @@ def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl_and_clear(
             assert await cache.get() is snapshot
 
             now = 55.0
-            assert await cache.get() is None
-
-            await cache.set(snapshot)
-            assert await cache.get() is snapshot
-            cache.clear()
             assert await cache.get() is None
         finally:
             await database.shutdown()

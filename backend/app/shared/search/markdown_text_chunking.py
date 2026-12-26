@@ -24,17 +24,7 @@ def split_markdown_text(
     max_chars: int = DEFAULT_SEARCH_CHUNK_MAX_CHARS,
     overlap_chars: int = DEFAULT_SEARCH_CHUNK_OVERLAP_CHARS,
 ) -> list[SearchTextChunk]:
-    """Split Markdown through the Rust chunking authority.
-
-    Args:
-        title: Document title used as fallback heading.
-        content: Markdown body.
-        max_chars: Maximum characters in one returned chunk.
-        overlap_chars: Target overlap carried across large-section boundaries.
-
-    Returns:
-        Ordered bounded search chunks mapped to the existing Python DTO.
-    """
+    """Split Markdown through the Rust chunking authority."""
     # local import justified: avoids a public-API/native-adapter import cycle.
     from app.shared.search.native_markdown_text_chunking import (
         create_native_markdown_text_chunker,

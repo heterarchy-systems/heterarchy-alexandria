@@ -29,14 +29,7 @@ from app.shared.types.types_convert_utils import aware_utc_datetime, enum_value
 
 
 def normalized_create(payload: MemoryCompactCreate) -> MemoryCompactCreate:
-    """Normalize and validate one creation payload.
-
-    Args:
-        payload: Memory Compact creation contract.
-
-    Returns:
-        Normalized and reviewed creation payload.
-    """
+    """Normalize and validate one creation payload."""
     normalized = MemoryCompactCreate(
         project=payload.project,
         covered_from=payload.covered_from,
@@ -60,14 +53,7 @@ def normalized_create(payload: MemoryCompactCreate) -> MemoryCompactCreate:
 
 
 def candidate_compact(payload: MemoryCompactCreate) -> MemoryCompact:
-    """Build a non-persisted entity for rubric review.
-
-    Args:
-        payload: Normalized creation payload.
-
-    Returns:
-        Candidate Memory Compact entity.
-    """
+    """Build a non-persisted entity for rubric review."""
     covered_from = aware_utc_datetime(payload.covered_from)
     covered_to = aware_utc_datetime(payload.covered_to)
     return MemoryCompact(
@@ -98,6 +84,10 @@ def candidate_compact(payload: MemoryCompactCreate) -> MemoryCompact:
         reviewed_at=payload.reviewed_at,
         reviewed_body_hash=payload.reviewed_body_hash,
         review_receipt_hash=payload.review_receipt_hash,
+        source_set_hash=None,
+        compaction_policy_version=None,
+        generation_revision=None,
+        generated_at=None,
     )
 
 
@@ -105,15 +95,7 @@ def with_review_metadata(
     payload: MemoryCompactCreate,
     review: MemoryCompactReviewResult,
 ) -> MemoryCompactCreate:
-    """Return a creation payload enriched with rubric review metadata.
-
-    Args:
-        payload: Normalized creation payload.
-        review: Passing review result.
-
-    Returns:
-        Creation payload with review metadata.
-    """
+    """Return a creation payload enriched with rubric review metadata."""
     return MemoryCompactCreate(
         project=payload.project,
         covered_from=payload.covered_from,
@@ -132,9 +114,6 @@ def with_review_metadata(
 
 def _validate_create(payload: MemoryCompactCreate) -> None:
     """Validate Memory Compact creation bounds, sections, and source references.
-
-    Args:
-        payload: Normalized Memory Compact creation payload.
 
     Raises:
         MemoryCompactValidationError: If time bounds, markdown body, required sections, or source refs are invalid.
@@ -169,14 +148,7 @@ def _validate_create(payload: MemoryCompactCreate) -> None:
 def _deduplicate_source_refs(
     source_refs: tuple[MemoryCompactSourceRefCreate, ...],
 ) -> tuple[MemoryCompactSourceRefCreate, ...]:
-    """Deduplicate source references by type, id, and detail path in order.
-
-    Args:
-        source_refs: Normalized source reference creation items.
-
-    Returns:
-        Deduplicated tuple of source reference items.
-    """
+    """Deduplicate source references by type, id, and detail path in order."""
     deduplicated: list[MemoryCompactSourceRefCreate] = []
     seen: set[tuple[str, str, str]] = set()
     for source_ref in source_refs:

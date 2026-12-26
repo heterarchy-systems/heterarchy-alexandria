@@ -2,33 +2,53 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime
 
+import anyio
 from pydantic import TypeAdapter, ValidationError
 
 from app.memory.application.contexts.records.context_service_ports import (
     ContextTemporalSearchPort,
 )
+from app.memory.application.retrieval.obsidian_exact_selector_resolver import (
+    retained_source_match,
+)
 from app.memory.application.retrieval.temporal.memory_temporal_recall_policy import (
     include_temporal_match,
+    revision_known_at,
     state_is_current,
 )
 from app.memory.domain.contracts.temporal_recall_contracts import (
     MemoryTemporalRecallRequest,
 )
-from app.memory.domain.entities.context_read_models import ContextPack, ContextRecord
+from app.memory.domain.entities.context_read_models import (
+    ContextPack,
+    ContextRecord,
+    ContextSearchMatch,
+)
 from app.memory.domain.entities.temporal_recall_entities import (
     MemoryTemporalRecallMatch,
     MemoryTemporalRecallPack,
     MemoryTemporalState,
 )
+from app.memory.domain.event_enum.context_enums import RagStrategy
 from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
+from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
+    IContextRetrievalKernelProvider,
+)
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
+from app.obsidian.application.notes.reading.obsidian_note_reader import (
+    ObsidianNoteReader,
+)
+from app.obsidian.domain.entities.obsidian_note import ObsidianNote
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.types.extra_types import JSONValue
 from app.shared.types.types_convert_utils import now_utc
 
+AMBIGUOUS_TITLE = "AMBIGUOUS_TITLE: select a project, date, or note ID."
 _AWARE_TIMESTAMP_ADAPTER = TypeAdapter(AwareTimestamp)
 
 
@@ -38,32 +58,30 @@ class MemoryTemporalRecallService:
     def __init__(
         self,
         context_service: ContextTemporalSearchPort,
+        note_reader: ObsidianNoteReader | None = None,
+        kernel: IContextRetrievalKernelProvider | None = None,
+        search_revisions: Callable[
+            [MemoryTemporalRecallRequest],
+            Awaitable[tuple[tuple[ObsidianNote, float], ...]],
+        ]
+        | None = None,
     ) -> None:
-        """Initialize the frontmatter-authoritative temporal recall service.
-
-        Args:
-            context_service: Canonical Context search service dependency.
-        """
         self._context_service = context_service
+        self._note_reader = note_reader
+        self._kernel = kernel
+        self._search_revisions = search_revisions
 
     async def recall(
         self,
         request: MemoryTemporalRecallRequest,
     ) -> MemoryTemporalRecallPack:
-        """Return ranked Context matches visible from one temporal perspective.
-
-        Args:
-            request: Validated temporal recall request.
-
-        Returns:
-            Temporal recall pack filtered by canonical frontmatter validity.
-        """
+        """Return ranked Context matches visible from one temporal perspective."""
         query = request.query.strip()
         _validate_request(query, request.limit)
         search_limit = (
             request.limit
             if request.mode is MemoryTemporalRecallMode.ALL
-            else min(request.limit * 3, 100)
+            else temporal_candidate_limit(request.limit)
         )
         pack = await self._context_service.search(
             query=query,
@@ -83,8 +101,77 @@ class MemoryTemporalRecallService:
                 if request.include_lifecycle_statuses
                 else None
             ),
+            prefer_memory_functions=None,
+            created_after=None,
+            created_before=None,
+            report_period=request.report_period,
+            entity=request.entity,
+            include_vector_candidates=request.strategy is RagStrategy.VECTOR_ONLY,
+            known_at=request.known_at,
         )
-        return await self.apply_view(pack, request)
+        titles = pack.effective_strategy is RagStrategy.TITLE_ONLY
+        truncated = pack.title_candidates_truncated
+        expanded = replace(request, limit=search_limit)
+        if request.known_at is None and not titles:
+            return await self.apply_view(pack, request)
+        view = await self.apply_view(pack, expanded)
+        if request.known_at is None:
+            return _resolve_titles(view, request.limit, truncated)
+        if (
+            self._note_reader is None
+            or self._search_revisions is None
+            or self._kernel is None
+        ):
+            raise MemoryContextValidationError("known_at requires source verification")
+        # The index can outlive the Markdown, or change between search and readback.
+        ids = tuple(
+            dict.fromkeys(
+                item.match.context.id.removeprefix("obsidian:") for item in view.matches
+            )
+        )
+        sources = await self._note_reader.verified_indexed_sources(ids)
+        verified = tuple(
+            item
+            for item in view.matches
+            if (note := sources.get(item.match.context.id.removeprefix("obsidian:")))
+            is not None
+            and note.source_hash
+            == item.match.context.context_metadata.get("revision_source_hash")
+        )
+        warnings = view.warnings
+        if len(verified) != len(view.matches):
+            warnings = (*warnings, "Historical source unavailable or changed.")
+        if request.strategy is not RagStrategy.VECTOR_ONLY:
+            editions = await self._search_revisions(expanded)
+            if editions:
+                truncated |= len(editions) > search_limit
+                prior = await anyio.to_thread.run_sync(
+                    _revision_matches, editions, titles
+                )
+                historical = await self.apply_view(
+                    replace(pack, matches=prior, warnings=()), expanded
+                )
+                warnings = tuple(dict.fromkeys((*warnings, *historical.warnings)))
+                if historical.matches:
+                    verified = _rank_editions(
+                        current=verified,
+                        prior=historical.matches,
+                        strategy=pack.effective_strategy,
+                        kernel=self._kernel,
+                        limit=request.limit,
+                    )
+        else:
+            warnings = (
+                *warnings,
+                "Retained editions have no historical vectors. Use exact or lexical recall for them.",
+            )
+        if titles:
+            return _resolve_titles(
+                replace(view, matches=verified, warnings=warnings),
+                request.limit,
+                truncated,
+            )
+        return replace(view, matches=verified[: request.limit], warnings=warnings)
 
     async def apply_view(
         self,
@@ -95,13 +182,6 @@ class MemoryTemporalRecallService:
 
         Canonical Obsidian frontmatter is the single authority for temporal
         validity and supersede state.
-
-        Args:
-            pack: Ranked candidate Context pack.
-            request: Temporal filter parameters.
-
-        Returns:
-            Temporal recall pack with filtered matches and rendered pack text.
         """
         query = request.query.strip()
         _validate_request(query, request.limit)
@@ -111,6 +191,18 @@ class MemoryTemporalRecallService:
         warnings = list(pack.warnings)
         for match in pack.matches:
             state = temporal_state_from_context_metadata(match.context, now=now)
+            if request.known_at is not None and not revision_known_at(
+                state=state,
+                context=match.context,
+                cutoff=request.known_at,
+                seen_at=_metadata_timestamp(
+                    match.context.context_metadata, "revision_seen_at"
+                ),
+            ):
+                warnings.append(
+                    "Historical revision excluded: only dated Context notes with verified local receipt qualify."
+                )
+                continue
             if not include_temporal_match(
                 mode=request.mode,
                 state=state,
@@ -123,7 +215,9 @@ class MemoryTemporalRecallService:
                 MemoryTemporalRecallMatch(
                     match=match,
                     temporal_state=state,
-                    is_current=state_is_current(
+                    is_current=match.context.context_metadata.get("authority")
+                    != "HISTORICAL"
+                    and state_is_current(
                         state=state,
                         context=match.context,
                         now=now,
@@ -145,16 +239,97 @@ class MemoryTemporalRecallService:
             ),
             strategy=pack.strategy,
             effective_strategy=pack.effective_strategy,
-            warnings=tuple(warnings),
+            warnings=tuple(dict.fromkeys(warnings)),
             recall_scopes=tuple(pack.recall_scopes),
             matches=tuple(matches),
         )
 
 
+def _resolve_titles(
+    view: MemoryTemporalRecallPack,
+    limit: int,
+    truncated: bool,
+) -> MemoryTemporalRecallPack:
+    """Decide title uniqueness after time and source checks, before the response cap."""
+    warnings = tuple(w for w in view.warnings if w != AMBIGUOUS_TITLE)
+    ambiguous = truncated or len(view.matches) > 1
+    if ambiguous:
+        warnings = (*warnings, AMBIGUOUS_TITLE)
+    return replace(
+        view,
+        warnings=warnings,
+        matches=tuple(
+            replace(item, match=replace(item.match, score=0.0 if ambiguous else 1.0))
+            for item in view.matches[:limit]
+        ),
+    )
+
+
+def _rank_editions(
+    current: tuple[MemoryTemporalRecallMatch, ...],
+    prior: tuple[MemoryTemporalRecallMatch, ...],
+    strategy: RagStrategy,
+    kernel: IContextRetrievalKernelProvider,
+    limit: int,
+) -> tuple[MemoryTemporalRecallMatch, ...]:
+    """Combine time-eligible lexical hits before the final cap, preserving Rust ranking."""
+    candidates = {item.match.context.id: item for item in (*prior, *current)}
+    lexical = [
+        replace(item.match, score=item.match.fts_score)
+        for item in candidates.values()
+        if item.match.fts_score is not None
+    ]
+    if strategy is RagStrategy.TITLE_ONLY:
+        return tuple(candidates.values())
+    ranked = kernel.rank_best(matches=lexical, limit=limit)
+    if strategy is RagStrategy.HYBRID:
+        vectors = [
+            replace(item.match, score=item.match.vector_score)
+            for item in current
+            if item.match.vector_score is not None
+        ]
+        ranked = kernel.merge(
+            fts_matches=ranked,
+            vector_matches=kernel.rank_best(matches=vectors, limit=limit),
+            limit=limit,
+        )
+    return tuple(replace(candidates[match.context.id], match=match) for match in ranked)
+
+
+def _revision_matches(
+    editions: tuple[tuple[ObsidianNote, float], ...], titles: bool
+) -> tuple[ContextSearchMatch, ...]:
+    """Hydrate retained text off-loop without borrowing the current note's chunk or embedding."""
+    return tuple(
+        replace(
+            retained_source_match(note),
+            score=1.0 if titles else score,
+            title_match=titles,
+            fts_score=None if titles else score,
+        )
+        for note, score in editions
+    )
+
+
+def temporal_candidate_limit(limit: int) -> int:
+    """Bound backfill for candidates rejected by source or time checks."""
+    return min(max(limit, 1) * 3, 100)
+
+
+def context_is_current(context: ContextRecord) -> bool:
+    """Admit a current title or graph node through the same temporal policy."""
+    now = now_utc()
+    return state_is_current(
+        state=temporal_state_from_context_metadata(context, now=now),
+        context=context,
+        now=now,
+    )
+
+
 def temporal_state_from_context_metadata(
     context: ContextRecord,
     *,
-    now: datetime | None = None,
+    now: datetime,
 ) -> MemoryTemporalState | None:
     """Restore temporal state from canonical Context frontmatter metadata.
 
@@ -162,9 +337,7 @@ def temporal_state_from_context_metadata(
     ignored for backward compatibility without requiring Vault rewrites.
 
     Args:
-        context: Indexed Context record carrying canonical frontmatter metadata.
-        now: Optional evaluation instant used to classify future ``valid_to``
-            timestamps as still current; defaults to current UTC time.
+        now: Evaluation instant deciding whether ``valid_to`` still lies ahead.
 
     Returns:
         Restored temporal state, or None when no temporal frontmatter is set.
@@ -172,6 +345,7 @@ def temporal_state_from_context_metadata(
     metadata = context.context_metadata
     recorded_at = _metadata_timestamp(metadata, "recorded_at")
     observed_at = _metadata_timestamp(metadata, "observed_at")
+    available_at = _metadata_timestamp(metadata, "available_at")
     valid_from = _metadata_timestamp(metadata, "valid_from")
     valid_to = _metadata_timestamp(metadata, "valid_to")
     superseded_by = _single_metadata_id(metadata, "superseded_by_context_id")
@@ -181,6 +355,7 @@ def temporal_state_from_context_metadata(
         (
             recorded_at,
             observed_at,
+            available_at,
             valid_from,
             valid_to,
             superseded_by,
@@ -190,17 +365,18 @@ def temporal_state_from_context_metadata(
     )
     if not has_overlay:
         return None
-    reference_now = now if now is not None else now_utc()
     return MemoryTemporalState(
         context_id=context.id,
         recorded_at=recorded_at or context.created_at,
         observed_at=observed_at,
+        available_at=available_at,
         valid_from=valid_from,
         valid_to=valid_to,
         is_current=(
             not context.is_archived
-            and (valid_from is None or valid_from <= reference_now)
-            and (valid_to is None or valid_to > reference_now)
+            and (available_at is None or available_at <= now)
+            and (valid_from is None or valid_from <= now)
+            and (valid_to is None or valid_to > now)
             and not superseded_by
         ),
         superseded_by=superseded_by,
@@ -210,12 +386,7 @@ def temporal_state_from_context_metadata(
 
 
 def _validate_request(query: str, limit: int) -> None:
-    """Validate shared temporal request bounds for search and apply-view calls.
-
-    Args:
-        query: Trimmed search query string.
-        limit: Requested match limit.
-    """
+    """Validate shared temporal request bounds for search and apply-view calls."""
     if not query:
         raise MemoryContextValidationError("temporal recall query is required")
     if limit < 1 or limit > 100:
@@ -228,18 +399,18 @@ def _resolved_as_of(
     request: MemoryTemporalRecallRequest,
     now: datetime,
 ) -> datetime:
-    """Resolve and validate the effective evaluation timestamp.
-
-    Args:
-        request: Validated temporal recall request.
-        now: Current UTC timestamp.
-
-    Returns:
-        Timezone-aware evaluation instant.
-    """
+    """Resolve and validate the effective evaluation timestamp."""
     if request.mode is MemoryTemporalRecallMode.HISTORICAL and request.as_of is None:
         raise MemoryContextValidationError(
             "historical temporal recall requires an explicit as_of timestamp"
+        )
+    if request.known_at is not None and (
+        request.mode is not MemoryTemporalRecallMode.HISTORICAL
+        or request.known_at.utcoffset() is None
+        or request.known_at > now
+    ):
+        raise MemoryContextValidationError(
+            "known_at requires a historical request and an aware, non-future cutoff"
         )
     value = request.as_of or now
     if value.tzinfo is None or value.utcoffset() is None:

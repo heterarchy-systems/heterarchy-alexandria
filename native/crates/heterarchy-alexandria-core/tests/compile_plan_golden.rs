@@ -1,15 +1,14 @@
 //! Golden tests for the deterministic compile-plan authority.
 
-use std::collections::BTreeSet;
 use std::error::Error;
-
-use unicode_normalization::UnicodeNormalization;
 
 use heterarchy_alexandria_core::compile_plan::{
     CompileChunkAction, CompileDocumentAction, CompileDocumentInput, CompileEdgeAction,
-    CompileEdgeSeedInput, CompileManifestCandidateInput, CompilePolicy, CurrentSourceSnapshot,
-    EmbeddingAction, EmbeddingReason, PreviousCompilationSnapshot, PreviousDocumentState,
-    compile_plan,
+    CompileEdgeInput, CompileEdgeResolution, CompilePolicy, CurrentSourceSnapshot, EmbeddingAction,
+    EmbeddingReason, PreviousCompilationSnapshot, PreviousDocumentState, compile_plan,
+};
+use heterarchy_alexandria_core::context_reindex_manifest::{
+    ContextReindexIdentity, ContextReindexManifestCandidate, ManifestCandidateKind,
 };
 
 const POLICY_KEY: &str = "embed-v1";
@@ -22,7 +21,8 @@ fn policy() -> CompilePolicy {
     }
 }
 
-fn document(relative_path: &str, note_id: &str, body: &str) -> CompileDocumentInput {
+/// One document whose source hash and chunk hashes follow from `chunks`.
+fn document(relative_path: &str, note_id: &str, chunks: &[&str]) -> CompileDocumentInput {
     CompileDocumentInput {
         relative_path: String::from(relative_path),
         note_id: String::from(note_id),
@@ -30,118 +30,70 @@ fn document(relative_path: &str, note_id: &str, body: &str) -> CompileDocumentIn
         alexandria_type: String::from("job_plan"),
         status: String::from("active"),
         aliases: Vec::new(),
-        text: Some(format!("---\nid: {note_id}\n---\n\n{body}")),
-        source_hash: String::new(),
-        provided_chunks: None,
-        provided_edges: None,
-        body: String::from(body),
-        frontmatter: serde_json::json!({ "id": note_id }),
-        edge_seeds: vec![CompileEdgeSeedInput {
-            target_path: Some(String::from("Contexts/other.md")),
-            target_note_id: None,
-            relation: String::from("wikilink"),
-            source_field: String::from("related"),
-        }],
+        source_hash: format!("source:{}", chunks.join("|")),
+        chunk_hashes: chunks.iter().map(|hash| String::from(*hash)).collect(),
+        edges: vec![edge("edge-1", "Contexts/other.md")],
         manifest_candidate: None,
     }
 }
 
-fn previous_state(
-    relative_path: &str,
-    note_id: &str,
-    source_hash: &str,
-    chunk_hashes: &[&str],
-    edge_ids: &[&str],
-) -> PreviousDocumentState {
-    PreviousDocumentState {
-        note_id: String::from(note_id),
-        relative_path: String::from(relative_path),
-        source_hash: String::from(source_hash),
-        chunk_hashes: chunk_hashes
-            .iter()
-            .map(|hash| String::from(*hash))
-            .collect(),
-        edge_ids: edge_ids.iter().map(|id| String::from(*id)).collect(),
+fn edge(edge_id: &str, target_path: &str) -> CompileEdgeInput {
+    CompileEdgeInput {
+        edge_id: String::from(edge_id),
+        target_note_id: None,
+        target_path: String::from(target_path),
     }
 }
 
-fn empty_previous() -> PreviousCompilationSnapshot {
+fn compiled(document: &CompileDocumentInput) -> PreviousDocumentState {
+    PreviousDocumentState {
+        note_id: document.note_id.clone(),
+        relative_path: document.relative_path.clone(),
+        source_hash: document.source_hash.clone(),
+        chunk_hashes: document.chunk_hashes.clone(),
+        edge_ids: document
+            .edges
+            .iter()
+            .map(|edge| edge.edge_id.clone())
+            .collect(),
+    }
+}
+
+fn previous(documents: Vec<PreviousDocumentState>) -> PreviousCompilationSnapshot {
     PreviousCompilationSnapshot {
         embedding_fingerprint_key: String::from(POLICY_KEY),
-        documents: Vec::new(),
+        documents,
     }
 }
 
 #[test]
 fn full_compile_treats_empty_previous_as_added_work() -> Result<(), Box<dyn Error>> {
     let current = CurrentSourceSnapshot {
-        documents: vec![document("Contexts/a.md", "note-a", "# A\n\nfirst body")],
+        documents: vec![document("Contexts/a.md", "note-a", &["c1", "c2"])],
     };
-    let plan = compile_plan(&current, &empty_previous(), &policy())?;
+    let plan = compile_plan(&current, &previous(Vec::new()), &policy())?;
     assert_eq!(plan.upserts.len(), 1);
     let upsert = &plan.upserts[0];
     assert_eq!(upsert.action, CompileDocumentAction::Added);
     assert_eq!(upsert.embedding.action, EmbeddingAction::Reembed);
     assert_eq!(upsert.embedding.reason, EmbeddingReason::DocumentAdded);
+    assert_eq!(upsert.chunks.len(), 2);
     assert!(
         upsert
             .chunks
             .iter()
             .all(|chunk| chunk.action == CompileChunkAction::Add)
     );
-    assert!(
-        upsert
-            .edges
-            .iter()
-            .all(|edge| edge.action == CompileEdgeAction::Add)
-    );
-    assert!(!upsert.source_hash.is_empty());
-    assert!(!plan.plan_fingerprint.is_empty());
-    Ok(())
-}
-
-#[test]
-fn same_inputs_and_policy_produce_identical_plans() -> Result<(), Box<dyn Error>> {
-    let current = CurrentSourceSnapshot {
-        documents: vec![
-            document("Contexts/b.md", "note-b", "# B\n\nsecond"),
-            document("Contexts/a.md", "note-a", "# A\n\nfirst"),
-        ],
-    };
-    let first = compile_plan(&current, &empty_previous(), &policy())?;
-    let second = compile_plan(&current, &empty_previous(), &policy())?;
-    assert_eq!(first.plan_fingerprint, second.plan_fingerprint);
-    let first_json = serde_json::to_string(&first)?;
-    let second_json = serde_json::to_string(&second)?;
-    assert_eq!(first_json, second_json);
+    assert_eq!(upsert.edges[0].action, CompileEdgeAction::Add);
     Ok(())
 }
 
 #[test]
 fn unchanged_document_produces_no_work_until_policy_changes() -> Result<(), Box<dyn Error>> {
+    let unchanged = document("Contexts/a.md", "note-a", &["c1"]);
+    let previous = previous(vec![compiled(&unchanged)]);
     let current = CurrentSourceSnapshot {
-        documents: vec![document("Contexts/a.md", "note-a", "stable body")],
-    };
-    let plan = compile_plan(&current, &empty_previous(), &policy())?;
-    let upsert = &plan.upserts[0];
-
-    let previous = PreviousCompilationSnapshot {
-        embedding_fingerprint_key: String::from(POLICY_KEY),
-        documents: vec![previous_state(
-            "Contexts/a.md",
-            "note-a",
-            &upsert.source_hash,
-            &upsert
-                .chunks
-                .iter()
-                .map(|c| c.content_hash.as_str())
-                .collect::<Vec<_>>(),
-            &upsert
-                .edges
-                .iter()
-                .map(|e| e.edge_id.as_str())
-                .collect::<Vec<_>>(),
-        )],
+        documents: vec![unchanged],
     };
     let incremental = compile_plan(&current, &previous, &policy())?;
     assert!(incremental.upserts.is_empty());
@@ -153,123 +105,45 @@ fn unchanged_document_produces_no_work_until_policy_changes() -> Result<(), Box<
     };
     let reembed = compile_plan(&current, &previous, &new_policy)?;
     assert_eq!(reembed.upserts.len(), 1);
+    let upsert = &reembed.upserts[0];
+    assert_eq!(upsert.action, CompileDocumentAction::EmbeddingOnly);
     assert_eq!(
-        reembed.upserts[0].action,
-        CompileDocumentAction::EmbeddingOnly
-    );
-    assert_eq!(
-        reembed.upserts[0].embedding.reason,
+        upsert.embedding.reason,
         EmbeddingReason::EmbeddingPolicyChanged
     );
-    assert!(
-        reembed.upserts[0]
-            .chunks
-            .iter()
-            .all(|chunk| chunk.action == CompileChunkAction::Keep)
-    );
+    assert_eq!(upsert.chunks[0].action, CompileChunkAction::Keep);
     Ok(())
 }
 
 #[test]
 fn metadata_only_change_avoids_reembedding() -> Result<(), Box<dyn Error>> {
-    let mut first_document = document("Contexts/a.md", "note-a", "stable body");
-    first_document.frontmatter = serde_json::json!({ "id": "note-a", "tags": [] });
-    let initial = compile_plan(
-        &CurrentSourceSnapshot {
-            documents: vec![first_document.clone()],
-        },
-        &empty_previous(),
-        &policy(),
-    )?;
-    let initial_upsert = &initial.upserts[0];
-
-    let mut changed_document = document("Contexts/a.md", "note-a", "stable body");
-    changed_document.frontmatter = serde_json::json!({ "id": "note-a", "tags": ["x"] });
-    changed_document.text = Some(format!(
-        "---\nid: note-a\ntags: [x]\n---\n\n{}",
-        changed_document.body
-    ));
-    let previous = PreviousCompilationSnapshot {
-        embedding_fingerprint_key: String::from(POLICY_KEY),
-        documents: vec![previous_state(
-            "Contexts/a.md",
-            "note-a",
-            &initial_upsert.source_hash,
-            &initial_upsert
-                .chunks
-                .iter()
-                .map(|chunk| chunk.content_hash.as_str())
-                .collect::<Vec<_>>(),
-            &initial_upsert
-                .edges
-                .iter()
-                .map(|edge| edge.edge_id.as_str())
-                .collect::<Vec<_>>(),
-        )],
-    };
+    let mut changed = document("Contexts/a.md", "note-a", &["c1"]);
+    let previous = previous(vec![compiled(&changed)]);
+    changed.source_hash = String::from("source:new frontmatter");
     let plan = compile_plan(
         &CurrentSourceSnapshot {
-            documents: vec![changed_document],
+            documents: vec![changed],
         },
         &previous,
         &policy(),
     )?;
-    assert_eq!(plan.upserts.len(), 1);
     assert_eq!(plan.upserts[0].action, CompileDocumentAction::Updated);
     assert_eq!(plan.upserts[0].embedding.action, EmbeddingAction::None);
-    assert!(
-        plan.upserts[0]
-            .chunks
-            .iter()
-            .all(|chunk| chunk.action == CompileChunkAction::Keep)
-    );
+    assert_eq!(plan.upserts[0].chunks[0].action, CompileChunkAction::Keep);
     Ok(())
 }
 
 #[test]
 fn changed_content_reembeds_only_changed_chunks_and_diffs_edges() -> Result<(), Box<dyn Error>> {
-    let body_a = "# A\n\noriginal paragraph with plenty of shared text\n";
-    let initial_document = document("Contexts/a.md", "note-a", body_a);
-    let initial = compile_plan(
-        &CurrentSourceSnapshot {
-            documents: vec![initial_document],
-        },
-        &empty_previous(),
-        &policy(),
-    )?;
-    let initial_upsert = &initial.upserts[0];
-    let previous_edge_ids: Vec<String> = initial_upsert
-        .edges
-        .iter()
-        .map(|edge| edge.edge_id.clone())
-        .chain(std::iter::once(String::from("vanished-edge")))
-        .collect();
-
-    let changed_document = document(
-        "Contexts/a.md",
-        "note-a",
-        "# A\n\noriginal paragraph with plenty of shared text\n\nnew appended paragraph\n",
-    );
-    let previous = PreviousCompilationSnapshot {
-        embedding_fingerprint_key: String::from(POLICY_KEY),
-        documents: vec![previous_state(
-            "Contexts/a.md",
-            "note-a",
-            &initial_upsert.source_hash,
-            &initial_upsert
-                .chunks
-                .iter()
-                .map(|chunk| chunk.content_hash.as_str())
-                .collect::<Vec<_>>(),
-            &previous_edge_ids
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-        )],
-    };
+    let mut before = document("Contexts/a.md", "note-a", &["same", "old"]);
+    before.edges.push(edge("vanished-edge", "Contexts/gone.md"));
+    let mut after = document("Contexts/a.md", "note-a", &["same", "new", "appended"]);
+    after.edges.push(edge("edge-2", "Contexts/b.md"));
+    let target = document("Contexts/b.md", "note-b", &["target"]);
+    let previous = previous(vec![compiled(&before), compiled(&target)]);
     let plan = compile_plan(
         &CurrentSourceSnapshot {
-            documents: vec![changed_document],
+            documents: vec![after, target],
         },
         &previous,
         &policy(),
@@ -278,43 +152,39 @@ fn changed_content_reembeds_only_changed_chunks_and_diffs_edges() -> Result<(), 
     let upsert = &plan.upserts[0];
     assert_eq!(upsert.action, CompileDocumentAction::Updated);
     assert_eq!(upsert.embedding.reason, EmbeddingReason::ChunksChanged);
-    let changed_actions: Vec<usize> = upsert
-        .chunks
-        .iter()
-        .enumerate()
-        .filter(|(_, chunk)| chunk.action != CompileChunkAction::Keep)
-        .map(|(index, _)| index)
-        .collect();
-    assert_eq!(changed_actions, upsert.embedding.chunk_indexes);
-    assert!(
-        upsert.chunks.len() > changed_actions.len() || changed_actions.len() == upsert.chunks.len(),
-        "chunk actions must cover the document consistently"
+    assert_eq!(upsert.embedding.chunk_indexes, [1, 2]);
+    let chunk_actions: Vec<_> = upsert.chunks.iter().map(|chunk| chunk.action).collect();
+    assert_eq!(
+        chunk_actions,
+        [
+            CompileChunkAction::Keep,
+            CompileChunkAction::Update,
+            CompileChunkAction::Add
+        ]
     );
+    assert_eq!(upsert.removed_edge_ids, ["vanished-edge"]);
+    assert_eq!(upsert.edges[0].action, CompileEdgeAction::Keep);
+    assert_eq!(upsert.edges[0].resolution, CompileEdgeResolution::Missing);
+    assert_eq!(upsert.edges[1].action, CompileEdgeAction::Add);
+    assert_eq!(upsert.edges[1].resolution, CompileEdgeResolution::Resolved);
+    assert_eq!(upsert.edges[1].target_note_id.as_deref(), Some("note-b"));
+    assert_eq!(plan.diagnostics.len(), 1);
     assert!(
-        upsert
-            .removed_edge_ids
-            .contains(&String::from("vanished-edge"))
+        plan.diagnostics[0]
+            .message
+            .starts_with("Missing: edge target")
     );
     Ok(())
 }
 
 #[test]
-fn removed_documents_become_removals_with_embedding_removal() -> Result<(), Box<dyn Error>> {
-    let previous = PreviousCompilationSnapshot {
-        embedding_fingerprint_key: String::from(POLICY_KEY),
-        documents: vec![previous_state(
-            "Contexts/gone.md",
-            "note-gone",
-            "hash",
-            &["chunk-hash"],
-            &[],
-        )],
-    };
+fn removed_documents_become_removals() -> Result<(), Box<dyn Error>> {
+    let gone = document("Contexts/gone.md", "note-gone", &["c1"]);
     let plan = compile_plan(
         &CurrentSourceSnapshot {
             documents: Vec::new(),
         },
-        &previous,
+        &previous(vec![compiled(&gone)]),
         &policy(),
     )?;
     assert!(plan.upserts.is_empty());
@@ -324,94 +194,66 @@ fn removed_documents_become_removals_with_embedding_removal() -> Result<(), Box<
 }
 
 #[test]
-fn manifest_duplicates_surface_as_diagnostics() -> Result<(), Box<dyn Error>> {
-    let mut first = document("Contexts/dup.md", "note-dup", "body one");
-    first.alexandria_type = String::from("context");
-    first.manifest_candidate = Some(CompileManifestCandidateInput {
-        note_id: String::from("note-dup"),
-        relative_path: String::from("Contexts/dup.md"),
-        canonical_relative_path: String::from("Contexts/dup.md"),
-        is_context: true,
-        identity: manifest_identity("hash-dup"),
-        supersedes_context_id: None,
-        superseded_by_context_id: None,
-    });
-    let mut second = document("Contexts/alias/dup.md", "note-dup", "body two");
-    second.alexandria_type = String::from("context");
-    second.manifest_candidate = Some(CompileManifestCandidateInput {
-        note_id: String::from("note-dup"),
-        relative_path: String::from("Contexts/alias/dup.md"),
-        canonical_relative_path: String::from("Contexts/alias/dup.md"),
-        is_context: true,
-        identity: manifest_identity("hash-dup"),
-        supersedes_context_id: None,
-        superseded_by_context_id: None,
-    });
+fn manifest_duplicate_is_reported_and_not_accepted() -> Result<(), Box<dyn Error>> {
+    let context = |relative_path: &str| {
+        let mut input = document(relative_path, "note-dup", &["c1"]);
+        input.edges.clear();
+        input.manifest_candidate = Some(ContextReindexManifestCandidate {
+            note_id: String::from("note-dup"),
+            relative_path: String::from(relative_path),
+            canonical_relative_path: String::from(relative_path),
+            kind: ManifestCandidateKind::Context {
+                identity: Box::new(ContextReindexIdentity {
+                    scope: Some(String::from("project:Project")),
+                    visibility: Some(String::from("PROJECT")),
+                    publication: Default::default(),
+                    project: Some(String::from("Project")),
+                    workspace_id: None,
+                    agent_id: None,
+                    user_id: None,
+                    session_id: None,
+                    content_hash: Some(String::from("hash-dup")),
+                }),
+                supersedes_context_id: None,
+                superseded_by_context_id: None,
+            },
+        });
+        input
+    };
     let plan = compile_plan(
         &CurrentSourceSnapshot {
-            documents: vec![first, second],
+            documents: vec![context("Contexts/a.md"), context("Contexts/b.md")],
         },
-        &empty_previous(),
+        &previous(Vec::new()),
         &policy(),
     )?;
-    assert!(
-        !plan.diagnostics.is_empty(),
-        "duplicate note ids must surface diagnostics"
+    assert!(plan.upserts[0].manifest_accepted);
+    assert!(!plan.upserts[1].manifest_accepted);
+    assert_eq!(plan.diagnostics.len(), 1);
+    assert_eq!(plan.diagnostics[0].relative_path, "Contexts/b.md");
+    Ok(())
+}
+
+#[test]
+fn input_order_does_not_change_the_plan() -> Result<(), Box<dyn Error>> {
+    let mut documents = vec![
+        document("Contexts/a.md", "note-a", &["a"]),
+        document("Contexts/b.md", "note-b", &["b"]),
+        document("Contexts/c.md", "note-c", &["c"]),
+    ];
+    let compile = |documents: Vec<CompileDocumentInput>| {
+        compile_plan(
+            &CurrentSourceSnapshot { documents },
+            &previous(Vec::new()),
+            &policy(),
+        )
+    };
+    let ordered = compile(documents.clone())?;
+    documents.reverse();
+    let shuffled = compile(documents)?;
+    assert_eq!(
+        serde_json::to_string(&ordered)?,
+        serde_json::to_string(&shuffled)?
     );
     Ok(())
-}
-
-#[test]
-fn shuffled_input_order_produces_identical_fingerprints() -> Result<(), Box<dyn Error>> {
-    let ordered = CurrentSourceSnapshot {
-        documents: vec![
-            document("Contexts/a.md", "note-a", "alpha body"),
-            document("Contexts/b.md", "note-b", "beta body"),
-            document("Contexts/c.md", "note-c", "gamma body"),
-        ],
-    };
-    let mut shuffled_inputs = ordered.documents.clone();
-    shuffled_inputs.reverse();
-    let shuffled = CurrentSourceSnapshot {
-        documents: shuffled_inputs,
-    };
-    let first = compile_plan(&ordered, &empty_previous(), &policy())?;
-    let second = compile_plan(&shuffled, &empty_previous(), &policy())?;
-    assert_eq!(first.plan_fingerprint, second.plan_fingerprint);
-    let mut ordered_paths = BTreeSet::new();
-    for upsert in &first.upserts {
-        ordered_paths.insert(upsert.relative_path.clone());
-    }
-    assert_eq!(ordered_paths.len(), 3);
-    Ok(())
-}
-
-fn manifest_identity(
-    content_hash: &str,
-) -> heterarchy_alexandria_core::compile_plan::CompileContextIdentityInput {
-    heterarchy_alexandria_core::compile_plan::CompileContextIdentityInput {
-        scope: Some(String::from("project:Project")),
-        project: Some(String::from("Project")),
-        workspace_id: None,
-        agent_id: None,
-        user_id: None,
-        session_id: None,
-        content_hash: Some(String::from(content_hash)),
-    }
-}
-
-#[test]
-fn nfc_composition_sanity() {
-    let nfc = String::from("R\u{e9}sum\u{e9}");
-    let nfd = String::from("Re\u{301}sume\u{301}");
-    let composed: String = nfd.nfc().collect();
-    assert_eq!(nfc, composed, "NFD must compose back to NFC");
-}
-
-#[test]
-fn nfc_hangul_jamo_composition_sanity() {
-    let nfc = String::from("\u{d55c}\u{ae00}");
-    let jamo = String::from("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}");
-    let composed: String = jamo.nfc().collect();
-    assert_eq!(nfc, composed, "jamo must compose: got {composed}");
 }

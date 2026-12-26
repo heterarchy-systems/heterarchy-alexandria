@@ -8,6 +8,8 @@ from pathlib import Path
 import anyio
 import pytest
 from fastapi.testclient import TestClient
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 from tests.shared.provider_overrides import override_library_provider
 
@@ -43,6 +45,7 @@ def _open_service(
         repository=ObsidianMemoryCompactRepository(
             vault_path=vault_path,
             relative_dir="Alexandria/Memory Compacts",
+            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
         ),
         source_reader=DeterministicCompactSourceReader(
             {"ctx-hash": "hash-before", **(source_hashes or {})}
@@ -93,7 +96,8 @@ def _seed_compact(
     source_id: str = "ctx-1",
     source_hash: str | None = None,
 ) -> MemoryCompact:
-    contract = MemoryCompactCreate(
+    contract = build(
+        MemoryCompactCreate,
         project="heterarchy-alexandria",
         covered_from=_parse_iso(covered_from),
         covered_to=_parse_iso(covered_to),
@@ -156,7 +160,9 @@ def test_memory_compact_api_exposes_current_get_list_and_retires_direct_post(
         override_library_provider(
             "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
         retired_post = client.post("/memory/compacts", json={})
         note_path = _compact_note_path(tmp_path / "vault", seeded.id)
@@ -183,19 +189,20 @@ def test_memory_compact_api_exposes_current_get_list_and_retires_direct_post(
 
 
 @pytest.mark.parametrize(
-    ("mutate_timestamp", "max_age_days", "expected_warning"),
+    ("mutation", "max_age_days", "expected_warning"),
     [
         ("stale", 30, "current_memory_compact_stale"),
+        ("unreviewed", 30, "current_memory_compact_stale"),
         ("missing", 365_000, "current_memory_compact_timestamp_missing"),
     ],
 )
 def test_current_memory_compact_response_freshness_warnings(
     tmp_path: Path,
-    mutate_timestamp: str,
+    mutation: str,
     max_age_days: int,
     expected_warning: str,
 ) -> None:
-    """Stale or timestamp-missing CURRENT notes remain readable with warning reasons."""
+    """Changed bodies and old or missing timestamps must be visible at readback."""
     service = _open_service(tmp_path / "vault")
     seeded = _seed_compact(service)
     with (
@@ -203,12 +210,16 @@ def test_current_memory_compact_response_freshness_warnings(
         override_library_provider(
             "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
         initial = client.get(f"/memory/compacts/{seeded.id}").json()
         note_path = _compact_note_path(tmp_path / "vault", seeded.id)
         note = note_path.read_text(encoding="utf-8")
-        if mutate_timestamp == "stale":
+        if mutation == "unreviewed":
+            note += "\nManual change after approval.\n"
+        elif mutation == "stale":
             note = note.replace(
                 initial["updated_at"],
                 "2000-01-01T00:00:00+00:00",
@@ -265,7 +276,9 @@ def test_memory_compact_api_edits_draft_reviews_quality_rubric_and_filters_by_da
         override_library_provider(
             "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
         loaded_draft = client.get(f"/memory/compacts/{may_draft.id}").json()
         edited_response = client.post(
@@ -317,7 +330,9 @@ def test_memory_compact_draft_route_rejects_invalid_http_payloads(
     draft = _seed_compact(service, MemoryCompactStatus.DRAFT)
     with (
         override_library_provider("memory_compact_service", service),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
         response = client.post(f"/memory/compacts/{draft.id}/draft", json=bad_payload)
     assert response.status_code == 422
@@ -358,9 +373,14 @@ def test_mark_current_route_fails_closed_on_unhealthy_rag_gate(
     with (
         override_library_provider("memory_compact_service", service),
         override_library_provider("context_maintenance_service", context_service),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
-        response = client.post(f"/memory/compacts/{draft.id}/mark-current")
+        response = client.post(
+            f"/memory/compacts/{draft.id}/mark-current",
+            json={"expected_review_hash": "a" * 64},
+        )
 
     assert response.status_code == 400
     detail = response.json()["detail"]
@@ -379,7 +399,9 @@ def test_mark_current_route_promotes_when_rag_healthy(tmp_path: Path) -> None:
         override_library_provider(
             "context_maintenance_service", _FakeContextService(RagHealthState.HEALTHY)
         ),
-        TestClient(app, raise_server_exceptions=False) as client,
+        TestClient(
+            app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client,
     ):
         review = client.post(f"/memory/compacts/{draft.id}/review")
         assert review.status_code == 200

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import anyio
 import pytest
 from sqlalchemy import event, select, update
 from sqlalchemy.orm import undefer
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.infrastructure.repositories.contexts.embeddings.obsidian_context_embedding_store import (
@@ -29,7 +31,6 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import create_obsidian_runtime
 from app.shared.exceptions.obsidian_exceptions import ObsidianNotFoundError
 from app.shared.infrastructure.database import Database
 
@@ -65,15 +66,13 @@ def test_incremental_reindex_skips_unchanged_notes_off_event_loop(
     """Steady-state reindex skips unchanged files while preserving edges and manifest checks."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
-            service = create_obsidian_runtime(
+            service = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             notes_dir = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
             notes_dir.mkdir(parents=True)
@@ -179,15 +178,13 @@ def test_incremental_reindex_detects_same_size_same_mtime_rewrite_within_racy_wi
     """Rewrites inside the racy-mtime window must be caught even with identical stat."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
-            service = create_obsidian_runtime(
+            service = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             notes_dir = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
             notes_dir.mkdir(parents=True)
@@ -237,15 +234,13 @@ def test_incremental_reindex_hash_verifies_touched_file_without_reparsing(
     """Mtime-only touches should verify hash via Rust without full re-parsing."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
-            service = create_obsidian_runtime(
+            service = create_test_obsidian_runtime(
                 repository=repository,
                 vault_path=str(tmp_path / "vault"),
-                alexandria_root="Alexandria",
             )
             notes_dir = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
             notes_dir.mkdir(parents=True)
@@ -322,8 +317,7 @@ def test_upsert_note_chunk_diff_preserves_unchanged_uuids_and_embeddings() -> No
         )
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         statements: list[str] = []
 
@@ -467,6 +461,35 @@ def test_upsert_note_chunk_diff_preserves_unchanged_uuids_and_embeddings() -> No
                 and stmt.startswith(("delete", "insert", "update"))
             ]
             assert chunk_writes == []
+
+            # Heading-only edits preserve embeddings and share a single database round trip.
+            statements.clear()
+            event.listen(
+                database.engine.sync_engine, "before_cursor_execute", record_statement
+            )
+            try:
+                await repository.writes.upsert_note(
+                    note_payload(
+                        title="new-headings",
+                        chunks=tuple(
+                            replace(c, heading_path="Revised")
+                            for c in (chunk_0, chunk_1_new, chunk_3_new)
+                        ),
+                    )
+                )
+                await session.commit()
+            finally:
+                event.remove(
+                    database.engine.sync_engine,
+                    "before_cursor_execute",
+                    record_statement,
+                )
+            assert (
+                len([s for s in statements if s.startswith("update obsidian_chunks")])
+                == 1
+            )
+            await session.refresh(row_0, attribute_names=["heading_path", "embedding"])
+            assert row_0.heading_path == "Revised" and row_0.embedding == vector_0
         finally:
             await session.close()
             await database.shutdown()
@@ -478,8 +501,7 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
     """Embedding persistence must execute batched SQL UPDATEs without hydrating ORM chunks."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         statements: list[str] = []
 

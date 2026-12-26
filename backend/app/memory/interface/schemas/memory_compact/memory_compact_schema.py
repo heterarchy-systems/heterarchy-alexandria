@@ -65,14 +65,7 @@ class MemoryCompactSourceRefResponse(StrictSchemaModel):
     def from_entity(
         cls, source_ref: MemoryCompactSourceRef
     ) -> MemoryCompactSourceRefResponse:
-        """Create response from domain entity.
-
-        Args:
-            source_ref: Domain source-reference entity.
-
-        Returns:
-            Public source-reference response schema.
-        """
+        """Create response from domain entity."""
         return cls(
             id=source_ref.id,
             compact_id=source_ref.compact_id,
@@ -110,20 +103,20 @@ class MemoryCompactResponse(StrictSchemaModel):
     draft_hash: Annotated[
         str | None,
         Field(description="Current snapshot fence for canonical DRAFT editing."),
-    ] = None
+    ]
     reviewed_body_hash: Annotated[
         str | None,
         Field(description="Body hash admitted by the last promotion review."),
-    ] = None
+    ]
     current_body_hash: Annotated[
         str | None, Field(description="Current canonical semantic body hash.")
-    ] = None
+    ]
     review_attestation_status: Annotated[
         str, Field(description="VERIFIED, STALE or MISSING body-review evidence.")
     ] = "MISSING"
     review_receipt_hash: Annotated[
         str | None, Field(description="Persisted source/body review receipt.")
-    ] = None
+    ]
 
     id: Annotated[
         str, Field(description="Stable identifier for this memory compact response.")
@@ -216,24 +209,19 @@ class MemoryCompactResponse(StrictSchemaModel):
     rag_gate: Annotated[
         MemoryCompactRagGateResponse | None,
         Field(description="RAG gate for this memory compact response."),
-    ] = None
+    ]
 
     @classmethod
     def from_entity(
         cls,
         compact: MemoryCompact,
-        warnings: list[str] | None = None,
-        rag_gate: MemoryCompactRagGateResponse | None = None,
+        warnings: list[str] | None,
+        rag_gate: MemoryCompactRagGateResponse | None,
     ) -> MemoryCompactResponse:
         """Create response from domain entity.
 
         Args:
-            compact: Domain Memory Compact entity.
             warnings: Additional response-only warning codes.
-            rag_gate: Optional RAG gate result for create/promote calls.
-
-        Returns:
-            Public Memory Compact response schema.
         """
         return cls(
             id=compact.id,
@@ -293,14 +281,7 @@ class MemoryCompactListResponse(StrictSchemaModel):
 
 
 def _response_warnings(warnings: list[str]) -> list[str]:
-    """Deduplicate and normalize compact warning codes for HTTP responses.
-
-    Args:
-        warnings: Raw metadata and freshness warning codes.
-
-    Returns:
-        Deduplicated list of normalized current compact warning codes.
-    """
+    """Deduplicate and normalize compact warning codes for HTTP responses."""
     normalized: list[str] = []
     seen: set[str] = set()
     for warning in warnings:
@@ -313,14 +294,7 @@ def _response_warnings(warnings: list[str]) -> list[str]:
 
 
 def _current_warning_code(warning: str) -> str:
-    """Promote the parsed timestamp-missing metadata warning to its response code.
-
-    Args:
-        warning: Raw warning code string.
-
-    Returns:
-        Response warning code string.
-    """
+    """Promote the parsed timestamp-missing metadata warning to its response code."""
     if (
         warning
         == MemoryStewardReadinessWarningCode.MEMORY_COMPACT_TIMESTAMP_MISSING.value

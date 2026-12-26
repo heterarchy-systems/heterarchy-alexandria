@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Protocol
 
-from app.memory.domain.entities.memory_compact import MemoryCompactSourceRef
+from app.memory.domain.entities.memory_compact import (
+    MemoryCompact,
+)
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactReviewVerdict,
 )
@@ -16,18 +19,31 @@ class MemoryCompactSourceObservation:
     """Observed current evidence state for one compact source ref."""
 
     source_id: str
-    detail_path: str | None = None
-    current_source_hash: str | None = None
+    detail_path: str | None
+    current_source_hash: str | None
     available: bool = True
-    unavailable_reason: str | None = None
-    source_revision: str | None = None
-    source_scope: str | None = None
-    source_visibility: str | None = None
+    unavailable_reason: str | None
+    source_revision: str | None
+    source_scope: str | None
+    source_visibility: str | None
 
 
-type MemoryCompactSourceReader = Callable[
-    [MemoryCompactSourceRef], Awaitable[MemoryCompactSourceObservation]
-]
+type MemoryCompactFreshnessReader = Callable[[MemoryCompact], Awaitable[str | None]]
+
+
+# protocol-contract: structural-seam
+class MemoryCompactSourceReader(Protocol):
+    """Keep canonical source reads and compact freshness under one owner."""
+
+    async def observations(
+        self,
+        compact: MemoryCompact,
+    ) -> tuple[MemoryCompactSourceObservation, ...]: ...
+
+    async def current_freshness(
+        self,
+        compact: MemoryCompact,
+    ) -> str | None: ...
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -50,6 +66,7 @@ class MemoryCompactReviewResult:
     total_score: int
     max_score: int
     scores: tuple[MemoryCompactRubricScore, ...]
+    source_observations: tuple[MemoryCompactSourceObservation, ...]
     missing_refs: tuple[str, ...] = ()
     contradictions: tuple[str, ...] = ()
     stale_reasons: tuple[str, ...] = ()

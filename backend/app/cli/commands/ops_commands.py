@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-import app.cli.maintenance_command_context as maintenance_command_context
+from app.cli import maintenance_command_context
 from app.cli.gateways.ops_http_gateway import (
     OpsMaintenanceHttpGateway,
     OpsStatusHttpGateway,
@@ -31,13 +31,7 @@ def _build_verify_payload(
     """Build a verified-upsert selector payload from CLI flags or JSON input.
 
     Args:
-        note_id: Optional exact note identifier selector.
-        path: Optional exact managed vault path selector.
-        project: Optional logical identity project slug.
-        report: Optional logical identity report family.
         date: Optional logical identity ISO date (``YYYY-MM-DD``).
-        entity: Optional logical identity entity slug.
-        edition: Optional logical identity edition qualifier.
         json_inline: Optional inline JSON object or ``@path``.
         json_file: Optional file path or ``-`` for stdin JSON selector.
 
@@ -90,26 +84,61 @@ class OpsDiagnosticsCommands:
 
     @staticmethod
     def readiness() -> int:
-        """Read operational database, vault, graph, and RAG readiness.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Read operational database, vault, graph, and RAG readiness."""
         return maintenance_command_context.run_api_command(
             lambda client: OpsStatusHttpGateway(client).operational_readiness()
         )
 
     @staticmethod
     def rag_status() -> int:
-        """Read Context RAG FTS, vector, and embedding health status.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Read Context RAG FTS, vector, and embedding health status."""
         return maintenance_command_context.run_api_command(
             lambda client: OpsStatusHttpGateway(client).rag_status()
+        )
+
+    @staticmethod
+    def memory_review(
+        project: Annotated[str, typer.Option("--project", help="One shared project.")],
+        after: Annotated[
+            str | None, typer.Option("--after", help="Continue at the returned cursor.")
+        ] = None,
+        limit: Annotated[
+            int,
+            typer.Option("--limit", min=1, max=100, help="Maximum records to inspect."),
+        ] = 50,
+    ) -> int:
+        """Inspect a page of project memory for expiry, replacement and duplication."""
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsStatusHttpGateway(client).memory_review(
+                project=project,
+                after=after,
+                limit=limit,
+            )
+        )
+
+    @staticmethod
+    def procedure_review(
+        project: Annotated[str, typer.Option("--project")],
+        note_id: Annotated[str, typer.Option("--note-id")],
+        expected_source_hash: Annotated[
+            str,
+            typer.Option(
+                "--expected-source-hash",
+                help="SHA-256 of the candidate's full Markdown.",
+            ),
+        ],
+    ) -> int:
+        """Check candidate evidence for owner review. Exit 2 when blocked."""
+        return maintenance_command_context.run_api_command(
+            lambda client: OpsStatusHttpGateway(client).procedure_review(
+                project=project,
+                note_id=note_id,
+                expected_source_hash=expected_source_hash,
+            ),
+            attention_required=lambda result: (
+                not isinstance(result, dict)
+                or result.get("ready_for_owner_review") is not True
+            ),
         )
 
     @staticmethod
@@ -157,22 +186,7 @@ class OpsDiagnosticsCommands:
             ),
         ] = None,
     ) -> int:
-        """Diagnose one exact or logical note across canonical source, index, and graph state.
-
-        Args:
-            note_id: Optional exact note identifier.
-            path: Optional exact managed vault path.
-            project: Optional logical identity project slug.
-            report: Optional logical identity report family.
-            date: Optional logical identity ISO date.
-            entity: Optional logical identity entity slug.
-            edition: Optional logical identity edition qualifier.
-            json_inline: Optional inline JSON selector object or ``@path``.
-            json_file: Optional file path or ``-`` for selector JSON.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Diagnose one exact or logical note across canonical source, index, and graph state."""
         payload = _build_verify_payload(
             note_id=note_id,
             path=path,
@@ -194,25 +208,8 @@ class OpsMaintenanceCommands:
     """Typer command handlers for operational recovery, embedding reindex, and DLQ queues."""
 
     @staticmethod
-    def recover(
-        reindex_vault: Annotated[
-            bool,
-            typer.Option(
-                "--reindex-vault",
-                help="Directly rebuild the Vault metadata index and PostgreSQL graph projection.",
-            ),
-        ] = False,
-    ) -> int:
-        """Directly rebuild the Vault metadata index and PostgreSQL graph projection.
-
-        Args:
-            reindex_vault: Explicit flag alias for direct Vault index and graph projection rebuild.
-
-        Returns:
-            Process-style exit code.
-        """
-
-        del reindex_vault
+    def recover() -> int:
+        """Directly rebuild the Vault metadata index and PostgreSQL graph projection."""
         return maintenance_command_context.run_api_command(
             lambda client: OpsMaintenanceHttpGateway(client).recover()
         )
@@ -248,18 +245,7 @@ class OpsMaintenanceCommands:
             ),
         ] = False,
     ) -> int:
-        """Queue a bounded Context embedding reindex job in the maintenance worker.
-
-        Args:
-            requested_by: Operator or automation identity.
-            source_id: Stable duplicate-suppression source identifier.
-            limit: Maximum chunks to process.
-            force: Whether to force rebuilding current embeddings.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Queue a bounded Context embedding reindex job in the maintenance worker."""
         return maintenance_command_context.run_api_command(
             lambda client: OpsMaintenanceHttpGateway(client).reindex_embeddings(
                 requested_by=requested_by,
@@ -315,20 +301,7 @@ class OpsMaintenanceCommands:
             ),
         ] = "operator inspection",
     ) -> int:
-        """Inspect maintenance queue status, poll jobs, or inspect/retry DLQ entries.
-
-        Args:
-            action: Maintenance queue or DLQ operation.
-            job_id: Repeatable job identifiers for ``jobs`` (or single target for DLQ actions).
-            entry_id: Dead-letter job identifier for ``dlq_inspect`` or ``dlq_retry``.
-            limit: Maximum entries returned for ``dlq_list``.
-            apply: Execute requeue when True on ``dlq_retry``; preview when False.
-            reason: Rationale recorded on retry.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Inspect maintenance queue status, poll jobs, or inspect/retry DLQ entries."""
         return maintenance_command_context.run_api_command(
             lambda client: OpsMaintenanceHttpGateway(client).maintenance_queue(
                 action=action,
@@ -350,6 +323,8 @@ ops_app = typer.Typer(
 ops_app.command("readiness")(OpsDiagnosticsCommands.readiness)
 ops_app.command("rag-status")(OpsDiagnosticsCommands.rag_status)
 ops_app.command("verify")(OpsDiagnosticsCommands.verify)
+ops_app.command("memory-review")(OpsDiagnosticsCommands.memory_review)
+ops_app.command("procedure-review")(OpsDiagnosticsCommands.procedure_review)
 ops_app.command("recover")(OpsMaintenanceCommands.recover)
 ops_app.command("reindex")(OpsMaintenanceCommands.reindex)
 ops_app.command("queue")(OpsMaintenanceCommands.queue)

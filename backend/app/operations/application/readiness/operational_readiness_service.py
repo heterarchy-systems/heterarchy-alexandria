@@ -52,12 +52,6 @@ from app.shared.exceptions.memory_context_exceptions import MemoryContextDomainE
 from app.shared.exceptions.obsidian_exceptions import ObsidianDomainError
 from app.shared.infrastructure.database import Database
 
-__all__ = (
-    "ContextReadinessPort",
-    "ObsidianReadinessPort",
-    "OperationalReadinessService",
-)
-
 type _VaultProbeResult = tuple[
     OperationalVaultSnapshot,
     tuple[ObsidianIndexError, ...],
@@ -74,11 +68,7 @@ class GraphProjectionReadinessPort(Protocol):
     """Read-only graph projection status boundary."""
 
     async def status(self) -> ObsidianGraphProjectionStatusReport:
-        """Return current graph projection status.
-
-        Returns:
-            Current graph projection status report.
-        """
+        """Return current graph projection status."""
 
 
 class OperationalReadinessService:
@@ -89,19 +79,10 @@ class OperationalReadinessService:
         database: Database,
         context_service: ContextReadinessPort,
         obsidian_vault: ObsidianReadinessPort,
-        readiness_cache: OperationalReadinessCache | None = None,
+        readiness_cache: OperationalReadinessCache,
         *,
         graph_projection_service: GraphProjectionReadinessPort,
     ) -> None:
-        """Create service.
-
-        Args:
-            database: Shared database coordinator.
-            context_service: Context/RAG readiness port.
-            obsidian_vault: Obsidian vault readiness owner.
-            readiness_cache: Optional fail-open short-lived snapshot cache.
-            graph_projection_service: Canonical PostgreSQL graph status reader.
-        """
         self._database_probe = OperationalDatabaseProbe(database)
         self._context_service = context_service
         self._obsidian_vault = obsidian_vault
@@ -109,27 +90,16 @@ class OperationalReadinessService:
         self._graph_projection_service = graph_projection_service
 
     async def snapshot(self) -> OperationalReadinessSnapshot:
-        """Return current read-only operational readiness.
-
-        Returns:
-            Snapshot composed from database, vault, RAG, and graph diagnostics.
-        """
-        cache = self._readiness_cache
-        if cache is not None:
-            cached = await cache.get()
-            if cached is not None:
-                return cached
+        """Return current read-only operational readiness."""
+        cached = await self._readiness_cache.get()
+        if cached is not None:
+            return cached
         snapshot = await self._build_snapshot()
-        if cache is not None:
-            await cache.set(snapshot)
+        await self._readiness_cache.set(snapshot)
         return snapshot
 
     async def _build_snapshot(self) -> OperationalReadinessSnapshot:
-        """Probe authoritative dependencies and build one fresh snapshot.
-
-        Returns:
-            Constructed snapshot.
-        """
+        """Probe authoritative dependencies and build one fresh snapshot."""
         started = datetime.now(UTC)
         database = await self._database_probe.snapshot()
         vault, index_errors, vault_warnings = await self._probe_vault(database)
@@ -146,8 +116,6 @@ class OperationalReadinessService:
         warnings.extend(w for w in (*vault_warnings, *dep_warnings) if w is not None)
         blockers = readiness_blockers(warnings)
         status = readiness_status(
-            database=database,
-            vault=vault,
             rag=rag,
             warnings=warnings,
         )
@@ -170,14 +138,7 @@ class OperationalReadinessService:
         self,
         database: OperationalDatabaseSnapshot,
     ) -> _VaultProbeResult:
-        """Probe vault metadata index and filesystem availability.
-
-        Args:
-            database: Current database reachability snapshot.
-
-        Returns:
-            Tuple of vault snapshot, index errors, and metadata/source probe warnings.
-        """
+        """Probe vault metadata index and filesystem availability."""
         metadata_warning: str | None = None
         vault_status = None
         if database.reachable:
@@ -203,14 +164,7 @@ class OperationalReadinessService:
         self,
         database: OperationalDatabaseSnapshot,
     ) -> _DatabaseDependentsProbeResult:
-        """Probe RAG health and graph projection status.
-
-        Args:
-            database: Current database reachability snapshot.
-
-        Returns:
-            Tuple of RAG and graph snapshots plus collected warning codes.
-        """
+        """Probe RAG health and graph projection status."""
         if not database.reachable:
             skipped = (
                 _WarnCode.RAG_HEALTH_SKIPPED_DATABASE_UNAVAILABLE.value,

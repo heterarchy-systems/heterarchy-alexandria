@@ -1,6 +1,6 @@
 //! Synchronized streamed transfer of the fixed multilingual-E5 model assets.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, MutexGuard};
 
 use heterarchy_alexandria_model_buffer::MutableModelBuffer;
 use pyo3::exceptions::PyValueError;
@@ -27,188 +27,257 @@ pub(crate) fn create_multilingual_e5_runtime_builder(
 ) -> Result<MultilingualE5RuntimeBuilder, String> {
     validate_threads(threads)?;
     Ok(MultilingualE5RuntimeBuilder {
-        state: Arc::new(Mutex::new(Some(BuilderState::new(threads)))),
+        state: Mutex::new(Some(BuilderPhase::new(threads))),
     })
 }
 
 /// One-shot receiver for the five fixed multilingual-E5 model assets.
-#[pyclass(module = "heterarchy_alexandria_native")]
+#[pyclass(frozen, module = "heterarchy_alexandria_native")]
 pub(crate) struct MultilingualE5RuntimeBuilder {
-    state: Arc<Mutex<Option<BuilderState>>>,
+    state: Mutex<Option<BuilderPhase>>,
 }
 
 #[pymethods]
 impl MultilingualE5RuntimeBuilder {
     /// Begin the next fixed-name model asset with its declared byte length.
     fn begin_asset(&self, python: Python<'_>, name: &str, size: usize) -> PyResult<()> {
-        let state = Arc::clone(&self.state);
         python
-            .detach(move || {
-                apply_transfer_operation(&state, |builder| builder.begin_asset(name, size))
-            })
+            .detach(|| apply_transfer_operation(&self.state, |phase| phase.begin_asset(name, size)))
             .map_err(PyValueError::new_err)
     }
 
     /// Append one immutable chunk to the currently open model asset.
     fn write_chunk(&self, python: Python<'_>, chunk: &[u8]) -> PyResult<()> {
-        let state = Arc::clone(&self.state);
         python
-            .detach(move || apply_transfer_operation(&state, |builder| builder.write_chunk(chunk)))
+            .detach(|| apply_transfer_operation(&self.state, |phase| phase.write_chunk(chunk)))
             .map_err(PyValueError::new_err)
     }
 
     /// Mark one asset complete only after the Python reader validated its digest and fences.
     fn asset_verified(&self, python: Python<'_>, name: &str) -> PyResult<()> {
-        let name = name.to_owned();
-        let state = Arc::clone(&self.state);
         python
-            .detach(move || {
-                apply_transfer_operation(&state, |builder| builder.asset_verified(&name))
-            })
+            .detach(|| apply_transfer_operation(&self.state, |phase| phase.asset_verified(name)))
             .map_err(PyValueError::new_err)
     }
 
     /// Consume the completed transfer and initialize its provider-owned native session.
     fn finish(&self, python: Python<'_>) -> PyResult<Py<MultilingualE5Session>> {
-        let state = Arc::clone(&self.state);
         let session = python
-            .detach(move || take_builder_state(&state).and_then(finish_state))
+            .detach(|| take_builder_state(&self.state).and_then(finish_state))
             .map_err(PyValueError::new_err)?;
         Py::new(python, session)
     }
 
     /// Drop pending native buffers without allowing cleanup to mask an active Python error.
     fn close(&self, python: Python<'_>) {
-        let state = Arc::clone(&self.state);
-        python.detach(move || close_builder_state(&state));
+        python.detach(|| close_builder_state(&self.state));
     }
 }
 
-struct BuilderState {
-    threads: usize,
-    next_asset_index: usize,
-    current_asset_length: Option<usize>,
-    current_asset_written: usize,
-    awaiting_asset_verification: bool,
-    onnx: Option<MutableModelBuffer>,
-    assets: [Vec<u8>; 4],
-    prepared: Option<fastembed::PreparedTextEmbedding>,
+enum BuilderPhase {
+    AwaitingOnnx {
+        threads: usize,
+    },
+    ReceivingOnnx {
+        threads: usize,
+        onnx: MutableModelBuffer,
+        written: usize,
+        declared_length: usize,
+    },
+    VerifyingOnnx {
+        threads: usize,
+        onnx: MutableModelBuffer,
+    },
+    AwaitingTokenizer {
+        prepared: fastembed::PreparedTextEmbedding,
+        assets: [Vec<u8>; 4],
+        next_index: usize,
+    },
+    ReceivingTokenizer {
+        prepared: fastembed::PreparedTextEmbedding,
+        assets: [Vec<u8>; 4],
+        next_index: usize,
+        written: usize,
+        declared_length: usize,
+    },
+    VerifyingTokenizer {
+        prepared: fastembed::PreparedTextEmbedding,
+        assets: [Vec<u8>; 4],
+        next_index: usize,
+    },
+    Ready(CompletedAssets),
 }
 
-impl BuilderState {
-    fn new(threads: usize) -> Self {
-        Self {
-            threads,
-            next_asset_index: 0,
-            current_asset_length: None,
-            current_asset_written: 0,
-            awaiting_asset_verification: false,
-            onnx: None,
-            assets: std::array::from_fn(|_| Vec::new()),
-            prepared: None,
+impl BuilderPhase {
+    const fn new(threads: usize) -> Self {
+        Self::AwaitingOnnx { threads }
+    }
+
+    fn begin_asset(self, name: &str, declared_length: usize) -> Result<Self, String> {
+        match self {
+            Self::AwaitingOnnx { threads } => {
+                if name != ASSET_NAMES[0] {
+                    return Err(transfer_error("asset name or order is invalid"));
+                }
+                let onnx = MutableModelBuffer::new(declared_length)
+                    .map_err(|_| transfer_error("cannot allocate the ONNX model buffer"))?;
+                if declared_length == 0 {
+                    Ok(Self::VerifyingOnnx { threads, onnx })
+                } else {
+                    Ok(Self::ReceivingOnnx {
+                        threads,
+                        onnx,
+                        written: 0,
+                        declared_length,
+                    })
+                }
+            }
+            Self::AwaitingTokenizer {
+                prepared,
+                mut assets,
+                next_index,
+            } => {
+                let Some(expected_name) = ASSET_NAMES.get(next_index) else {
+                    return Err(transfer_error("all model assets are already verified"));
+                };
+                if name != *expected_name {
+                    return Err(transfer_error("asset name or order is invalid"));
+                }
+                let Some(asset) = assets.get_mut(next_index - 1) else {
+                    return Err(transfer_error("asset transfer state is invalid"));
+                };
+                asset
+                    .try_reserve_exact(declared_length)
+                    .map_err(|_| transfer_error("cannot reserve declared asset length"))?;
+                if declared_length == 0 {
+                    Ok(Self::VerifyingTokenizer {
+                        prepared,
+                        assets,
+                        next_index,
+                    })
+                } else {
+                    Ok(Self::ReceivingTokenizer {
+                        prepared,
+                        assets,
+                        next_index,
+                        written: 0,
+                        declared_length,
+                    })
+                }
+            }
+            Self::Ready(_) => Err(transfer_error("all model assets are already verified")),
+            Self::ReceivingOnnx { .. }
+            | Self::VerifyingOnnx { .. }
+            | Self::ReceivingTokenizer { .. }
+            | Self::VerifyingTokenizer { .. } => {
+                Err(transfer_error("previous asset is incomplete"))
+            }
         }
     }
 
-    fn begin_asset(&mut self, name: &str, declared_length: usize) -> Result<(), String> {
-        if self.current_asset_length.is_some() || self.awaiting_asset_verification {
-            return Err(transfer_error("previous asset is incomplete"));
+    fn write_chunk(self, chunk: &[u8]) -> Result<Self, String> {
+        match self {
+            Self::ReceivingOnnx {
+                threads,
+                mut onnx,
+                written,
+                declared_length,
+            } => {
+                let new_length = checked_chunk_length(written, chunk.len(), declared_length)?;
+                onnx.as_mut()[written..new_length].copy_from_slice(chunk);
+                if new_length == declared_length {
+                    Ok(Self::VerifyingOnnx { threads, onnx })
+                } else {
+                    Ok(Self::ReceivingOnnx {
+                        threads,
+                        onnx,
+                        written: new_length,
+                        declared_length,
+                    })
+                }
+            }
+            Self::ReceivingTokenizer {
+                prepared,
+                mut assets,
+                next_index,
+                written,
+                declared_length,
+            } => {
+                let new_length = checked_chunk_length(written, chunk.len(), declared_length)?;
+                let Some(asset) = assets.get_mut(next_index - 1) else {
+                    return Err(transfer_error("asset transfer state is invalid"));
+                };
+                asset.extend_from_slice(chunk);
+                if new_length == declared_length {
+                    Ok(Self::VerifyingTokenizer {
+                        prepared,
+                        assets,
+                        next_index,
+                    })
+                } else {
+                    Ok(Self::ReceivingTokenizer {
+                        prepared,
+                        assets,
+                        next_index,
+                        written: new_length,
+                        declared_length,
+                    })
+                }
+            }
+            _ => Err(transfer_error("no asset is open for writing")),
         }
-        let Some(expected_name) = ASSET_NAMES.get(self.next_asset_index) else {
-            return Err(transfer_error("all model assets are already verified"));
-        };
-        if name != *expected_name {
-            return Err(transfer_error("asset name or order is invalid"));
-        }
-        if self.next_asset_index == 0 {
-            self.onnx = Some(
-                MutableModelBuffer::new(declared_length)
-                    .map_err(|_| transfer_error("cannot allocate the ONNX model buffer"))?,
-            );
-        } else {
-            let asset_index = self.next_asset_index - 1;
-            let Some(asset) = self.assets.get_mut(asset_index) else {
-                return Err(transfer_error("asset transfer state is invalid"));
-            };
-            asset
-                .try_reserve_exact(declared_length)
-                .map_err(|_| transfer_error("cannot reserve declared asset length"))?;
-        }
-        self.current_asset_length = Some(declared_length);
-        self.current_asset_written = 0;
-        if declared_length == 0 {
-            self.current_asset_length = None;
-            self.awaiting_asset_verification = true;
-        }
-        Ok(())
     }
 
-    fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), String> {
-        let Some(expected_length) = self.current_asset_length else {
-            return Err(transfer_error("no asset is open for writing"));
-        };
-        let new_length =
-            checked_chunk_length(self.current_asset_written, chunk.len(), expected_length)?;
-        if self.next_asset_index == 0 {
-            let Some(onnx) = self.onnx.as_mut() else {
-                return Err(transfer_error("ONNX model buffer is unavailable"));
-            };
-            onnx.as_mut()[self.current_asset_written..new_length].copy_from_slice(chunk);
-        } else {
-            let asset_index = self.next_asset_index - 1;
-            let Some(asset) = self.assets.get_mut(asset_index) else {
-                return Err(transfer_error("asset transfer state is invalid"));
-            };
-            asset.extend_from_slice(chunk);
+    fn asset_verified(self, name: &str) -> Result<Self, String> {
+        match self {
+            Self::VerifyingOnnx { threads, onnx } => {
+                validate_asset_verification(0, name)?;
+                let onnx = onnx
+                    .freeze()
+                    .map_err(|_| transfer_error("cannot seal the ONNX model buffer"))?;
+                let prepared = prepare_session(onnx, threads)?;
+                Ok(Self::AwaitingTokenizer {
+                    prepared,
+                    assets: std::array::from_fn(|_| Vec::new()),
+                    next_index: 1,
+                })
+            }
+            Self::VerifyingTokenizer {
+                prepared,
+                assets,
+                next_index,
+            } => {
+                validate_asset_verification(next_index, name)?;
+                let next = next_index + 1;
+                if next == ASSET_NAMES.len() {
+                    let [tokenizer, config, special_tokens_map, tokenizer_config] = assets;
+                    Ok(Self::Ready(CompletedAssets {
+                        prepared,
+                        tokenizer,
+                        config,
+                        special_tokens_map,
+                        tokenizer_config,
+                    }))
+                } else {
+                    Ok(Self::AwaitingTokenizer {
+                        prepared,
+                        assets,
+                        next_index: next,
+                    })
+                }
+            }
+            Self::Ready(_) => Err(transfer_error("all model assets are already verified")),
+            _ => Err(transfer_error("asset has not completed transfer")),
         }
-        self.current_asset_written = new_length;
-        if new_length == expected_length {
-            self.current_asset_length = None;
-            self.current_asset_written = 0;
-            self.awaiting_asset_verification = true;
-        }
-        Ok(())
-    }
-
-    fn asset_verified(&mut self, name: &str) -> Result<(), String> {
-        validate_asset_verification(
-            self.next_asset_index,
-            self.awaiting_asset_verification && self.current_asset_length.is_none(),
-            name,
-        )?;
-        if self.next_asset_index == 0 {
-            let Some(onnx) = self.onnx.take() else {
-                return Err(transfer_error("ONNX model buffer is unavailable"));
-            };
-            let onnx = onnx
-                .freeze()
-                .map_err(|_| transfer_error("cannot seal the ONNX model buffer"))?;
-            self.prepared = Some(prepare_session(onnx, self.threads)?);
-        }
-        self.awaiting_asset_verification = false;
-        self.next_asset_index += 1;
-        Ok(())
     }
 
     fn into_complete_assets(self) -> Result<CompletedAssets, String> {
-        if self.current_asset_length.is_some()
-            || self.awaiting_asset_verification
-            || self.next_asset_index != ASSET_NAMES.len()
-        {
-            return Err(transfer_error(
+        match self {
+            Self::Ready(assets) => Ok(assets),
+            _ => Err(transfer_error(
                 "all five model assets must be verified before finish",
-            ));
+            )),
         }
-        let [tokenizer, config, special_tokens_map, tokenizer_config] = self.assets;
-        let Some(prepared) = self.prepared else {
-            return Err(transfer_error("prepared ONNX session is unavailable"));
-        };
-        Ok(CompletedAssets {
-            prepared,
-            tokenizer,
-            config,
-            special_tokens_map,
-            tokenizer_config,
-        })
     }
 }
 
@@ -220,14 +289,7 @@ struct CompletedAssets {
     tokenizer_config: Vec<u8>,
 }
 
-fn validate_asset_verification(
-    next_asset_index: usize,
-    awaiting_asset_verification: bool,
-    name: &str,
-) -> Result<(), String> {
-    if !awaiting_asset_verification {
-        return Err(transfer_error("asset has not completed transfer"));
-    }
+fn validate_asset_verification(next_asset_index: usize, name: &str) -> Result<(), String> {
     let Some(expected_name) = ASSET_NAMES.get(next_asset_index) else {
         return Err(transfer_error("all model assets are already verified"));
     };
@@ -256,51 +318,44 @@ fn checked_chunk_length(current: usize, chunk: usize, expected: usize) -> Result
     Ok(new_length)
 }
 
+/// Lock the builder, dropping its buffers when an earlier transition panicked.
+fn lock_builder_state(
+    state: &Mutex<Option<BuilderPhase>>,
+) -> Result<MutexGuard<'_, Option<BuilderPhase>>, String> {
+    state.lock().map_err(|poisoned| {
+        drop(poisoned.into_inner().take());
+        transfer_error("builder state lock was poisoned")
+    })
+}
+
 fn apply_transfer_operation(
-    state: &Mutex<Option<BuilderState>>,
-    operation: impl FnOnce(&mut BuilderState) -> Result<(), String>,
+    state: &Mutex<Option<BuilderPhase>>,
+    operation: impl FnOnce(BuilderPhase) -> Result<BuilderPhase, String>,
 ) -> Result<(), String> {
-    let mut guard = match state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => {
-            let mut guard = poisoned.into_inner();
-            let pending = guard.take();
-            drop(guard);
-            drop(pending);
-            return Err(transfer_error("builder state lock was poisoned"));
-        }
-    };
-    let Some(builder) = guard.as_mut() else {
+    let mut guard = lock_builder_state(state)?;
+    let Some(phase) = guard.take() else {
         return Err(transfer_error("builder has already been consumed"));
     };
-    match operation(builder) {
-        Ok(()) => Ok(()),
+    match operation(phase) {
+        Ok(next) => {
+            *guard = Some(next);
+            Ok(())
+        }
         Err(error) => {
-            let pending = guard.take();
             drop(guard);
-            drop(pending);
             Err(error)
         }
     }
 }
 
-fn take_builder_state(state: &Mutex<Option<BuilderState>>) -> Result<BuilderState, String> {
-    let mut guard = match state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => {
-            let mut guard = poisoned.into_inner();
-            let pending = guard.take();
-            drop(guard);
-            drop(pending);
-            return Err(transfer_error("builder state lock was poisoned"));
-        }
-    };
+fn take_builder_state(state: &Mutex<Option<BuilderPhase>>) -> Result<BuilderPhase, String> {
+    let mut guard = lock_builder_state(state)?;
     guard
         .take()
         .ok_or_else(|| transfer_error("builder has already been consumed"))
 }
 
-fn close_builder_state(state: &Mutex<Option<BuilderState>>) {
+fn close_builder_state(state: &Mutex<Option<BuilderPhase>>) {
     let pending = match state.lock() {
         Ok(mut guard) => guard.take(),
         Err(poisoned) => poisoned.into_inner().take(),
@@ -308,7 +363,7 @@ fn close_builder_state(state: &Mutex<Option<BuilderState>>) {
     drop(pending);
 }
 
-fn finish_state(state: BuilderState) -> Result<MultilingualE5Session, String> {
+fn finish_state(state: BuilderPhase) -> Result<MultilingualE5Session, String> {
     let assets = state.into_complete_assets()?;
     initialize_session(
         assets.prepared,
@@ -326,49 +381,51 @@ fn transfer_error(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ASSET_NAMES, BuilderState, apply_transfer_operation, close_builder_state,
+        ASSET_NAMES, BuilderPhase, apply_transfer_operation, close_builder_state,
         validate_asset_verification,
     };
-    use std::sync::{Arc, Barrier, Mutex};
-    use std::thread;
+    use std::sync::Mutex;
 
-    fn is_closed(state: &Mutex<Option<BuilderState>>) -> bool {
+    fn is_closed(state: &Mutex<Option<BuilderPhase>>) -> bool {
         match state.lock() {
             Ok(guard) => guard.is_none(),
             Err(poisoned) => poisoned.into_inner().is_none(),
         }
     }
 
-    fn state_with_small_asset(index: usize, name: &str, bytes: &[u8]) -> BuilderState {
-        let mut state = BuilderState::new(4);
-        state.next_asset_index = index;
-        if let Err(error) = state.begin_asset(name, bytes.len()) {
-            unreachable!("fixed small fixture asset must begin: {error}");
+    fn onnx_phase_with_bytes(bytes: &[u8]) -> BuilderPhase {
+        let phase = BuilderPhase::new(4);
+        let phase = match phase.begin_asset(ASSET_NAMES[0], bytes.len()) {
+            Ok(next) => next,
+            Err(error) => unreachable!("fixed small ONNX fixture must begin: {error}"),
+        };
+        match phase.write_chunk(bytes) {
+            Ok(next) => next,
+            Err(error) => unreachable!("fixed ONNX fixture chunk must be accepted: {error}"),
         }
-        if let Err(error) = state.write_chunk(bytes) {
-            unreachable!("fixed fixture chunk must be accepted: {error}");
-        }
-        state
     }
 
     #[test]
-    fn asset_verification_rejects_incomplete_wrong_and_repeated_markers() {
-        assert!(validate_asset_verification(0, false, ASSET_NAMES[0]).is_err());
-        assert!(validate_asset_verification(0, true, ASSET_NAMES[1]).is_err());
-        assert!(validate_asset_verification(ASSET_NAMES.len(), true, "extra").is_err());
-        assert!(validate_asset_verification(2, true, ASSET_NAMES[2]).is_ok());
-        assert!(validate_asset_verification(3, false, ASSET_NAMES[2]).is_err());
+    fn asset_verification_rejects_wrong_and_repeated_markers() {
+        assert!(validate_asset_verification(0, ASSET_NAMES[1]).is_err());
+        assert!(validate_asset_verification(ASSET_NAMES.len(), "extra").is_err());
+        assert!(validate_asset_verification(2, ASSET_NAMES[2]).is_ok());
+        assert!(validate_asset_verification(3, ASSET_NAMES[2]).is_err());
     }
 
     #[test]
     fn premature_asset_verification_consumes_builder_and_pending_buffers() {
-        let mut builder = BuilderState::new(4);
-        builder.next_asset_index = 1;
-        assert!(builder.begin_asset(ASSET_NAMES[1], 9).is_ok());
-        assert!(builder.write_chunk(b"token").is_ok());
-        let shared_state = Arc::new(Mutex::new(Some(builder)));
+        let phase = match BuilderPhase::new(4).begin_asset(ASSET_NAMES[0], 9) {
+            Ok(next) => next,
+            Err(error) => unreachable!("ONNX begin must succeed: {error}"),
+        };
+        let phase = match phase.write_chunk(b"onnx") {
+            Ok(next) => next,
+            Err(error) => unreachable!("partial write must succeed: {error}"),
+        };
+        let shared_state = Mutex::new(Some(phase));
         let result =
-            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[1]));
+            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[0]));
 
         assert!(result.is_err());
         assert!(is_closed(&shared_state));
@@ -376,24 +433,21 @@ mod tests {
 
     #[test]
     fn repeated_asset_verification_consumes_builder() {
-        let shared_state = Arc::new(Mutex::new(Some(state_with_small_asset(
-            1,
-            ASSET_NAMES[1],
-            b"tokenizer",
-        ))));
+        let shared_state = Mutex::new(Some(onnx_phase_with_bytes(b"not-an-onnx")));
         let first =
-            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[1]));
-        assert!(first.is_ok());
+            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[0]));
+        assert!(first.is_err());
+        assert!(is_closed(&shared_state));
 
         let repeated =
-            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[1]));
+            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[0]));
         assert!(repeated.is_err());
         assert!(is_closed(&shared_state));
     }
 
     #[test]
     fn invalid_onnx_is_rejected_at_its_verified_boundary_and_consumes_builder() {
-        let shared_state = Arc::new(Mutex::new(Some(BuilderState::new(4))));
+        let shared_state = Mutex::new(Some(BuilderPhase::new(4)));
         assert!(
             apply_transfer_operation(&shared_state, |state| {
                 state.begin_asset(ASSET_NAMES[0], b"not-an-onnx".len())
@@ -413,7 +467,7 @@ mod tests {
 
     #[test]
     fn wrong_asset_order_consumes_and_drops_builder() {
-        let shared_state = Arc::new(Mutex::new(Some(BuilderState::new(4))));
+        let shared_state = Mutex::new(Some(BuilderPhase::new(4)));
         let result = apply_transfer_operation(&shared_state, |state| {
             state.begin_asset("tokenizer.json", 2)
         });
@@ -424,11 +478,15 @@ mod tests {
 
     #[test]
     fn overlong_chunk_consumes_and_drops_builder() {
-        let mut builder = BuilderState::new(4);
-        builder.next_asset_index = 1;
-        assert!(builder.begin_asset(ASSET_NAMES[1], 2).is_ok());
-        assert!(builder.write_chunk(b"o").is_ok());
-        let shared_state = Arc::new(Mutex::new(Some(builder)));
+        let phase = match BuilderPhase::new(4).begin_asset(ASSET_NAMES[0], 2) {
+            Ok(next) => next,
+            Err(error) => unreachable!("ONNX begin must succeed: {error}"),
+        };
+        let phase = match phase.write_chunk(b"o") {
+            Ok(next) => next,
+            Err(error) => unreachable!("partial write must succeed: {error}"),
+        };
+        let shared_state = Mutex::new(Some(phase));
         let result = apply_transfer_operation(&shared_state, |state| state.write_chunk(b"extra"));
 
         assert!(result.is_err());
@@ -444,7 +502,7 @@ mod tests {
 
     #[test]
     fn unallocatable_onnx_length_consumes_builder() {
-        let shared_state = Arc::new(Mutex::new(Some(BuilderState::new(4))));
+        let shared_state = Mutex::new(Some(BuilderPhase::new(4)));
         let result = apply_transfer_operation(&shared_state, |state| {
             state.begin_asset(ASSET_NAMES[0], usize::MAX)
         });
@@ -454,44 +512,16 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_close_waits_for_verified_asset_transition() {
-        let state = Arc::new(Mutex::new(Some(state_with_small_asset(
-            1,
-            ASSET_NAMES[1],
-            b"tokenizer",
-        ))));
-        let reached_close = Arc::new(Barrier::new(2));
-        let closer_state = Arc::clone(&state);
-        let closer_barrier = Arc::clone(&reached_close);
-        let closer = thread::spawn(move || {
-            closer_barrier.wait();
-            close_builder_state(&closer_state);
-        });
-
-        let mut guard = match state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        reached_close.wait();
-        let Some(builder) = guard.as_mut() else {
-            unreachable!("builder remains owned during verified-asset transition");
-        };
-        assert!(builder.asset_verified(ASSET_NAMES[1]).is_ok());
-        drop(guard);
-        assert!(closer.join().is_ok());
-        assert!(is_closed(&state));
-    }
-
-    #[test]
     fn close_is_idempotent_and_drops_pending_assets() {
-        let mut builder = BuilderState::new(4);
-        if let Err(error) = builder.begin_asset(ASSET_NAMES[0], 4) {
-            unreachable!("first fixed asset must begin: {error}");
-        }
-        if let Err(error) = builder.write_chunk(b"ab") {
-            unreachable!("partial initial ONNX chunk must be accepted: {error}");
-        }
-        let shared_state = Mutex::new(Some(builder));
+        let phase = match BuilderPhase::new(4).begin_asset(ASSET_NAMES[0], 4) {
+            Ok(next) => next,
+            Err(error) => unreachable!("first fixed asset must begin: {error}"),
+        };
+        let phase = match phase.write_chunk(b"ab") {
+            Ok(next) => next,
+            Err(error) => unreachable!("partial initial ONNX chunk must be accepted: {error}"),
+        };
+        let shared_state = Mutex::new(Some(phase));
 
         close_builder_state(&shared_state);
         close_builder_state(&shared_state);

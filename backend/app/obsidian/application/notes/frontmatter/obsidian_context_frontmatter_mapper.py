@@ -30,13 +30,9 @@ def context_identity_from_frontmatter(
     """Return validated Context identity restored from Obsidian frontmatter.
 
     Args:
-        frontmatter: Parsed JSON-compatible frontmatter payload.
         project: Project value already normalized by the note indexer.
         status: Note lifecycle status already normalized by the note indexer.
         generated_content_hash: Canonical SHA-256 digest of normalized note content.
-
-    Returns:
-        Validated identity fields for Context recall.
 
     Raises:
         ValueError: If scope, identity, lifecycle, or integrity data is invalid.
@@ -117,6 +113,7 @@ def context_identity_from_frontmatter(
         observed_at=boundary.observed_at,
         valid_from=boundary.valid_from,
         valid_to=boundary.valid_to,
+        available_at=boundary.available_at,
         reconciliation_candidate_id=boundary.reconciliation_candidate_id,
         conflict_set_ids=boundary.conflict_set_ids,
     )
@@ -132,14 +129,7 @@ def context_identity_from_frontmatter(
 
 
 def normalized_context_frontmatter(identity: ObsidianContextIdentity) -> JSONObject:
-    """Return canonical identity, lifecycle, and provenance frontmatter.
-
-    Args:
-        identity: Validated Context identity and metadata.
-
-    Returns:
-        Canonical frontmatter fields for Markdown persistence.
-    """
+    """Return canonical identity, lifecycle, and provenance frontmatter."""
     provenance = identity.provenance
     result: JSONObject = {
         "scope": identity.scope.value,
@@ -189,6 +179,9 @@ def normalized_context_frontmatter(identity: ObsidianContextIdentity) -> JSONObj
         "valid_to": (
             None if identity.valid_to is None else identity.valid_to.isoformat()
         ),
+        "available_at": (
+            None if identity.available_at is None else identity.available_at.isoformat()
+        ),
     }
     if identity.reconciliation_candidate_id is not None:
         result["reconciliation_candidate_id"] = identity.reconciliation_candidate_id
@@ -200,9 +193,6 @@ def normalized_context_frontmatter(identity: ObsidianContextIdentity) -> JSONObj
 def context_content_hash(content: str) -> str:
     """Return the canonical SHA-256 digest for Context Markdown body content.
 
-    Args:
-        content: Context Markdown body.
-
     Returns:
         Lowercase SHA-256 hexadecimal digest of normalized body content.
     """
@@ -210,11 +200,7 @@ def context_content_hash(content: str) -> str:
 
 
 def validate_scope_identity(identity: ObsidianContextIdentity) -> None:
-    """Validate required identity fields for one Context scope.
-
-    Args:
-        identity: Context identity restored from frontmatter.
-    """
+    """Validate required identity fields for one Context scope."""
     validated_scope_identity(
         (identity.scope,),
         identity.project,

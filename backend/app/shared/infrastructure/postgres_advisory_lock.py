@@ -18,9 +18,6 @@ def postgres_advisory_lock_key(namespace: str) -> int:
 
     Args:
         namespace: Stable application-level lock namespace.
-
-    Returns:
-        Signed 64-bit integer accepted by PostgreSQL advisory lock functions.
     """
     digest = sha256(namespace.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], byteorder="big", signed=True)
@@ -40,7 +37,6 @@ class PostgresAdvisoryLock(IndexWriteProcessLock):
         Args:
             engine: Async engine that owns the PostgreSQL connection pool.
             namespace: Stable lock namespace shared by all application processes.
-            poll_interval_seconds: Delay between nonblocking attempts while queued.
         """
         if poll_interval_seconds < 0:
             raise ValueError("poll_interval_seconds must be non-negative")
@@ -58,7 +54,6 @@ class PostgresAdvisoryLock(IndexWriteProcessLock):
 
         Args:
             wait: Whether to queue until an incompatible holder releases.
-            shared: Whether compatible short writers may enter concurrently.
 
         Yields:
             Control while the dedicated connection owns the advisory lock.

@@ -33,14 +33,7 @@ class VaultIndexDiagnostics:
         errors: list[str],
         details: list[ObsidianIndexError],
     ) -> None:
-        """Persist and append one structured per-note reindex failure.
-
-        Args:
-            context_id: Identifier for context.
-            error: Error value being processed.
-            errors: Mutable run-local error messages.
-            details: Mutable run-local structured errors.
-        """
+        """Persist and append one structured per-note reindex failure."""
         error_code = index_error_code(error)
         safe_message = _safe_index_error_message(error_code)
         detail = ObsidianIndexError(
@@ -62,9 +55,6 @@ def index_error_code(
 
     Args:
         error: Indexing or validation failure.
-
-    Returns:
-        Stable public error code.
     """
     message = str(error)
     message_prefix = message.partition(":")[0]
@@ -82,11 +72,7 @@ def index_error_code(
 
 
 def _safe_index_error_message(error_code: ObsidianIndexErrorCode) -> str:
-    """Map an indexing error code to its stable, secret-safe message.
-
-    Returns:
-        Stable message for the error code.
-    """
+    """Map an indexing error code to its stable, secret-safe message."""
     if error_code is ObsidianIndexErrorCode.INDEX_WRITE_FAILED:
         return "Rebuildable index write failed"
     if error_code is ObsidianIndexErrorCode.SOURCE_READ_FAILED:

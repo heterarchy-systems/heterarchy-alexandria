@@ -50,11 +50,6 @@ class ObsidianVaultInventoryService:
     """Read bounded managed Markdown source snapshots without using the PostgreSQL index."""
 
     def __init__(self, vault_config_store: ObsidianVaultConfigStore) -> None:
-        """Create the inventory service.
-
-        Args:
-            vault_config_store: Runtime vault location provider.
-        """
         self._vault_config_store = vault_config_store
 
     async def source_snapshot(
@@ -68,21 +63,8 @@ class ObsidianVaultInventoryService:
     ) -> ObsidianVaultSourceSnapshot:
         """Read a bounded source snapshot without touching the rebuildable index.
 
-        Filesystem discovery reuses the existing managed-path scanner. The
-        ``max_notes`` ceiling bounds canonical Markdown parsing and marks the
-        snapshot incomplete when discovery finds more candidates than the
-        caller allowed. A snapshot with any source error is also incomplete;
-        callers must not infer uniqueness or absence from it.
-
-        Args:
-            max_notes: Maximum number of discovered Markdown files to parse.
-            max_entries: Maximum filesystem entries traversed.
-            max_total_bytes: Maximum aggregate Markdown bytes observed.
-            max_file_bytes: Maximum bytes read from one Markdown source.
-            max_errors: Maximum bounded source error codes retained.
-
-        Returns:
-            Typed source snapshot with completeness and safe error codes.
+        A snapshot that exceeds ``max_notes`` or meets any source error is
+        incomplete: callers must not infer uniqueness or absence from it.
         """
         if (
             min(
@@ -113,15 +95,6 @@ class ObsidianVaultInventoryService:
         )
 
 
-def _scope_path(
-    vault_path: Path,
-    alexandria_root: str,
-    scope_path: str | None,
-) -> Path:
-    scope = alexandria_root if scope_path is None else scope_path
-    return resolve_note_path(vault_path=vault_path, relative_path=scope)
-
-
 def _source_snapshot_sync(
     vault_path: Path,
     alexandria_root: str,
@@ -132,11 +105,7 @@ def _source_snapshot_sync(
     max_errors: int,
 ) -> ObsidianVaultSourceSnapshot:
     """Discover and parse one bounded source snapshot in one worker."""
-    root = _scope_path(
-        vault_path=vault_path,
-        alexandria_root=alexandria_root,
-        scope_path=None,
-    )
+    root = resolve_note_path(vault_path=vault_path, relative_path=alexandria_root)
     if not root.exists():
         return ObsidianVaultSourceSnapshot(
             notes=(),
@@ -144,12 +113,8 @@ def _source_snapshot_sync(
             scanned_paths=0,
             errors=("SOURCE_UNAVAILABLE",),
         )
-    managed_root = resolve_note_path(
-        vault_path=vault_path, relative_path=alexandria_root
-    )
     scan = scan_managed_markdown_paths(
-        scan_root=root,
-        managed_root=managed_root,
+        root=root,
         max_entries=max_entries,
         max_files=max_notes,
         max_total_bytes=max_total_bytes,
@@ -220,14 +185,7 @@ def _source_snapshot_sync(
 
 
 def _source_validation_error_code(error: ObsidianValidationError) -> str:
-    """Map path-validation failures to bounded, secret-free scan codes.
-
-    Args:
-        error: Validation error raised during discovered path resolution.
-
-    Returns:
-        Sanitized machine-readable source scan error code.
-    """
+    """Map path-validation failures to bounded, secret-free scan codes."""
     if "PATH_SECURITY_VIOLATION" in str(error):
         return "PATH_SECURITY_VIOLATION"
     return "SOURCE_VALIDATION_FAILED"

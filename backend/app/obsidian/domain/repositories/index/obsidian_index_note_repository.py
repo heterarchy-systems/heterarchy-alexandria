@@ -19,30 +19,19 @@ class IObsidianIndexNoteRepository(ABC):
     async def get_by_id(self, note_id: str) -> ObsidianNote | None:
         """Read one indexed note by stable id.
 
-        Args:
-            note_id: Stable note id.
-
         Returns:
             Note entity when found.
         """
 
     @abstractmethod
-    async def get_by_ids(self, note_ids: tuple[str, ...]) -> tuple[ObsidianNote, ...]:
-        """Read found indexed notes for one bounded set of stable ids.
-
-        Args:
-            note_ids: Bounded stable note ids supplied by the caller.
-
-        Returns:
-            Found note entities. Result order is repository-defined.
-        """
+    async def get_by_ids(
+        self, note_ids: tuple[str, ...], include_body: bool = True
+    ) -> tuple[ObsidianNote, ...]:
+        """Read found indexed notes for one bounded set of stable ids."""
 
     @abstractmethod
     async def get_by_path(self, relative_path: str) -> ObsidianNote | None:
         """Read one indexed note by vault-relative path.
-
-        Args:
-            relative_path: Vault-relative path.
 
         Returns:
             Note entity when found.
@@ -55,23 +44,17 @@ class IObsidianIndexNoteRepository(ABC):
     ) -> ObsidianNote | None:
         """Return an indexed Context with the same identity and content hash.
 
-        Args:
-            query: Canonical duplicate lookup constraints.
-
         Returns:
             Existing duplicate Context when found.
         """
 
     async def list_identity_candidates(
-        self, project: str
+        self, project: str, entity: str
     ) -> tuple[ObsidianNote, ...] | None:
         """Return body-less indexed notes for a project when all rows are INDEXED.
-
-        Args:
-            project: Project name or slug to match case-insensitively.
 
         Returns:
             Indexed notes without body text, or None when non-INDEXED rows exist.
         """
-        del project
+        del project, entity
         return None

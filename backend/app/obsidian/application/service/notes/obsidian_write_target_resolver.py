@@ -19,6 +19,7 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianReindexResult,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
+    AlexandriaNoteType,
     ObsidianWriteMatchBy,
     ObsidianWriteMode,
     ObsidianWriteOperation,
@@ -47,6 +48,16 @@ from app.shared.exceptions.obsidian_exceptions import (
 logger = logging.getLogger(__name__)
 
 
+def replaces_context_with_other_type(
+    existing: ObsidianNote, requested_type: AlexandriaNoteType
+) -> bool:
+    """Return whether a write would turn a canonical Context into another type."""
+    return (
+        existing.alexandria_type == AlexandriaNoteType.CONTEXT
+        and requested_type != AlexandriaNoteType.CONTEXT
+    )
+
+
 class ObsidianWriteTargetResolver:
     """Resolve create/update/upsert identity and compare-and-swap preconditions."""
 
@@ -56,13 +67,6 @@ class ObsidianWriteTargetResolver:
         vault_config_store: ObsidianVaultConfigStore,
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
     ) -> None:
-        """Initialize resolver dependencies.
-
-        Args:
-            repository: Rebuildable PostgreSQL note index.
-            vault_config_store: Runtime canonical vault location.
-            reindex: Callback used to refresh stale identity lookups.
-        """
         self._repository = repository
         self._vault_config_store = vault_config_store
         self._reindex = reindex
@@ -72,12 +76,6 @@ class ObsidianWriteTargetResolver:
         command: ObsidianWriteNote,
     ) -> tuple[ObsidianSaveNote, ObsidianNote | None, ObsidianWriteOperation]:
         """Resolve exact selectors and reject every ambiguity before mutation.
-
-        Args:
-            command: Explicit create, update, or upsert request.
-
-        Returns:
-            Canonical save payload, existing target if present, and write operation.
 
         Raises:
             ObsidianValidationError: If required selectors or title are absent.
@@ -158,6 +156,12 @@ class ObsidianWriteTargetResolver:
         ):
             self._raise_identity_conflict(command, safe_path, by_id, by_path)
 
+        if target is not None and replaces_context_with_other_type(
+            existing=target, requested_type=payload.alexandria_type
+        ):
+            # Covers the note write path only; note repair does not pass through here.
+            self._raise_identity_conflict(command, safe_path, by_id, by_path)
+
         if target is None and command.write_mode is ObsidianWriteMode.UPDATE:
             raise ObsidianWriteTargetNotFoundError(
                 requested_note_id=payload.note_id,
@@ -193,14 +197,6 @@ class ObsidianWriteTargetResolver:
         id_target: ObsidianNote | None,
         path_target: ObsidianNote | None,
     ) -> None:
-        """Execute raise identity conflict.
-
-        Args:
-            command: Command used by this operation.
-            safe_path: Safe path used by this operation.
-            id_target: Id target used by this operation.
-            path_target: Path target used by this operation.
-        """
         raise ObsidianIdentityConflictError(
             operation=command.write_mode.value,
             requested_note_id=command.note.note_id,
@@ -219,20 +215,26 @@ class ObsidianWriteTargetResolver:
         payload: ObsidianSaveNote,
         indexed_note: ObsidianNote | None,
         safe_path: str,
+        require_cas_on_existing: bool,
     ) -> None:
-        """Reject a stale compare-and-swap token before replacing Markdown.
+        """Reject a missing or stale compare-and-swap token before replacing Markdown.
 
         Args:
-            payload: Validated payload for this operation.
-            indexed_note: Indexed note used by this operation.
-            safe_path: Safe path used by this operation.
+            require_cas_on_existing: Fail closed when updating an existing note without CAS.
         """
         expected = payload.expected_content_hash
         if expected is None:
+            if require_cas_on_existing and indexed_note is not None:
+                raise ObsidianWriteConflictError(
+                    "OBSIDIAN_WRITE_CONFLICT: expected_content_hash is required "
+                    f"when updating an existing note: {safe_path}",
+                    current_content_hash=indexed_note.content_hash,
+                )
             return
         if indexed_note is None:
             raise ObsidianWriteConflictError(
-                f"OBSIDIAN_WRITE_CONFLICT: note does not exist: {safe_path}"
+                f"OBSIDIAN_WRITE_CONFLICT: note does not exist: {safe_path}",
+                current_content_hash=None,
             )
         if indexed_note.content_hash != expected:
             raise ObsidianWriteConflictError(
@@ -243,9 +245,6 @@ class ObsidianWriteTargetResolver:
 
     def note_id_from_existing_file(self, path: Path) -> str | None:
         """Read a stable note id from an existing managed Markdown file.
-
-        Args:
-            path: Candidate Markdown path.
 
         Returns:
             Stable frontmatter id when safely readable.
@@ -268,11 +267,7 @@ def _preserve_omitted_update_fields(
     existing: ObsidianNote,
     provided_fields: frozenset[str] | None,
 ) -> ObsidianSaveNote:
-    """Retain existing optional fields omitted at the external update boundary.
-
-    Args:
-        payload: Validated payload for this operation.
-    """
+    """Retain existing optional fields omitted at the external update boundary."""
     if provided_fields is None:
         return payload
     return replace(

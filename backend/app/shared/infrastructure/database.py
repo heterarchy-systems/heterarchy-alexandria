@@ -44,14 +44,9 @@ class Database:
     ) -> None:
         """Create a PostgreSQL database coordinator.
 
-        Args:
-            database_url: PostgreSQL async SQLAlchemy URL.
-            create_schema: Create ORM tables directly for isolated tests.
-
         Raises:
             ValueError: If a non-PostgreSQL database URL is supplied.
         """
-        self._database_url = database_url
         self._create_schema = create_schema
         if make_url(database_url).get_backend_name() != "postgresql":
             raise ValueError("heterarchy-alexandria runtime supports PostgreSQL only")
@@ -105,11 +100,7 @@ class Database:
         await self.engine.dispose()
 
     async def ping(self) -> bool:
-        """Check whether the async database connection is available.
-
-        Returns:
-            Whether a trivial query succeeded.
-        """
+        """Check whether the async database connection is available."""
         try:
             async with self._session_factory() as session:
                 await session.execute(text("SELECT 1"))
@@ -136,9 +127,5 @@ class Database:
             yield session
 
     def session_factory(self) -> async_sessionmaker[AsyncSession]:
-        """Return the configured async session factory.
-
-        Returns:
-            Configured async SQLAlchemy session maker.
-        """
+        """Return the configured async session factory."""
         return self._session_scope.session_factory()

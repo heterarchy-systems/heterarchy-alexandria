@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from pydantic import (
@@ -90,9 +91,6 @@ class ContextProvenanceBoundary(StrictSchemaModel):
     def normalize_uppercase_enum(cls, value: JSONValue) -> str | None:
         """Normalize nested provenance enum values.
 
-        Args:
-            value: Raw provenance enum value.
-
         Returns:
             Canonical uppercase text when present.
         """
@@ -108,9 +106,6 @@ class ContextProvenanceBoundary(StrictSchemaModel):
     def normalize_optional_text(cls, value: JSONValue) -> str | None:
         """Normalize optional nested provenance text.
 
-        Args:
-            value: Raw provenance scalar value.
-
         Returns:
             Trimmed text when present.
         """
@@ -123,14 +118,7 @@ class ContextProvenanceBoundary(StrictSchemaModel):
     )
     @classmethod
     def normalize_reference_list(cls, value: JSONValue) -> tuple[str, ...]:
-        """Normalize nested provenance reference lists.
-
-        Args:
-            value: Raw reference collection.
-
-        Returns:
-            Immutable normalized references.
-        """
+        """Normalize nested provenance reference lists."""
         return reference_tuple(value)
 
 
@@ -270,6 +258,10 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
         AwareTimestamp | None,
         Field(description="Valid to for this context frontmatter boundary."),
     ] = None
+    available_at: Annotated[
+        AwareTimestamp | None,
+        Field(description="When this Context source became available."),
+    ] = None
     reconciliation_candidate_id: Annotated[
         str | None,
         Field(
@@ -283,6 +275,12 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
         ),
     ] = ()
 
+    @field_validator("available_at", mode="after")
+    @classmethod
+    def normalize_available_at(cls, value: datetime | None) -> datetime | None:
+        """Normalize available-at evidence to a UTC instant."""
+        return None if value is None else value.astimezone(UTC)
+
     @field_validator("scope", "visibility", "status", mode="before")
     @classmethod
     def normalize_scope_or_status(
@@ -291,10 +289,6 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
         info: ValidationInfo,
     ) -> str | None:
         """Normalize scope and lifecycle enum spellings.
-
-        Args:
-            value: Raw frontmatter enum value.
-            info: Pydantic field validation metadata.
 
         Returns:
             Canonical enum text when present.
@@ -313,9 +307,6 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
     @classmethod
     def normalize_uppercase_enum(cls, value: JSONValue) -> str | None:
         """Normalize enum-like text to uppercase spelling.
-
-        Args:
-            value: Raw enum-like value.
 
         Returns:
             Canonical uppercase text when present.
@@ -345,10 +336,6 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
     ) -> str | None:
         """Normalize optional text and validate content hashes.
 
-        Args:
-            value: Raw frontmatter scalar value.
-            info: Pydantic field validation metadata.
-
         Returns:
             Canonical optional text when present.
         """
@@ -364,14 +351,7 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
     )
     @classmethod
     def normalize_reference_list(cls, value: JSONValue) -> tuple[str, ...]:
-        """Normalize provenance reference lists without accepting mappings.
-
-        Args:
-            value: Raw provenance reference collection.
-
-        Returns:
-            Immutable normalized reference values.
-        """
+        """Normalize provenance reference lists without accepting mappings."""
         return reference_tuple(value)
 
     @model_validator(mode="after")
@@ -403,12 +383,6 @@ class ContextFrontmatterBoundary(StrictSchemaModel):
 
 def validate_context_frontmatter(frontmatter: JSONObject) -> ContextFrontmatterBoundary:
     """Validate raw Context frontmatter and translate boundary failures.
-
-    Args:
-        frontmatter: Parsed JSON-compatible frontmatter payload.
-
-    Returns:
-        Validated Context frontmatter boundary model.
 
     Raises:
         ValueError: If a known Context field is invalid.

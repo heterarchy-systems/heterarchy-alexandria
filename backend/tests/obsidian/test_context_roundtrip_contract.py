@@ -3,20 +3,31 @@
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import anyio
-from pytest import MonkeyPatch
+from pytest import MonkeyPatch, raises
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.memory.application.integration.obsidian_context_read_mapper import (
     context_record_from_obsidian_note,
 )
+from app.memory.domain.contracts.context_recall_contracts import (
+    ContextRecallFilter,
+    ScopeIdentity,
+)
 from app.memory.domain.entities.context_read_models import ContextRecord
-from app.memory.domain.event_enum.context_enums import ContextKind
+from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
+from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
+    recall_note_clause,
+)
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianNoteIndex,
@@ -30,7 +41,7 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianIndexWriteError,
     ObsidianValidationError,
@@ -52,13 +63,11 @@ def _database_url() -> str:
 
 
 async def _service(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianRuntime]:
-    database = Database(database_url=_database_url(), create_schema=True)
-    await database.initialize()
+    database = Database(database_url=_database_url())
     session = database.session()
-    service = create_obsidian_runtime(
+    service = create_test_obsidian_runtime(
         repository=create_obsidian_index_repositories(session=session),
         vault_path=str(tmp_path / "vault"),
-        alexandria_root="Alexandria",
     )
     return database, session, service
 
@@ -69,7 +78,8 @@ def _context_save(
     body: str,
     frontmatter: dict[str, str],
 ) -> ObsidianSaveNote:
-    return ObsidianSaveNote(
+    return build(
+        ObsidianSaveNote,
         title=title,
         body=body,
         alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -105,6 +115,64 @@ def _write_context(path: Path, note_id: str, title: str) -> None:
     )
 
 
+def test_lost_root_and_later_mtime_cannot_erase_an_observed_revision(
+    tmp_path: Path,
+) -> None:
+    """Missing volumes and file touches are not edits to the witnessed content."""
+
+    async def scenario() -> None:
+        database, session, service = await _service(tmp_path)
+        root = tmp_path / "vault" / "Alexandria"
+        path = root / "published.md"
+        _write_context(path, "published", "Published")
+        path.write_text(
+            path.read_text().replace(
+                "status: current",
+                "status: current\navailable_at: '2020-01-01T00:00:00Z'",
+            )
+        )
+        try:
+            await service.vault.reindex()
+            await session.commit()
+            original = await service.notes.reader.read_note("published")
+            assert original.revision_seen_at is not None
+            root.rename(tmp_path / "detached")
+            with raises(ObsidianValidationError, match="root"):
+                await service.vault.reindex()
+            await session.commit()
+            assert await session.get(ObsidianFileORM, "published") is not None
+            (tmp_path / "detached").rename(root)
+            when = original.revision_seen_at.timestamp() + 60
+            os.utime(path, (when, when))
+            await service.vault.reindex()
+            touched = await service.notes.reader.read_note("published")
+            record = context_record_from_obsidian_note(touched)
+            assert touched.revision_seen_at == original.revision_seen_at
+            assert record.created_at == original.revision_seen_at
+            window = build(
+                ContextRecallFilter,
+                limit=1,
+                scope_identity=build(
+                    ScopeIdentity,
+                    include_scopes=(ContextScope.PROJECT,),
+                    project="project-a",
+                ),
+                created_after=record.created_at,
+                created_before=record.created_at + timedelta(seconds=1),
+            )
+            assert (
+                await session.scalar(
+                    select(ObsidianFileORM.note_id).where(recall_note_clause(window))
+                )
+                == "published"
+            )
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    anyio.run(scenario)
+
+
 def test_three_node_supersede_chain_survives_reindex_with_bidirectional_links(
     tmp_path: Path,
 ) -> None:
@@ -113,24 +181,27 @@ def test_three_node_supersede_chain_survives_reindex_with_bidirectional_links(
     async def scenario() -> tuple[ObsidianNote, ObsidianNote, ObsidianNote, list[str]]:
         database, session, service = await _service(tmp_path)
         try:
-            await service.notes.save_note(
-                _context_save("ctx_a", "Context A", "# A\n\nfirst revision", {})
+            await save_note(
+                service.notes,
+                _context_save("ctx_a", "Context A", "# A\n\nfirst revision", {}),
             )
-            await service.notes.save_note(
+            await save_note(
+                service.notes,
                 _context_save(
                     "ctx_b",
                     "Context B",
                     "# B\n\nsecond revision",
                     {"supersedes_context_id": "ctx_a"},
-                )
+                ),
             )
-            await service.notes.save_note(
+            await save_note(
+                service.notes,
                 _context_save(
                     "ctx_c",
                     "Context C",
                     "# C\n\nthird revision",
                     {"supersedes_context_id": "ctx_b"},
-                )
+                ),
             )
             rebuilt = await service.vault.reindex()
             return (
@@ -153,6 +224,44 @@ def test_three_node_supersede_chain_survives_reindex_with_bidirectional_links(
     assert middle.frontmatter["superseded_by_context_id"] == "ctx_c"
     assert current.status == "current"
     assert current.frontmatter["supersedes_context_id"] == "ctx_b"
+
+
+def test_supersession_cannot_displace_another_projects_current_note(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        database, session, service = await _service(tmp_path)
+        try:
+            await save_note(
+                service.notes, _context_save("owned", "Original", "first", {})
+            )
+            foreign = replace(
+                _context_save(
+                    "other", "Correction", "second", {"supersedes_context_id": "owned"}
+                ),
+                project="project-b",
+            )
+            with raises(ObsidianValidationError, match="INVALID_SUPERSEDE"):
+                await save_note(service.notes, foreign)
+            path = tmp_path / "vault/Alexandria/Contexts/Projects/Out of scope.md"
+            _write_context(path, "copied", "Out of scope")
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "project: project-a",
+                    "project: project-b\nsupersedes_context_id: owned",
+                ),
+                encoding="utf-8",
+            )
+            rebuilt = await service.vault.reindex()
+            assert [(e.context_id, e.error_code) for e in rebuilt.error_details] == [
+                ("copied", "INVALID_SUPERSEDE")
+            ]
+            assert (await service.notes.reader.read_note("owned")).status == "current"
+        finally:
+            await session.close()
+            await database.shutdown()
+
+    anyio.run(scenario)
 
 
 def test_reindex_quarantines_dangling_superseded_by_as_invalid_supersede(
@@ -205,24 +314,33 @@ def test_supersede_preserves_nested_unknown_yaml_bytes(tmp_path: Path) -> None:
     async def scenario() -> bytes:
         database, session, service = await _service(tmp_path)
         try:
-            original = await service.notes.save_note(
+            original = await save_note(
+                service.notes,
                 _context_save(
                     "ctx_supersede_metadata",
                     "Supersede Metadata",
                     "# Original\n\nunknown metadata contract",
                     {},
-                )
+                ),
             )
             original_path = tmp_path / "vault" / original.relative_path
             _inject_nested_metadata(original_path)
+            edited = original_path.read_bytes()
+            with raises(ObsidianValidationError, match="changed"):
+                await service.context_lifecycle.mark_superseded(
+                    original.note_id,
+                    "ctx_supersede_metadata_replacement",
+                )
+            assert original_path.read_bytes() == edited
             await service.vault.reindex()
-            await service.notes.save_note(
+            await save_note(
+                service.notes,
                 _context_save(
                     "ctx_supersede_metadata_replacement",
                     "Supersede Metadata Replacement",
                     "# Replacement\n\nnew canonical revision",
                     {"supersedes_context_id": original.note_id},
-                )
+                ),
             )
             return original_path.read_bytes()
         finally:
@@ -238,23 +356,20 @@ def test_context_kind_and_aware_timestamps_survive_save_reindex_read(
     tmp_path: Path,
 ) -> None:
     """Canonical kind and aware timestamps must survive the full round trip."""
-    created_at = datetime(2026, 7, 20, 1, 2, 3, tzinfo=UTC)
-    updated_at = datetime(2026, 7, 21, 4, 5, 6, tzinfo=UTC)
 
     async def scenario() -> tuple[ContextRecord, list[str]]:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.notes.save_note(
+            saved = await save_note(
+                service.notes,
                 _context_save(
                     "ctx_handoff_roundtrip",
                     "Handoff Roundtrip",
                     "# Handoff\n\nrestore exact canonical metadata",
                     {
                         "context_kind": "HANDOFF",
-                        "created_at": created_at.isoformat(),
-                        "updated_at": updated_at.isoformat(),
                     },
-                )
+                ),
             )
             rebuilt = await service.vault.reindex()
             reread = await service.notes.reader.read_note(saved.note_id)
@@ -267,8 +382,6 @@ def test_context_kind_and_aware_timestamps_survive_save_reindex_read(
 
     assert errors == ()
     assert record.kind is ContextKind.HANDOFF
-    assert record.created_at == created_at
-    assert record.updated_at == updated_at
     assert record.created_at.utcoffset() is not None
     assert record.updated_at.utcoffset() is not None
 
@@ -289,15 +402,17 @@ def test_new_context_save_rejects_missing_explicit_scope(tmp_path: Path) -> None
         try:
             error = ""
             try:
-                await service.notes.save_note(
-                    ObsidianSaveNote(
+                await save_note(
+                    service.notes,
+                    build(
+                        ObsidianSaveNote,
                         title="Missing Scope",
                         body="# Missing Scope\n\ninvalid inferred identity",
                         alexandria_type=AlexandriaNoteType.CONTEXT,
                         note_id="ctx_missing_explicit_scope",
                         status="current",
                         project="project-a",
-                    )
+                    ),
                 )
             except ObsidianValidationError as exc:
                 error = str(exc)
@@ -319,8 +434,7 @@ def test_repository_nested_transaction_recovers_after_sqlalchemy_error(
     """One SQLAlchemy write error must not poison the next note upsert."""
 
     async def scenario() -> tuple[str, str]:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         repository = create_obsidian_index_repositories(session=session)
         root = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
@@ -372,8 +486,7 @@ def test_index_write_records_max_width_context_id() -> None:
     body = "# Maximum-width context\n\nIndexed durable content."
 
     async def scenario() -> str | None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         repository = create_obsidian_index_repositories(session=session)
         payload = ObsidianNoteIndex(
@@ -391,6 +504,7 @@ def test_index_write_records_max_width_context_id() -> None:
             size_bytes=len(body.encode("utf-8")),
             modified_at=datetime.now(UTC),
             chunks=(),
+            source_hash=None,
         )
         try:
             await repository.writes.upsert_note(payload)

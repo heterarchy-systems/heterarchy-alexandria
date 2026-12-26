@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import re
-
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianRelationType,
 )
 
 ALEXANDRIA_LINKS_START = "<!-- ALEXANDRIA-LINKS:START -->"
 ALEXANDRIA_LINKS_END = "<!-- ALEXANDRIA-LINKS:END -->"
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 _FRONTMATTER_RELATIONS: tuple[tuple[str, ObsidianRelationType], ...] = (
     ("source_ref_links", ObsidianRelationType.CITES),
     ("source_refs", ObsidianRelationType.CITES),
@@ -25,19 +22,6 @@ _FRONTMATTER_RELATIONS: tuple[tuple[str, ObsidianRelationType], ...] = (
     ("promotes_to", ObsidianRelationType.PROMOTES_TO),
     ("blocks", ObsidianRelationType.BLOCKS),
     ("resolves", ObsidianRelationType.RESOLVES),
-)
-_ROOT_RELATIVE_LINK_PREFIXES = frozenset(
-    {
-        "Archive",
-        "Contexts",
-        "Indexes",
-        "Memory Compacts",
-        "Prompts",
-        "Skills",
-        "START_HERE.md",
-        "_Inbox",
-        "_Ops",
-    }
 )
 _RELATION_HEADINGS: dict[ObsidianRelationType, str] = {
     ObsidianRelationType.CITES: "Sources",

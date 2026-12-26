@@ -14,20 +14,12 @@ from app.shared.infrastructure.native_compute.native_compute_extension import (
 
 
 def load_native_retrieval_kernel_module() -> NativeRetrievalKernelModule:
-    """Load the shared native module as the retrieval-kernel feature surface.
-
-    Returns:
-        Native extension surface required by deterministic retrieval ranking.
-    """
+    """Load the shared native module as the retrieval-kernel feature surface."""
     return cast(NativeRetrievalKernelModule, load_native_compute_module())
 
 
 def create_native_context_retrieval_kernel_provider() -> (
     NativeContextRetrievalKernelProvider
 ):
-    """Create the fail-closed production adapter over the validated native module.
-
-    Returns:
-        Native retrieval-kernel provider backed by the validated extension.
-    """
+    """Create the fail-closed production adapter over the validated native module."""
     return NativeContextRetrievalKernelProvider(load_native_retrieval_kernel_module())

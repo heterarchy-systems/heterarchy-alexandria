@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.main import app
+from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_policy import (
+    verified_upsert_frontmatter,
+    verified_upsert_request_hash,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.domain.verified_upsert_exceptions import (
     ObsidianVerifiedUpsertRecoveryRequiredError,
@@ -15,6 +21,7 @@ from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema imp
     ObsidianVerifiedUpsertRequestSchema,
     ObsidianVerifiedUpsertSelectorSchema,
 )
+from app.shared.serialization.model_codec import schema_payload
 from app.shared.serialization.orjson_codec import dumps_json
 
 
@@ -48,25 +55,47 @@ def test_verified_upsert_request_uses_shared_identity_and_typed_provenance() -> 
     assert command.alexandria_type is AlexandriaNoteType.JOB_PLAN
     assert command.tags == ("evidence",)
     assert command.provenance["source_actor_id"] == "agent-1"
+    assert command.available_at is None
+    assert "available_at" not in schema_payload(request, exclude_none=True)
 
-    with pytest.raises(ValidationError):
-        ObsidianVerifiedUpsertRequestSchema.model_validate_json(
-            dumps_json(
-                {
-                    "identity": {
-                        "project": "Project",
-                        "report": "Morning Read",
-                        "date": "2026-09-08",
-                        "entity": "ETH",
-                    },
-                    "title": "ETH Morning Read",
-                    "body": "fact",
-                    "alexandria_type": "job_plan",
-                    "idempotency_key": "run-1",
-                    "metadata": {"unsafe": True},
-                }
+    # Frozen pre-availability checkpoint hash for this request.
+    assert (
+        verified_upsert_request_hash(command)
+        == "53f9ace096e8cbd5f4a5edf5ef1cc1771c3b4e8899bd13396fd33eef739b4962"
+    )
+    payload = schema_payload(request, exclude_none=True)
+    for invalid in (
+        {"metadata": {"unsafe": True}},
+        {"memory_function": "PROCEDURAL"},
+        {"alexandria_type": "context", "memory_function": "APPROVED"},
+        {"available_at": "2026-09-08T12:00:00Z"},
+        {"alexandria_type": "context", "available_at": "2026-09-08T12:00:00"},
+    ):
+        with pytest.raises(ValidationError):
+            ObsidianVerifiedUpsertRequestSchema.model_validate_json(
+                dumps_json(payload | invalid)
             )
+
+    dated = ObsidianVerifiedUpsertRequestSchema.model_validate_json(
+        dumps_json(
+            payload
+            | {
+                "alexandria_type": "context",
+                "available_at": "2026-09-08T12:00:00+03:00",
+                "memory_function": "EXPERIENTIAL",
+                "context_kind": "BUG_ROOT_CAUSE",
+            }
         )
+    ).to_command()
+    assert (
+        verified_upsert_frontmatter(dated)["available_at"]
+        == "2026-09-08T09:00:00+00:00"
+    )
+    assert verified_upsert_frontmatter(dated)["memory_function"] == "EXPERIENTIAL"
+    assert verified_upsert_frontmatter(dated)["context_kind"] == "BUG_ROOT_CAUSE"
+    assert verified_upsert_request_hash(dated) != verified_upsert_request_hash(
+        replace(dated, available_at=None)
+    )
 
 
 def test_verified_selector_domain_guard_remains_defensive() -> None:
@@ -83,7 +112,9 @@ def test_verified_selector_domain_guard_remains_defensive() -> None:
 
 def test_verified_selector_http_rejects_empty_and_multiple_selectors() -> None:
     """HTTP validation rejects invalid selectors before service execution."""
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False
+    ) as client:
         empty = client.post("/obsidian/verified-upsert/verify", json={})
         multiple = client.post(
             "/obsidian/verified-upsert/verify",

@@ -33,12 +33,6 @@ def compute_toolset_revision(tools: Iterable[Tool]) -> str:
     order and whitespace cannot change the digest. Contributions are sorted by
     tool name, so registration or module/file order cannot change the digest.
     The revision is the SHA-256 hex digest truncated to 16 hex characters.
-
-    Args:
-        tools: Tool definitions exposed on the tools/list surface.
-
-    Returns:
-        Stable tool-set revision string.
     """
     entries = sorted(
         (
@@ -78,15 +72,7 @@ class ToolsetRevisionMCPServer(MCPServer[LifespanResultT]):
 
 
 def _stamped_tool(tool: Tool, revision: str) -> Tool:
-    """Return a copy of one tool definition with the revision meta attached.
-
-    Args:
-        tool: Tool definition produced by the parent discovery implementation.
-        revision: Computed tool-set revision.
-
-    Returns:
-        Tool definition copy carrying the revision under ``_meta``.
-    """
+    """Return a copy of one tool definition with the revision meta attached."""
     # FastMCP tool.meta is an untyped third-party boundary (type-contract: allow-any).
     meta: dict[str, Any] = dict(tool.meta) if tool.meta is not None else {}
     meta[TOOLSET_REVISION_META_KEY] = revision

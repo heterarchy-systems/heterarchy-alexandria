@@ -8,12 +8,14 @@ from pathlib import Path
 import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.contract_builder import build
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.application.notes.frontmatter.obsidian_frontmatter_redaction import (
     frontmatter_contains_secret_field,
     redacted_frontmatter,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSaveNote,
     ObsidianSearchQuery,
@@ -26,6 +28,7 @@ from app.obsidian.infrastructure.markdown.paths import DiscoveredNotePathValidat
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 from app.shared.infrastructure.database import Database
 
@@ -33,14 +36,11 @@ from app.shared.infrastructure.database import Database
 async def _service(tmp_path: Path) -> tuple[Database, AsyncSession, ObsidianRuntime]:
     database = Database(
         database_url=os.environ["DATABASE_URL"],
-        create_schema=True,
     )
-    await database.initialize()
     session = database.session()
-    service = create_obsidian_runtime(
+    service = create_test_obsidian_runtime(
         repository=create_obsidian_index_repositories(session=session),
         vault_path=str(tmp_path / "vault"),
-        alexandria_root="Alexandria",
     )
     return database, session, service
 
@@ -121,7 +121,12 @@ def test_reindex_rejects_symlinked_markdown_without_reading_external_content(
         try:
             rebuilt = await service.vault.reindex()
             hits = await service.notes.search(
-                ObsidianSearchQuery(query="external-secret-marker", limit=5),
+                ObsidianSearchQuery(
+                    query="external-secret-marker",
+                    limit=5,
+                    alexandria_type=None,
+                    project=None,
+                ),
                 refresh=False,
             )
             return [detail.error_code for detail in rebuilt.error_details], [
@@ -151,8 +156,10 @@ def test_unique_atomic_note_write_ignores_preplaced_predictable_temp_symlink(
         predictable_temp = directory / "Safe.md.tmp"
         predictable_temp.symlink_to(sentinel)
         try:
-            saved = await service.notes.save_note(
-                ObsidianSaveNote(
+            saved = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
                     note_id="ctx_atomic_safe",
                     title="Atomic Safe",
                     body="# Atomic Safe\n\nDurable content",
@@ -161,7 +168,7 @@ def test_unique_atomic_note_write_ignores_preplaced_predictable_temp_symlink(
                     project="project-a",
                     status="current",
                     frontmatter={"scope": "PROJECT"},
-                )
+                ),
             )
             await service.context_lifecycle.mark_superseded(
                 saved.note_id,
@@ -188,8 +195,10 @@ def test_secret_named_frontmatter_is_removed_on_save_and_quarantined_on_reindex(
     async def scenario() -> tuple[str, list[ObsidianIndexErrorCode], list[str], str]:
         database, session, service = await _service(tmp_path)
         try:
-            saved = await service.notes.save_note(
-                ObsidianSaveNote(
+            saved = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
                     note_id="ctx_redacted_secret",
                     title="Redacted Secret",
                     body="# Redacted Secret\n\nSafe body",
@@ -197,7 +206,7 @@ def test_secret_named_frontmatter_is_removed_on_save_and_quarantined_on_reindex(
                     relative_path="Alexandria/Contexts/Redacted.md",
                     status="current",
                     frontmatter={"scope": "GLOBAL", "password": "hunter2"},
-                )
+                ),
             )
             saved_text = (tmp_path / "vault" / saved.relative_path).read_text(
                 encoding="utf-8"
@@ -209,7 +218,9 @@ def test_secret_named_frontmatter_is_removed_on_save_and_quarantined_on_reindex(
             )
             rebuilt = await service.vault.reindex()
             hits = await service.notes.search(
-                ObsidianSearchQuery(query="abc123456789", limit=5),
+                ObsidianSearchQuery(
+                    query="abc123456789", limit=5, alexandria_type=None, project=None
+                ),
                 refresh=False,
             )
             status = await service.vault.status()

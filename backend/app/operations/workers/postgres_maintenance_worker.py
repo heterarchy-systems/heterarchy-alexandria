@@ -24,13 +24,14 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceJobKind,
     MaintenanceJobStatus,
 )
-from app.operations.infrastructure.postgres_maintenance_job_queue import (
-    PostgresMaintenanceJobQueue,
-)
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
     PostgresMaintenanceJobWorkerStore,
 )
 from app.operations.workers.termination_signal import stop_on_termination_signal
+from app.platform.composition.operations import (
+    DisabledMaintenanceQueue,
+    MaintenanceQueueState,
+)
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
 from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.shared.infrastructure.database import Database
@@ -43,25 +44,23 @@ async def maintenance_worker_lifespan(
     config: MaintenanceQueueConfig,
     database: Database,
     container: ApplicationContainer,
-    queue: PostgresMaintenanceJobQueue | None = None,
+    queue_state: MaintenanceQueueState,
 ) -> AsyncGenerator[None]:
     """Run PostgreSQL maintenance workers within the backend lifespan.
 
     Args:
-        config: Maintenance queue settings and worker concurrency limits.
         database: Backend-owned PostgreSQL coordinator.
-        container: Backend providers for bounded maintenance operations.
-        queue: Optional queue authority sharing an in-process wakeup event.
+        queue_state: Explicit enabled queue with shared wakeup event or disabled state.
 
     Yields:
         Control while workers are running or when the queue is disabled.
     """
-    if not config.queue_enabled:
+    if isinstance(queue_state, DisabledMaintenanceQueue):
         yield
         return
 
     stop_event = asyncio.Event()
-    wakeup_event = queue.wakeup_event if queue is not None else asyncio.Event()
+    wakeup_event = queue_state.queue.wakeup_event
     worker_store = PostgresMaintenanceJobWorkerStore(database=database, config=config)
 
     async def supervise_worker(worker_index: int) -> None:
@@ -115,13 +114,8 @@ async def _worker_loop(
     """Poll and claim PostgreSQL maintenance jobs until stop_event is set.
 
     Args:
-        worker_index: Numeric index of this worker task.
-        stop_event: Graceful shutdown event.
-        wakeup_event: In-process nudge event triggered on enqueue/retry.
-        config: Validated maintenance queue configuration.
         worker_store: Short-transaction claim, lease, and completion store.
         database: Shared PostgreSQL coordinator for job execution scopes.
-        container: Root DI container providing maintenance services.
     """
     lease_owner = f"{socket.gethostname()}-{os.getpid()}-{worker_index}"
     while not stop_event.is_set():
@@ -167,7 +161,6 @@ async def _hold_lease(
     """Renew a claimed job's lease via short independent sessions while executing.
 
     Args:
-        claimed: Claimed job and attempt fencing metadata.
         config: Maintenance queue lease configuration.
         worker_store: PostgreSQL worker store owning fenced lease renewals.
 
@@ -226,11 +219,7 @@ async def _process_claimed_job(
     """Execute one claimed job with periodic lease renewal and fenced completion.
 
     Args:
-        claimed: Claimed maintenance job snapshot and fencing attempt.
-        config: Maintenance queue settings.
         worker_store: Short-transaction completion and lease store.
-        database: PostgreSQL database coordinator.
-        container: Application dependency container.
     """
     try:
         async with _hold_lease(claimed, config, worker_store):
@@ -255,6 +244,7 @@ async def _process_claimed_job(
         next_status = await worker_store.complete_failed(
             job_id=claimed.job.job_id,
             attempt=claimed.attempt,
+            lease_owner=claimed.lease_owner,
             error_summary=error_summary,
         )
         if next_status is None:
@@ -277,6 +267,7 @@ async def _process_claimed_job(
     published = await worker_store.complete_succeeded(
         job_id=claimed.job.job_id,
         attempt=claimed.attempt,
+        lease_owner=claimed.lease_owner,
         result=result,
     )
     if not published:
@@ -308,10 +299,6 @@ async def _execute_job(
     Args:
         claimed: Claimed maintenance job after the claim session has closed.
         database: Shared PostgreSQL database coordinator.
-        container: Root application container.
-
-    Returns:
-        Bounded embedding reindex job result.
     """
     if claimed.job.kind is not MaintenanceJobKind.EMBEDDING_REINDEX:
         raise RuntimeError(f"unsupported maintenance job kind: {claimed.job.kind}")
@@ -340,7 +327,6 @@ async def _wait_for_wakeup_or_stop(
     """Wait until nudged by enqueue/retry, stopped, or poll timeout expires.
 
     Args:
-        stop_event: Graceful worker shutdown signal.
         wakeup_event: Queue nudge signal triggered after commit.
         timeout_seconds: Maximum idle poll wait duration in seconds.
     """
@@ -359,12 +345,7 @@ async def _wait_for_wakeup_or_stop(
 
 
 async def _interruptible_sleep(stop_event: asyncio.Event, seconds: float) -> None:
-    """Sleep up to seconds while waking early when stop_event is set.
-
-    Args:
-        stop_event: Shutdown event to monitor.
-        seconds: Sleep duration in seconds.
-    """
+    """Sleep up to seconds while waking early when stop_event is set."""
     try:
         await asyncio.wait_for(stop_event.wait(), timeout=seconds)
     except TimeoutError:

@@ -37,8 +37,8 @@ class OperationalGraphSnapshot:
     edge_count: int | None
     run_id: str | None
     projection_revision: str | None
+    recommended_operation: str | None
     warnings: tuple[str, ...] = ()
-    recommended_operation: str | None = None
     last_run_issue_total: int = 0
 
 

@@ -14,8 +14,8 @@ class ContextStitchCandidateInput:
     """Byte sizes and section-continuity flags for one seed chunk and its ±1 neighbors."""
 
     seed_bytes: int
-    prev_bytes: int | None = None
-    next_bytes: int | None = None
+    prev_bytes: int | None
+    next_bytes: int | None
     prev_same_heading: bool = False
     next_same_heading: bool = False
 
@@ -35,18 +35,11 @@ class IContextRetrievalKernelProvider(ABC):
     @property
     @abstractmethod
     def authority(self) -> str:
-        """Return the runtime compute authority identifier.
-
-        Returns:
-            Stable runtime authority identifier used for provenance checks.
-        """
+        """Return the runtime compute authority identifier."""
 
     @abstractmethod
     def hybrid_candidate_limit(self, limit: int) -> int:
         """Return the bounded candidate count gathered per Hybrid lane.
-
-        Args:
-            limit: Requested final result count.
 
         Returns:
             Bounded over-fetch count used before Hybrid fusion.
@@ -64,10 +57,6 @@ class IContextRetrievalKernelProvider(ABC):
         Args:
             fts_matches: Already-filtered FTS lane in source rank order.
             vector_matches: Already-filtered vector lane in source rank order.
-            limit: Maximum final result count.
-
-        Returns:
-            Hybrid-ranked Context matches mapped to the existing read model.
         """
 
     @abstractmethod
@@ -77,10 +66,6 @@ class IContextRetrievalKernelProvider(ABC):
         limit: int,
     ) -> list[ContextSearchMatch]:
         """Keep the best chunk per Context and return stable score ranking.
-
-        Args:
-            matches: Candidate matches from one or more retrieval sources.
-            limit: Maximum returned Context count.
 
         Returns:
             Highest-scoring match per Context in deterministic order.
@@ -98,12 +83,6 @@ class IContextRetrievalKernelProvider(ABC):
         """Plan deterministic ±1 chunk stitching under brief byte and record budgets.
 
         Args:
-            candidates: Ordered candidate byte measurements and heading continuity flags.
             byte_budget: Total UTF-8 byte budget for the rendered brief.
-            record_budget: Maximum number of delivered contexts.
-            max_chunks_per_context: Maximum chunks stitched per context.
             max_context_byte_share_pct: Maximum share of byte_budget one context may claim.
-
-        Returns:
-            Deterministic include flags for each candidate in input order.
         """

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, NoReturn
 
 from fastapi import status
@@ -11,6 +12,12 @@ from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
 from app.memory.application.retrieval.recall.recall_service import RecallService
+from app.memory.domain.event_enum.context_enums import (
+    ContextRecallLifecycleStatus,
+    ContextScope,
+    RagStrategy,
+)
+from app.memory.domain.event_enum.recall_enums import RecallScopeMode
 from app.memory.interface.schemas.context.context_brief_schema import (
     ContextBriefRequest,
     ContextBriefResponse,
@@ -46,6 +53,7 @@ from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema imp
 )
 from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.shared.exceptions.exception_decorators import RouteExceptionStatusMapping
+from app.shared.exceptions.obsidian_exceptions import ObsidianDomainError
 from app.shared.exceptions.obsidian_relation_exceptions import (
     ObsidianRelateInvalidRelationError,
     ObsidianRelateSelfEdgeError,
@@ -77,10 +85,6 @@ def _raise_mapped_api_error(
 ) -> NoReturn:
     """Translate a domain exception using route status mappings into AlexandriaApiError.
 
-    Args:
-        exc: Raised domain or boundary exception.
-        mapping: Route exception status mapping for the active operation.
-
     Raises:
         AlexandriaApiError: When ``exc`` matches an entry in ``mapping``.
         Exception: Re-raises ``exc`` unchanged when unmapped.
@@ -96,6 +100,39 @@ def _raise_mapped_api_error(
     raise exc
 
 
+def _require_project_read(
+    project: str,
+    request: ContextBriefRequest | RecallRequestSchema,
+) -> None:
+    """Intersect the task with an operator-bound project, never a caller-supplied grant."""
+    if (
+        request.project != project
+        or (
+            request.include_scopes
+            and ContextScope.PROJECT not in request.include_scopes
+        )
+        or request.workspace_id is not None
+        or request.include_lifecycle_statuses
+        or request.strategy == RagStrategy.AUTO
+    ):
+        raise AlexandriaApiError(403, "Outside the project read boundary")
+    if isinstance(request, RecallRequestSchema):
+        selector = request.exact_selector
+        if (
+            request.related_projects
+            or (
+                request.scope_mode == RecallScopeMode.STRICT
+                and not request.include_scopes
+            )
+            or (
+                selector is not None
+                and selector.logical_identity is not None
+                and selector.logical_identity.project != project
+            )
+        ):
+            raise AlexandriaApiError(403, "Outside the project read boundary")
+
+
 class InProcessMcpBackendGateway:
     """Direct container-backed MCP tool gateway avoiding ASGI HTTP loopback."""
 
@@ -103,25 +140,41 @@ class InProcessMcpBackendGateway:
         self,
         container: ApplicationContainer,
         database: Database,
+        read_project: str | None,
     ) -> None:
         """Initialize the in-process MCP gateway.
 
         Args:
-            container: Root application dependency container.
             database: Lifecycle-owned PostgreSQL database coordinator.
         """
         self._container = container
         self._database = database
+        self._read_project = read_project
+
+    async def _verify_project_sources(
+        self,
+        project: str,
+        context_ids: set[str],
+    ) -> None:
+        """Do not disclose any indexed evidence after removal or a scope change."""
+        if not context_ids:
+            return
+        reader: ObsidianNoteReader = await resolve_provider(
+            self._container.obsidian.note_reader
+        )
+        ids = tuple(context_id.removeprefix("obsidian:") for context_id in context_ids)
+        notes = await reader.verified_indexed_sources(ids)
+        if len(notes) != len(ids) or any(
+            not note.is_shared_source(project) for note in notes.values()
+        ):
+            raise AlexandriaApiError(404, "Note unavailable")
 
     async def context_brief(self, request: ContextBriefRequest) -> JSONValue:
-        """Build a budgeted context brief directly against ContextSearchService.
-
-        Args:
-            request: Validated Context brief boundary contract.
-
-        Returns:
-            Serialized ContextBriefResponse JSON payload.
-        """
+        """Build a budgeted context brief directly against ContextSearchService."""
+        scopes = request.include_scopes
+        if self._read_project is not None:
+            _require_project_read(project=self._read_project, request=request)
+            scopes = [ContextScope.PROJECT]
         async with self._database.request_session() as session:
             try:
                 service: ContextSearchService = await resolve_provider(
@@ -133,7 +186,7 @@ class InProcessMcpBackendGateway:
                     limit=request.limit,
                     project=request.project,
                     kind=request.kind,
-                    include_scopes=request.include_scopes,
+                    include_scopes=scopes,
                     workspace_id=request.workspace_id,
                     agent_id=request.agent_id,
                     user_id=request.user_id,
@@ -146,7 +199,21 @@ class InProcessMcpBackendGateway:
                     include_daily_compacts=request.include_daily_compacts,
                     created_after=request.created_after,
                     created_before=request.created_before,
+                    report_period=request.report_period,
+                    entity=request.entity,
                 )
+                if self._read_project is not None:
+                    await self._verify_project_sources(
+                        project=self._read_project,
+                        context_ids={
+                            entry["context_id"]
+                            for entry in (
+                                *brief["entries"],
+                                *brief["already_delivered"],
+                                *brief["omitted"],
+                            )
+                        },
+                    )
                 return schema_payload(ContextBriefResponse.model_validate(brief))
             except Exception as exc:
                 _raise_mapped_api_error(exc, CONTEXT_ROUTE_EXCEPTION_MAPPING)
@@ -157,20 +224,27 @@ class InProcessMcpBackendGateway:
         self,
         request: RecallRequestSchema,
     ) -> RecallResponseSchema:
-        """Execute high-level recall directly against RecallService.
-
-        Args:
-            request: Validated high-level recall request contract.
-
-        Returns:
-            Typed RecallResponseSchema response.
-        """
+        """Execute high-level recall directly against RecallService."""
+        command = request.to_contract()
+        if self._read_project is not None:
+            _require_project_read(project=self._read_project, request=request)
+            command = replace(
+                command,
+                scope_mode=RecallScopeMode.STRICT,
+                include_scopes=(ContextScope.PROJECT,),
+                include_lifecycle_statuses=ContextRecallLifecycleStatus.default_recall_values(),
+            )
         async with self._database.request_session() as session:
             try:
                 service: RecallService = await resolve_provider(
                     self._container.recall_service
                 )
-                result = await service.recall(request.to_contract())
+                result = await service.recall(command)
+                if self._read_project is not None:
+                    await self._verify_project_sources(
+                        project=self._read_project,
+                        context_ids={item.match.context.id for item in result.matches},
+                    )
                 return RecallResponseSchema.from_entity(result)
             except Exception as exc:
                 _raise_mapped_api_error(exc, CONTEXT_ROUTE_EXCEPTION_MAPPING)
@@ -180,25 +254,24 @@ class InProcessMcpBackendGateway:
     async def read_note(
         self,
         *,
-        note_id: str | None = None,
-        path: str | None = None,
-        raw: bool = False,
+        note_id: str | None,
+        path: str | None,
+        raw: bool,
     ) -> JSONValue:
         """Read one Obsidian note in parsed or raw mode directly via ObsidianNoteReader.
 
         Args:
-            note_id: Optional stable note identifier.
             path: Optional vault-relative Markdown path.
-            raw: Whether to read exact raw source bytes and diagnostics.
-
-        Returns:
-            Serialized ObsidianNoteResponse or ObsidianNoteRawReadResponse payload.
 
         Raises:
             ValueError: If neither ``note_id`` nor ``path`` is provided.
         """
-        if path is None and note_id is None:
-            raise ValueError("note_id or path is required")
+        if self._read_project is not None and raw:
+            raise AlexandriaApiError(
+                403, "Raw sources are unavailable on this endpoint"
+            )
+        if self._read_project is not None and path is not None and note_id is not None:
+            raise ValueError("Provide only one note_id or path")
         async with self._database.request_session() as session:
             try:
                 service: ObsidianNoteReader = await resolve_provider(
@@ -214,12 +287,20 @@ class InProcessMcpBackendGateway:
                     )
                 if path is not None:
                     note = await service.read_note_by_path(relative_path=path)
-                    return schema_payload(ObsidianNoteResponse.from_entity(note))
-                if note_id is None:
+                elif note_id is not None:
+                    note = await service.read_note(note_id=note_id)
+                else:
                     raise ValueError("note_id or path is required")
-                note = await service.read_note(note_id=note_id)
+                if self._read_project is not None and not note.is_shared_source(
+                    self._read_project
+                ):
+                    raise AlexandriaApiError(404, "Note unavailable")
                 return schema_payload(ObsidianNoteResponse.from_entity(note))
             except Exception as exc:
+                if self._read_project is not None and isinstance(
+                    exc, ObsidianDomainError
+                ):
+                    raise AlexandriaApiError(404, "Note unavailable") from exc
                 _raise_mapped_api_error(exc, OBSIDIAN_ROUTE_EXCEPTION_MAPPING)
             finally:
                 await session.rollback()
@@ -228,14 +309,9 @@ class InProcessMcpBackendGateway:
         self,
         request: ObsidianVerifiedUpsertRequestSchema,
     ) -> ObsidianVerifiedUpsertResponse:
-        """Execute logical verified upsert directly with independent session ownership.
-
-        Args:
-            request: Validated logical verified-upsert request contract.
-
-        Returns:
-            Typed ObsidianVerifiedUpsertResponse receipt.
-        """
+        """Execute logical verified upsert directly with independent session ownership."""
+        if self._read_project is not None:
+            raise AlexandriaApiError(403, "This endpoint is read-only")
         async with self._database.request_session():
             try:
                 service: ObsidianVerifiedUpsertService = await resolve_provider(
@@ -250,14 +326,9 @@ class InProcessMcpBackendGateway:
         self,
         request: ObsidianRelateRequestSchema,
     ) -> ObsidianRelateResponse:
-        """Execute typed relation mutation directly with independent session ownership.
-
-        Args:
-            request: Validated relation mutation request contract.
-
-        Returns:
-            Typed ObsidianRelateResponse payload.
-        """
+        """Execute typed relation mutation directly with independent session ownership."""
+        if self._read_project is not None:
+            raise AlexandriaApiError(403, "This endpoint is read-only")
         async with self._database.request_session():
             try:
                 service: ObsidianRelateService = await resolve_provider(

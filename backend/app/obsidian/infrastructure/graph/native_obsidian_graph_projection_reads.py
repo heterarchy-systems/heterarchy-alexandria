@@ -29,7 +29,7 @@ class NativeGraphReadModule(NativeComputeContractModule, Protocol):
 @dataclass(frozen=True, slots=True)
 class _ReadRequest:
     contract_version: Literal[1]
-    graph_compute_version: Literal[1]
+    graph_compute_version: Literal[2]
     projection: ObsidianGraphProjection
     related_note_id: str | None
     limit: int
@@ -39,7 +39,7 @@ class _ReadRequest:
 @dataclass(frozen=True, slots=True)
 class _ReadResult:
     contract_version: Literal[1]
-    graph_compute_version: Literal[1]
+    graph_compute_version: Literal[2]
     related_notes: tuple[ObsidianGraphRelatedNote, ...]
     context_evidence: tuple[ObsidianGraphContextEvidence, ...]
 
@@ -73,7 +73,7 @@ def _read(
 ) -> _ReadResult:
     module = cast(NativeGraphReadModule, load_native_compute_module())
     payload = _REQUEST_ADAPTER.dump_json(
-        _ReadRequest(1, 1, projection, related_note_id, limit, evidence_note_ids)
+        _ReadRequest(1, 2, projection, related_note_id, limit, evidence_note_ids)
     )
     return _RESULT_ADAPTER.validate_json(
         module.read_graph_projection_json(payload), strict=True

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from app.obsidian.application.service.obsidian_service_ports import ObsidianRecoveryPort
 from app.obsidian.application.vault.vault_lifecycle_contracts import (
     ObsidianMarkSupersededHook,
 )
-from app.obsidian.application.vault.vault_reindex import VaultReindexExecutor
+from app.obsidian.application.vault.vault_reindex import (
+    EmbeddingFingerprintPolicy,
+    VaultReindexExecutor,
+)
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianReindexResult,
     ObsidianVaultLocation,
@@ -37,20 +40,14 @@ class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
         vault_config_store: ObsidianVaultConfigStore,
         note_id_from_existing_file: Callable[[Path], str | None],
         mark_context_superseded: ObsidianMarkSupersededHook,
-        context_reindex_hook: Callable[[Sequence[str] | None], Awaitable[None]] | None,
+        context_reindex_hook: Callable[[], Awaitable[None]] | None,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
-        embedding_fingerprint_key: str | None = None,
+        embedding_fingerprint_policy: EmbeddingFingerprintPolicy,
     ) -> None:
         """Create the vault lifecycle service without starting I/O.
 
         Args:
-            repository: Caller-session Obsidian index capabilities.
-            vault_config_store: Runtime vault location provider.
-            note_id_from_existing_file: Safe frontmatter identifier reader.
-            mark_context_superseded: Context lifecycle reconciliation callback.
-            context_reindex_hook: Optional Context RAG reindex callback.
-            index_maintenance_coordinator: Coordinator for the vault reindex lease.
-            embedding_fingerprint_key: Active native compile embedding identity.
+            embedding_fingerprint_policy: Explicit active embedding fingerprint or disabled mode.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
@@ -61,16 +58,12 @@ class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
             note_id_from_existing_file=note_id_from_existing_file,
             mark_context_superseded=mark_context_superseded,
             context_reindex_hook=context_reindex_hook,
-            embedding_fingerprint_key=embedding_fingerprint_key,
+            embedding_fingerprint_policy=embedding_fingerprint_policy,
             root_path=_root_path,
         )
 
     def vault_location(self) -> ObsidianVaultLocation:
-        """Return the canonical Vault path without reading the PostgreSQL index.
-
-        Returns:
-            Vault and managed-root location used by source-preserving backups.
-        """
+        """Return the canonical Vault path without reading the PostgreSQL index."""
         config = self._vault_config_store.current()
         return ObsidianVaultLocation(
             vault_path=str(config.vault_path),
@@ -78,11 +71,7 @@ class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
         )
 
     async def status(self) -> ObsidianVaultStatus:
-        """Return local Obsidian vault and index status.
-
-        Returns:
-            Current vault and index status.
-        """
+        """Return local Obsidian vault and index status."""
         config = self._vault_config_store.current()
         indexed, stale, errors = await self._repository.state.count_by_status()
         index_errors = await self._repository.errors.list_index_errors()
@@ -99,21 +88,13 @@ class ObsidianVaultLifecycleService(ObsidianRecoveryPort):
         )
 
     async def reindex(self) -> ObsidianReindexResult:
-        """Scan managed Markdown notes and rebuild changed index rows.
-
-        Returns:
-            Reindex summary with counts and warnings.
-        """
+        """Scan managed Markdown notes and rebuild changed index rows."""
         async with self._index_maintenance_coordinator.operation("vault_reindex"):
             return await self._reindex_executor.run()
 
 
 def _root_path(config: ObsidianVaultConfig) -> Path:
-    """Resolve the configured managed root inside its vault.
-
-    Returns:
-        Managed root path inside the configured vault.
-    """
+    """Resolve the configured managed root inside its vault."""
     return resolve_note_path(
         vault_path=config.vault_path, relative_path=config.alexandria_root
     )

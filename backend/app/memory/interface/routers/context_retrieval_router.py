@@ -75,6 +75,8 @@ async def build_context_brief_route(
         include_daily_compacts=request.include_daily_compacts,
         created_after=request.created_after,
         created_before=request.created_before,
+        report_period=request.report_period,
+        entity=request.entity,
     )
     return ContextBriefResponse.model_validate(brief)
 
@@ -108,5 +110,4 @@ async def rag_status(
     http_response.headers["X-Alexandria-Retrieval-Kernel-Authority"] = (
         runtime.search.retrieval_kernel_authority
     )
-    response = RagStatusResponse.model_validate(health_payload(health))
-    return response
+    return RagStatusResponse.model_validate(health_payload(health))

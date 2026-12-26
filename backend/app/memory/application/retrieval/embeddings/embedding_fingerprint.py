@@ -21,11 +21,7 @@ class EmbeddingFingerprint:
     document_input_format: str
 
     def identity_payload(self) -> JSONObject:
-        """Return the timestamp-free identity payload.
-
-        Returns:
-            JSON-compatible embedding identity metadata.
-        """
+        """Return the timestamp-free identity payload."""
         return {
             "provider": self.provider,
             "model": self.model,
@@ -37,9 +33,5 @@ class EmbeddingFingerprint:
         }
 
     def key(self) -> str:
-        """Return a deterministic key for equality comparisons.
-
-        Returns:
-            Stable JSON key excluding generated/index timestamps.
-        """
+        """Return a deterministic key for equality comparisons."""
         return dumps_canonical_json(self.identity_payload()).decode("utf-8")

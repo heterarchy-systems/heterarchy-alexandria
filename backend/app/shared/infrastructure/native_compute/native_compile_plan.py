@@ -15,35 +15,21 @@ from app.shared.infrastructure.native_compute.native_compute_extension import (
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 from app.shared.types.extra_types import JSONValue
 
-COMPILE_PLAN_CONTRACT_VERSION = 1
-COMPILE_PLAN_COMPILER_VERSION = 1
+COMPILE_PLAN_CONTRACT_VERSION = 3
+COMPILE_PLAN_COMPILER_VERSION = 3
 
 
 class NativeCompilePlanModule(NativeComputeContractModule, Protocol):
     """Native extension surface required by compile planning."""
 
     def compile_plan_json(self, payload: bytes) -> bytes:
-        """Compile one deterministic plan from the strict JSON request.
-
-        Args:
-            payload: Strict native compile-plan request JSON.
-
-        Returns:
-            Strict native compile-plan result JSON.
-        """
+        """Compile one deterministic plan from the strict JSON request."""
 
 
 class CompilePolicyWire(ClosedTypedDict, closed=True):
     chunk_max_chars: int
     chunk_overlap_chars: int
     embedding_fingerprint_key: str
-
-
-class _CompileEdgeSeedWire(TypedDict):
-    target_path: str | None
-    target_note_id: str | None
-    relation: str
-    source_field: str
 
 
 class CompileContextIdentityWire(ClosedTypedDict, closed=True):
@@ -54,6 +40,8 @@ class CompileContextIdentityWire(ClosedTypedDict, closed=True):
     user_id: str | None
     session_id: str | None
     content_hash: str | None
+    visibility: str | None
+    publication: tuple[str | None, ...]
 
 
 class CompileManifestCandidateWire(ClosedTypedDict, closed=True):
@@ -73,30 +61,16 @@ class CompileDocumentWire(ClosedTypedDict, closed=True):
     alexandria_type: str
     status: str
     aliases: list[str]
-    text: str | None
     source_hash: str
-    body: str
-    frontmatter: JSONValue
-    edge_seeds: list[_CompileEdgeSeedWire]
-    provided_chunks: list[CompileProvidedChunkWire] | None
-    provided_edges: list[CompileProvidedEdgeWire] | None
+    chunk_hashes: list[str]
+    edges: list[CompileEdgeWire]
     manifest_candidate: CompileManifestCandidateWire | None
 
 
-class CompileProvidedChunkWire(ClosedTypedDict, closed=True):
-    chunk_index: int
-    content_hash: str
-
-
-class CompileProvidedEdgeWire(ClosedTypedDict, closed=True):
+class CompileEdgeWire(ClosedTypedDict, closed=True):
     edge_id: str
-    source_note_id: str
-    source_path: str
     target_note_id: str | None
     target_path: str
-    relation: str
-    confidence: float
-    source_kind: str
 
 
 class _CurrentSourceSnapshotWire(TypedDict):
@@ -130,20 +104,12 @@ class _EmbeddingDocumentDeltaWire(TypedDict):
 
 
 class _CompileChunkPlanWire(TypedDict):
-    record: JSONValue
     content_hash: str
     action: str
 
 
-class CompileEdgePlanWire(TypedDict):
+class _CompileEdgePlanWire(TypedDict):
     edge_id: str
-    source_note_id: str
-    source_path: str
-    seed_target_note_id: str | None
-    candidate_target_path: str
-    relation: str
-    confidence: float
-    source_kind: str
     action: str
     resolution: str
     target_note_id: str | None
@@ -153,14 +119,10 @@ class _CompileDocumentUpsertWire(TypedDict):
     relative_path: str
     note_id: str
     source_hash: str
-    title: str
-    alexandria_type: str
-    frontmatter: JSONValue
-    body: str
     action: str
     manifest_accepted: bool
     chunks: list[_CompileChunkPlanWire]
-    edges: list[CompileEdgePlanWire]
+    edges: list[_CompileEdgePlanWire]
     removed_edge_ids: list[str]
     embedding: _EmbeddingDocumentDeltaWire
 
@@ -197,15 +159,6 @@ class NativeCompilePlanProvider:
 
     native_module: NativeCompilePlanModule
 
-    @property
-    def authority(self) -> str:
-        """Return the deterministic compile authority identifier.
-
-        Returns:
-            Stable compute authority identifier.
-        """
-        return "rust"
-
     def compile(
         self,
         *,
@@ -214,14 +167,6 @@ class NativeCompilePlanProvider:
         previous: PreviousCompilationSnapshotWire,
     ) -> CompilePlanResult:
         """Compile one plan for the submitted snapshots.
-
-        Args:
-            policy: Deterministic compile policy.
-            current_documents: Analyzed current documents.
-            previous: Previous compiled state used as the diff baseline.
-
-        Returns:
-            Strict typed compile plan.
 
         Raises:
             ValueError: If the native output fails the strict wire contract.
@@ -264,9 +209,6 @@ def _validate_plan_invariants(result: CompilePlanResult) -> None:
 
 def create_native_compile_plan_provider() -> NativeCompilePlanProvider:
     """Create the compile-plan provider bound to the native compute module.
-
-    Returns:
-        Provider wired to the loaded native extension.
 
     Raises:
         RuntimeError: If the extension is missing or contract-incompatible.

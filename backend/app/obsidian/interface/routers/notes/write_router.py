@@ -9,11 +9,9 @@ from dependency_injector.wiring import (
 from fastapi import (
     APIRouter,
     Depends,
-    Request,
     status,
 )
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from pydantic import TypeAdapter
 
 from app.container import ApplicationContainer
 from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
@@ -33,42 +31,15 @@ from app.obsidian.interface.schemas.obsidian.notes.obsidian_source_schema import
 )
 from app.shared.exceptions.exception_decorators import router_exception_status
 from app.shared.exceptions.route_exceptions import OBSIDIAN_SAVE_ROUTE_EXCEPTION_MAPPING
-from app.shared.serialization.orjson_codec import loads_json
-from app.shared.type_validation.strict_json_body import model_validate_json_body
+from app.shared.type_validation.strict_json_body import (
+    model_validate_json_body,
+    type_adapter_json_body,
+)
 
 router = APIRouter()
-
-
-async def _validate_note_update_json_body(
-    request: Request,
-) -> ObsidianWriteNoteRequest | ObsidianBodyPatchRequest:
-    """Validate an update request body as either a body patch or full note write.
-
-    Args:
-        request: Incoming FastAPI HTTP request.
-
-    Returns:
-        Validated ObsidianBodyPatchRequest when ``replacements`` is present,
-        otherwise a validated ObsidianWriteNoteRequest.
-
-    Raises:
-        RequestValidationError: If the request body fails strict JSON validation.
-    """
-    raw_body = await request.body()
-    try:
-        decoded = loads_json(raw_body)
-    except ValueError:
-        decoded = None
-    is_body_patch = isinstance(decoded, dict) and "replacements" in decoded
-    try:
-        if is_body_patch:
-            return ObsidianBodyPatchRequest.model_validate_json(raw_body)
-        return ObsidianWriteNoteRequest.model_validate_json(raw_body)
-    except ValidationError as exc:
-        errors = exc.errors()
-        for error in errors:
-            error["loc"] = ("body", *error["loc"])
-        raise RequestValidationError(errors) from exc
+_NOTE_UPDATE_REQUEST_ADAPTER: TypeAdapter[
+    ObsidianWriteNoteRequest | ObsidianBodyPatchRequest
+] = TypeAdapter(ObsidianWriteNoteRequest | ObsidianBodyPatchRequest)
 
 
 async def _write_obsidian_note(
@@ -79,12 +50,7 @@ async def _write_obsidian_note(
     """Write obsidian note.
 
     Args:
-        request: Validated request for this operation.
         note_service: Canonical note mutation owner.
-        write_mode: Write mode used by this operation.
-
-    Returns:
-        ObsidianNoteWriteResponse result produced by write obsidian note.
     """
     result = await note_service.write_note(command=request.to_write_command(write_mode))
     return ObsidianNoteWriteResponse.from_entity(result)
@@ -141,7 +107,7 @@ async def create_obsidian_note(
 async def update_obsidian_note(
     request: Annotated[
         ObsidianWriteNoteRequest | ObsidianBodyPatchRequest,
-        Depends(_validate_note_update_json_body),
+        Depends(type_adapter_json_body(_NOTE_UPDATE_REQUEST_ADAPTER)),
     ],
     service: Annotated[
         ObsidianNoteService,

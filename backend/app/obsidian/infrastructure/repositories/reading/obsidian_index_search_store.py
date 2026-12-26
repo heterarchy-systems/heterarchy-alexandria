@@ -39,22 +39,10 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
     """Search indexed notes with existing FTS and recent-note policy."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Create the query store.
-
-        Args:
-            session: Active async database session.
-        """
         self._session = session
 
     async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
-        """Search notes using FTS and indexed metadata filters.
-
-        Args:
-            query: Search filters and query text.
-
-        Returns:
-            Ranked search hits.
-        """
+        """Search notes using FTS and indexed metadata filters."""
         fts_query = build_obsidian_fts_query(
             query_text=query.query,
             limit=query.limit,
@@ -62,6 +50,10 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
             excluded_alexandria_types=query.excluded_alexandria_types,
             project=query.project,
             tags=query.tags,
+            included_statuses=None,
+            excluded_path_prefixes=None,
+            extra_file_predicate=None,
+            original_query_text=None,
         )
         if fts_query is None:
             return await _recent_notes(session=self._session, query=query)
@@ -117,7 +109,7 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
             )
         ).all()
         chunks = {
-            str(chunk_id): (str(text), heading_path)
+            chunk_id: (text, heading_path)
             for chunk_id, text, heading_path in chunk_rows
         }
         hits: list[ObsidianSearchHit] = []
@@ -171,6 +163,8 @@ async def _recent_notes(
             note=note_from_model(model),
             excerpt=obsidian_excerpt(model.body),
             score=0.0,
+            chunk_id=None,
+            heading_path=None,
         )
         for model in rows.scalars().all()
         if matches_tags(tags=model.tags, required=query.tags)

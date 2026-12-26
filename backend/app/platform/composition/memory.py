@@ -5,6 +5,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
+)
 from app.memory.application.contexts.embedding.context_embedding_maintenance_service import (
     ContextEmbeddingMaintenanceService,
 )
@@ -49,44 +52,82 @@ class ContextRetrievalRuntime:
     maintenance: ContextEmbeddingMaintenanceService
 
 
-def create_context_retrieval_runtime(
+@dataclass(frozen=True, slots=True)
+class MaintenanceEmbeddingRuntime:
+    """Lean embedding-only runtime for background maintenance workers."""
+
+    embedding: ContextEmbeddingService
+    maintenance: ContextEmbeddingMaintenanceService
+
+
+def create_maintenance_embedding_runtime(
     search_sources: Sequence[IContextSearchSource],
     retrieval_kernel_provider: IContextRetrievalKernelProvider,
-    embedding_provider: EmbeddingProvider | None = None,
-    vector_retrieval_enabled: bool = False,
-    graph_signal_provider: IContextGraphSignalProvider | None = None,
-    graph_candidate_expansion_provider: IContextGraphCandidateExpansionProvider
-    | None = None,
-    index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
-    embedding_batch_transaction: ContextEmbeddingBatchTransaction | None = None,
-    sibling_chunk_reader: IContextSiblingChunkReader | None = None,
-    session_rollback: Callable[[], Awaitable[None]] | None = None,
-) -> ContextRetrievalRuntime:
-    """Build one request-owned retrieval graph from resolved dependencies.
+    index_maintenance_coordinator: IndexMaintenanceCoordinator,
+    embedding_batch_transaction: ContextEmbeddingBatchTransaction,
+    embedding_provider: EmbeddingProvider | None,
+    vector_retrieval_enabled: bool,
+    health_cache: RecallHealthTtlCache,
+) -> MaintenanceEmbeddingRuntime:
+    """Build a lean embedding/reindex graph without search or graph collaborators.
 
     Args:
-        search_sources: Ordered canonical Context search sources.
-        retrieval_kernel_provider: Authoritative deterministic retrieval provider.
-        embedding_provider: Optional embedding model shared by all retrieval lanes.
-        vector_retrieval_enabled: Whether embedding/vector retrieval is enabled.
-        graph_signal_provider: Optional score-preserving graph signal provider.
-        graph_candidate_expansion_provider: Optional AUTO graph expansion provider.
-        index_maintenance_coordinator: Shared maintenance operation coordinator.
-        embedding_batch_transaction: Optional transaction boundary per index batch.
-        sibling_chunk_reader: Optional fenced ±1 sibling chunk reader for brief stitching.
-        session_rollback: Optional async rollback callback for failed optional DB stages.
+        embedding_batch_transaction: Required transaction boundary per index batch.
+        embedding_provider: Explicit embedding model, or None when FTS-only.
+        health_cache: Shared monotonic TTL cache for recall health probes.
 
     Returns:
-        Search, embedding and maintenance owners sharing the same source graph.
+        Embedding and maintenance owners sharing the same source graph.
     """
     sources = list(search_sources)
-    coordinator = index_maintenance_coordinator or IndexMaintenanceCoordinator()
     embedding = ContextEmbeddingService(
         provider=embedding_provider,
         vector_retrieval_enabled=vector_retrieval_enabled,
         search_sources=sources,
         retrieval_kernel_provider=retrieval_kernel_provider,
         batch_transaction=embedding_batch_transaction,
+        health_cache=health_cache,
+    )
+    maintenance = ContextEmbeddingMaintenanceService(
+        embedding_service=embedding,
+        index_maintenance_coordinator=index_maintenance_coordinator,
+    )
+    return MaintenanceEmbeddingRuntime(embedding=embedding, maintenance=maintenance)
+
+
+def create_context_retrieval_runtime(
+    search_sources: Sequence[IContextSearchSource],
+    retrieval_kernel_provider: IContextRetrievalKernelProvider,
+    graph_signal_provider: IContextGraphSignalProvider,
+    graph_candidate_expansion_provider: IContextGraphCandidateExpansionProvider,
+    index_maintenance_coordinator: IndexMaintenanceCoordinator,
+    embedding_batch_transaction: ContextEmbeddingBatchTransaction,
+    sibling_chunk_reader: IContextSiblingChunkReader,
+    session_rollback: Callable[[], Awaitable[None]],
+    embedding_provider: EmbeddingProvider | None,
+    vector_retrieval_enabled: bool,
+    health_cache: RecallHealthTtlCache,
+) -> ContextRetrievalRuntime:
+    """Build one request-owned retrieval graph from resolved dependencies.
+
+    Args:
+        embedding_batch_transaction: Required transaction boundary per index batch.
+        sibling_chunk_reader: Required fenced ±1 sibling chunk reader for brief stitching.
+        session_rollback: Required async rollback callback for failed optional DB stages.
+        embedding_provider: Explicit embedding model shared by all retrieval lanes, or None when FTS-only.
+        health_cache: Shared monotonic TTL cache for recall health probes.
+
+    Returns:
+        Search, embedding and maintenance owners sharing the same source graph.
+    """
+    sources = list(search_sources)
+    embedding = ContextEmbeddingService(
+        provider=embedding_provider,
+        vector_retrieval_enabled=vector_retrieval_enabled,
+        search_sources=sources,
+        retrieval_kernel_provider=retrieval_kernel_provider,
+        batch_transaction=embedding_batch_transaction,
+        health_cache=health_cache,
     )
     search = ContextSearchService(
         search_sources=sources,
@@ -99,8 +140,7 @@ def create_context_retrieval_runtime(
     )
     maintenance = ContextEmbeddingMaintenanceService(
         embedding_service=embedding,
-        search_service=search,
-        index_maintenance_coordinator=coordinator,
+        index_maintenance_coordinator=index_maintenance_coordinator,
     )
     return ContextRetrievalRuntime(
         embedding=embedding, search=search, maintenance=maintenance

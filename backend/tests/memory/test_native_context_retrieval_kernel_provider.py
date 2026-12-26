@@ -138,6 +138,7 @@ def _match(
         archived_at=None,
         access_count=0,
         is_archived=False,
+        memory_function=None,
     )
     chunk = ContextChunkRecord(
         id=f"chunk-{context_id}-{suffix}",
@@ -157,6 +158,7 @@ def _match(
         fts_score=fts_score,
         vector_score=vector_score,
         why_retrieved=("fts lane" if fts_score is not None else "vector lane"),
+        graph_score=None,
     )
 
 
@@ -310,8 +312,8 @@ def test_native_adapter_delegates_plan_stitched_chunks() -> None:
 
 def test_native_adapter_fails_closed_on_stitch_plan_length_mismatch() -> None:
     candidates = [
-        ContextStitchCandidateInput(seed_bytes=100),
-        ContextStitchCandidateInput(seed_bytes=120),
+        ContextStitchCandidateInput(seed_bytes=100, prev_bytes=None, next_bytes=None),
+        ContextStitchCandidateInput(seed_bytes=120, prev_bytes=None, next_bytes=None),
     ]
     provider = NativeContextRetrievalKernelProvider(
         _FakeNativeModule(stitch_rows=[(False, True, False)])

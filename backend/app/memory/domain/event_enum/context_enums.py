@@ -19,6 +19,16 @@ class ContextKind(StrEnum):
     MEMORY = "MEMORY"
 
 
+class MemoryReviewReason(StrEnum):
+    """Actionable lifecycle review findings, never deletion instructions."""
+
+    SUPERSEDED = "superseded"
+    EXPIRED = "expired"
+    NOT_YET_CURRENT = "not_yet_current"
+    DUPLICATE = "duplicate"
+    PROCEDURE_REVIEW = "procedure_review"
+
+
 class MemoryFunction(StrEnum):
     """Functional role a durable memory serves during recall."""
 
@@ -102,9 +112,6 @@ class ContextRecallLifecycleStatus(StrEnum):
 
         Args:
             statuses: Explicit lifecycle selections, or None for defaults.
-
-        Returns:
-            Normalized Obsidian lifecycle values.
         """
         selected = statuses or list(cls.default_recall_values())
         values: list[str] = []
@@ -142,18 +149,10 @@ class RagStrategy(StrEnum):
     """Context retrieval strategies exposed by RAG search."""
 
     AUTO = "AUTO"
+    TITLE_ONLY = "TITLE_ONLY"
     FTS_ONLY = "FTS_ONLY"
     VECTOR_ONLY = "VECTOR_ONLY"
     HYBRID = "HYBRID"
-
-    @classmethod
-    def fixed(cls) -> tuple[RagStrategy, ...]:
-        """Return only directly executable fixed retrieval lanes.
-
-        Returns:
-            Stable fixed-lane order used by benchmarks and readiness tests.
-        """
-        return (cls.FTS_ONLY, cls.VECTOR_ONLY, cls.HYBRID)
 
 
 class ContextGraphSignalType(StrEnum):

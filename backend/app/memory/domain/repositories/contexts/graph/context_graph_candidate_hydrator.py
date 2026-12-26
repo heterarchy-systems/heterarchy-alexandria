@@ -31,30 +31,14 @@ class IContextGraphCandidateHydrator(ABC):
         note_ids: tuple[str, ...],
         recall_filter: ContextRecallFilter,
     ) -> tuple[ContextGraphHydratedCandidate, ...]:
-        """Hydrate eligible graph candidates in caller order.
-
-        Args:
-            note_ids: Bounded selected Obsidian note identities.
-            recall_filter: Existing Context recall visibility and scope boundary.
-
-        Returns:
-            Available eligible Context/chunk pairs restored in caller order.
-        """
+        """Hydrate eligible graph candidates in caller order."""
 
     async def visible_note_ids(
         self,
         note_ids: Sequence[str],
         recall_filter: ContextRecallFilter,
     ) -> frozenset[str]:
-        """Return the subset of note IDs visible under the active recall filter.
-
-        Args:
-            note_ids: Candidate Obsidian note identities to verify.
-            recall_filter: Existing Context recall visibility and scope boundary.
-
-        Returns:
-            Frozen set of note identities allowed by the recall filter.
-        """
+        """Return the subset of note IDs visible under the active recall filter."""
         unique_ids = tuple(dict.fromkeys(note_ids))
         if not unique_ids:
             return frozenset()

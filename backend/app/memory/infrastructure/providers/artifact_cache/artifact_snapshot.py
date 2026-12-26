@@ -57,14 +57,7 @@ class ArtifactSnapshotReader:
         self,
         revision: str,
     ) -> dict[str, CachedAsset | None]:
-        """Capture confined no-follow evidence for all fixed snapshot files.
-
-        Args:
-            revision: Validated model revision to inspect.
-
-        Returns:
-            A fixed-name mapping to captured asset evidence or cache misses.
-        """
+        """Capture confined no-follow evidence for all fixed snapshot files."""
         if not COMMIT_PATTERN.fullmatch(revision):
             cache_error("cached revision is invalid")
         if self._directory.model_directory(create=False) is None:
@@ -72,6 +65,7 @@ class ArtifactSnapshotReader:
         snapshot_directory = self._directory.open_directory_chain(
             ("snapshots", revision),
             create=False,
+            expected=None,
         )
         if snapshot_directory is None:
             return dict.fromkeys(ASSET_NAMES)
@@ -88,6 +82,7 @@ class ArtifactSnapshotReader:
             parent = self._directory.open_directory_chain(
                 parent_components,
                 create=False,
+                expected=None,
             )
             if parent is None:
                 locations[name] = None
@@ -160,10 +155,6 @@ class ArtifactSnapshotReader:
     def inspect_one_asset(self, name: str, revision: str) -> CachedAsset | None:
         """Inspect one path after a competing writer may have published it.
 
-        Args:
-            name: One fixed model asset name.
-            revision: Validated model revision to inspect.
-
         Returns:
             Captured entry evidence, or None when its parent or leaf is absent.
         """
@@ -175,6 +166,7 @@ class ArtifactSnapshotReader:
         parent = self._directory.open_directory_chain(
             parent_components,
             create=False,
+            expected=None,
         )
         if parent is None:
             return None
@@ -191,11 +183,6 @@ class ArtifactSnapshotReader:
         parent_evidence: DirectoryEvidence,
     ) -> CachedAsset | None:
         """Capture one direct file or validated snapshot-to-blob symlink.
-
-        Args:
-            name: One fixed model asset name.
-            parent_fd: Open descriptor for the asset parent directory.
-            parent_evidence: Path and identity evidence for that parent.
 
         Returns:
             Captured asset identity, or None when its leaf is absent.
@@ -222,6 +209,7 @@ class ArtifactSnapshotReader:
         blob_directory = self._directory.open_directory_chain(
             ("blobs",),
             create=False,
+            expected=None,
         )
         if blob_directory is None:
             cache_error("cached asset blob is missing")
@@ -252,18 +240,13 @@ class ArtifactSnapshotReader:
     def stream_cached_asset(
         self,
         asset: CachedAsset,
-        sink: SinkProtocol | None = None,
-        metadata: AssetMetadata | None = None,
+        sink: SinkProtocol | None,
+        metadata: AssetMetadata | None,
     ) -> AssetDigest:
         """Stream and validate one captured asset through anchored no-follow fds.
 
         Args:
-            asset: Asset entry and identities captured during inspection.
             sink: Optional caller-owned receiver for the validated file chunks.
-            metadata: Optional expected length and remote content identities.
-
-        Returns:
-            The validated asset length and requested content digests.
         """
         parent = self._directory.open_directory_chain(
             asset.parent.components,
@@ -352,13 +335,12 @@ class ArtifactSnapshotReader:
         self,
         sink: SinkProtocol,
         *,
-        expected_revision: str | None = None,
+        expected_revision: str | None,
     ) -> str | None:
         """Stream a complete offline snapshot without creating cache files.
 
         Args:
             sink: Caller-owned receiver for bounded asset chunks.
-            expected_revision: Optional revision fence from an active acquisition.
 
         Returns:
             The validated pinned revision, or None when the cache is incomplete.
@@ -377,7 +359,7 @@ class ArtifactSnapshotReader:
             location = locations[name]
             if location is None:
                 cache_error("cached snapshot is incomplete")
-            self.stream_cached_asset(location, sink)
+            self.stream_cached_asset(location, sink, metadata=None)
             sink.asset_verified(name)
         self.assert_assets_unchanged(locations)
         current_reference: CachedReference | None = self._references.read_reference()

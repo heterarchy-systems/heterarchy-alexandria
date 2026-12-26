@@ -45,31 +45,18 @@ def exclude_none_field() -> FieldInfo:
 
     # Broad type justified: Pydantic passes arbitrary validated field values.
     def is_none(value: object) -> bool:
-        """Return whether none.
-
-        Returns:
-            Whether none.
-        """
         return value is None
 
     return Field(exclude_if=is_none)
 
 
 def schema_list_default() -> list[SchemaItemT]:
-    """Return an explicit empty list default for a Pydantic model field.
-
-    Returns:
-        New typed list instance for one schema field.
-    """
+    """Return an explicit empty list default for a Pydantic model field."""
 
     return []
 
 
 def schema_dict_default() -> dict[SchemaKeyT, SchemaValueT]:
-    """Return an explicit empty mapping default for a Pydantic model field.
-
-    Returns:
-        New typed dictionary instance for one schema field.
-    """
+    """Return an explicit empty mapping default for a Pydantic model field."""
 
     return {}

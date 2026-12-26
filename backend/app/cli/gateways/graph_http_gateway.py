@@ -17,35 +17,26 @@ class GraphHttpGateway:
     """Call backend graph projection care and typed relation endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize GraphHttpGateway with a shared backend API client.
-
-        Args:
-            client: Backend HTTP API client.
-        """
+        """Initialize GraphHttpGateway with a shared backend API client."""
         self._client = client
 
     async def care(
         self,
         *,
-        action: GraphCareAction = GraphCareAction.PROJECTION_STATUS,
-        note_id: str | None = None,
-        path: str | None = None,
-        code: str | None = None,
-        limit: int = 50,
-        cursor: str | None = None,
+        action: GraphCareAction,
+        note_id: str | None,
+        path: str | None,
+        code: str | None,
+        limit: int,
+        cursor: str | None,
     ) -> JSONValue:
         """Inspect or rebuild graph projection or list link issues.
 
         Args:
-            action: Graph care operation to execute.
             note_id: Optional source note identifier filter for ``list_issues``.
             path: Optional vault-relative path filter for ``list_issues``.
             code: Optional issue code filter for ``list_issues``.
-            limit: Maximum issues to return.
             cursor: Keyset pagination cursor for ``list_issues``.
-
-        Returns:
-            Backend JSON graph projection or issue page payload.
         """
         if action is GraphCareAction.PROJECTION_STATUS:
             return await self._client.get("/obsidian/graph/projection/status")
@@ -71,19 +62,12 @@ class GraphHttpGateway:
         target_note_id: str,
         relation: ObsidianRelationType,
         idempotency_key: str,
-        expected_source_hash: str | None = None,
+        expected_source_hash: str | None,
     ) -> JSONValue:
         """Persist one typed relation between two existing managed notes.
 
         Args:
-            source_note_id: Existing source note identifier.
-            target_note_id: Existing target note identifier.
-            relation: Typed frontmatter relation kind.
-            idempotency_key: Replay-safe key for this relation mutation.
             expected_source_hash: Optional 64-character SHA-256 CAS hash for the source note.
-
-        Returns:
-            Backend JSON relation mutation and readback verification payload.
 
         Raises:
             ValueError: When ``idempotency_key`` is blank.

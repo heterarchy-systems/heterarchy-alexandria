@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
 
 from app.obsidian.application.notes.verified_upsert.checkpoints import (
     VerifiedUpsertCheckpoints,
@@ -77,22 +76,26 @@ class VerifiedUpsertRecovery:
                 }
             ):
                 raise ObsidianWriteConflictError(
-                    "OBSIDIAN_WRITE_CONFLICT: completed replay source integrity drifted"
+                    "OBSIDIAN_WRITE_CONFLICT: completed replay source integrity drifted",
+                    current_content_hash=None,
                 ) from error
             raise
         if checkpoint.state is ObsidianVerifiedCheckpointState.COMPLETED:
             if note is None or checkpoint.note_id != note.note_id:
                 raise ObsidianWriteConflictError(
                     "OBSIDIAN_WRITE_CONFLICT: completed replay source is missing "
-                    "or has a different note id"
+                    "or has a different note id",
+                    current_content_hash=None,
                 )
             if checkpoint.content_hash != note.content_hash:
                 raise ObsidianWriteConflictError(
-                    "OBSIDIAN_WRITE_CONFLICT: completed replay source hash drifted"
+                    "OBSIDIAN_WRITE_CONFLICT: completed replay source hash drifted",
+                    current_content_hash=None,
                 )
             if not verified_request_matches_note(request=request, note=note):
                 raise ObsidianWriteConflictError(
-                    "OBSIDIAN_WRITE_CONFLICT: completed replay source payload drifted"
+                    "OBSIDIAN_WRITE_CONFLICT: completed replay source payload drifted",
+                    current_content_hash=None,
                 )
             return self._mapper.from_note(
                 request=request,
@@ -132,7 +135,8 @@ class VerifiedUpsertRecovery:
         if not verified_request_matches_note(request=request, note=note):
             raise ObsidianWriteConflictError(
                 "OBSIDIAN_WRITE_CONFLICT: unknown-outcome readback found a "
-                "different canonical source"
+                "different canonical source",
+                current_content_hash=None,
             )
         result = self._mapper.from_note(
             request=request,
@@ -167,15 +171,12 @@ class VerifiedUpsertRecovery:
         try:
             note = await self._readback.read_path_if_present(intent.canonical_path)
         except (OSError, ObsidianDomainError) as read_error:
-            unknown = replace(
-                intent,
-                state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
-                warnings=("source_readback_failed",),
-            )
-            await self._checkpoints.save(
+            await self._checkpoints.save_unknown(
                 store=store,
                 checkpoint_key=checkpoint_key,
-                checkpoint=unknown,
+                intent=intent,
+                note=None,
+                warning="source_readback_failed",
             )
             raise ObsidianValidationError(
                 "VERIFIED_UPSERT_OUTCOME_UNKNOWN: source write and exact "
@@ -191,53 +192,38 @@ class VerifiedUpsertRecovery:
                 if source_write_unknown
                 else "write_error_readback_verified"
             )
-            unknown = replace(
-                intent,
-                state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
-                note_id=note.note_id,
-                target_note_id=intent.target_note_id,
-                content_hash=note.content_hash,
-                version=self._mapper.note_version(note),
-                warnings=(warning_code,),
-            )
-            await self._checkpoints.save(
+            await self._checkpoints.save_unknown(
                 store=store,
                 checkpoint_key=checkpoint_key,
-                checkpoint=unknown,
-            )
-            return self._mapper.from_note(
-                request=request,
+                intent=intent,
                 note=note,
-                operation=(
-                    ObsidianVerifiedUpsertOperation.CREATED
-                    if intent.target_note_id is None
-                    else ObsidianVerifiedUpsertOperation.UPDATED
+                warning=warning_code,
+            )
+            return self._mapper.projection_failed(
+                self._mapper.from_note(
+                    request=request,
+                    note=note,
+                    operation=(
+                        ObsidianVerifiedUpsertOperation.CREATED
+                        if intent.target_note_id is None
+                        else ObsidianVerifiedUpsertOperation.UPDATED
+                    ),
+                    warnings=(warning_code,),
                 ),
-                warnings=(warning_code,),
-                readback_verified=True,
+                error_code="PROJECTION_WRITE_FAILED",
                 storage_status=(
                     ObsidianVerifiedProjectionStatus.UNKNOWN
                     if source_write_unknown
                     else ObsidianVerifiedProjectionStatus.VERIFIED
                 ),
-                metadata_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                fts_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                graph_edge_index_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                graph_projection_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                error_code="PROJECTION_WRITE_FAILED",
+                readback_verified=True,
             )
-        unknown = replace(
-            intent,
-            state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
-            note_id=None if note is None else note.note_id,
-            content_hash=None if note is None else note.content_hash,
-            version=None if note is None else self._mapper.note_version(note),
-            warnings=("write_error_readback_drift",),
-        )
-        await self._checkpoints.save(
+        await self._checkpoints.save_unknown(
             store=store,
             checkpoint_key=checkpoint_key,
-            checkpoint=unknown,
+            intent=intent,
+            note=note,
+            warning="write_error_readback_drift",
         )
         raise ObsidianValidationError(
             "VERIFIED_UPSERT_OUTCOME_UNKNOWN: source mutation outcome needs "

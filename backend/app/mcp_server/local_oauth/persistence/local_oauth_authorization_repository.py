@@ -5,8 +5,10 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.mcp_server.local_oauth.contracts import (
+    LocalOAuthApprovalProof,
     LocalOAuthAuthorizationCodeRecord,
     LocalOAuthAuthorizationRequestRecord,
+    PairingCodeHashProof,
 )
 from app.mcp_server.local_oauth.orm import (
     McpOAuthAuthorizationORM,
@@ -41,7 +43,6 @@ class LocalOAuthAuthorizationRepository:
         """Persist one pending operator approval request.
 
         Args:
-            record: Authorization request to persist.
             now: Current epoch used to prune expired temporary rows.
         """
         async with self._session_factory() as session, session.begin():
@@ -73,9 +74,6 @@ class LocalOAuthAuthorizationRepository:
     ) -> LocalOAuthAuthorizationRequestRecord | None:
         """Load one pending operator approval request.
 
-        Args:
-            request_id: Authorization request identifier.
-
         Returns:
             The request record, or None when it is absent or already approved.
         """
@@ -94,7 +92,6 @@ class LocalOAuthAuthorizationRepository:
         """Increment a pending request's failed approval attempts up to its limit.
 
         Args:
-            request_id: Authorization request identifier.
             now: Current epoch used to reject expired requests.
             max_approval_attempts: Attempt limit enforced under the mutation lock.
 
@@ -123,8 +120,6 @@ class LocalOAuthAuthorizationRepository:
 
         Args:
             code_hash: SHA-256 lookup value for the code.
-            expires_at: Pairing-code expiry epoch.
-            now: Current epoch.
         """
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
@@ -147,18 +142,14 @@ class LocalOAuthAuthorizationRepository:
         code_expires_at: int,
         now: int,
         max_approval_attempts: int,
-        pairing_code_hash: str | None = None,
+        approval_proof: LocalOAuthApprovalProof,
     ) -> LocalOAuthAuthorizationCodeRecord | None:
         """Transition a pending approval request in-place into an issued auth code.
 
         Args:
-            request_id: Authorization request identifier.
             code: Raw code returned to the provider after persistence.
-            code_hash: Hashed authorization code lookup value.
-            code_expires_at: Authorization code expiry epoch.
             now: Current epoch for expiry and consume checks.
             max_approval_attempts: Attempt limit enforced under the mutation lock.
-            pairing_code_hash: Pairing-code lookup hash required when present.
 
         Returns:
             Persisted authorization code, or None when approval is no longer valid.
@@ -178,10 +169,10 @@ class LocalOAuthAuthorizationRepository:
                 or request_row.approval_attempts >= max_approval_attempts
             ):
                 return None
-            if pairing_code_hash is not None:
+            if isinstance(approval_proof, PairingCodeHashProof):
                 pairing_row = await session.get(
                     entity=McpOAuthPairingCodeORM,
-                    ident=pairing_code_hash,
+                    ident=approval_proof.code_hash,
                 )
                 if (
                     pairing_row is None
@@ -210,18 +201,13 @@ class LocalOAuthAuthorizationRepository:
         request_id: str,
         now: int,
         max_approval_attempts: int,
-        pairing_code_hash: str | None = None,
+        approval_proof: LocalOAuthApprovalProof,
     ) -> bool:
         """Delete one pending request without issuing a code.
 
         Args:
-            request_id: Authorization request identifier.
             now: Current epoch for expiry and consume checks.
             max_approval_attempts: Attempt limit enforced under the mutation lock.
-            pairing_code_hash: Pairing-code lookup hash required when present.
-
-        Returns:
-            Whether the pending request and optional pairing code were consumed.
         """
         async with self._session_factory() as session, session.begin():
             await lock_oauth_mutation(session=session)
@@ -235,10 +221,10 @@ class LocalOAuthAuthorizationRepository:
                 or row.approval_attempts >= max_approval_attempts
             ):
                 return False
-            if pairing_code_hash is not None:
+            if isinstance(approval_proof, PairingCodeHashProof):
                 pairing_row = await session.get(
                     entity=McpOAuthPairingCodeORM,
-                    ident=pairing_code_hash,
+                    ident=approval_proof.code_hash,
                 )
                 if (
                     pairing_row is None
@@ -254,14 +240,7 @@ class LocalOAuthAuthorizationRepository:
 def _authorization_request_record(
     row: McpOAuthAuthorizationORM,
 ) -> LocalOAuthAuthorizationRequestRecord:
-    """Map a pending authorization row to its immutable request record.
-
-    Args:
-        row: Persisted pending authorization ORM row.
-
-    Returns:
-        Immutable authorization request record.
-    """
+    """Map a pending authorization row to its immutable request record."""
     return LocalOAuthAuthorizationRequestRecord(
         request_id=row.request_id,
         client_id=row.client_id,

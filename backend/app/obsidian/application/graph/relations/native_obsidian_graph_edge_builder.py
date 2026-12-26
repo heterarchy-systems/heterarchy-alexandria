@@ -60,14 +60,7 @@ class NativeReferenceExtractionModule(NativeComputeContractModule, Protocol):
     """Native extension surface required by graph-edge extraction."""
 
     def extract_reference_batch_json(self, payload: bytes) -> bytes:
-        """Extract references and edge candidates from one strict batch.
-
-        Args:
-            payload: Strict native reference-extraction request JSON.
-
-        Returns:
-            Strict native reference-extraction result JSON.
-        """
+        """Extract references and edge candidates from one strict batch."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,14 +80,7 @@ class NativeObsidianGraphEdgeBuilder(ObsidianGraphEdgeComputeProvider):
         """Return Rust-computed graph edges under Python-owned relation policy.
 
         Args:
-            note_id: Stable source note identity.
-            relative_path: Vault-relative source path.
             alexandria_root: Managed Alexandria root, or ``.`` for root-vault installs.
-            frontmatter: Parsed JSON-compatible note frontmatter.
-            body: Markdown body text.
-
-        Returns:
-            Existing ObsidianEdgeIndex DTOs in deterministic order.
 
         Raises:
             ValueError: If native output violates the reference-extraction wire contract.
@@ -119,11 +105,7 @@ class NativeObsidianGraphEdgeBuilder(ObsidianGraphEdgeComputeProvider):
 
 
 def create_native_obsidian_graph_edge_builder() -> NativeObsidianGraphEdgeBuilder:
-    """Create the fail-closed Obsidian edge builder over the shared native module.
-
-    Returns:
-        Native graph-edge builder.
-    """
+    """Create the fail-closed Obsidian edge builder over the shared native module."""
     module = cast(NativeReferenceExtractionModule, load_native_compute_module())
     return NativeObsidianGraphEdgeBuilder(module)
 
@@ -149,11 +131,6 @@ def _frontmatter_edge_inputs(frontmatter: JSONObject) -> list[_FrontmatterEdgeWi
 
 
 def _decode_edges(value: JSONValue) -> list[ObsidianEdgeIndex]:
-    """Decode edges.
-
-    Returns:
-        Decoded edges.
-    """
     root = _object(value, "root")
     if (
         root.get("contract_version") != 1

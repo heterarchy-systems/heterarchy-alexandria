@@ -29,7 +29,6 @@ def test_request_session_returns_connection_to_pool_when_route_uses_unclosed_ses
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await database.initialize()
         try:
             yield
         finally:
@@ -61,7 +60,6 @@ def test_request_session_commits_successful_route_changes() -> None:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await database.initialize()
         async with database.engine.begin() as connection:
             await connection.execute(
                 text("CREATE TABLE IF NOT EXISTS messages (value TEXT)")
@@ -104,7 +102,6 @@ def test_request_session_rolls_back_failed_route_changes() -> None:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await database.initialize()
         async with database.engine.begin() as connection:
             await connection.execute(
                 text("CREATE TABLE IF NOT EXISTS messages (value TEXT)")
@@ -147,7 +144,6 @@ def test_independent_transaction_request_skips_middleware_commit() -> None:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await database.initialize()
         async with database.engine.begin() as connection:
             await connection.execute(
                 text("CREATE TABLE IF NOT EXISTS messages (value TEXT)")
@@ -191,7 +187,6 @@ def test_source_read_response_survives_failed_metadata_transaction() -> None:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await database.initialize()
         try:
             yield
         finally:

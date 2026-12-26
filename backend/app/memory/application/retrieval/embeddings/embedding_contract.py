@@ -18,7 +18,7 @@ DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 DEFAULT_EMBEDDING_DIMENSIONS = EMBEDDING_VECTOR_DIMENSIONS
 DEFAULT_EMBEDDING_THREADS = 4
 
-EmbeddingProviderName = Literal["fastembed", "fake-test", "disabled"]
+EmbeddingProviderName = Literal["fastembed", "disabled"]
 
 
 class EmbeddingProvider(ABC):
@@ -32,46 +32,26 @@ class EmbeddingProvider(ABC):
     @property
     @abstractmethod
     def provider_name(self) -> str:
-        """Return provider identifier.
-
-        Returns:
-            Stable provider name.
-        """
+        """Return provider identifier."""
 
     @property
     @abstractmethod
     def model_name(self) -> str:
-        """Return model identifier.
-
-        Returns:
-            Local embedding model name.
-        """
+        """Return model identifier."""
 
     @property
     @abstractmethod
     def dimensions(self) -> int:
-        """Return vector dimensions.
-
-        Returns:
-            Embedding vector size.
-        """
+        """Return vector dimensions."""
 
     @property
     def provider_version(self) -> str:
-        """Return embedding implementation version.
-
-        Returns:
-            Provider library or test implementation version.
-        """
+        """Return embedding implementation version."""
         return "unknown"
 
     @property
     def pooling_mode(self) -> str:
-        """Return document/query pooling mode.
-
-        Returns:
-            Stable pooling identifier.
-        """
+        """Return document/query pooling mode."""
         return "default"
 
     @property
@@ -85,19 +65,11 @@ class EmbeddingProvider(ABC):
 
     @property
     def document_input_format(self) -> str:
-        """Return the document-text composition version included in fingerprints.
-
-        Returns:
-            Stable document input format identifier.
-        """
+        """Return the document-text composition version included in fingerprints."""
         return EMBEDDING_DOCUMENT_INPUT_FORMAT
 
     def fingerprint(self) -> EmbeddingFingerprint:
-        """Return the current embedding generation fingerprint.
-
-        Returns:
-            Stable fingerprint for mismatch detection.
-        """
+        """Return the current embedding generation fingerprint."""
         return EmbeddingFingerprint(
             provider=self.provider_name,
             model=self.model_name,
@@ -112,20 +84,10 @@ class EmbeddingProvider(ABC):
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed document chunks.
 
-        Args:
-            texts: Ordered document texts.
-
         Returns:
             One embedding vector per input text.
         """
 
     @abstractmethod
     def embed_query(self, text: str) -> list[float]:
-        """Embed one search query.
-
-        Args:
-            text: Query text.
-
-        Returns:
-            Query embedding vector.
-        """
+        """Embed one search query."""

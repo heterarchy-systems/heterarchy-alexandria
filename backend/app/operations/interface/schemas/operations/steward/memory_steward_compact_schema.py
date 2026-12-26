@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from app.shared.schemas.common_schemas import StrictSchemaModel
 from app.shared.type_validation.payload_list_filters import (
@@ -19,7 +19,7 @@ class MemoryStewardReadinessPayload(StrictSchemaModel):
     """Base payload schema for Memory Steward readiness contracts."""
 
     model_config = ConfigDict(
-        extra="ignore",
+        extra="forbid",
         frozen=True,
         use_enum_values=True,
         validate_default=True,
@@ -29,23 +29,33 @@ class MemoryStewardReadinessPayload(StrictSchemaModel):
 class RagStatusPayload(MemoryStewardReadinessPayload):
     """Validated RAG status fields used by steward readiness."""
 
-    fts: str | None = None
-    vector: str | None = None
-    embedding: str | None = None
+    fts: str | None
+    vector: str | None
+    embedding: str | None
     warnings: Annotated[
         tuple[str, ...],
         Field(description="Diagnostic warnings reported by RAG status."),
         STRING_LIST_ITEMS,
     ] = ()
 
+    @model_validator(mode="after")
+    def _validate_all_or_none_states(self) -> Self:
+        states = (self.fts, self.vector, self.embedding)
+        present = sum(state is not None for state in states)
+        if present not in (0, 3):
+            raise ValueError(
+                "RagStatusPayload requires fts, vector, and embedding to be all set or all None"
+            )
+        return self
+
 
 class CurrentCompactSourceRefPayload(MemoryStewardReadinessPayload):
     """Validated current compact source-ref freshness fields."""
 
-    source_id: JSONValue | None = None
-    detail_path: JSONValue | None = None
-    source_hash: str | None = None
-    current_source_hash: str | None = None
+    source_id: str
+    detail_path: str
+    source_hash: str | None
+    current_source_hash: str | None
 
     def hash_mismatched(self) -> bool:
         """Return whether stored and current source hashes conflict.
@@ -63,12 +73,12 @@ class CurrentCompactSourceRefPayload(MemoryStewardReadinessPayload):
 class CurrentCompactPayload(MemoryStewardReadinessPayload):
     """Validated CURRENT Memory Compact fields used by readiness."""
 
-    id: JSONValue | None = None
-    project: JSONValue | None = None
-    status: JSONValue | None = None
-    updated_at: str | None = None
-    age_days: int | None = None
-    max_age_days: int | None = None
+    id: str | None
+    project: str | None
+    status: str | None
+    updated_at: str | None
+    age_days: int | None
+    max_age_days: int | None
     warnings: Annotated[
         tuple[str, ...],
         Field(description="Freshness or validation warnings on the current compact."),
@@ -79,6 +89,16 @@ class CurrentCompactPayload(MemoryStewardReadinessPayload):
         Field(description="Source references attached to the current compact."),
         OBJECT_LIST_ITEMS,
     ] = ()
+
+    @model_validator(mode="after")
+    def _validate_present_or_absent(self) -> Self:
+        fields = (self.id, self.status, self.updated_at)
+        present = sum(value is not None for value in fields)
+        if present not in (0, 3):
+            raise ValueError(
+                "CurrentCompactPayload requires id, status, and updated_at to be all set or all None"
+            )
+        return self
 
     def calculated_age_days(self) -> int | None:
         """Calculate compact age from updated_at when possible.
@@ -109,10 +129,10 @@ class CurrentCompactPayload(MemoryStewardReadinessPayload):
 class CurrentCompactReviewScorePayload(MemoryStewardReadinessPayload):
     """Validated current compact review rubric score."""
 
-    code: str | None = None
-    label: str | None = None
-    score: int | None = None
-    required: bool | None = None
+    code: str
+    label: str
+    score: int
+    required: bool
     reasons: Annotated[
         tuple[str, ...],
         Field(description="Reasons explaining the rubric item score."),
@@ -123,10 +143,10 @@ class CurrentCompactReviewScorePayload(MemoryStewardReadinessPayload):
 class CurrentCompactReviewPayload(MemoryStewardReadinessPayload):
     """Validated current compact review summary."""
 
-    compact_id: str | None = None
-    verdict: str | None = None
-    total_score: int | None = None
-    max_score: int | None = None
+    compact_id: str
+    verdict: str
+    total_score: int
+    max_score: int
     scores: Annotated[
         tuple[CurrentCompactReviewScorePayload, ...],
         Field(description="Per-criterion rubric scores."),
@@ -157,32 +177,11 @@ class CurrentCompactReviewPayload(MemoryStewardReadinessPayload):
 class NextActionPayload(MemoryStewardReadinessPayload):
     """Validated Memory Steward next-action fields."""
 
-    priority: int | None = None
-    code: str | None = None
-    tool: str | None = None
-    summary: str | None = None
-    dry_run_first: bool | None = None
-
-
-class ReadinessSummaryPayload(MemoryStewardReadinessPayload):
-    """Validated readiness summary fields used by compact refresh."""
-
-    ready: bool | None = None
-    status: str | None = None
-    project: JSONValue | None = None
-    rag: RagStatusPayload = RagStatusPayload()
-    current_memory_compact: CurrentCompactPayload = CurrentCompactPayload()
-    current_memory_compact_review: CurrentCompactReviewPayload | None = None
-    warnings: Annotated[
-        tuple[str, ...],
-        Field(description="Active readiness warning codes."),
-        STRING_LIST_ITEMS,
-    ] = ()
-    next_actions: Annotated[
-        tuple[NextActionPayload, ...],
-        Field(description="Ordered next actions derived from warnings."),
-        OBJECT_LIST_ITEMS,
-    ] = ()
+    priority: int
+    code: str
+    tool: str
+    summary: str
+    dry_run_first: bool
 
 
 class CompactSourceRefPayload(MemoryStewardReadinessPayload):
@@ -198,7 +197,7 @@ class CompactSourceRefPayload(MemoryStewardReadinessPayload):
 class CompactRefreshDraftPayload(MemoryStewardReadinessPayload):
     """Validated compact refresh draft fields."""
 
-    project: str | None = None
+    project: str | None
     covered_from: str
     covered_to: str
     status: str
@@ -211,10 +210,10 @@ class ReadinessToolOutputPayload(MemoryStewardReadinessPayload):
 
     ready: bool
     status: str
-    project: str | None = None
+    project: str | None
     rag: RagStatusPayload
     current_memory_compact: CurrentCompactPayload
-    current_memory_compact_review: CurrentCompactReviewPayload | None = None
+    current_memory_compact_review: CurrentCompactReviewPayload | None
     warnings: tuple[str, ...] = ()
     next_actions: tuple[NextActionPayload, ...] = ()
 
@@ -230,7 +229,7 @@ class RefreshCurrentCompactOutputPayload(MemoryStewardReadinessPayload):
     blocked_next_actions: tuple[NextActionPayload, ...] = ()
     readiness: ReadinessToolOutputPayload
     compact_draft: CompactRefreshDraftPayload
-    created: JSONValue | None = None
+    created: JSONValue | None
     post_refresh_readiness: ReadinessToolOutputPayload
 
 

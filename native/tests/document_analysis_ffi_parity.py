@@ -40,8 +40,8 @@ def main() -> int:
     cases = _require_list(corpus, "cases")
     with tempfile.TemporaryDirectory(prefix="heterarchy-alexandria-native-") as directory:
         module = _load_native_module(Path(directory))
-        if module.compute_contract_version() != 1:
-            raise AssertionError("native compute contract version must be 1")
+        if module.compute_contract_version() != 2:
+            raise AssertionError("native compute contract version must be 2")
         request = {
             "contract_version": 1,
             "documents": [

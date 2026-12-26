@@ -10,8 +10,4 @@ class IObsidianIndexStateRepository(ABC):
 
     @abstractmethod
     async def count_by_status(self) -> tuple[int, int, int]:
-        """Return indexed, stale, and error note counts.
-
-        Returns:
-            Tuple of indexed, stale, and error note counts.
-        """
+        """Return indexed, stale, and error note counts."""

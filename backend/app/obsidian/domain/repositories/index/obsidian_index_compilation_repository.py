@@ -44,22 +44,10 @@ class ObsidianIncrementalDocumentState:
 class IObsidianIndexCompilationRepository(ABC):
     """Previous compilation inputs for incremental vault rebuilds."""
 
-    @abstractmethod
-    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
-        """Return every indexed note identity in the rebuildable projection.
-
-        Returns:
-            (note_id, relative_path) pairs for all indexed notes.
-        """
-
     async def list_incremental_document_states(
         self,
     ) -> tuple[ObsidianIncrementalDocumentState, ...]:
-        """Return persisted metadata for incremental unchanged-file skipping.
-
-        Returns:
-            Incremental document states for indexed notes.
-        """
+        """Return persisted metadata for incremental unchanged-file skipping."""
         return ()
 
     @abstractmethod

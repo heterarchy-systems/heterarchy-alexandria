@@ -25,11 +25,7 @@ class _DatabaseTransactionState:
 
 
 def mark_database_transaction_independent(request: Request) -> None:
-    """Mark a request whose handler owns all database transaction boundaries.
-
-    Args:
-        request: Incoming request whose handler manages independent transactions.
-    """
+    """Mark a request whose handler owns all database transaction boundaries."""
     request.scope[_TRANSACTION_STATE_SCOPE_KEY] = _DatabaseTransactionState(
         mode="independent"
     )
@@ -50,14 +46,6 @@ def mark_database_transaction_read_only(request: Request) -> None:
 
 
 def _database_transaction_is_independent(request: Request) -> bool:
-    """Execute database transaction is independent.
-
-    Args:
-        request: Validated request for this operation.
-
-    Returns:
-        Whether database transaction is independent.
-    """
     state = request.scope.get(_TRANSACTION_STATE_SCOPE_KEY)
     return isinstance(state, _DatabaseTransactionState) and state.mode == "independent"
 
@@ -66,30 +54,14 @@ def install_database_session_middleware(
     app: FastAPI,
     resolve_database: DatabaseResolver,
 ) -> None:
-    """Install request-scoped SQLAlchemy session management.
-
-    Args:
-        app: FastAPI application receiving the middleware.
-        resolve_database: Async callable returning the application database resource.
-
-    Returns:
-        None.
-    """
+    """Install request-scoped SQLAlchemy session management."""
 
     @app.middleware("http")
     async def database_session_middleware(
         request: Request,
         call_next: RequestResponseEndpoint,
     ) -> Response:
-        """Bind one database session to the current request context.
-
-        Args:
-            request: Incoming ASGI request.
-            call_next: Next request handler in the middleware chain.
-
-        Returns:
-            Response produced by the downstream handler.
-        """
+        """Bind one database session to the current request context."""
         database = await resolve_database()
         async with database.request_session() as session:
             try:

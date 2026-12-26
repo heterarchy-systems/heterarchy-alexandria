@@ -8,36 +8,11 @@ from typing import Final
 _WORD_TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\w+")
 
 
-def extract_word_tokens(
-    text: str,
-    max_tokens: int | None = None,
-    max_token_length: int | None = None,
-) -> tuple[str, ...]:
-    """Extract simple word-like tokens from text content.
-
-    Args:
-        text: Text content to scan.
-        max_tokens: Optional maximum number of tokens to return.
-        max_token_length: Optional maximum number of characters per token.
-
-    Returns:
-        Ordered word-like tokens found in the content.
-    """
-    tokens = _WORD_TOKEN_PATTERN.findall(text)
-    if max_tokens is not None:
-        tokens = tokens[:max_tokens]
-    if max_token_length is not None:
-        tokens = [token[:max_token_length] for token in tokens]
-    return tuple(tokens)
+def extract_word_tokens(text: str) -> list[str]:
+    """Return the ordered word tokens of a text."""
+    return _WORD_TOKEN_PATTERN.findall(text)
 
 
 def count_word_tokens(text: str) -> int:
-    """Count simple word-like tokens in text content.
-
-    Args:
-        text: Text content to count.
-
-    Returns:
-        Number of ``\\w+`` tokens found in the content.
-    """
+    """Return the number of word tokens in a text."""
     return len(extract_word_tokens(text))

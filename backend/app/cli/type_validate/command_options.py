@@ -33,6 +33,13 @@ RequiredToolOption = Annotated[
         help="Required tool name. Defaults to the Core 5 MCP tools.",
     ),
 ]
+RequiredInputOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--required-input",
+        help="Required advertised input path, e.g. TOOL.FIELD or TOOL.FIELD.NESTED_FIELD.",
+    ),
+]
 ProjectOption = Annotated[
     str | None,
     typer.Option(

@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 
 import anyio
+from sqlalchemy import event
+from tests.contract_builder import build
 from tests.memory.context_embedding_test_providers import KeywordEmbeddingProvider
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
-)
-from tests.memory.context_services import create_context_services
+from tests.memory.context_services import create_context_services, temporary_database
+from tests.memory.noop_collaborators import noop_session_rollback
 from tests.memory.obsidian_context_seed import seed_obsidian_context
-from tests.memory.test_high_level_recall import _ExactEmpty, _TemporalFake
+from tests.memory.test_high_level_recall import _ExactEmpty
 
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
@@ -26,9 +21,7 @@ from app.memory.application.retrieval.temporal.memory_temporal_recall_service im
     MemoryTemporalRecallService,
 )
 from app.memory.domain.contracts.recall_contracts import RecallRequest
-from app.memory.domain.entities.temporal_recall_entities import (
-    MemoryTemporalRecallPack,
-)
+from app.memory.domain.entities.recall import RecallResult
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
     ContextScope,
@@ -40,38 +33,17 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallRoute,
     RecallScopeMode,
 )
-from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
-from app.shared.infrastructure.database import Database
-
-
-@asynccontextmanager
-async def _database() -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
-    try:
-        yield database
-    finally:
-        await database.shutdown()
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
+)
 
 
 def _recall_service(context_service: ContextSearchService) -> RecallService:
-    """Build the real Context retrieval path with inert unused temporal wiring."""
-    temporal = _TemporalFake(
-        MemoryTemporalRecallPack(
-            query="",
-            mode=MemoryTemporalRecallMode.CURRENT,
-            as_of=None,
-            strategy=RagStrategy.HYBRID,
-            effective_strategy=RagStrategy.HYBRID,
-            warnings=(),
-            recall_scopes=(ContextScope.GLOBAL,),
-            matches=(),
-        )
-    )
     return RecallService(
         context_service=context_service,
-        temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
+        temporal_recall_service=MemoryTemporalRecallService(context_service),
         exact_selector_resolver=_ExactEmpty(),
+        session_rollback=noop_session_rollback,
     )
 
 
@@ -89,10 +61,10 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion(
     ]:
         provider = KeywordEmbeddingProvider()
         vault_path = tmp_path / "vault"
-        async with _database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             context_service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
@@ -105,6 +77,25 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion(
                 project="alexandria",
                 scope=ContextScope.PROJECT,
                 kind=ContextKind.RESEARCH,
+            )
+            await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="future",
+                title="Next release",
+                body="semantic-target future version",
+                project="alexandria",
+                kind=ContextKind.DECISION,
+                extra_frontmatter={"valid_from": "2099-01-01T00:00:00Z"},
+            )
+            weak = await seed_obsidian_context(
+                session,
+                vault_path,
+                note_id="weak",
+                title="Earlier release",
+                body="Different vocabulary",
+                project="alexandria",
+                kind=ContextKind.DECISION,
             )
             related = await seed_obsidian_context(
                 session,
@@ -121,14 +112,31 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion(
 
             service = _recall_service(context_service.retrieval)
             primary_result = await service.recall(
-                RecallRequest(
+                build(
+                    RecallRequest,
                     query="query-alias",
                     project="alexandria",
                     scope_mode=RecallScopeMode.AUTO,
                 )
             )
+            # Both higher-scoring matches are ineligible by kind or validity.
+            assert [m.match.context.id for m in primary_result.matches] == [primary]
+            exploratory = build(
+                RecallRequest,
+                query="query-alias",
+                kind=ContextKind.DECISION,
+                limit=1,
+                project="alexandria",
+                include_scopes=(ContextScope.PROJECT,),
+                strategy=RagStrategy.VECTOR_ONLY,
+            )
+            candidates = await service.recall(exploratory)
+            assert candidates.outcome is RecallOutcome.NO_CONFIDENT_MATCH
+            assert [m.match.context.id for m in candidates.matches] == [weak]
+            assert candidates.warnings
             related_result = await service.recall(
-                RecallRequest(
+                build(
+                    RecallRequest,
                     query="query-alias",
                     project="missing-primary",
                     related_projects=("forge",),
@@ -157,15 +165,16 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion(
 def test_real_postgres_current_recall_filters_superseded_context(
     tmp_path: Path,
 ) -> None:
-    """Default high-level recall applies current temporal authority before stopping."""
+    """Current recall drops superseded notes and never loads whole note bodies."""
+    statements: list[str] = []
 
-    async def scenario() -> tuple[tuple[str, ...], str]:
+    async def scenario() -> tuple[RecallResult, str]:
         provider = KeywordEmbeddingProvider()
         vault_path = tmp_path / "vault"
-        async with _database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             context_service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
@@ -220,22 +229,27 @@ def test_real_postgres_current_recall_filters_superseded_context(
             )
             await context_service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
-            temporal_service = MemoryTemporalRecallService(
-                context_service=context_service.retrieval,
-            )
-            recall = RecallService(
-                context_service=context_service.retrieval,
-                temporal_recall_service=temporal_service,
-                exact_selector_resolver=_ExactEmpty(),
+            recall = _recall_service(context_service.retrieval)
+            engine = database.engine.sync_engine
+            event.listen(
+                engine,
+                "before_cursor_execute",
+                lambda *args: statements.append(args[2]),
             )
             result = await recall.recall(
-                RecallRequest(
+                build(
+                    RecallRequest,
                     query="query-alias",
                     project="alexandria",
                     scope_mode=RecallScopeMode.AUTO,
                 )
             )
-            return tuple(item.match.context.id for item in result.matches), current
+            return result, current
 
-    match_ids, current_id = anyio.run(scenario)
-    assert match_ids == (current_id,)
+    result, current_id = anyio.run(scenario)
+    (item,) = result.matches
+    assert item.match.context.id == current_id
+    assert item.match.context.content == ""
+    assert item.match.chunk.content
+    assert statements
+    assert not any("obsidian_files.body" in sql.casefold() for sql in statements)

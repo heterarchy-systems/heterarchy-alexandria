@@ -17,15 +17,7 @@ async def alexandria_recall(
     client: AlexandriaApiClient,
     request: RecallRequestSchema,
 ) -> RecallResponseSchema:
-    """Call high-level recall and preserve its typed provenance response.
-
-    Args:
-        client: Backend HTTP API client.
-        request: Validated high-level recall request contract.
-
-    Returns:
-        Validated high-level recall response payload.
-    """
+    """Call high-level recall and preserve its typed provenance response."""
     payload = schema_payload(request, exclude_none=True)
     if payload.get("include_scopes") == []:
         payload.pop("include_scopes", None)

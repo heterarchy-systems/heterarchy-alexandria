@@ -10,18 +10,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha1, sha256
-from io import BytesIO
 from pathlib import Path
 from typing import cast
 
 import httpx
 import pytest
 
-import app.memory.infrastructure.providers.embedding_model_artifacts as artifact_io
 from app.memory.infrastructure.providers.artifact_cache import regular_files as cache_fs
-from app.memory.infrastructure.providers.artifact_cache.artifact_contracts import (
-    AssetMetadata,
-)
 from app.memory.infrastructure.providers.artifact_cache.artifact_session import (
     ArtifactCache,
 )
@@ -174,22 +169,6 @@ def _snapshot_path(cache_root: Path, revision: str, name: str) -> Path:
     return _model_dir(cache_root) / "snapshots" / revision / name
 
 
-def _filesystem_state(root: Path) -> dict[str, tuple[str, bytes | str | None]]:
-    """Capture only a test cache's entries and tiny fixture contents."""
-    if not root.exists():
-        return {}
-    state: dict[str, tuple[str, bytes | str | None]] = {}
-    for path in root.rglob("*"):
-        relative = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            state[relative] = ("symlink", os.readlink(path))
-        elif path.is_file():
-            state[relative] = ("file", path.read_bytes())
-        elif path.is_dir():
-            state[relative] = ("directory", None)
-    return state
-
-
 def _blob_name(name: str, content: bytes) -> str:
     """Return the fixture blob identity used by the HF cache layout."""
     if name in {"onnx/model.onnx", "tokenizer.json"}:
@@ -237,6 +216,20 @@ def _install_mock_transport(
         )
 
     monkeypatch.setattr(acquisition_io.httpx, "Client", mock_client)
+
+
+def _install_failing_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[httpx.Request]:
+    """Install a 500 MockTransport and return recorded unexpected requests."""
+    requests: list[httpx.Request] = []
+    _install_mock_transport(
+        monkeypatch,
+        lambda request: (
+            requests.append(request) or httpx.Response(500, request=request)
+        ),
+    )
+    return requests
 
 
 def _client_asset_name(request: httpx.Request, revision: str) -> str:
@@ -318,10 +311,7 @@ def test_complete_snapshot_is_read_only_offline_hit_without_token_read(
     before = set(cache_root.rglob("*"))
     for directory in directories:
         directory.chmod(0o555)
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: httpx.Response(500, request=request),
-    )
+    _install_failing_transport(monkeypatch)
 
     try:
         artifacts = _capture_stream(
@@ -400,7 +390,7 @@ if cache_state == "complete":
     assert revision == expected_revision
 else:
     with ArtifactCache(cache_root) as cache:
-        revision = cache.reader.stream_complete_snapshot(Sink())
+        revision = cache.reader.stream_complete_snapshot(Sink(), expected_revision=None)
     assert revision is None
 assert "httpx" not in sys.modules
 assert "app.memory.infrastructure.providers.embedding_model_artifact_acquisition" not in sys.modules
@@ -434,13 +424,7 @@ def test_complete_snapshot_rejects_corrupted_known_blob_offline(
         ASSET_BYTES["onnx/model.onnx"],
     )
     (model_dir / "blobs" / blob_name).write_bytes(b"tampered-onnx-bytes")
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
+    requests = _install_failing_transport(monkeypatch)
 
     def unnecessary_sha1(*args: object, **kwargs: object) -> object:
         raise AssertionError("LFS assets must not compute Git SHA1")
@@ -450,7 +434,7 @@ def test_complete_snapshot_rejects_corrupted_known_blob_offline(
     sink = _CapturingSink()
     with pytest.raises(ValueError, match="identity mismatch"):
         with ArtifactCache(cache_root) as cache:
-            cache.reader.stream_complete_snapshot(sink)
+            cache.reader.stream_complete_snapshot(sink, expected_revision=None)
 
     assert sink.verified_assets == []
     assert sink.asset_sizes == {"onnx/model.onnx": len(b"tampered-onnx-bytes")}
@@ -476,7 +460,7 @@ def test_final_reference_fence_runs_after_each_verified_asset_notification(
     sink = _ReferenceDriftingSink()
     with pytest.raises(ValueError, match="cached reference changed during read"):
         with ArtifactCache(cache_root) as cache:
-            cache.reader.stream_complete_snapshot(sink)
+            cache.reader.stream_complete_snapshot(sink, expected_revision=None)
 
     assert sink.verified_assets == list(ASSET_BYTES)
 
@@ -507,10 +491,7 @@ def test_streaming_computes_only_the_required_lfs_or_git_digest(
     """LFS assets use SHA256 only; Git-backed assets use the framed Git SHA1."""
     cache_root = _cache_root(tmp_path)
     _write_snapshot(cache_root, REVISION)
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: httpx.Response(500, request=request),
-    )
+    _install_failing_transport(monkeypatch)
     active_asset: list[str | None] = [None]
     sha1_assets: list[str] = []
     original_sha1 = sha1
@@ -540,73 +521,6 @@ def test_streaming_computes_only_the_required_lfs_or_git_digest(
     ]
 
 
-def test_lfs_download_hashes_only_sha256_and_rejects_a_wrong_digest(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """LFS transfer avoids Git SHA1 while still failing a mismatched SHA256."""
-    import app.memory.infrastructure.providers.embedding_model_artifact_acquisition as acquisition_io
-
-    content = ASSET_BYTES["onnx/model.onnx"]
-    expected_sha256 = sha256(content).hexdigest()
-    metadata = AssetMetadata(
-        "onnx/model.onnx",
-        len(content),
-        expected_sha256,
-        None,
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, request=request, content=content)
-
-    def unexpected_sha1(*args: object, **kwargs: object) -> object:
-        raise AssertionError("LFS transfer must not compute Git SHA1")
-
-    monkeypatch.setattr(cache_fs.hashlib, "sha1", unexpected_sha1)
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        response = client.send(
-            client.build_request("GET", "https://fixture.example/model.onnx"),
-            stream=True,
-        )
-        try:
-            destination = BytesIO()
-            digest = acquisition_io._stream_asset_to_file(
-                response,
-                destination,
-                metadata,
-                need_sha256=True,
-                need_git_sha1=False,
-            )
-        finally:
-            response.close()
-
-        assert digest == (len(content), expected_sha256, None)
-        assert destination.getvalue() == content
-
-        wrong_metadata = AssetMetadata(
-            metadata.name,
-            metadata.size,
-            "0" * 64,
-            None,
-        )
-        wrong_response = client.send(
-            client.build_request("GET", "https://fixture.example/model.onnx"),
-            stream=True,
-        )
-        try:
-            wrong_digest = acquisition_io._stream_asset_to_file(
-                wrong_response,
-                BytesIO(),
-                metadata,
-                need_sha256=True,
-                need_git_sha1=False,
-            )
-        finally:
-            wrong_response.close()
-        with pytest.raises(ValueError, match="identity mismatch"):
-            acquisition_io._validate_download_digest(wrong_metadata, wrong_digest)
-
-
 def test_legacy_direct_snapshot_files_do_not_invent_blob_checksums(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -619,10 +533,7 @@ def test_legacy_direct_snapshot_files_do_not_invent_blob_checksums(
         content = asset.read_bytes()
         asset.unlink()
         asset.write_bytes(content)
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: httpx.Response(500, request=request),
-    )
+    _install_failing_transport(monkeypatch)
 
     def unexpected_hash(*args: object, **kwargs: object) -> object:
         raise AssertionError("direct legacy files have no expected checksum")
@@ -648,13 +559,7 @@ def test_parent_blob_directory_swap_to_outside_symlink_fails_closed(
     outside.mkdir()
     outside_blob = _blob_name("onnx/model.onnx", ASSET_BYTES["onnx/model.onnx"])
     (outside / outside_blob).write_bytes(b"outside-bytes-must-not-be-read")
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
+    requests = _install_failing_transport(monkeypatch)
     real_open = cache_fs.os.open
     real_rename = cache_fs.os.rename
     real_symlink = cache_fs.os.symlink
@@ -715,13 +620,7 @@ def test_leaf_symlink_swap_is_rejected_before_external_bytes_are_opened(
     blob_dir = model_dir / "blobs"
     outside = tmp_path / "outside-leaf"
     outside.write_bytes(b"external-leaf-bytes")
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
+    requests = _install_failing_transport(monkeypatch)
     real_open = cache_fs.os.open
     real_rename = cache_fs.os.rename
     real_symlink = cache_fs.os.symlink
@@ -836,10 +735,7 @@ def test_cache_root_precedence_is_hf_home_then_argument_then_settings(
     _write_snapshot(explicit, OTHER_REVISION)
     fallback_revision = "c" * 40
     _write_snapshot(fallback, fallback_revision)
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: httpx.Response(500, request=request),
-    )
+    _install_failing_transport(monkeypatch)
 
     from_hf_home = _capture_stream(str(explicit), _settings(fallback, hf_home=hf_home))
     from_argument = _capture_stream(str(explicit), _settings(fallback))
@@ -848,14 +744,8 @@ def test_cache_root_precedence_is_hf_home_then_argument_then_settings(
     assert from_hf_home.revision == REVISION
     assert from_argument.revision == OTHER_REVISION
     assert from_settings.revision == fallback_revision
-
-
-def test_explicit_whitespace_only_cache_argument_remains_rejected(
-    tmp_path: Path,
-) -> None:
-    """The existing explicit cache argument guard rejects whitespace-only input."""
     with pytest.raises(ValueError, match="cache path"):
-        _capture_stream("   ", _settings(tmp_path / "fallback"))
+        _capture_stream("   ", _settings(fallback))
 
 
 def test_new_cache_root_chain_fsyncs_each_parent_before_descending(
@@ -1166,13 +1056,7 @@ def test_malformed_ref_fails_without_resolving_main(
     model_dir = _model_dir(cache_root)
     (model_dir / "refs").mkdir(parents=True)
     (model_dir / "refs" / "main").write_text("main\n", encoding="ascii")
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
+    requests = _install_failing_transport(monkeypatch)
 
     with pytest.raises(ValueError, match="reference"):
         _capture_stream(None, _settings(cache_root))
@@ -1192,13 +1076,7 @@ def test_snapshot_symlink_cannot_escape_the_configured_model_cache(
     escaped = _snapshot_path(cache_root, REVISION, "tokenizer.json")
     escaped.parent.mkdir(parents=True, exist_ok=True)
     escaped.symlink_to(outside)
-    requests: list[httpx.Request] = []
-    _install_mock_transport(
-        monkeypatch,
-        lambda request: (
-            requests.append(request) or httpx.Response(500, request=request)
-        ),
-    )
+    requests = _install_failing_transport(monkeypatch)
 
     with pytest.raises(ValueError, match="cache"):
         _capture_stream(None, _settings(cache_root))

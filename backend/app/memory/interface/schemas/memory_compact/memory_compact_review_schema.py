@@ -41,14 +41,7 @@ class MemoryCompactRubricScoreResponse(StrictSchemaModel):
     def from_result(
         cls, score: MemoryCompactRubricScore
     ) -> MemoryCompactRubricScoreResponse:
-        """Create response schema from rubric score.
-
-        Args:
-            score: Internal rubric score dataclass.
-
-        Returns:
-            Public rubric score response.
-        """
+        """Create response schema from rubric score."""
         return cls(
             code=score.code,
             label=score.label,
@@ -111,14 +104,7 @@ class MemoryCompactReviewResponse(StrictSchemaModel):
     def from_result(
         cls, result: MemoryCompactReviewResult
     ) -> MemoryCompactReviewResponse:
-        """Create response schema from review result.
-
-        Args:
-            result: Application review result.
-
-        Returns:
-            Public review response.
-        """
+        """Create response schema from review result."""
         return cls(
             compact_id=result.compact_id,
             verdict=result.verdict,
@@ -137,16 +123,18 @@ class MemoryCompactReviewResponse(StrictSchemaModel):
 
 
 class MemoryCompactMarkCurrentRequest(StrictSchemaModel):
-    """Optional review-receipt fence for CURRENT promotion."""
+    """Required review-receipt fence for CURRENT promotion."""
 
     expected_review_hash: Annotated[
-        str | None,
-        StringConstraints(strict=True, min_length=64, max_length=64),
+        str,
+        StringConstraints(
+            strict=True, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
+        ),
         Field(
             description="Reviewed-receipt hash admitted by a prior review; a mismatch "
             "rejects the promotion before any CURRENT supersession."
         ),
-    ] = None
+    ]
 
 
 class MemoryCompactDraftEditRequest(StrictSchemaModel):

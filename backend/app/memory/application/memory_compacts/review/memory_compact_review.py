@@ -38,19 +38,14 @@ __all__ = (
 def review_memory_compact(
     compact: MemoryCompact,
     source_observations: tuple[MemoryCompactSourceObservation, ...] = (),
+    coverage_warning: str | None = None,
 ) -> MemoryCompactReviewResult:
-    """Review a compact using the required quality rubric.
-
-    Args:
-        compact: Compact under review.
-        source_observations: Optional current source-hash evidence.
-
-    Returns:
-        Structured review verdict, rubric scores, and recommended actions.
-    """
+    """Review compact quality and its covered-project freshness."""
     sections = markdown_sections(compact.markdown_body)
     missing_refs = missing_ref_reasons(compact.source_refs)
     stale_reasons = find_stale_reasons(compact.source_refs, source_observations)
+    if coverage_warning:
+        stale_reasons += (coverage_warning,)
     contradictions = find_contradictions(compact.markdown_body)
     scores = tuple(
         score_rubric_item(
@@ -82,6 +77,7 @@ def review_memory_compact(
         total_score=total_score,
         max_score=len(RUBRIC) * 2,
         scores=scores,
+        source_observations=source_observations,
         missing_refs=missing_refs,
         contradictions=contradictions,
         stale_reasons=stale_reasons,

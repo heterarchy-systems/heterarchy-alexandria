@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import anyio.to_thread
@@ -22,8 +23,10 @@ from app.memory.domain.entities.memory_compact import (
     MemoryCompactSourceRef,
 )
 from app.memory.domain.event_enum.memory_compact_enums import (
-    MemoryCompactReviewVerdict,
     MemoryCompactStatus,
+)
+from app.memory.domain.repositories.memory_compacts.memory_compact_lifecycle_repository import (
+    CompactPromotionReceipt,
 )
 from app.memory.domain.repositories.memory_compacts.memory_compact_repository import (
     IMemoryCompactRepository,
@@ -36,6 +39,12 @@ from app.memory.infrastructure.repositories.memory_compacts.creation_lock import
 )
 from app.memory.infrastructure.repositories.memory_compacts.note_store import (
     MemoryCompactNoteStore,
+)
+from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
+    AtomicMarkdownCommitUnverifiedError,
+)
+from app.shared.application.index_maintenance_coordinator import (
+    IndexMaintenanceCoordinator,
 )
 from app.shared.exceptions.memory_compact_exceptions import (
     MemoryCompactNotFoundError,
@@ -51,6 +60,7 @@ class MemoryCompactCreateRepositoryDelegate:
 
     _store: MemoryCompactNoteStore
     _creation_lock: MemoryCompactCreationLock
+    _index_maintenance_coordinator: IndexMaintenanceCoordinator
 
     async def creation_snapshot(
         self,
@@ -61,10 +71,6 @@ class MemoryCompactCreateRepositoryDelegate:
 
         Args:
             project: Exact project scope, including the default ``None`` project.
-            status: Exact lifecycle status to inspect.
-
-        Returns:
-            Matching canonical compacts ordered by newest coverage first.
         """
         async with self._creation_lock.hold():
             stored_compacts = await run_critical_sync(self._store.read_all)
@@ -85,14 +91,7 @@ class MemoryCompactCreateRepositoryDelegate:
         return self._creation_lock.hold()
 
     async def create(self, payload: MemoryCompactCreate) -> MemoryCompact:
-        """Create one Memory Compact note and source-reference frontmatter.
-
-        Args:
-            payload: Memory Compact creation contract.
-
-        Returns:
-            Created Memory Compact entity.
-        """
+        """Create one Memory Compact note and source-reference frontmatter."""
         now = datetime.now(UTC)
         compact_id = new_uuid()
         source_refs = _source_refs(compact_id, payload)
@@ -118,7 +117,12 @@ class MemoryCompactCreateRepositoryDelegate:
             generation_revision=MEMORY_COMPACT_GENERATION_REVISION,
             generated_at=now,
         )
-        async with self._creation_lock.hold():
+        async with (
+            self._creation_lock.hold(),
+            self._index_maintenance_coordinator.write_operation(
+                "memory_compact_create"
+            ),
+        ):
             await run_critical_sync(
                 lambda: _persist_created_compact(self._store, compact)
             )
@@ -133,9 +137,6 @@ class MemoryCompactQueryRepositoryDelegate:
     async def get(self, compact_id: str) -> MemoryCompact | None:
         """Read one compact by id off the event loop without holding write locks.
 
-        Args:
-            compact_id: Memory Compact identifier.
-
         Returns:
             Matching compact, or None when absent.
         """
@@ -147,26 +148,14 @@ class MemoryCompactQueryRepositoryDelegate:
 
     async def list_compacts(
         self,
-        project: str | None = None,
-        status: MemoryCompactStatus | None = None,
-        covered_after: datetime | None = None,
-        covered_before: datetime | None = None,
+        project: str | None,
+        status: MemoryCompactStatus | None,
+        covered_after: datetime | None,
+        covered_before: datetime | None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[MemoryCompact], int]:
-        """List compacts and total count off the event loop without write locks.
-
-        Args:
-            project: Project filter.
-            status: Lifecycle status filter.
-            covered_after: Coverage-overlap lower bound.
-            covered_before: Coverage-overlap upper bound.
-            limit: Maximum number of rows to return.
-            offset: Number of rows to skip.
-
-        Returns:
-            Page of compacts and total matching count.
-        """
+        """List compacts and total count off the event loop without write locks."""
         stored_compacts = await anyio.to_thread.run_sync(
             self._store.read_all,
             abandon_on_cancel=True,
@@ -182,7 +171,7 @@ class MemoryCompactQueryRepositoryDelegate:
         total = len(compacts)
         return compacts[offset : offset + limit], total
 
-    async def current(self, project: str | None = None) -> MemoryCompact | None:
+    async def current(self, project: str | None) -> MemoryCompact | None:
         """Read current compact for a project off the event loop without write locks.
 
         Args:
@@ -209,6 +198,7 @@ class MemoryCompactLifecycleRepositoryDelegate:
 
     _store: MemoryCompactNoteStore
     _creation_lock: MemoryCompactCreationLock
+    _index_maintenance_coordinator: IndexMaintenanceCoordinator
 
     async def edit_draft(
         self, compact_id: str, markdown_body: str, expected_state_hash: str
@@ -216,14 +206,12 @@ class MemoryCompactLifecycleRepositoryDelegate:
         """Edit only an unchanged DRAFT and invalidate all prior review evidence.
 
         Args:
-            compact_id: Existing canonical draft identity.
-            markdown_body: Final semantic body supplied by the caller.
             expected_state_hash: Exact state digest observed before editing.
-
-        Returns:
-            Edited DRAFT with no reusable quality/promotion receipt.
         """
-        async with self._creation_lock.hold():
+        async with (
+            self._creation_lock.hold(),
+            self._index_maintenance_coordinator.write_operation("memory_compact_edit"),
+        ):
             compact = _require_compact(self._store, compact_id)
             if (
                 compact.status is not MemoryCompactStatus.DRAFT
@@ -243,42 +231,27 @@ class MemoryCompactLifecycleRepositoryDelegate:
                 reviewed_body_hash=None,
                 review_receipt_hash=None,
             )
-            self._store.write(updated)
+            await run_critical_sync(partial(self._store.write, updated))
             return updated
 
     async def mark_current(
         self,
         compact_id: str,
-        review_verdict: MemoryCompactReviewVerdict | None = None,
-        review_score: int | None = None,
-        review_max_score: int | None = None,
-        reviewed_at: datetime | None = None,
-        expected_state_hash: str | None = None,
-        reviewed_body_hash: str | None = None,
-        review_receipt_hash: str | None = None,
+        receipt: CompactPromotionReceipt,
     ) -> MemoryCompact:
         """Mark one compact current and supersede prior current for project.
 
         Args:
-            compact_id: Memory Compact identifier.
-            review_verdict: Latest quality review verdict for the promotion.
-            review_score: Latest quality review total score.
-            review_max_score: Latest quality review maximum score.
-            reviewed_at: Review timestamp.
-            reviewed_body_hash: Exact reviewed body identity.
-            review_receipt_hash: Admitted source/body review receipt.
-            expected_state_hash: Hash of the exact target state reviewed before
-                persistence.
-
-        Returns:
-            Updated current compact.
+            receipt: Required non-null review evidence and expected state CAS fence.
         """
-        async with self._creation_lock.hold():
+        async with (
+            self._creation_lock.hold(),
+            self._index_maintenance_coordinator.write_operation(
+                "memory_compact_promotion"
+            ),
+        ):
             compact = _require_compact(self._store, compact_id)
-            if (
-                expected_state_hash is not None
-                and compact_state_hash(compact) != expected_state_hash
-            ):
+            if compact_state_hash(compact) != receipt.expected_state_hash:
                 raise MemoryCompactReviewConflictError(
                     "MEMORY_COMPACT_REVIEW_CONFLICT: compact state changed "
                     "before persistence; re-review before applying"
@@ -293,32 +266,16 @@ class MemoryCompactLifecycleRepositoryDelegate:
                 status=MemoryCompactStatus.CURRENT,
                 updated_at=datetime.now(UTC),
                 archived_at=None,
-                review_verdict=review_verdict,
-                review_score=review_score,
-                review_max_score=review_max_score,
-                reviewed_at=reviewed_at,
-                reviewed_body_hash=reviewed_body_hash,
-                review_receipt_hash=review_receipt_hash,
+                review_verdict=receipt.review_verdict,
+                review_score=receipt.review_score,
+                review_max_score=receipt.review_max_score,
+                reviewed_at=receipt.reviewed_at,
+                reviewed_body_hash=receipt.reviewed_body_hash,
+                review_receipt_hash=receipt.review_receipt_hash,
             )
-            try:
-                self._store.write(updated)
-                _supersede_current_project(
-                    self._store,
-                    compact.project,
-                    excluded_id=compact.id,
-                )
-                _assert_single_current(self._store, updated)
-            except BaseException:
-                try:
-                    _restore_compact_snapshot(
-                        self._store, snapshot, candidate_id=compact.id
-                    )
-                except BaseException as rollback_error:
-                    raise MemoryCompactReviewConflictError(
-                        "MEMORY_COMPACT_REVIEW_CONFLICT: promotion failed and "
-                        "the previous compact state could not be restored"
-                    ) from rollback_error
-                raise
+            await run_critical_sync(
+                partial(_persist_promoted_compact, self._store, updated, snapshot)
+            )
             return updated
 
 
@@ -330,13 +287,19 @@ class ObsidianMemoryCompactRepository(
 ):
     """Assemble focused Memory Compact responsibilities over one note store."""
 
-    def __init__(self, vault_path: str | Path, relative_dir: str | Path) -> None:
-        """Initialize repository.
+    def __init__(
+        self,
+        vault_path: str | Path,
+        relative_dir: str | Path,
+        index_maintenance_coordinator: IndexMaintenanceCoordinator,
+    ) -> None:
+        """Bind one note store to the locks its writers need.
 
         Args:
-            vault_path: Obsidian vault root path.
-            relative_dir: Relative folder for Memory Compact notes.
+            index_maintenance_coordinator: Shared lease that keeps vault moves out
+                while a compact is written.
         """
+        self._index_maintenance_coordinator = index_maintenance_coordinator
         self._store = MemoryCompactNoteStore(
             vault_path=vault_path,
             relative_dir=relative_dir,
@@ -347,16 +310,32 @@ class ObsidianMemoryCompactRepository(
         )
 
 
+def _persist_promoted_compact(
+    store: MemoryCompactNoteStore,
+    promoted: MemoryCompact,
+    snapshot: tuple[MemoryCompact, ...],
+) -> None:
+    """Persist one promotion, or restore the project's previous compact state."""
+    try:
+        store.write(promoted)
+        _supersede_current_project(store, promoted.project, excluded_id=promoted.id)
+        _assert_single_current(store, promoted)
+    except BaseException:
+        try:
+            _restore_compact_snapshot(store, snapshot, candidate_id=promoted.id)
+        except BaseException as rollback_error:
+            raise MemoryCompactReviewConflictError(
+                "MEMORY_COMPACT_REVIEW_CONFLICT: promotion failed and "
+                "the previous compact state could not be restored"
+            ) from rollback_error
+        raise
+
+
 def _persist_created_compact(
     store: MemoryCompactNoteStore,
     compact: MemoryCompact,
 ) -> None:
-    """Persist a newly created compact and enforce single-CURRENT project state.
-
-    Args:
-        store: Underlying Memory Compact note store.
-        compact: Newly constructed Memory Compact entity.
-    """
+    """Persist a newly created compact and enforce single-CURRENT project state."""
     snapshot = tuple(
         item for item in store.read_all() if item.project == compact.project
     )
@@ -378,11 +357,6 @@ def _require_compact(
     store: MemoryCompactNoteStore,
     compact_id: str,
 ) -> MemoryCompact:
-    """Execute require compact.
-
-    Args:
-        compact_id: Identifier for compact.
-    """
     compact = store.get(compact_id)
     if compact is None:
         raise MemoryCompactNotFoundError(f"Memory compact not found: {compact_id}")
@@ -394,11 +368,6 @@ def _supersede_current_project(
     project: str | None,
     excluded_id: str | None,
 ) -> None:
-    """Execute supersede current project.
-
-    Args:
-        excluded_id: Identifier for excluded.
-    """
     now = datetime.now(UTC)
     for compact in store.read_all():
         if (
@@ -439,11 +408,22 @@ def _restore_compact_snapshot(
     *,
     candidate_id: str,
 ) -> None:
-    """Restore the bounded project snapshot after a failed promotion."""
+    """Restore the bounded project snapshot after a failed promotion.
+
+    Raises:
+        AtomicMarkdownCommitUnverifiedError: After every note is back in place, if
+            the durability of at least one restored note is not confirmed.
+    """
     if candidate_id not in {compact.id for compact in snapshot}:
         store.delete(candidate_id)
+    unverified: AtomicMarkdownCommitUnverifiedError | None = None
     for compact in snapshot:
-        store.write(compact)
+        try:
+            store.write(compact)
+        except AtomicMarkdownCommitUnverifiedError as error:
+            unverified = error
+    if unverified is not None:
+        raise unverified
 
 
 def _filter_compacts(
@@ -456,14 +436,8 @@ def _filter_compacts(
     """Filter compacts by project, status, and coverage window overlap.
 
     Args:
-        compacts: Candidate compacts from the note store.
-        project: Optional project scope filter.
-        status: Optional lifecycle status filter.
         covered_after: Optional inclusive coverage lower bound.
         covered_before: Optional inclusive coverage upper bound.
-
-    Returns:
-        Filtered list of matching Memory Compact entities.
     """
     if project is not None:
         compacts = [item for item in compacts if item.project == project]
@@ -482,12 +456,6 @@ def _source_refs(
     compact_id: str,
     payload: MemoryCompactCreate,
 ) -> tuple[MemoryCompactSourceRef, ...]:
-    """Execute source refs.
-
-    Args:
-        compact_id: Identifier for compact.
-        payload: Validated payload for this operation.
-    """
     return tuple(
         MemoryCompactSourceRef(
             id=new_uuid(),

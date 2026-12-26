@@ -40,11 +40,70 @@ class ObsidianNote:
     size_bytes: int
     modified_at: datetime
     indexed_at: datetime | None
-    source_hash: str | None = None
+    source_hash: str | None
+    revision_seen_at: datetime | None = None
 
     def __post_init__(self) -> None:
         """Normalize note tags to an immutable sequence."""
         self.tags = tuple(self.tags)
+
+    def is_shared_source(self, project: str | None) -> bool:
+        """Check a canonical source before reuse by a project-level operation."""
+        return (
+            self.has_shared_owner(project)
+            and self.status.casefold() in ("active", "current")
+            and not self.frontmatter.get("superseded_by_context_id")
+        )
+
+    def is_summary(self) -> bool:
+        """Derived compacts cannot stand in for independent primary evidence."""
+        doc_type = self.frontmatter.get("document_type")
+        return (
+            self.alexandria_type is AlexandriaNoteType.MEMORY_COMPACT
+            or self.frontmatter.get("context_kind") == "COMPACT"
+            or bool(self.frontmatter.get("compact_granularity"))
+            or (
+                isinstance(doc_type, str)
+                and doc_type.casefold().endswith("-temporal-compact")
+            )
+        )
+
+    def retains_history(self) -> bool:
+        """Only explicitly dated shared Context editions can be retained."""
+        return (
+            self.alexandria_type is AlexandriaNoteType.CONTEXT
+            and self.index_status is ObsidianIndexStatus.INDEXED
+            and self.status.casefold() in ("active", "current", "superseded")
+            and self.has_shared_owner(self.project)
+            and bool(self.source_hash)
+            and self.indexed_at is not None
+            and self.frontmatter.get("available_at") is not None
+            and self.frontmatter.get("context_kind") != "USAGE"
+            and not self.is_summary()
+            and "_Ops" not in self.relative_path.split("/")
+        )
+
+    def has_shared_owner(self, project: str | None) -> bool:
+        """Check ownership independently of lifecycle for authorized review."""
+        fields = self.frontmatter
+        if (
+            self.project != project
+            or fields.get("project", project) != project
+            or any(
+                fields.get(key) is not None
+                for key in ("workspace_id", "agent_id", "user_id", "session_id")
+            )
+        ):
+            return False
+        expected = "GLOBAL" if project is None else "PROJECT"
+        scope = fields.get("scope", expected)
+        visibility = fields.get("visibility", scope)
+        return (
+            isinstance(scope, str)
+            and scope.strip().upper() == expected
+            and isinstance(visibility, str)
+            and visibility.strip().upper() in ("GLOBAL", expected)
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -79,7 +138,7 @@ class ObsidianNoteWriteResult:
     graph_projection_status: str
     reindex_required: bool
     warnings: tuple[str, ...] = field(default_factory=tuple)
-    source_hash: str | None = None
+    source_hash: str | None
 
     def __post_init__(self) -> None:
         """Normalize warnings to an immutable sequence."""
@@ -131,7 +190,7 @@ class ObsidianCanonicalIdentityResult:
     aliases: tuple[str, ...]
     resolution: ObsidianIdentityResolution
     candidate_paths: tuple[str, ...] = field(default_factory=tuple)
-    source_payload: ObsidianNoteIndex | None = None
+    source_payload: ObsidianNoteIndex | None
 
     def __post_init__(self) -> None:
         """Normalize resolver collections to immutable sequences."""
@@ -158,8 +217,8 @@ class ObsidianSearchHit:
     note: ObsidianNote
     excerpt: str
     score: float
-    chunk_id: str | None = None
-    heading_path: str | None = None
+    chunk_id: str | None
+    heading_path: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -174,8 +233,8 @@ class ObsidianReindexResult:
     error_details: tuple[ObsidianIndexError, ...] = field(default_factory=tuple)
     skip_reasons: dict[str, int] = field(default_factory=dict)
     edge_targets_resolved: int = 0
-    plan_fingerprint: str | None = None
-    policy_version: str | None = None
+    plan_fingerprint: str | None
+    policy_version: str | None
     embedding_invalidated_documents: int = 0
     diagnostic_count: int = 0
 

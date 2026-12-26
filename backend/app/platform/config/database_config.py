@@ -23,14 +23,7 @@ class DatabaseConfig(BaseSettings):
     @field_validator("url")
     @classmethod
     def normalize_async_database_url(cls, value: str) -> str:
-        """Normalize generic PostgreSQL URLs to the configured async driver.
-
-        Args:
-            value: Raw database URL from the settings boundary.
-
-        Returns:
-            Normalized asynchronous SQLAlchemy URL.
-        """
+        """Normalize generic PostgreSQL URLs to the configured async driver."""
         normalized = value.strip()
         if not normalized:
             raise ValueError("database URL must not be blank")

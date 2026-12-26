@@ -187,7 +187,7 @@ module = importlib.import_module({MODULE_NAME!r})
 gil_after_import = sys._is_gil_enabled()
 if gil_after_import is not True:
     fail("native extension import did not re-enable the GIL")
-if module.compute_contract_version() != 1:
+if module.compute_contract_version() != 2:
     fail("installed native extension returned an unexpected contract version")
 
 extension_path = pathlib.Path(module.__file__).resolve()

@@ -45,12 +45,6 @@ def _serialized_context_metadata(
 
     Omits keys already promoted to top-level structured fields and omits
     None-valued entries without mutating ``ContextRecord.context_metadata``.
-
-    Args:
-        metadata: Internal Context metadata dictionary.
-
-    Returns:
-        Slimmed Context metadata payload for API responses.
     """
     filtered = ContextMetadataPayload(**metadata)
     for key, value in metadata.items():
@@ -60,14 +54,7 @@ def _serialized_context_metadata(
 
 
 def context_payload(context: ContextRecord) -> ContextPayload:
-    """Return an API payload for one stored context.
-
-    Args:
-        context: Stored context read model.
-
-    Returns:
-        Typed response payload for the context API boundary.
-    """
+    """Return an API payload for one stored context."""
     provenance = provenance_metadata(context)
     lifecycle = lifecycle_metadata(context)
     provenance_payload = ContextProvenancePayload(
@@ -86,7 +73,7 @@ def context_payload(context: ContextRecord) -> ContextPayload:
         supersedes_context_id=lifecycle.supersedes_context_id,
         superseded_by_context_id=lifecycle.superseded_by_context_id,
     )
-    payload = ContextPayload(
+    return ContextPayload(
         id=context.id,
         canonical_context_id=canonical_context_id(context),
         kind=context.kind,
@@ -122,19 +109,11 @@ def context_payload(context: ContextRecord) -> ContextPayload:
         access_count=context.access_count,
         is_archived=context.is_archived,
     )
-    return payload
 
 
 def chunk_payload(chunk: ContextChunkRecord) -> ContextChunkPayload:
-    """Return an API payload for one stored context chunk.
-
-    Args:
-        chunk: Stored context chunk read model.
-
-    Returns:
-        Typed response payload for the context chunk API boundary.
-    """
-    payload = ContextChunkPayload(
+    """Return an API payload for one stored context chunk."""
+    return ContextChunkPayload(
         id=chunk.id,
         context_id=chunk.context_id,
         chunk_index=chunk.chunk_index,
@@ -145,18 +124,10 @@ def chunk_payload(chunk: ContextChunkRecord) -> ContextChunkPayload:
         metadata=chunk.chunk_metadata,
         created_at=chunk.created_at,
     )
-    return payload
 
 
 def match_payload(match: ContextSearchMatch) -> ContextSearchMatchPayload:
-    """Return an API payload for one context search match.
-
-    Args:
-        match: Context search match read model.
-
-    Returns:
-        Typed response payload for one retrieved match.
-    """
+    """Return an API payload for one context search match."""
     metadata = retrieval_metadata(match)
     graph_evidence = [
         ContextGraphEvidencePayload(
@@ -171,7 +142,7 @@ def match_payload(match: ContextSearchMatch) -> ContextSearchMatchPayload:
         )
         for item in match.graph_evidence
     ]
-    payload = ContextSearchMatchPayload(
+    return ContextSearchMatchPayload(
         context=context_payload(match.context),
         chunk=chunk_payload(match.chunk),
         score=match.score,
@@ -185,19 +156,11 @@ def match_payload(match: ContextSearchMatch) -> ContextSearchMatchPayload:
         retrieval_strategy=metadata.retrieval_strategy,
         graph_evidence=graph_evidence or None,
     )
-    return payload
 
 
 def health_payload(health: RagDependencyHealth) -> RagHealthPayload:
-    """Return an API payload for RAG dependency health.
-
-    Args:
-        health: RAG dependency health read model.
-
-    Returns:
-        Typed response payload for RAG dependency health.
-    """
-    payload = RagHealthPayload(
+    """Return an API payload for RAG dependency health."""
+    return RagHealthPayload(
         fts=health.fts,
         vector=health.vector,
         embedding=health.embedding,
@@ -210,21 +173,13 @@ def health_payload(health: RagDependencyHealth) -> RagHealthPayload:
             source_status_payload(status) for status in health.source_statuses
         ],
     )
-    return payload
 
 
 def source_status_payload(
     status: ContextEmbeddingSourceStatus,
 ) -> ContextEmbeddingSourceStatusPayload:
-    """Return an API payload for source embedding diagnostics.
-
-    Args:
-        status: Source embedding status read model.
-
-    Returns:
-        Typed response payload for one source status.
-    """
-    payload = ContextEmbeddingSourceStatusPayload(
+    """Return an API payload for source embedding diagnostics."""
+    return ContextEmbeddingSourceStatusPayload(
         source_name=status.source_name,
         status=status.status,
         total_rows=status.total_rows,
@@ -234,4 +189,3 @@ def source_status_payload(
         current_fingerprint=status.current_fingerprint,
         stored_fingerprints=list(status.stored_fingerprints),
     )
-    return payload

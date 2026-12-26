@@ -3,18 +3,29 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 
 import anyio
 import pytest
 from sqlalchemy.exc import OperationalError
+from tests.contract_builder import build
 from tests.memory.context_embedding_test_providers import KeywordEmbeddingProvider
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
+from tests.memory.noop_collaborators import (
+    NoopContextEmbeddingBatchTransaction,
+    NoopGraphCandidateExpansionProvider,
+    NoopGraphSignalProvider,
+    NoopSiblingChunkReader,
+    StubContextSearchSource,
+    make_context_match,
+    noop_session_rollback,
 )
 
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
+)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -39,25 +50,20 @@ from app.memory.application.retrieval.recall.recall_stages import RecallStageExe
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
-from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.domain.contracts.context_recall_contracts import (
-    ContextFtsRecall,
     ContextVectorRecall,
-    ScopeIdentity,
     validated_scope_identity,
 )
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelector,
+    RecallNoteIdSelector,
     RecallRequest,
 )
 from app.memory.domain.contracts.temporal_recall_contracts import (
     MemoryTemporalRecallRequest,
 )
 from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextEmbeddingSourceStatus,
     ContextPack,
-    ContextRecord,
     ContextSearchMatch,
 )
 from app.memory.domain.entities.recall import RecallResult
@@ -67,13 +73,11 @@ from app.memory.domain.entities.temporal_recall_entities import (
     MemoryTemporalState,
 )
 from app.memory.domain.event_enum.context_enums import (
-    ContextContentFormat,
     ContextImportance,
     ContextKind,
     ContextRecallLifecycleStatus,
     ContextScope,
-    ContextSourceType,
-    ContextStorageStatus,
+    MemoryFunction,
     RagHealthState,
     RagStrategy,
 )
@@ -85,11 +89,10 @@ from app.memory.domain.event_enum.recall_enums import (
     RecallStageStatus,
 )
 from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
-from app.memory.domain.repositories.contexts.context_search_source import (
-    IContextSearchSource,
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
 )
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
-from app.shared.types.extra_types import JSONObject
 
 NOW = datetime(2026, 9, 8, 12, 0, tzinfo=UTC)
 
@@ -121,6 +124,13 @@ class _SearchFake:
         user_id: str | None,
         session_id: str | None,
         include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None,
+        prefer_memory_functions: list[MemoryFunction] | None,
+        created_after: datetime | None,
+        created_before: datetime | None,
+        report_period: str | None = None,
+        entity: str | None = None,
+        include_vector_candidates: bool = False,
+        known_at: datetime | None = None,
     ) -> ContextPack:
         _ = (
             kind,
@@ -130,6 +140,10 @@ class _SearchFake:
             user_id,
             session_id,
             include_lifecycle_statuses,
+            prefer_memory_functions,
+            created_after,
+            created_before,
+            entity,
         )
         self.calls.append((strategy, project, tuple(include_scopes)))
         matches = self._result(strategy, project)
@@ -199,9 +213,9 @@ class _ExactEmpty:
     async def resolve(
         self,
         selector: RecallExactSelector,
-        scope_identity: ScopeIdentity,
+        known_at: datetime | None = None,
     ) -> tuple[ContextSearchMatch, ...]:
-        del selector, scope_identity
+        del selector, known_at
         return ()
 
 
@@ -214,9 +228,9 @@ class _ExactOne:
     async def resolve(
         self,
         selector: RecallExactSelector,
-        scope_identity: ScopeIdentity,
+        known_at: datetime | None = None,
     ) -> tuple[ContextSearchMatch, ...]:
-        del selector, scope_identity
+        del selector, known_at
         return (self.match,)
 
 
@@ -248,67 +262,37 @@ def _match(
     fts_score: float | None = 0.8,
     vector_score: float | None = None,
     chunk_index: int = 0,
+    content: str = "A durable memory body.",
 ) -> ContextSearchMatch:
-    resolved_scope = scope or (ContextScope.PROJECT if project else ContextScope.GLOBAL)
-    context = ContextRecord(
-        id=context_id,
+    return make_context_match(
+        context_id,
         kind=ContextKind.MEMORY,
         title=f"Memory {context_id}",
         summary="A durable memory.",
-        content="A durable memory body.",
-        content_format=ContextContentFormat.MARKDOWN,
+        content=content,
         project=project,
-        scope=resolved_scope,
-        workspace_id=None,
-        agent_id=None,
-        user_id=None,
-        session_id=None,
-        visibility=resolved_scope,
-        source_agent="test",
-        source_type=ContextSourceType.AGENT,
+        scope=scope,
         importance=ContextImportance.MEDIUM,
-        tags=(),
-        status=ContextStorageStatus.SAVED,
-        quality_score=100,
-        warnings=(),
-        restore_prompt=None,
-        context_metadata={
+        score=score,
+        fts_score=fts_score,
+        set_fts_score=True,
+        vector_score=vector_score,
+        chunk_index=chunk_index,
+        heading="Current",
+        metadata={
             "lifecycle_status": "CURRENT",
             "source_revision": "source-1",
             "index_revision": "index-1",
         },
-        created_at=NOW,
-        updated_at=NOW,
-        last_accessed_at=None,
-        expires_at=None,
-        archived_at=None,
-        access_count=0,
-        is_archived=False,
-    )
-    chunk_suffix = f"-{chunk_index}" if chunk_index else ""
-    return ContextSearchMatch(
-        context=context,
-        chunk=ContextChunkRecord(
-            id=f"chunk-{context_id}{chunk_suffix}",
-            context_id=context_id,
-            chunk_index=chunk_index,
-            heading="Current",
-            content=context.content,
-            token_count=4,
-            content_hash=f"hash-{context_id}{chunk_suffix}",
-            chunk_metadata={},
-            created_at=NOW,
-        ),
-        score=score,
-        fts_score=fts_score,
-        vector_score=vector_score,
-        why_retrieved="test evidence",
+        replace_metadata=True,
+        timestamp=NOW,
     )
 
 
 def _service(
     search: _SearchFake,
     temporal: _TemporalFake | None = None,
+    exact: ContextSearchMatch | None = None,
 ) -> RecallService:
     temporal_service = temporal or _TemporalFake(
         MemoryTemporalRecallPack(
@@ -325,7 +309,8 @@ def _service(
     return RecallService(
         cast(ContextTemporalSearchPort, search),
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal_service),
-        exact_selector_resolver=_ExactEmpty(),
+        exact_selector_resolver=_ExactEmpty() if exact is None else _ExactOne(exact),
+        session_rollback=noop_session_rollback,
     )
 
 
@@ -334,13 +319,14 @@ def test_auto_without_project_searches_every_project_and_strict_rejects_it() -> 
     service = _service(search)
 
     async def scenario() -> None:
-        auto = await service.recall(RecallRequest(query="missing identity"))
+        auto = await service.recall(build(RecallRequest, query="missing identity"))
         assert auto.outcome is RecallOutcome.SEARCH_EXHAUSTED
         assert "PROJECT:identity_unavailable" not in auto.trace.skipped_scopes
         assert "USER:identity_unavailable" in auto.trace.skipped_scopes
         with pytest.raises(MemoryContextValidationError, match="MISSING_PROJECT"):
             await service.recall(
-                RecallRequest(
+                build(
+                    RecallRequest,
                     query="strict project",
                     scope_mode=RecallScopeMode.STRICT,
                     include_scopes=(ContextScope.PROJECT,),
@@ -353,7 +339,104 @@ def test_auto_without_project_searches_every_project_and_strict_rejects_it() -> 
     ]
 
 
-def test_semantic_lane_is_attempted_after_empty_fts() -> None:
+def test_explicit_auto_lanes_never_expand_to_global_or_other_identities() -> None:
+    search = _SearchFake(lambda _strategy, _project: [])
+    service = _service(search)
+    request = build(
+        RecallRequest,
+        query="decision",
+        project="primary",
+        agent_id="agent",
+        include_scopes=(ContextScope.PROJECT,),
+        related_projects=("related",),
+    )
+    result = anyio.run(service.recall, request)
+    assert result.recall_scopes == (ContextScope.PROJECT,)
+    assert search.calls == [
+        (RagStrategy.HYBRID, "primary", (ContextScope.PROJECT,)),
+        (RagStrategy.HYBRID, "related", (ContextScope.PROJECT,)),
+    ]
+    with pytest.raises(MemoryContextValidationError, match="MISSING_AGENT_ID"):
+        anyio.run(
+            service.recall,
+            build(RecallRequest, query="missing", include_scopes=(ContextScope.AGENT,)),
+        )
+
+
+def test_exact_only_miss_never_substitutes_a_high_scoring_neighbor() -> None:
+    search = _SearchFake(lambda _strategy, _project: [_match("wrong")])
+    service = _service(search)
+    request = build(
+        RecallRequest,
+        query="decision",
+        project="primary",
+        selector=RecallNoteIdSelector(note_id="missing"),
+        exact_only=True,
+    )
+    result = anyio.run(service.recall, request)
+    assert result.outcome is RecallOutcome.SEARCH_EXHAUSTED
+    assert result.matches == ()
+    assert result.trace.stages[0].reason == "exact_selector_not_found"
+    assert result.trace.search_call_count == 0
+    assert search.calls == []
+
+    fallback = anyio.run(service.recall, replace(request, exact_only=False))
+    assert fallback.outcome is RecallOutcome.MATCHED
+    assert fallback.trace.search_call_count == 1
+
+
+def test_dated_exact_recall_requires_source_and_local_revision_before_cutoff() -> None:
+    search = _SearchFake(lambda _strategy, _project: [_match("wrong")])
+    dated = _match("edition")
+    dated.context.context_metadata.update(
+        available_at="2026-09-10T09:00:00Z",
+        revision_seen_at="2026-09-11T10:00:00Z",
+        recorded_at="2026-09-10T08:00:00Z",
+        valid_from="2026-09-01T00:00:00Z",
+        content_hash="a" * 64,
+        index_status="indexed",
+        version=1,
+    )
+    service = RecallService(
+        search,
+        temporal_recall_service=MemoryTemporalRecallService(search),
+        exact_selector_resolver=_ExactOne(dated),
+        session_rollback=noop_session_rollback,
+    )
+    request = build(
+        RecallRequest,
+        query="decision",
+        project="primary",
+        selector=RecallNoteIdSelector(note_id="edition"),
+        exact_only=True,
+        as_of=NOW,
+    )
+    with pytest.raises(MemoryContextValidationError, match="known_at"):
+        anyio.run(service.recall, request)
+    cutoff = datetime(2026, 9, 11, 10, tzinfo=UTC)
+    request = replace(request, known_at=cutoff)
+    not_received = anyio.run(
+        service.recall, replace(request, known_at=cutoff.replace(hour=9))
+    )
+    assert not_received.matches == ()
+    received = anyio.run(service.recall, request)
+    assert received.outcome is RecallOutcome.MATCHED
+    assert received.matches[0].match.context.id == "edition"
+    dated.context.context_metadata["lifecycle_status"] = "archived"
+    restricted = replace(
+        request,
+        include_lifecycle_statuses=ContextRecallLifecycleStatus.default_recall_values(),
+    )
+    assert not anyio.run(service.recall, restricted).matches
+    dated.context.context_metadata["lifecycle_status"] = "active"
+    dated.context.context_metadata.pop("available_at")
+    unknown = anyio.run(service.recall, request)
+    assert unknown.matches == ()
+    assert unknown.warnings
+    assert search.calls == []
+
+
+def test_semantic_search_uses_one_hybrid_lane() -> None:
     semantic = _match("semantic", score=0.96, fts_score=None, vector_score=0.96)
     search = _SearchFake(
         lambda strategy, _project: [semantic] if strategy is RagStrategy.HYBRID else []
@@ -361,7 +444,7 @@ def test_semantic_lane_is_attempted_after_empty_fts() -> None:
 
     async def scenario() -> RecallResult:
         return await _service(search).recall(
-            RecallRequest(query="paraphrased explanation", project="primary")
+            build(RecallRequest, query="paraphrased explanation", project="primary")
         )
 
     result = anyio.run(scenario)
@@ -380,7 +463,8 @@ def test_related_project_expansion_is_bounded_and_reports_affinity() -> None:
 
     async def scenario() -> RecallResult:
         return await _service(search).recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="defect evidence",
                 project="alexandria",
                 related_projects=("forge", "unused-1", "unused-2", "unused-3"),
@@ -397,7 +481,8 @@ def test_related_project_expansion_is_bounded_and_reports_affinity() -> None:
     with pytest.raises(MemoryContextValidationError, match="at most 4"):
         anyio.run(
             lambda: _service(search).recall(
-                RecallRequest(
+                build(
+                    RecallRequest,
                     query="bounded",
                     related_projects=("a", "b", "c", "d", "e"),
                 )
@@ -413,7 +498,7 @@ def test_failure_outcome_is_degraded_and_does_not_raise_as_success() -> None:
 
     async def scenario() -> RecallResult:
         return await _service(search).recall(
-            RecallRequest(query="degraded retrieval", project="primary")
+            build(RecallRequest, query="degraded retrieval", project="primary")
         )
 
     result = anyio.run(scenario)
@@ -430,7 +515,7 @@ def test_empty_fts_vector_only_fallback_reports_vector_degradation() -> None:
 
     async def scenario() -> RecallResult:
         return await _service(search).recall(
-            RecallRequest(query="degraded vector", project="primary")
+            build(RecallRequest, query="degraded vector", project="primary")
         )
 
     result = anyio.run(scenario)
@@ -452,6 +537,7 @@ def test_historical_recall_uses_temporal_authority_and_history_lifecycle_filter(
         context_id="old",
         recorded_at=NOW,
         observed_at=NOW,
+        available_at=None,
         valid_from=NOW,
         valid_to=None,
         is_current=False,
@@ -478,7 +564,8 @@ def test_historical_recall_uses_temporal_authority_and_history_lifecycle_filter(
 
     async def scenario() -> RecallResult:
         return await _service(search, temporal).recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="old architecture",
                 project="primary",
                 as_of=NOW,
@@ -502,14 +589,16 @@ def test_exact_source_survives_optional_temporal_projection_failure() -> None:
         cast(ContextTemporalSearchPort, search),
         temporal_recall_service=cast(MemoryTemporalRecallService, _TemporalFailure()),
         exact_selector_resolver=_ExactOne(match),
+        session_rollback=noop_session_rollback,
     )
 
     async def scenario() -> RecallResult:
         return await service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="exact source",
                 project="primary",
-                selector=RecallExactSelector(note_id="exact-source"),
+                selector=RecallNoteIdSelector(note_id="exact-source"),
             )
         )
 
@@ -643,9 +732,9 @@ class _RaisingExactResolver:
     async def resolve(
         self,
         selector: RecallExactSelector,
-        scope_identity: ScopeIdentity,
+        known_at: datetime | None = None,
     ) -> tuple[ContextSearchMatch, ...]:
-        del selector, scope_identity
+        del selector, known_at
         raise self._exc
 
 
@@ -695,10 +784,11 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
             user_id=None,
             session_id=None,
         )
-        request = RecallRequest(
+        request = build(
+            RecallRequest,
             query="rollback verification",
             project="alexandria",
-            selector=RecallExactSelector(note_id="note-1"),
+            selector=RecallNoteIdSelector(note_id="note-1"),
         )
 
         stage_exec_db = RecallStageExecutor(
@@ -714,11 +804,9 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
         )
         run_out = await stage_exec_db.run_stage(
             route=RecallRoute.PRIMARY_SEMANTIC,
-            query="rollback verification",
             project="alexandria",
             scopes=(ContextScope.PROJECT,),
             request=request,
-            strategy=RagStrategy.HYBRID,
         )
         assert run_out.trace.status is RecallStageStatus.FAILED
         assert run_out.trace.degraded is True
@@ -742,11 +830,9 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
             with pytest.raises(type(propagated_exc)):
                 await stage_exec_prop.run_stage(
                     route=RecallRoute.PRIMARY_SEMANTIC,
-                    query="rollback verification",
                     project="alexandria",
                     scopes=(ContextScope.PROJECT,),
                     request=request,
-                    strategy=RagStrategy.HYBRID,
                 )
         assert rollbacks == 1
 
@@ -804,7 +890,8 @@ def test_c6_recall_stage_and_historical_session_rollback_on_recoverable_failures
                 await exact_prop.resolve_exact(request, scope_identity)
         assert rollbacks == 3
 
-        hist_request = RecallRequest(
+        hist_request = build(
+            RecallRequest,
             query="historical rollback",
             project="alexandria",
             scope_mode=RecallScopeMode.STRICT,
@@ -864,12 +951,14 @@ def test_d5_calibrated_confidence_gate_boundaries() -> None:
                     MemoryTemporalRecallService, _empty_temporal_fake()
                 ),
                 exact_selector_resolver=_ExactOne(match),
+                session_rollback=noop_session_rollback,
             )
             res = await service.recall(
-                RecallRequest(
+                build(
+                    RecallRequest,
                     query="exact boundary",
                     project="primary",
-                    selector=RecallExactSelector(note_id=match.context.id),
+                    selector=RecallNoteIdSelector(note_id=match.context.id),
                 )
             )
             return res.outcome
@@ -884,9 +973,11 @@ def test_d5_calibrated_confidence_gate_boundaries() -> None:
                 MemoryTemporalRecallService, _empty_temporal_fake()
             ),
             exact_selector_resolver=_ExactEmpty(),
+            session_rollback=noop_session_rollback,
         )
         res = await service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="gate calibration",
                 project="primary",
                 scope_mode=RecallScopeMode.STRICT,
@@ -953,6 +1044,72 @@ def test_d5_calibrated_confidence_gate_boundaries() -> None:
     assert outcomes["exact_selector"] is RecallOutcome.MATCHED
 
 
+def test_recall_confidence_inspects_more_than_the_returned_first_candidate() -> None:
+    async def scenario() -> None:
+        candidates: list[ContextSearchMatch] = []
+        service = _service(_SearchFake(lambda _strategy, _project: candidates))
+        request = build(
+            RecallRequest,
+            query="quarterly report",
+            project="primary",
+            scope_mode=RecallScopeMode.STRICT,
+            include_scopes=(ContextScope.PROJECT,),
+            limit=1,
+        )
+
+        summary = _match("weekly")
+        summary.context.context_metadata["compact_granularity"] = "weekly"
+        summary.title_match = True
+        summary.score = 1.0
+        candidates.append(summary)
+        assert (
+            await service.recall(request)
+        ).outcome is RecallOutcome.NO_CONFIDENT_MATCH
+        exact = replace(
+            request, selector=RecallNoteIdSelector(note_id=summary.context.id)
+        )
+        assert (
+            await _service(_SearchFake(lambda *_: []), exact=summary).recall(exact)
+        ).outcome is RecallOutcome.MATCHED
+
+        candidates.clear()
+        for name, score in (("first", 0.949), ("second", 0.9489)):
+            match = _match(name, score=score, fts_score=None, vector_score=score)
+            match.context.context_metadata.update(
+                content_hash=name, source_revision=name
+            )
+            candidates.append(match)
+        result = await service.recall(request)
+        assert result.outcome is RecallOutcome.NO_CONFIDENT_MATCH
+        assert (
+            len(result.matches) == 1
+            and "explicit source identifier" in result.warnings[-1]
+        )
+        for item in candidates:
+            item.context.context_metadata["provenance"] = {
+                "evidence_refs": ["obsidian:one"]
+            }
+        assert (await service.recall(request)).outcome is RecallOutcome.MATCHED
+
+        for item in candidates:
+            item.context.context_metadata.update(
+                report_family="quarterly", entity="ACME", date="2026-12-01"
+            )
+        candidates[1].context.context_metadata["edition"] = "corrected"
+        conflict = await service.recall(request)
+        assert conflict.outcome is RecallOutcome.NO_CONFIDENT_MATCH
+        assert "original edition" in conflict.warnings[-1]
+        candidates[1].context.context_metadata["content_hash"] = "first"
+        assert (await service.recall(request)).outcome is RecallOutcome.MATCHED
+        candidates[1].context.context_metadata.update(
+            entity="OTHER", content_hash="second", provenance={}
+        )
+        candidates[0].fts_score = 0.2
+        assert (await service.recall(request)).outcome is RecallOutcome.MATCHED
+
+    anyio.run(scenario)
+
+
 class _CountingEmbeddingProvider(KeywordEmbeddingProvider):
     def __init__(self) -> None:
         self.embed_query_calls = 0
@@ -962,14 +1119,11 @@ class _CountingEmbeddingProvider(KeywordEmbeddingProvider):
         return super().embed_query(text)
 
 
-class _CountingSearchSource(IContextSearchSource):
+class _CountingSearchSource(StubContextSearchSource):
     def __init__(self) -> None:
+        super().__init__()
         self.index_status_calls = 0
         self.vector_calls = 0
-
-    async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        del recall
-        return []
 
     async def search_vector(
         self, recall: ContextVectorRecall
@@ -978,72 +1132,48 @@ class _CountingSearchSource(IContextSearchSource):
         self.vector_calls += 1
         return []
 
-    async def chunks_missing_embeddings(
-        self,
-        *,
-        model_name: str,
-        dimensions: int,
-        fingerprint_key: str,
-        limit: int,
-        force: bool = False,
-        note_ids: Sequence[str] | None = None,
-    ) -> list[ContextChunkRecord]:
-        del model_name, dimensions, fingerprint_key, limit, force, note_ids
-        return []
-
-    async def update_chunk_embeddings(
-        self, updates: Sequence[ContextChunkEmbeddingUpdate]
-    ) -> int:
-        del updates
-        return 0
-
     async def embedding_index_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
-        del model_name, dimensions, fingerprint_key
+        del fingerprint_key
         self.index_status_calls += 1
         return RagHealthState.HEALTHY
-
-    async def embedding_source_status(
-        self,
-        *,
-        model_name: str,
-        dimensions: int,
-        fingerprint_key: str,
-        current_fingerprint: JSONObject,
-    ) -> ContextEmbeddingSourceStatus:
-        del model_name, dimensions, fingerprint_key, current_fingerprint
-        raise AssertionError("unused")
 
 
 def test_d5_recall_caches_query_embedding_and_index_health_once_across_stages() -> None:
     provider = _CountingEmbeddingProvider()
     source = _CountingSearchSource()
-    kernel = TestContextRetrievalKernelProvider()
+    kernel = create_native_context_retrieval_kernel_provider()
     embedding = ContextEmbeddingService(
         provider=provider,
         vector_retrieval_enabled=True,
         search_sources=[source],
         retrieval_kernel_provider=kernel,
+        batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        health_cache=RecallHealthTtlCache(),
     )
     search_service = ContextSearchService(
         search_sources=[source],
         embedding_service=embedding,
         retrieval_kernel_provider=kernel,
+        graph_signal_provider=NoopGraphSignalProvider(),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
     )
     recall_service = RecallService(
         context_service=search_service,
         temporal_recall_service=MemoryTemporalRecallService(search_service),
         exact_selector_resolver=_ExactEmpty(),
+        session_rollback=noop_session_rollback,
     )
 
     async def scenario() -> RecallResult:
         return await recall_service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="semantic cascade cache check",
                 project="proj-primary",
                 related_projects=("proj-related",),
@@ -1073,14 +1203,16 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
         RecallResult, RecallResult, RecallResult, RecallResult
     ]:
         global_only = await service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="global only query",
                 project=None,
                 scope_mode=RecallScopeMode.AUTO,
             )
         )
         overlapping_related = await service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="overlapping related project",
                 project="alexandria",
                 related_projects=("alexandria", "forge"),
@@ -1089,7 +1221,8 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
             )
         )
         strict_global_with_project = await service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="strict global with project",
                 project="Heterarchy",
                 scope_mode=RecallScopeMode.STRICT,
@@ -1097,7 +1230,8 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
             )
         )
         auto_primary_and_related = await service.recall(
-            RecallRequest(
+            build(
+                RecallRequest,
                 query="auto primary and related",
                 project="alexandria",
                 related_projects=("forge",),
@@ -1170,37 +1304,43 @@ def test_recall_caches_failed_index_health_probe_within_request_scope() -> None:
         async def embedding_index_status(
             self,
             *,
-            model_name: str,
-            dimensions: int,
             fingerprint_key: str,
         ) -> RagHealthState:
-            del model_name, dimensions, fingerprint_key
+            del fingerprint_key
             self.index_status_calls += 1
             raise OperationalError("SELECT 1", {}, Exception("db unreachable"))
 
     provider = _CountingEmbeddingProvider()
     source = _FailingHealthSource()
-    kernel = TestContextRetrievalKernelProvider()
+    kernel = create_native_context_retrieval_kernel_provider()
     embedding = ContextEmbeddingService(
         provider=provider,
         vector_retrieval_enabled=True,
         search_sources=[source],
         retrieval_kernel_provider=kernel,
+        batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        health_cache=RecallHealthTtlCache(),
     )
     search_service = ContextSearchService(
         search_sources=[source],
         embedding_service=embedding,
         retrieval_kernel_provider=kernel,
+        graph_signal_provider=NoopGraphSignalProvider(),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
     )
     recall_service = RecallService(
         context_service=search_service,
         temporal_recall_service=MemoryTemporalRecallService(search_service),
         exact_selector_resolver=_ExactEmpty(),
+        session_rollback=noop_session_rollback,
     )
 
     result = anyio.run(
         recall_service.recall,
-        RecallRequest(
+        build(
+            RecallRequest,
             query="degraded health cache check",
             project="proj-primary",
             related_projects=("proj-related",),
@@ -1219,13 +1359,15 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
     temporal = _empty_temporal_fake()
     historical = HistoricalRecallCascade(
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
+        session_rollback=noop_session_rollback,
     )
 
     async def scenario() -> tuple[
         RecallResult, RecallResult, RecallResult, RecallResult
     ]:
         global_only = await historical.recall(
-            request=RecallRequest(
+            request=build(
+                RecallRequest,
                 query="historical global",
                 project=None,
                 scope_mode=RecallScopeMode.AUTO,
@@ -1235,7 +1377,8 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
             skipped_scopes=(),
         )
         strict_global = await historical.recall(
-            request=RecallRequest(
+            request=build(
+                RecallRequest,
                 query="historical strict global",
                 project=None,
                 related_projects=("forge",),
@@ -1247,7 +1390,8 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
             skipped_scopes=(),
         )
         strict_global_with_project = await historical.recall(
-            request=RecallRequest(
+            request=build(
+                RecallRequest,
                 query="historical strict global with project",
                 project="Heterarchy",
                 scope_mode=RecallScopeMode.STRICT,
@@ -1258,7 +1402,8 @@ def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:
             skipped_scopes=(),
         )
         auto_with_related = await historical.recall(
-            request=RecallRequest(
+            request=build(
+                RecallRequest,
                 query="historical auto with related",
                 project="Heterarchy",
                 related_projects=("forge",),

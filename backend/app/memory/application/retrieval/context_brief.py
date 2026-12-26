@@ -1,19 +1,8 @@
 """Budgeted model-delivery brief with repetition suppression over Context Packs.
 
-``build_context_brief`` derives a delivery brief from the same retrieval
-matches that ``select_pack_matches`` keeps; it never runs retrieval itself. Budget accounting is exact utf-8 byte
-accounting; the optional token figure is a labeled rough estimate.
-
-Self-amplification guard: the builder takes ``list[ContextSearchMatch]`` as
-input and emits a structurally different ``ContextBriefPayload`` that carries
-no identity of its own (no id, no embedded Context payload). Brief output
-therefore cannot re-enter retrieval as evidence, brief-derived content has no
-``context_id`` of its own, and repeated brief generation cannot grow the pack.
-
-Transparency: unlike the evidence-ref trim loop in ``context_pack.py`` (which
-silently drops references), every entry or section that is omitted or
-truncated here is reported in the ``omitted`` list together with the exact
-re-fetch reference needed to retrieve it through the existing retrieval API.
+The brief is derived from retrieval matches and carries no id of its own, so it
+can never re-enter retrieval as evidence or grow the pack. Everything omitted or
+truncated is listed in ``omitted`` with the reference that re-fetches it.
 """
 
 from __future__ import annotations
@@ -22,6 +11,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 
 from app.memory.application.retrieval.context_brief_markdown import (
+    BriefSection,
     BudgetedMarkdown,
     append_frame,
     delivery_order,
@@ -68,30 +58,20 @@ def build_context_brief(
     byte_budget: int = MAX_CONTEXT_BRIEF_BYTES,
     record_budget: int = MAX_CONTEXTS_PER_BRIEF,
     previously_delivered: Sequence[tuple[str, str]] = (),
-    suppression_hashes_by_context_id: Mapping[str, frozenset[str]] | None = None,
+    suppression_hashes_by_context_id: Mapping[str, frozenset[str]] | None,
 ) -> ContextBriefPayload:
     """Build a budgeted model-delivery brief from retrieval matches.
 
-    Selection reuses the Context Pack canonical dedupe and best-score
-    ordering. Entries whose ``(context_id, content_hash)`` pair was already
-    delivered are suppressed into compact ``already_delivered`` markers;
-    entries whose hash changed are delivered again marked as ``changed``.
-    Core HANDOFF sections (goal, constraints, unconfirmed status, next
-    actions) are delivered first per entry; truncated sections are labeled
-    and never silently dropped.
+    Reuses Context Pack dedupe/ordering, suppresses unchanged
+    ``(context_id, content_hash)`` pairs, and delivers core HANDOFF sections first.
 
     Args:
         query: Search query text shared with the retrieval call site.
-        matches: Retrieved context matches feeding the brief.
         byte_budget: Maximum rendered utf-8 byte count.
-        record_budget: Maximum number of delivered context entries.
         previously_delivered: ``(context_id, content_hash)`` pairs delivered
             to the same consumer by earlier briefs.
         suppression_hashes_by_context_id: Optional map from ``context_id`` to
             full (non-partial) hashes eligible for unchanged suppression.
-
-    Returns:
-        Identity-free brief payload with exact byte accounting.
 
     Raises:
         ValueError: If either budget is negative.
@@ -113,7 +93,6 @@ def build_context_brief(
     append_frame(render, "")
     append_frame(render, f"Query: {truncate_to_bytes(query, 500)}")
 
-    delivered_count = 0
     for match in selected:
         refetch = _refetch_reference(match, query)
         context_id = match.context.id
@@ -136,14 +115,9 @@ def build_context_brief(
             )
             already_delivered.append(marker)
             continue
-        if delivered_count >= record_budget:
+        if len(entries) >= record_budget:
             omitted.append(
-                ContextBriefOmissionPayload(
-                    context_id=context_id,
-                    reason=ContextBriefOmissionReason.RECORD_BUDGET,
-                    heading=None,
-                    refetch=refetch,
-                )
+                _omission(refetch, ContextBriefOmissionReason.RECORD_BUDGET, None)
             )
             continue
         delivery_status = (
@@ -154,7 +128,6 @@ def build_context_brief(
         entry = _build_entry(
             render,
             entry_number=len(entries) + 1,
-            include_entries_heading=not entries,
             match=match,
             delivery_status=delivery_status,
             refetch=refetch,
@@ -163,7 +136,6 @@ def build_context_brief(
         if entry is None:
             continue
         entries.append(entry)
-        delivered_count += 1
 
     _append_transparency_sections(render, already_delivered, omitted)
     brief_text = render.render()
@@ -190,9 +162,6 @@ def _enforce_budget_contract(payload: ContextBriefPayload) -> None:
     absent matches stay legitimate empty deliveries. The total serialized
     response (body + refs + omission metadata) must also stay within the
     hard serialization cap.
-
-    Args:
-        payload: Fully rendered brief payload.
 
     Raises:
         MemoryContextBriefBudgetError: When no candidate entry fit the
@@ -262,7 +231,6 @@ def _build_entry(
     render: BudgetedMarkdown,
     *,
     entry_number: int,
-    include_entries_heading: bool,
     match: ContextSearchMatch,
     delivery_status: ContextBriefDeliveryStatus,
     refetch: ContextRefetchReferencePayload,
@@ -272,176 +240,128 @@ def _build_entry(
 
     Args:
         render: Budgeted renderer shared by the whole brief.
-        entry_number: One-based delivery position of this entry.
-        include_entries_heading: Whether the ``## Entries`` heading must precede this entry.
-        match: Retrieved match feeding this entry.
-        delivery_status: Whether this entry is new or changed.
-        refetch: Re-fetch reference for this entry.
         omitted: Omission sink shared by the whole brief.
 
     Returns:
         Delivered entry payload, or None when no section can fit within budget.
     """
+    context_id = match.context.id
     heading = f"### {entry_number}. {truncate_to_bytes(match.context.title, 200)}"
-    entries_heading_lines = ["", "## Entries"] if include_entries_heading else []
+
+    def prefix(content_hash: str) -> list[str]:
+        """Return the entry header, preceded by the list heading for the first entry."""
+        return [
+            *(("", "## Entries") if entry_number == 1 else ()),
+            *_entry_header_lines(
+                heading=heading,
+                context_id=context_id,
+                delivery_status=delivery_status,
+                content_hash=content_hash,
+                score=match.score,
+            ),
+            "",
+        ]
+
     sections = [
         section
         for section in delivery_order(parse_sections(match.chunk.content))
         if section.heading or section.text
     ]
-    if not sections:
-        omitted.append(
-            ContextBriefOmissionPayload(
-                context_id=match.context.id,
-                reason=ContextBriefOmissionReason.BYTE_BUDGET,
-                heading=None,
-                refetch=refetch,
-            )
-        )
-        return None
-
-    full_header_lines = _entry_header_lines(
-        heading=heading,
-        context_id=match.context.id,
-        delivery_status=delivery_status,
-        content_hash=match.chunk.content_hash,
-        score=match.score,
-    )
-    full_section_lines = [
-        f"#### {section.heading}\n{section.text}" if section.heading else section.text
+    content_hash = match.chunk.content_hash
+    lines = [_section_frame(section) + section.text for section in sections]
+    delivered = [
+        _delivered_section(section, section.text, truncated=False)
         for section in sections
     ]
-    full_block = [*entries_heading_lines, *full_header_lines, "", *full_section_lines]
-    if render.fits_all(full_block):
-        for line in full_block:
-            render.append(line)
-        delivered_sections = [
-            ContextBriefSectionPayload(
-                heading=section.heading,
-                text=section.text,
-                truncated=False,
-                delivered_bytes=len(section.text.encode("utf-8")),
-            )
-            for section in sections
-        ]
-        return ContextBriefEntryPayload(
-            context_id=match.context.id,
-            title=match.context.title,
-            score=match.score,
-            content_hash=match.chunk.content_hash,
-            delivery_status=delivery_status,
-            sections=delivered_sections,
-        )
-
-    placeholder_prefix = [
-        *entries_heading_lines,
-        *_entry_header_lines(
-            heading=heading,
-            context_id=match.context.id,
-            delivery_status=delivery_status,
-            content_hash=_PARTIAL_HASH_PLACEHOLDER,
-            score=match.score,
-        ),
-        "",
-    ]
-    if not render.fits_all(placeholder_prefix):
-        omitted.append(
-            ContextBriefOmissionPayload(
-                context_id=match.context.id,
-                reason=ContextBriefOmissionReason.BYTE_BUDGET,
-                heading=None,
+    section_omissions: list[ContextBriefOmissionPayload] = []
+    if sections and not render.fits_all([*prefix(content_hash), *lines]):
+        # The digest depends on what fits, so size the header with a placeholder.
+        placeholder = prefix(_PARTIAL_HASH_PLACEHOLDER)
+        if render.fits_all(placeholder):
+            lines, delivered, section_omissions = _fit_sections(
+                sections,
+                room=render.remaining() - _lines_byte_cost(render, placeholder),
                 refetch=refetch,
             )
-        )
-        return None
-
-    sim_remaining = render.remaining() - _lines_byte_cost(render, placeholder_prefix)
-    staged_section_lines: list[str] = []
-    delivered_sections = []
-    staged_omissions: list[ContextBriefOmissionPayload] = []
-    for section in sections:
-        frame = f"#### {section.heading}\n" if section.heading else ""
-        full_text = frame + section.text
-        full_cost = len(full_text.encode("utf-8")) + 1
-        if full_cost <= sim_remaining:
-            staged_section_lines.append(full_text)
-            sim_remaining -= full_cost
-            delivered_sections.append(
-                ContextBriefSectionPayload(
-                    heading=section.heading,
-                    text=section.text,
-                    truncated=False,
-                    delivered_bytes=len(section.text.encode("utf-8")),
-                )
-            )
-            continue
-        room = sim_remaining - 1 - len(frame.encode("utf-8"))
-        truncated_text = truncate_to_bytes(section.text, room)
-        if truncated_text:
-            rendered_line = frame + truncated_text
-            staged_section_lines.append(rendered_line)
-            sim_remaining -= len(rendered_line.encode("utf-8")) + 1
-            delivered_sections.append(
-                ContextBriefSectionPayload(
-                    heading=section.heading,
-                    text=truncated_text,
-                    truncated=True,
-                    delivered_bytes=len(truncated_text.encode("utf-8")),
-                )
-            )
-            staged_omissions.append(
-                ContextBriefOmissionPayload(
-                    context_id=match.context.id,
-                    reason=ContextBriefOmissionReason.SECTION_TRUNCATED,
-                    heading=section.heading or None,
-                    refetch=refetch,
-                )
-            )
+            content_hash = _partial_content_hash(delivered)
         else:
-            staged_omissions.append(
-                ContextBriefOmissionPayload(
-                    context_id=match.context.id,
-                    reason=ContextBriefOmissionReason.BYTE_BUDGET,
-                    heading=section.heading or None,
-                    refetch=refetch,
-                )
-            )
-
-    if not delivered_sections:
-        omitted.append(
-            ContextBriefOmissionPayload(
-                context_id=match.context.id,
-                reason=ContextBriefOmissionReason.BYTE_BUDGET,
-                heading=None,
-                refetch=refetch,
-            )
-        )
+            delivered = []
+    if not delivered:
+        omitted.append(_omission(refetch, ContextBriefOmissionReason.BYTE_BUDGET, None))
         return None
 
-    partial_hash = _partial_content_hash(delivered_sections)
-    final_prefix = [
-        *entries_heading_lines,
-        *_entry_header_lines(
-            heading=heading,
-            context_id=match.context.id,
-            delivery_status=delivery_status,
-            content_hash=partial_hash,
-            score=match.score,
-        ),
-        "",
-    ]
-    for line in final_prefix:
+    for line in (*prefix(content_hash), *lines):
         render.append(line)
-    for line in staged_section_lines:
-        render.append(line)
-    omitted.extend(staged_omissions)
+    omitted.extend(section_omissions)
     return ContextBriefEntryPayload(
-        context_id=match.context.id,
+        context_id=context_id,
         title=match.context.title,
         score=match.score,
-        content_hash=partial_hash,
+        content_hash=content_hash,
         delivery_status=delivery_status,
-        sections=delivered_sections,
+        sections=delivered,
+    )
+
+
+def _fit_sections(
+    sections: Sequence[BriefSection],
+    room: int,
+    refetch: ContextRefetchReferencePayload,
+) -> tuple[
+    list[str], list[ContextBriefSectionPayload], list[ContextBriefOmissionPayload]
+]:
+    """Deliver whole sections, then truncated ones, and record what did not fit."""
+    lines: list[str] = []
+    delivered: list[ContextBriefSectionPayload] = []
+    omissions: list[ContextBriefOmissionPayload] = []
+    for section in sections:
+        frame = _section_frame(section)
+        text = section.text
+        truncated = len((frame + text).encode("utf-8")) + 1 > room
+        if truncated:
+            text = truncate_to_bytes(text, room - 1 - len(frame.encode("utf-8")))
+            omissions.append(
+                _omission(
+                    refetch,
+                    ContextBriefOmissionReason.SECTION_TRUNCATED
+                    if text
+                    else ContextBriefOmissionReason.BYTE_BUDGET,
+                    section.heading or None,
+                )
+            )
+            if not text:
+                continue
+        lines.append(frame + text)
+        room -= len(lines[-1].encode("utf-8")) + 1
+        delivered.append(_delivered_section(section, text, truncated=truncated))
+    return lines, delivered, omissions
+
+
+def _section_frame(section: BriefSection) -> str:
+    return f"#### {section.heading}\n" if section.heading else ""
+
+
+def _delivered_section(
+    section: BriefSection, text: str, *, truncated: bool
+) -> ContextBriefSectionPayload:
+    return ContextBriefSectionPayload(
+        heading=section.heading,
+        text=text,
+        truncated=truncated,
+        delivered_bytes=len(text.encode("utf-8")),
+    )
+
+
+def _omission(
+    refetch: ContextRefetchReferencePayload,
+    reason: ContextBriefOmissionReason,
+    heading: str | None,
+) -> ContextBriefOmissionPayload:
+    return ContextBriefOmissionPayload(
+        context_id=refetch["context_id"],
+        reason=reason,
+        heading=heading,
+        refetch=refetch,
     )
 
 
@@ -449,15 +369,7 @@ def _refetch_reference(
     match: ContextSearchMatch,
     query: str,
 ) -> ContextRefetchReferencePayload:
-    """Build the exact re-fetch reference for one match.
-
-    Args:
-        match: Retrieved match to reference.
-        query: Query text that retrieved this match.
-
-    Returns:
-        Re-fetch reference reusing the pack's evidence-ref fields.
-    """
+    """Build the exact re-fetch reference for one match."""
     metadata = retrieval_metadata(match)
     return ContextRefetchReferencePayload(
         context_id=match.context.id,
@@ -478,8 +390,6 @@ def _append_transparency_sections(
 
     Args:
         render: Budgeted renderer shared by the whole brief.
-        already_delivered: Suppressed unchanged entries.
-        omitted: Omitted or truncated items.
     """
     if already_delivered:
         append_frame(render, "")

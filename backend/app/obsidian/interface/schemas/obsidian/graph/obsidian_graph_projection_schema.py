@@ -35,39 +35,32 @@ class ObsidianGraphProjectionOperationErrorResponse(StrictSchemaModel):
         Field(
             description="Relative path for this Obsidian graph projection operation error response."
         ),
-    ] = None
+    ]
     note_id: Annotated[
         str | None,
         Field(
             description="Note identifier for this Obsidian graph projection operation error response."
         ),
-    ] = None
+    ]
     edge_id: Annotated[
         str | None,
         Field(
             description="Edge identifier for this Obsidian graph projection operation error response."
         ),
-    ] = None
+    ]
     detail: Annotated[
         str | None,
         Field(
             description="Detail for this Obsidian graph projection operation error response."
         ),
-    ] = None
+    ]
 
     @classmethod
     def from_entity(
         cls,
         error: ObsidianGraphProjectionOperationError,
     ) -> ObsidianGraphProjectionOperationErrorResponse:
-        """Build a response error from an internal operation diagnostic.
-
-        Args:
-            error: Internal graph projection operation diagnostic.
-
-        Returns:
-            API response model for one diagnostic.
-        """
+        """Build a response error from an internal operation diagnostic."""
         return cls(
             code=error.code,
             relative_path=error.relative_path,
@@ -99,14 +92,7 @@ class ObsidianGraphProjectionIssueCountResponse(StrictSchemaModel):
         cls,
         item: ObsidianGraphProjectionIssueCount,
     ) -> ObsidianGraphProjectionIssueCountResponse:
-        """Build this schema from a domain entity.
-
-        Args:
-            item: Domain item to serialize into the response schema.
-
-        Returns:
-            Schema populated from the domain entity.
-        """
+        """Build this schema from a domain entity."""
         return cls(code=item.code.value, count=item.count)
 
 
@@ -204,14 +190,7 @@ class ObsidianGraphProjectionRebuildResponse(StrictSchemaModel):
         cls,
         report: ObsidianGraphProjectionRebuildReport,
     ) -> ObsidianGraphProjectionRebuildResponse:
-        """Build a response body from an internal rebuild report.
-
-        Args:
-            report: Internal rebuild operation report.
-
-        Returns:
-            API response model for the rebuild operation.
-        """
+        """Build a response body from an internal rebuild report."""
         match report.status:
             case GraphProjectionRebuildStatus.COMPLETED:
                 status: Literal["completed", "failed"] = "completed"
@@ -281,14 +260,14 @@ class ObsidianGraphProjectionStatusResponse(StrictSchemaModel):
         Field(
             description="Run identifier for this Obsidian graph projection status response."
         ),
-    ] = None
+    ]
     projection_version: Annotated[
         int | None,
         Field(
             description="Projection version for this Obsidian graph projection status response.",
             ge=1,
         ),
-    ] = None
+    ]
     last_run_issue_total: Annotated[
         int,
         Field(
@@ -312,14 +291,7 @@ class ObsidianGraphProjectionStatusResponse(StrictSchemaModel):
         cls,
         report: ObsidianGraphProjectionStatusReport,
     ) -> ObsidianGraphProjectionStatusResponse:
-        """Build a response body from an internal status report.
-
-        Args:
-            report: Internal graph projection status report.
-
-        Returns:
-            API response model for graph projection status.
-        """
+        """Build a response body from an internal status report."""
         match report.status:
             case GraphProjectionStatus.UNINITIALIZED:
                 status: Literal["uninitialized", "ready", "unavailable"] = (

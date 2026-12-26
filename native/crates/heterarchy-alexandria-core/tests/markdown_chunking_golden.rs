@@ -74,15 +74,11 @@ fn run_case(case: &GoldenCase) -> Vec<ChunkRecord> {
         Ok(value) => value,
         Err(error) => unreachable!("valid golden path rejected: {error}"),
     };
-    let document = match ChunkDocumentInput::new(
-        document_id,
-        relative_path,
-        case.title.clone(),
-        case.content.clone(),
-    ) {
-        Ok(value) => value,
-        Err(error) => unreachable!("valid golden document rejected: {error}"),
-    };
+    let document =
+        match ChunkDocumentInput::new(document_id, relative_path, &case.title, &case.content) {
+            Ok(value) => value,
+            Err(error) => unreachable!("valid golden document rejected: {error}"),
+        };
     let policy = match ChunkPolicy::new(case.max_chars, case.overlap_chars) {
         Ok(value) => value,
         Err(error) => unreachable!("valid golden policy rejected: {error}"),

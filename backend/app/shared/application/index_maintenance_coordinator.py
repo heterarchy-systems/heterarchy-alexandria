@@ -23,10 +23,6 @@ class IndexWriteProcessLock(ABC):
     ) -> AbstractAsyncContextManager[None]:
         """Return one cross-process lease context.
 
-        Args:
-            wait: Whether to wait for another process to release.
-            shared: Whether compatible short writers may enter concurrently.
-
         Returns:
             Async context manager that owns the cross-process lease.
         """
@@ -82,9 +78,7 @@ class _LocalIndexLeaseState:
 
         Args:
             task_id: Identifier for the asyncio task requesting the lease.
-            name: Stable name for the requested maintenance operation.
             wait: Whether an exclusive request waits for active local work.
-            requested_mode: Requested shared or exclusive lease mode.
 
         Returns:
             Whether this acquisition is outermost and its effective lease mode.
@@ -124,12 +118,7 @@ class _LocalIndexLeaseState:
             )
 
     async def _acquire_shared(self, task_id: int, name: str) -> None:
-        """Wait until shared writers are admitted, then register this task.
-
-        Args:
-            task_id: Identifier for the task requesting the lease.
-            name: Stable name for the requested write operation.
-        """
+        """Wait until shared writers are admitted, then register this task."""
         while (
             self._exclusive_owner_task_id is not None
             or self._waiting_exclusive_count > 0
@@ -147,13 +136,7 @@ class _LocalIndexLeaseState:
         name: str,
         wait: bool,
     ) -> None:
-        """Wait for local work to drain, then publish exclusive ownership.
-
-        Args:
-            task_id: Identifier for the task requesting the lease.
-            name: Stable name for the requested operation.
-            wait: Whether this request waits for active local work.
-        """
+        """Wait for local work to drain, then publish exclusive ownership."""
         if not self._exclusive_available():
             if not wait:
                 active = self.active_operation or "concurrent index writes"
@@ -175,11 +158,7 @@ class _LocalIndexLeaseState:
         self._active_operation = name
 
     def _exclusive_available(self) -> bool:
-        """Return whether no task currently owns a local lease.
-
-        Returns:
-            Whether exclusive local admission is available.
-        """
+        """Return whether no task currently owns a local lease."""
         return self._exclusive_owner_task_id is None and self._active_shared_count == 0
 
     async def release(self, task_id: int) -> None:
@@ -219,13 +198,13 @@ class IndexMaintenanceCoordinator:
 
     def __init__(
         self,
-        process_lock: IndexWriteProcessLock | None = None,
+        process_lock: IndexWriteProcessLock,
         allow_concurrent_writes: bool = False,
     ) -> None:
-        """Initialize the local admission state and optional process lock.
+        """Initialize the local admission state and required process lock.
 
         Args:
-            process_lock: Optional database-specific cross-process lock.
+            process_lock: Required cross-process lock for this index database.
             allow_concurrent_writes: Whether short writers use compatible shared locks.
         """
         self._local_state = _LocalIndexLeaseState()
@@ -250,7 +229,6 @@ class IndexMaintenanceCoordinator:
         """Enter one exclusive maintenance operation.
 
         Args:
-            name: Stable name for the requested maintenance operation.
             wait: Queue behind active work instead of failing fast.
 
         Yields:
@@ -266,9 +244,6 @@ class IndexMaintenanceCoordinator:
     @asynccontextmanager
     async def write_operation(self, name: str) -> AsyncGenerator[None]:
         """Enter one short shared or serialized write operation.
-
-        Args:
-            name: Stable name for the canonical or index write.
 
         Yields:
             Control while the write owns its configured local and process lease.
@@ -295,9 +270,7 @@ class IndexMaintenanceCoordinator:
         """Hold the task-local lease and, for outermost work, the process lease.
 
         Args:
-            name: Stable name for the operation.
             wait: Whether the process lock waits for another process.
-            requested_mode: Requested shared or exclusive lease mode.
 
         Yields:
             Control while the current task owns the effective lease.
@@ -317,7 +290,7 @@ class IndexMaintenanceCoordinator:
             requested_mode=requested_mode,
         )
         try:
-            if not acquisition.outermost or self._process_lock is None:
+            if not acquisition.outermost:
                 yield
                 return
             async with AsyncExitStack() as stack:
@@ -335,4 +308,5 @@ class IndexMaintenanceCoordinator:
                     ) from exc
                 yield
         finally:
-            await self._local_state.release(task_id=task_id)
+            # A second cancellation must not abandon the release and leak the lease.
+            await asyncio.shield(self._local_state.release(task_id=task_id))

@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::algorithms::traverse_projection;
+use super::traversal::index_nodes;
 use super::types::{
-    GraphComputeError, GraphProjection, GraphProjectionEdge, GraphProjectionNode,
-    MAX_SELECTED_GRAPH_CANDIDATES, MAX_TRAVERSAL_RESULTS,
+    GraphComputeError, GraphProjection, GraphProjectionEdge, MAX_SELECTED_GRAPH_CANDIDATES,
+    MAX_TRAVERSAL_RESULTS,
 };
 
 const RESUME_PATH_TYPES: [&str; 3] = ["memory_compact", "job_plan", "implementation_history"];
@@ -115,19 +115,14 @@ pub fn read_projection(
         }
     }
 
-    // Reuse the existing graph-index validator so read semantics reject malformed snapshots
-    // with the same endpoint and duplicate-node contract as traversal.
-    let _ = traverse_projection(projection, &[])?;
-    let nodes = projection
-        .nodes
-        .iter()
-        .map(|node| (node.note_id.as_str(), node))
-        .collect::<BTreeMap<_, _>>();
+    let node_lookup = index_nodes(projection)?;
     let related_notes = match related_note_id {
-        Some(note_id) => related_notes(projection, &nodes, note_id, limit)?,
-        None => Vec::new(),
+        Some(note_id) if node_lookup.contains_key(note_id) => {
+            related_notes(projection, note_id, limit)?
+        }
+        _ => Vec::new(),
     };
-    let context_evidence = context_evidence(projection, &nodes, evidence_note_ids);
+    let context_evidence = context_evidence(projection, &node_lookup, evidence_note_ids);
     Ok(GraphProjectionReadResult {
         related_notes,
         context_evidence,
@@ -136,16 +131,12 @@ pub fn read_projection(
 
 fn related_notes(
     projection: &GraphProjection,
-    nodes: &BTreeMap<&str, &GraphProjectionNode>,
     note_id: &str,
     limit: usize,
 ) -> Result<Vec<GraphRelatedNote>, GraphComputeError> {
-    if !nodes.contains_key(note_id) {
-        return Ok(Vec::new());
-    }
     let mut best = BTreeMap::<String, GraphRelatedNote>::new();
     for edge in &projection.edges {
-        let Some(candidate) = related_candidate(edge, note_id, nodes) else {
+        let Some(candidate) = related_candidate(edge, note_id) else {
             continue;
         };
         if !candidate.score.is_finite() {
@@ -175,22 +166,16 @@ fn related_notes(
     Ok(ordered)
 }
 
-fn related_candidate(
-    edge: &GraphProjectionEdge,
-    note_id: &str,
-    nodes: &BTreeMap<&str, &GraphProjectionNode>,
-) -> Option<GraphRelatedNote> {
-    let (related_id, direction) = if edge.source_note_id == note_id
-        && nodes.contains_key(edge.target_note_id.as_str())
-    {
-        (edge.target_note_id.as_str(), GraphReadDirection::Outgoing)
-    } else if edge.target_note_id == note_id && nodes.contains_key(edge.source_note_id.as_str()) {
-        (edge.source_note_id.as_str(), GraphReadDirection::Incoming)
+fn related_candidate(edge: &GraphProjectionEdge, note_id: &str) -> Option<GraphRelatedNote> {
+    let (related_id, direction) = if edge.source_note_id == note_id {
+        (&edge.target_note_id, GraphReadDirection::Outgoing)
+    } else if edge.target_note_id == note_id {
+        (&edge.source_note_id, GraphReadDirection::Incoming)
     } else {
         return None;
     };
     Some(GraphRelatedNote {
-        note_id: related_id.to_owned(),
+        note_id: related_id.clone(),
         edge_id: edge.edge_id.clone(),
         relation: edge.relation.clone(),
         source_kind: edge.source_kind.clone(),
@@ -201,7 +186,7 @@ fn related_candidate(
 
 fn context_evidence(
     projection: &GraphProjection,
-    nodes: &BTreeMap<&str, &GraphProjectionNode>,
+    node_lookup: &BTreeMap<&str, usize>,
     evidence_note_ids: &[String],
 ) -> Vec<GraphContextEvidence> {
     if evidence_note_ids.is_empty() {
@@ -215,12 +200,12 @@ fn context_evidence(
         .edges
         .iter()
         .filter_map(|edge| {
-            let target = nodes.get(edge.target_note_id.as_str()).copied()?;
             if !recalled.contains(edge.source_note_id.as_str())
                 || !recalled.contains(edge.target_note_id.as_str())
             {
                 return None;
             }
+            let target = &projection.nodes[node_lookup[edge.target_note_id.as_str()]];
             Some(GraphContextEvidence {
                 signal: context_signal(&edge.relation, &target.alexandria_type),
                 edge_id: edge.edge_id.clone(),

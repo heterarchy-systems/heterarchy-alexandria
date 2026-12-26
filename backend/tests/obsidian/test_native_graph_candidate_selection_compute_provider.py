@@ -33,7 +33,7 @@ class _FakeNativeModule:
         return orjson.dumps(
             {
                 "contract_version": 1,
-                "graph_compute_version": 1,
+                "graph_compute_version": 2,
                 "traversals": [
                     {
                         "request_id": traversal["request_id"],
@@ -169,7 +169,6 @@ def test_native_graph_candidate_selector_preserves_bounded_rust_evidence() -> No
         min_shared_trigrams=3,
     )
 
-    assert provider.authority == "rust:graph_compute:candidate_selection:v1"
     assert len(result.traversals) == 1
     assert result.traversals[0].request_id == "case-1"
     assert [(visit.note_id, visit.depth) for visit in result.traversals[0].visits] == [

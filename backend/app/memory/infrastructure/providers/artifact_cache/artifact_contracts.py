@@ -36,14 +36,7 @@ class FileSignature:
 
     @classmethod
     def from_stat(cls, value: os.stat_result) -> FileSignature:
-        """Build a signature from one stat or fstat result.
-
-        Args:
-            value: Operating-system metadata for the captured entry.
-
-        Returns:
-            The immutable seven-field entry signature.
-        """
+        """Build a signature from one stat or fstat result."""
         return cls(
             value.st_dev,
             value.st_ino,
@@ -55,14 +48,7 @@ class FileSignature:
         )
 
     def same_directory_identity(self, other: FileSignature) -> bool:
-        """Compare device, inode, and mode while ignoring directory contents.
-
-        Args:
-            other: Signature captured from the entry being compared.
-
-        Returns:
-            Whether both signatures identify the same directory entry.
-        """
+        """Compare device, inode, and mode while ignoring directory contents."""
         return (self.device, self.inode, self.mode) == (
             other.device,
             other.inode,
@@ -70,14 +56,7 @@ class FileSignature:
         )
 
     def same_file_content_identity(self, other: FileSignature) -> bool:
-        """Compare file identity, size, and mtime, ignoring link count and ctime.
-
-        Args:
-            other: Signature captured from the file being compared.
-
-        Returns:
-            Whether both signatures identify the same file contents.
-        """
+        """Compare file identity, size, and mtime, ignoring link count and ctime."""
         return (
             self.device,
             self.inode,
@@ -178,11 +157,7 @@ def relative_blob_target(parent_components: tuple[str, ...], target: str) -> str
     """Resolve an HF snapshot target lexically to one confined blob name.
 
     Args:
-        parent_components: Components of the snapshot entry's parent directory.
         target: Relative symlink target captured without following it.
-
-    Returns:
-        The validated direct child name below the model blobs directory.
     """
     if target.startswith("/") or "\x00" in target:
         cache_error("cached asset escapes configured model cache")
@@ -217,28 +192,14 @@ def validate_cached_blob_name(blob_name: str, digest: AssetDigest) -> None:
 
 
 def asset_parent_components(name: str) -> tuple[str, ...]:
-    """Return the lexical subdirectory components for a fixed asset name.
-
-    Args:
-        name: One name from the fixed model asset set.
-
-    Returns:
-        The parent directory components below a snapshot revision.
-    """
+    """Return the lexical subdirectory components for a fixed asset name."""
     if name == "onnx/model.onnx":
         return ("onnx",)
     return ()
 
 
 def asset_leaf_name(name: str) -> str:
-    """Validate one fixed asset name and return its leaf component.
-
-    Args:
-        name: Candidate model asset name.
-
-    Returns:
-        The validated final path component.
-    """
+    """Validate one fixed asset name and return its leaf component."""
     if name not in ASSET_NAMES:
         cache_error("model asset name is invalid")
     return name.rsplit("/", maxsplit=1)[-1]

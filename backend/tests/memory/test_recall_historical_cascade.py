@@ -19,10 +19,10 @@ from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
 )
-from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import (
     RecallExactSelector,
     RecallExactSelectorResolver,
+    RecallNoteIdSelector,
     RecallRequest,
 )
 from app.memory.domain.contracts.temporal_recall_contracts import (
@@ -82,6 +82,7 @@ class _HistoricalTemporalFake:
                         context_id=self.related_match.context.id,
                         recorded_at=AS_OF,
                         observed_at=AS_OF,
+                        available_at=None,
                         valid_from=AS_OF,
                         valid_to=None,
                         is_current=False,
@@ -108,14 +109,14 @@ class _RecordingExactSelectorResolver:
     """Track any attempt to resolve the exact selector through canonical identity."""
 
     def __init__(self) -> None:
-        self.calls: list[tuple[RecallExactSelector, ScopeIdentity]] = []
+        self.calls: list[RecallExactSelector] = []
 
     async def resolve(
         self,
         selector: RecallExactSelector,
-        scope_identity: ScopeIdentity,
+        known_at: datetime | None = None,
     ) -> tuple[ContextSearchMatch, ...]:
-        self.calls.append((selector, scope_identity))
+        self.calls.append(selector)
         return ()
 
 
@@ -135,10 +136,15 @@ def test_historical_strict_project_cascade_stops_on_confident_related_match() ->
     )
     exact_resolver = _RecordingExactSelectorResolver()
     current_context_service = AsyncMock(spec=ContextSearchService)
+
+    async def _noop_rollback() -> None:
+        return None
+
     service = RecallService(
         cast(ContextTemporalSearchPort, current_context_service),
         temporal_recall_service=cast(MemoryTemporalRecallService, temporal),
         exact_selector_resolver=cast(RecallExactSelectorResolver, exact_resolver),
+        session_rollback=_noop_rollback,
     )
     request = RecallRequest(
         query="  historical architecture decision  ",
@@ -151,8 +157,9 @@ def test_historical_strict_project_cascade_stops_on_confident_related_match() ->
         user_id="user-1",
         session_id="session-1",
         related_projects=(first_related_project, remaining_related_project),
-        selector=RecallExactSelector(note_id="canonical-note-1"),
+        selector=RecallNoteIdSelector(note_id="canonical-note-1"),
         as_of=AS_OF,
+        known_at=None,
         kind=ContextKind.MEMORY,
         include_lifecycle_statuses=(
             ContextRecallLifecycleStatus.SUPERSEDED,

@@ -33,6 +33,7 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     _recall_visibility_conditions,
     obsidian_scope_recall_clause,
+    recall_note_clause,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
@@ -45,11 +46,6 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
     """Load same-generation ±1 sibling chunks for Obsidian matches in one query."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize the request-scoped sibling chunk reader.
-
-        Args:
-            session: Active request-scoped PostgreSQL session.
-        """
         self._session = session
 
     async def fetch_sibling_chunks(
@@ -58,10 +54,6 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
         recall_filter: ContextRecallFilter,
     ) -> dict[str, ContextChunkNeighbors]:
         """Fetch fenced ±1 sibling chunks using a single PostgreSQL SELECT.
-
-        Args:
-            matches: Selected seed matches eligible for stitching.
-            recall_filter: Active recall visibility and scope boundary.
 
         Returns:
             Mapping from seed ``match.chunk.id`` to verified same-generation neighbors.
@@ -97,6 +89,7 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
                     candidate_pairs
                 ),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
+                recall_note_clause(recall_filter),
             )
             .where(obsidian_scope_recall_clause(scope_filter))
         )
@@ -135,15 +128,9 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
                     fallback_summary=seed_row.text,
                 )
                 contexts_by_note_id[note_id] = context
-            if not matches_context_filters(
-                seed_note,
-                context,
-                recall_filter.kind,
-                scope_filter,
-                project=scope_filter.project,
-                include_lifecycle_statuses=recall_filter.lifecycle_statuses,
-            ):
+            if not matches_context_filters(seed_note, context, recall_filter):
                 continue
+
             seed_created_at = aware_utc_datetime(seed_row.created_at)
             prev_chunk = _fenced_neighbor_chunk(
                 rows_by_key.get((note_id, seed_index - 1), ())

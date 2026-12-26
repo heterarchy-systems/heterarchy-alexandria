@@ -18,7 +18,6 @@ def stat_child(parent_fd: int, name: str) -> os.stat_result | None:
     """Stat one lexical child entry without following a symlink.
 
     Args:
-        parent_fd: Open descriptor for the trusted parent directory.
         name: Single child component relative to the parent descriptor.
 
     Returns:
@@ -31,11 +30,7 @@ def stat_child(parent_fd: int, name: str) -> os.stat_result | None:
 
 
 def validate_component(name: str) -> None:
-    """Reject path syntax where one child component is required.
-
-    Args:
-        name: Candidate child component.
-    """
+    """Reject path syntax where one child component is required."""
     if not name or name in {".", ".."} or "/" in name or "\x00" in name:
         cache_error("cache path component is invalid")
 
@@ -49,7 +44,6 @@ def open_child_directory(
     """Open one child directory without following or racing its entry.
 
     Args:
-        parent_fd: Open descriptor for the trusted parent directory.
         name: Single child component relative to the parent descriptor.
         create: Create a private directory when the entry is absent.
 

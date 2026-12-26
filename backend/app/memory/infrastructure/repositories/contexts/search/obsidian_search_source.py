@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
@@ -33,64 +31,28 @@ class SqlAlchemyObsidianContextSearchSource(IContextSearchSource):
     """Expose indexed Obsidian notes through the Context search source port."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Initialize focused stores sharing one transaction-scoped session.
-
-        Args:
-            session: Active async database session.
-        """
+        """Initialize focused stores sharing one transaction-scoped session."""
         self._query_store = ObsidianContextQueryStore(session)
         self._embedding_store = ObsidianContextEmbeddingStore(session)
 
     async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        """Search indexed Obsidian note chunks through the active lexical backend.
-
-        Args:
-            recall: Validated FTS query and recall filters.
-
-        Returns:
-            Obsidian-backed Context matches.
-        """
+        """Search indexed Obsidian note chunks through the active lexical backend."""
         return await self._query_store.search_fts(recall)
 
     async def search_vector(
         self, recall: ContextVectorRecall
     ) -> list[ContextSearchMatch]:
-        """Search indexed Obsidian note chunks through the active vector backend.
-
-        Args:
-            recall: Validated vector query and recall filters.
-
-        Returns:
-            Obsidian-backed semantic matches.
-        """
+        """Search indexed Obsidian note chunks through the active vector backend."""
         return await self._query_store.search_vector(recall)
 
     async def chunks_missing_embeddings(
         self,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         limit: int,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> list[ContextChunkRecord]:
-        """Return Obsidian chunks requiring embedding work.
-
-        Args:
-            model_name: Current embedding model name.
-            dimensions: Current embedding dimensions.
-            fingerprint_key: Current embedding fingerprint key.
-            limit: Maximum chunks to scan.
-            force: Whether current rows should also be rebuilt.
-            note_ids: Optional compile-driven note restriction.
-
-        Returns:
-            Obsidian Context chunks selected for embedding.
-        """
+        """Return Obsidian chunks requiring embedding work."""
         return await self._embedding_store.chunks_missing_embeddings(
-            note_ids=note_ids,
-            model_name=model_name,
-            dimensions=dimensions,
             fingerprint_key=fingerprint_key,
             limit=limit,
             force=force,
@@ -98,47 +60,20 @@ class SqlAlchemyObsidianContextSearchSource(IContextSearchSource):
 
     async def embedding_index_status(
         self,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
-        """Return whether Obsidian embeddings match the active fingerprint.
-
-        Args:
-            model_name: Current embedding model name.
-            dimensions: Current embedding dimensions.
-            fingerprint_key: Current embedding fingerprint key.
-
-        Returns:
-            Embedding index health state.
-        """
+        """Return whether Obsidian embeddings match the active fingerprint."""
         return await self._embedding_store.embedding_index_status(
-            model_name=model_name,
-            dimensions=dimensions,
             fingerprint_key=fingerprint_key,
         )
 
     async def embedding_source_status(
         self,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         current_fingerprint: JSONObject,
     ) -> ContextEmbeddingSourceStatus:
-        """Return source-level Obsidian embedding diagnostics.
-
-        Args:
-            model_name: Current embedding model name.
-            dimensions: Current embedding dimensions.
-            fingerprint_key: Current embedding fingerprint key.
-            current_fingerprint: Active timestamp-free fingerprint payload.
-
-        Returns:
-            Obsidian embedding source diagnostics.
-        """
+        """Return source-level Obsidian embedding diagnostics."""
         return await self._embedding_store.embedding_source_status(
-            model_name=model_name,
-            dimensions=dimensions,
             fingerprint_key=fingerprint_key,
             current_fingerprint=current_fingerprint,
         )
@@ -151,8 +86,5 @@ class SqlAlchemyObsidianContextSearchSource(IContextSearchSource):
 
         Args:
             updates: Embedding updates keyed by prefixed chunk id.
-
-        Returns:
-            Number of Obsidian chunks updated.
         """
         return await self._embedding_store.update_chunk_embeddings(updates)

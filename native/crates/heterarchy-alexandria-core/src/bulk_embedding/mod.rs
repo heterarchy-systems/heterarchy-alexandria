@@ -7,19 +7,19 @@ mod types;
 pub use finalization::finalize_embedding_batch;
 pub use preparation::prepare_embedding_batch;
 pub use types::{
-    BULK_EMBEDDING_VERSION, BulkEmbeddingError, BulkEmbeddingErrorCode, BulkEmbeddingPolicy,
-    BulkEmbeddingPreparation, BulkEmbeddingPreparationMetrics, BulkEmbeddingRequest,
-    BulkEmbeddingResult, BulkEmbeddingResultMetrics, EmbeddingDocumentInput, EmbeddingInputKind,
-    EmbeddingModelContract, EmbeddingRecord, InferenceBatchOutput, PreparedEmbeddingBatch,
-    PreparedEmbeddingItem,
+    BULK_EMBEDDING_VERSION, BulkEmbeddingError, BulkEmbeddingErrorCode, BulkEmbeddingErrorScope,
+    BulkEmbeddingPolicy, BulkEmbeddingPreparation, BulkEmbeddingPreparationMetrics,
+    BulkEmbeddingRequest, BulkEmbeddingResult, BulkEmbeddingResultMetrics, EmbeddingDocumentInput,
+    EmbeddingInputKind, EmbeddingModelContract, EmbeddingRecord, InferenceBatchOutput,
+    PreparedEmbeddingBatch, PreparedEmbeddingItem,
 };
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BulkEmbeddingErrorCode, BulkEmbeddingPolicy, BulkEmbeddingRequest, EmbeddingDocumentInput,
-        EmbeddingInputKind, EmbeddingModelContract, InferenceBatchOutput, finalize_embedding_batch,
-        prepare_embedding_batch,
+        BulkEmbeddingErrorCode, BulkEmbeddingErrorScope, BulkEmbeddingPolicy, BulkEmbeddingRequest,
+        EmbeddingDocumentInput, EmbeddingInputKind, EmbeddingModelContract, InferenceBatchOutput,
+        finalize_embedding_batch, prepare_embedding_batch,
     };
     use crate::document_analysis::DocumentId;
 
@@ -203,7 +203,11 @@ mod tests {
             unreachable!("non-finite vector must fail");
         };
         assert_eq!(finite_error.code, BulkEmbeddingErrorCode::NonFiniteVector);
-        assert_eq!(finite_error.item_id.as_deref(), Some("chunk-1"));
+        assert!(matches!(
+            finite_error.scope,
+            BulkEmbeddingErrorScope::BatchItem { ref item_id, .. }
+                | BulkEmbeddingErrorScope::Item { ref item_id, .. } if item_id == "chunk-1"
+        ));
     }
 
     #[test]

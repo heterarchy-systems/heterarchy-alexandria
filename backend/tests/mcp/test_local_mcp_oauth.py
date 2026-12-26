@@ -27,6 +27,7 @@ from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.local_oauth.contracts import (
     LocalMcpOAuthSettings,
     LocalOAuthAuthorizationRequestRecord,
+    PairingCodeHashProof,
 )
 from app.mcp_server.local_oauth.local_oauth_enums import (
     LocalOAuthClientConnectionStatus,
@@ -46,7 +47,12 @@ from app.mcp_server.local_oauth.runtime import (
     build_local_mcp_oauth_runtime,
 )
 from app.mcp_server.server_runtime import build_mcp_server, mcp_transport_security
-from app.platform.config.mcp_config import McpApiConfig, McpConfig
+from app.mcp_server.tools.mcp_backend_gateway import HttpMcpBackendGateway
+from app.mcp_server.type_validate.oauth.config_contracts import (
+    LocalOAuth2Settings,
+    McpApiConfig,
+)
+from app.platform.config.mcp_config import McpConfig
 from app.shared.infrastructure.database import Database
 from app.shared.security.secret_cipher import SecretCipher
 
@@ -95,9 +101,7 @@ def _client() -> OAuthClientInformationFull:
 async def _provider(tmp_path: Path) -> tuple[Database, LocalMcpOAuthRuntime]:
     database = Database(
         database_url=os.environ["DATABASE_URL"],
-        create_schema=True,
     )
-    await database.initialize()
     settings = _settings()
     config = McpConfig(
         _env_file=None,
@@ -115,8 +119,12 @@ async def _provider(tmp_path: Path) -> tuple[Database, LocalMcpOAuthRuntime]:
             mcp_local_max_approval_attempts=settings.max_approval_attempts,
         ),
     )
+    auth_settings = config.auth_settings()
+    assert isinstance(auth_settings, LocalOAuth2Settings)
     runtime = build_local_mcp_oauth_runtime(
-        config=config, database=database, secret_cipher=SecretCipher(key=b"x" * 32)
+        config=auth_settings,
+        database=database,
+        secret_cipher=SecretCipher(key=b"x" * 32),
     )
     return database, runtime
 
@@ -355,7 +363,7 @@ def test_local_oauth_http_flow_enforces_pkce_and_bearer_auth(tmp_path: Path) -> 
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
     )
     server = build_mcp_server(
-        client=backend_client,
+        gateway=HttpMcpBackendGateway(backend_client),
         local_oauth_runtime=runtime,
     )
     mcp_app = server.streamable_http_app(
@@ -402,7 +410,9 @@ def test_local_oauth_http_flow_enforces_pkce_and_bearer_auth(tmp_path: Path) -> 
             assert APPROVAL_KEY not in approval_page.text
             assert 'name="pairing_code"' in approval_page.text
             assert "form-action" not in approval_page.headers["content-security-policy"]
-            pairing = anyio.run(runtime.approval_service.create_pairing_code)
+            # Pooled connections belong to the loop that serves the client.
+            assert client.portal is not None
+            pairing = client.portal.call(runtime.approval_service.create_pairing_code)
 
             approval = client.post(
                 "/approve",
@@ -429,7 +439,7 @@ def test_local_oauth_http_flow_enforces_pkce_and_bearer_auth(tmp_path: Path) -> 
                     )
                 return len(rows) == 1 and rows[0].consumed_at is not None
 
-            assert anyio.run(pairing_was_consumed) is True
+            assert client.portal.call(pairing_was_consumed) is True
 
             bad_token = client.post(
                 "/token",
@@ -489,8 +499,7 @@ def test_local_oauth_write_flows_prune_expired_consumed_and_revoked_state() -> N
     """OAuth writes deterministically prune stale rows while keeping EXPIRED status."""
 
     async def scenario() -> None:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(database_url=os.environ["DATABASE_URL"])
         now = 2_000_000
         try:
             repositories = create_local_mcp_oauth_repositories(
@@ -604,8 +613,9 @@ def test_local_oauth_write_flows_prune_expired_consumed_and_revoked_state() -> N
                 )
 
             # Creating a new pairing code removes all prior expired/consumed pairing codes and expired authorizations.
+            fresh_pairing_hash = hashlib.sha256(b"fresh-pairing").hexdigest()
             await repositories.authorizations.create_pairing_code(
-                code_hash="fresh-pairing-hash",
+                code_hash=fresh_pairing_hash,
                 expires_at=now + 300,
                 now=now,
             )
@@ -632,7 +642,7 @@ def test_local_oauth_write_flows_prune_expired_consumed_and_revoked_state() -> N
                 code_expires_at=now + 300,
                 now=now,
                 max_approval_attempts=3,
-                pairing_code_hash="fresh-pairing-hash",
+                approval_proof=PairingCodeHashProof(code_hash=fresh_pairing_hash),
             )
             assert approved is not None
             exchanged = await repositories.grants.exchange_authorization_code(
@@ -664,7 +674,7 @@ def test_local_oauth_write_flows_prune_expired_consumed_and_revoked_state() -> N
                 )
 
             assert auth_ids == ()
-            assert pairing_hashes == ("fresh-pairing-hash",)
+            assert pairing_hashes == (fresh_pairing_hash,)
             assert token_hashes == {
                 "live-access-hash",
                 "live-refresh-hash",

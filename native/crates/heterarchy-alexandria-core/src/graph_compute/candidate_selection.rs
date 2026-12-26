@@ -16,9 +16,9 @@ struct CandidateAccumulator {
     first_seen: usize,
 }
 
-#[derive(Debug, Clone)]
-struct RankedCandidate {
-    note_id: String,
+#[derive(Debug, Clone, Copy)]
+struct RankedCandidate<'note> {
+    note_id: &'note str,
     min_depth: usize,
     seed_support: usize,
     first_seen: usize,
@@ -85,8 +85,8 @@ pub(super) fn select_candidates(
                 return None;
             }
             let title_trigram_union = query_trigrams.union(&title_trigrams).count();
-            (title_trigram_union > 0).then(|| RankedCandidate {
-                note_id: note_id.to_owned(),
+            (title_trigram_union > 0).then_some(RankedCandidate {
+                note_id,
                 min_depth: accumulator.min_depth,
                 seed_support: accumulator.seed_support,
                 first_seen: accumulator.first_seen,
@@ -108,11 +108,11 @@ pub(super) fn select_candidates(
                 projection,
                 &traversals,
                 traversal_requests,
-                &candidate.note_id,
+                candidate.note_id,
                 candidate.min_depth,
             )?;
             Ok(GraphSelectedCandidate {
-                note_id: candidate.note_id,
+                note_id: candidate.note_id.to_owned(),
                 min_depth: candidate.min_depth,
                 seed_support: candidate.seed_support,
                 shared_title_trigrams: candidate.shared_title_trigrams,
@@ -162,7 +162,7 @@ fn path_hops_for_traversal(
     candidate_note_id: &str,
     min_depth: usize,
 ) -> Result<Vec<GraphCandidatePathHop>, GraphComputeError> {
-    let mut current_note_id = candidate_note_id.to_owned();
+    let mut current_note_id = candidate_note_id;
     let mut current_depth = min_depth;
     let mut reversed = Vec::with_capacity(min_depth);
     while current_depth > 0 {
@@ -173,9 +173,9 @@ fn path_hops_for_traversal(
                 continue;
             }
             if let Some((edge, direction)) =
-                matching_path_edge(projection, request, &visit.note_id, &current_note_id)
+                matching_path_edge(projection, request, &visit.note_id, current_note_id)
             {
-                selected = Some((visit.note_id.clone(), edge, direction));
+                selected = Some((visit.note_id.as_str(), edge, direction));
                 break;
             }
         }
@@ -186,8 +186,8 @@ fn path_hops_for_traversal(
         };
         reversed.push(GraphCandidatePathHop {
             edge_id: edge.edge_id.clone(),
-            source_note_id: predecessor_note_id.clone(),
-            target_note_id: current_note_id,
+            source_note_id: predecessor_note_id.to_owned(),
+            target_note_id: current_note_id.to_owned(),
             relation: edge.relation.clone(),
             direction,
             depth: current_depth,
@@ -271,7 +271,7 @@ fn title_relevance(
     })
 }
 
-fn compare_ranked_candidates(left: &RankedCandidate, right: &RankedCandidate) -> Ordering {
+fn compare_ranked_candidates(left: &RankedCandidate<'_>, right: &RankedCandidate<'_>) -> Ordering {
     let left_cross = (left.shared_title_trigrams as u128) * (right.title_trigram_union as u128);
     let right_cross = (right.shared_title_trigrams as u128) * (left.title_trigram_union as u128);
     right_cross
@@ -279,7 +279,7 @@ fn compare_ranked_candidates(left: &RankedCandidate, right: &RankedCandidate) ->
         .then_with(|| left.min_depth.cmp(&right.min_depth))
         .then_with(|| right.seed_support.cmp(&left.seed_support))
         .then_with(|| left.first_seen.cmp(&right.first_seen))
-        .then_with(|| left.note_id.cmp(&right.note_id))
+        .then_with(|| left.note_id.cmp(right.note_id))
 }
 
 fn normalized_trigrams(value: &str) -> BTreeSet<[char; 3]> {
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn compares_similarity_before_distance_support_and_stable_order() {
         let stronger_similarity = RankedCandidate {
-            note_id: "b".to_owned(),
+            note_id: "b",
             min_depth: 2,
             seed_support: 1,
             first_seen: 2,
@@ -326,7 +326,7 @@ mod tests {
             title_trigram_union: 12,
         };
         let weaker_similarity = RankedCandidate {
-            note_id: "a".to_owned(),
+            note_id: "a",
             min_depth: 1,
             seed_support: 2,
             first_seen: 1,

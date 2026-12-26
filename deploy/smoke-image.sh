@@ -28,14 +28,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+vector_enabled=${ALEXANDRIA_SMOKE_VECTOR_ENABLED:-false}
+model_cache_dir=${ALEXANDRIA_SMOKE_MODEL_CACHE_DIR:-}
 {
     printf 'set -a\n'
     for module in app vault mcp memory; do
         cat "$root/module_setting_envs/${module}_settings.env.example"
     done
-    cat <<'SETTINGS'
+    cat <<SETTINGS
 DATABASE_URL=postgresql://postgres:smoke-only@postgres:5432/alexandria
-SERVICE_RAG_VECTOR_ENABLED=false
+SERVICE_RAG_VECTOR_ENABLED=${vector_enabled}
 SERVICE_OBSIDIAN_VAULT_PATH=/tmp/vault
 SERVICE_APP_VERSION=0.0.0
 SERVICE_RUNTIME_REVISION=prior-secret-revision
@@ -59,14 +61,26 @@ done
 [[ "$db_ready" == true ]]
 
 start_app() {
+    local -a mounts=(
+        --mount "type=bind,source=$fixture/settings,target=/run/secrets/settings,readonly"
+    )
+    if [[ -n "$model_cache_dir" ]]; then
+        mounts+=(--mount "type=bind,source=$model_cache_dir,target=/app/.fastembed_cache,readonly")
+    fi
+    # Mirror backend/Dockerfile CMD directly; the internal network has no egress
+    # so vector-enabled smoke runs must supply ALEXANDRIA_SMOKE_MODEL_CACHE_DIR.
     docker run -d --pull=never --name "$1" --network "$network" \
-        --mount "type=bind,source=$fixture/settings,target=/run/secrets/settings,readonly" \
+        "${mounts[@]}" \
         --entrypoint /bin/sh "$image" -ec '
+            set -a
+            . /run/secrets/settings
+            set +a
             mkdir -p /tmp/vault
-            exec /usr/local/bin/alexandria-swarm-app "$1"
-        ' sh "$2" >/dev/null
+            /app/.venv/bin/alembic upgrade head
+            exec /app/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+        ' >/dev/null
 }
-start_app "$backend" backend
+start_app "$backend"
 app_ready=false
 for attempt in {1..40}; do
     if docker exec "$backend" curl -fsS --max-time 3 http://127.0.0.1:8000/health/ready 2>/dev/null |

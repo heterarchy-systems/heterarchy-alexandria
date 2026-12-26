@@ -37,9 +37,7 @@ def test_graph_candidate_hydrator_preserves_selection_order_filters_scope_and_us
     async def scenario() -> None:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             async with database.session() as session:
                 session.add_all(
@@ -117,6 +115,8 @@ def _recall_filter() -> ContextRecallFilter:
             session_id=None,
         ),
         lifecycle_statuses=None,
+        created_after=None,
+        created_before=None,
     )
 
 

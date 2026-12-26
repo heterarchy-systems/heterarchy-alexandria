@@ -8,6 +8,7 @@ from pathlib import Path
 import anyio
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
 from app.obsidian.application.notes.reading.obsidian_note_reader import (
@@ -49,9 +50,7 @@ from app.obsidian.domain.repositories.index import (
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
+from app.platform.composition.operations import noop_chunk_mutation_hook
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
     ObsidianValidationError,
@@ -82,7 +81,9 @@ class _Repository(IObsidianIndexNoteRepository):
             raise self._failure
         return self._by_path
 
-    async def get_by_ids(self, _note_ids: tuple[str, ...]) -> tuple[ObsidianNote, ...]:
+    async def get_by_ids(
+        self, _note_ids: tuple[str, ...], include_body: bool = True
+    ) -> tuple[ObsidianNote, ...]:
         raise AssertionError("exact source reads must not use bulk indexed lookup")
 
     async def find_context_duplicate(
@@ -106,9 +107,6 @@ class _UnusedIndexCapabilities(
 
     async def count_by_status(self) -> tuple[int, int, int]:
         raise AssertionError("exact source reads must not count index state")
-
-    async def list_indexed_note_identifiers(self) -> tuple[tuple[str, str], ...]:
-        raise AssertionError("exact source reads must not compile index identifiers")
 
     async def read_compiled_embedding_fingerprint_key(self) -> str | None:
         raise AssertionError("exact source reads must not compile embedding state")
@@ -167,6 +165,7 @@ def _indexed_row(note_id: str, relative_path: str, content_hash: str) -> Obsidia
         size_bytes=1,
         modified_at=datetime.now(UTC),
         indexed_at=datetime.now(UTC),
+        source_hash=None,
     )
 
 
@@ -194,6 +193,8 @@ def _service(
             files_indexed=0,
             files_skipped=0,
             stale_marked=0,
+            plan_fingerprint=None,
+            policy_version=None,
         )
 
     async def mark_context_superseded(**_: str) -> None:
@@ -212,7 +213,8 @@ def _service(
         vault_config_store=config_store,
         reindex=reindex,
         mark_context_superseded=mark_context_superseded,
-        index_maintenance_coordinator=IndexMaintenanceCoordinator(),
+        index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
+        on_chunks_mutated=noop_chunk_mutation_hook,
         source_snapshot=inventory.source_snapshot,
         source_scan_limit=source_scan_limit,
     )
@@ -475,7 +477,9 @@ def test_unified_notes_http_route_supports_parsed_and_raw_selectors(
     assert "/obsidian/notes/body-patch" not in openapi_paths
 
     try:
-        with TestClient(isolated_app, raise_server_exceptions=False) as client:
+        with TestClient(
+            isolated_app, base_url="http://localhost", raise_server_exceptions=False
+        ) as client:
             by_path = client.get("/obsidian/notes", params={"path": relative_path})
             by_id = client.get("/obsidian/notes", params={"note_id": "unified-note-id"})
             raw_read = client.get(
@@ -488,14 +492,7 @@ def test_unified_notes_http_route_supports_parsed_and_raw_selectors(
                 params={"path": relative_path, "note_id": "unified-note-id"},
             )
     finally:
-        default_app.state.container.wire(
-            packages=[
-                "app.connections.interface.routers",
-                "app.memory.interface.routers",
-                "app.obsidian.interface.routers",
-                "app.operations.interface.routers",
-            ]
-        )
+        default_app.state.container.wire()
 
     assert by_path.status_code == 200
     assert by_path.json()["id"] == "unified-note-id"

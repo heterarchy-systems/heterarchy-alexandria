@@ -33,15 +33,11 @@ def note_index_from_path(
     path: Path,
     relative_path: str,
     alexandria_root: str,
-    max_source_bytes: int | None = None,
 ) -> ObsidianNoteIndex | None:
     """Read one Markdown file and build an index payload when managed.
 
     Args:
-        path: Absolute Markdown path.
-        relative_path: Vault-relative Markdown path.
         alexandria_root: Managed Alexandria root, or "." when the vault is root.
-        max_source_bytes: Optional source-byte ceiling for bounded reads.
 
     Returns:
         Index payload, or None when Alexandria frontmatter is missing.
@@ -50,14 +46,14 @@ def note_index_from_path(
         path,
         relative_path,
         alexandria_root=alexandria_root,
-        max_source_bytes=max_source_bytes,
+        max_source_bytes=None,
     )
 
 
 def note_snapshot_payload_from_path(
     path: Path,
     relative_path: str,
-    max_source_bytes: int | None = None,
+    max_source_bytes: int | None,
 ) -> ObsidianNoteIndex | None:
     """Build a chunk-free index payload for bounded identity snapshots.
 
@@ -66,11 +62,6 @@ def note_snapshot_payload_from_path(
     skipped while analysis, title fallback, and hashing stay on the Rust
     authority. ``content_hash`` keeps its per-type semantics; ``source_hash``
     is the raw document hash used for byte-verified readbacks.
-
-    Args:
-        path: Absolute Markdown path.
-        relative_path: Vault-relative Markdown path.
-        max_source_bytes: Optional source-byte ceiling for bounded reads.
 
     Returns:
         Chunk-free index payload, or None when Alexandria frontmatter is missing.
@@ -93,10 +84,7 @@ def _note_payload_from_path(
     """Load and map one native source result for indexing or identity snapshots.
 
     Args:
-        path: Absolute Markdown path.
-        relative_path: Vault-relative Markdown path.
         alexandria_root: Managed root for full graph indexing, or None for snapshots.
-        max_source_bytes: Optional source-byte ceiling for bounded reads.
 
     Returns:
         Normalized index payload, or None when Alexandria frontmatter is missing.
@@ -175,11 +163,7 @@ def read_source_text(path: Path, max_source_bytes: int | None) -> str:
     """Read complete UTF-8 source text with an optional byte ceiling.
 
     Args:
-        path: Absolute Markdown source path.
         max_source_bytes: Optional maximum byte ceiling before failing closed.
-
-    Returns:
-        Decoded UTF-8 Markdown source text.
     """
     if max_source_bytes is None:
         return path.read_bytes().decode("utf-8")
@@ -196,7 +180,6 @@ def _is_ops_path(relative_path: str, alexandria_root: str | None) -> bool:
     """Return whether a vault-relative path lives inside operational ``_Ops/``.
 
     Args:
-        relative_path: Vault-relative Markdown path.
         alexandria_root: Managed Alexandria root, or None for snapshots.
 
     Returns:
@@ -218,9 +201,6 @@ def _note_type_from_frontmatter(
     frontmatter: Mapping[str, FrontmatterValue],
 ) -> AlexandriaNoteType | None:
     """Extract and validate ``alexandria_type`` from parsed frontmatter.
-
-    Args:
-        frontmatter: Parsed frontmatter mapping.
 
     Returns:
         Validated Alexandria note type, or None when unmanaged.

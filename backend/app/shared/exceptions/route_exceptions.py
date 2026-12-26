@@ -62,7 +62,3 @@ OBSIDIAN_SAVE_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
     ObsidianIdempotencyConflictError: status.HTTP_409_CONFLICT,
     ObsidianWriteTargetNotFoundError: status.HTTP_404_NOT_FOUND,
 }
-
-OPERATIONS_ROUTE_EXCEPTION_MAPPING: RouteExceptionStatusMapping = {
-    BoundaryValidationError: status.HTTP_400_BAD_REQUEST,
-}

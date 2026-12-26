@@ -17,23 +17,13 @@ _SHA256_HEX_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def redacted_frontmatter(frontmatter: JSONObject) -> tuple[JSONObject, list[str]]:
-    """Return frontmatter with string values redacted before persistence.
-
-    Args:
-        frontmatter: Caller-provided frontmatter object.
-
-    Returns:
-        Redacted frontmatter and user-facing warnings.
-    """
+    """Return frontmatter with string values redacted before persistence."""
     redacted, warnings = _redacted_json(frontmatter)
     return dict(redacted) if isinstance(redacted, dict) else {}, warnings
 
 
 def frontmatter_contains_secret_field(markdown: str) -> bool:
     """Return whether raw YAML frontmatter declares a secret-like key.
-
-    Args:
-        markdown: Complete Markdown document.
 
     Returns:
         True when frontmatter contains a credential-like field name.
@@ -115,11 +105,6 @@ def _is_safe_false_secret_audit_field(
     field_name: str,
     value: JSONValue,
 ) -> bool:
-    """Return whether safe false secret audit field.
-
-    Returns:
-        Whether safe false secret audit field.
-    """
     if field_name.casefold() not in _FALSE_SECRET_AUDIT_FIELDS:
         return False
     if value is False:

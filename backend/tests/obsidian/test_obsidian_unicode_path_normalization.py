@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
-from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
-from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.markdown.paths import canonical_relative_path
 from app.shared.infrastructure.native_compute.native_compile_plan import (
     create_native_compile_plan_provider,
@@ -19,16 +16,7 @@ def _note(
     note_id: str,
     content_hash: str,
 ) -> dict[str, Any]:
-    """Create one minimal compile input for path identity tests.
-
-    Args:
-        relative_path: Alexandria logical relative path.
-        note_id: Stable note identity.
-        content_hash: Deterministic content hash.
-
-    Returns:
-        Compile document wire payload for the context note.
-    """
+    """Create one minimal compile input for path identity tests."""
     return {
         "relative_path": relative_path,
         "note_id": note_id,
@@ -36,15 +24,9 @@ def _note(
         "alexandria_type": "context",
         "status": "active",
         "aliases": [],
-        "text": f"---\nid: {note_id}\n---\n\ntest",
         "source_hash": content_hash,
-        "body": "test",
-        "frontmatter": {"scope": "GLOBAL", "id": note_id},
-        "edge_seeds": [],
-        "provided_chunks": [
-            {"chunk_index": 0, "content_hash": content_hash},
-        ],
-        "provided_edges": [],
+        "chunk_hashes": [content_hash],
+        "edges": [],
         "manifest_candidate": {
             "note_id": note_id,
             "relative_path": relative_path,
@@ -58,8 +40,8 @@ def _note(
                 "user_id": None,
                 "session_id": None,
                 "content_hash": content_hash,
-                "supersedes_context_id": None,
-                "superseded_by_context_id": None,
+                "visibility": "GLOBAL",
+                "publication": [None] * 10,
             },
             "supersedes_context_id": None,
             "superseded_by_context_id": None,

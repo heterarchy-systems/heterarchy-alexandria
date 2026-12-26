@@ -14,6 +14,9 @@ from app.memory.application.memory_compacts.lifecycle.current_compact_gates impo
     current_compact_freshness_warnings,
     require_rag_healthy_for_current,
 )
+from app.memory.application.memory_compacts.lifecycle.memory_compact_policy import (
+    ensure_current_sources_publishable,
+)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
@@ -37,7 +40,6 @@ from app.shared.exceptions.route_exceptions import (
 from app.shared.schemas.datetime_schemas import AwareTimestamp
 from app.shared.type_validation.strict_json_body import (
     model_validate_json_body,
-    model_validate_optional_json_body,
 )
 
 router = APIRouter(prefix="/memory/compacts", tags=["memory-compacts"])
@@ -87,7 +89,10 @@ async def list_memory_compacts(
         offset=offset,
     )
     return MemoryCompactListResponse(
-        items=[MemoryCompactResponse.from_entity(item) for item in items],
+        items=[
+            MemoryCompactResponse.from_entity(item, warnings=None, rag_gate=None)
+            for item in items
+        ],
         total=total,
     )
 
@@ -119,10 +124,16 @@ async def get_current_memory_compact(
     Returns:
         Current Memory Compact response.
     """
-    compact = await service.current(project=project)
+    compact, review = await service.current_review(project=project)
+    ensure_current_sources_publishable(review.source_observations)
     return MemoryCompactResponse.from_entity(
         compact,
-        warnings=current_compact_freshness_warnings(compact, max_compact_age_days),
+        warnings=current_compact_freshness_warnings(
+            compact,
+            max_compact_age_days,
+            review,
+        ),
+        rag_gate=None,
     )
 
 
@@ -152,7 +163,7 @@ async def get_memory_compact(
         Selected Memory Compact response.
     """
     compact = await service.get(compact_id)
-    return MemoryCompactResponse.from_entity(compact)
+    return MemoryCompactResponse.from_entity(compact, warnings=None, rag_gate=None)
 
 
 @router.post(
@@ -167,8 +178,8 @@ async def get_memory_compact(
 async def mark_memory_compact_current(
     compact_id: str,
     request: Annotated[
-        MemoryCompactMarkCurrentRequest | None,
-        Depends(model_validate_optional_json_body(MemoryCompactMarkCurrentRequest)),
+        MemoryCompactMarkCurrentRequest,
+        Depends(model_validate_json_body(MemoryCompactMarkCurrentRequest)),
     ],
     service: Annotated[
         MemoryCompactService,
@@ -183,7 +194,7 @@ async def mark_memory_compact_current(
 
     Args:
         compact_id: Memory Compact identifier.
-        request: Optional reviewed-receipt fence for the promotion.
+        request: Required reviewed-receipt fence for the promotion.
         service: Memory Compact application service.
         maintenance_service: Context/RAG service for the CURRENT healthy gate.
 
@@ -195,9 +206,9 @@ async def mark_memory_compact_current(
     )
     compact = await service.mark_current(
         compact_id,
-        expected_review_hash=None if request is None else request.expected_review_hash,
+        expected_review_hash=request.expected_review_hash,
     )
-    return MemoryCompactResponse.from_entity(compact, rag_gate=rag_gate)
+    return MemoryCompactResponse.from_entity(compact, rag_gate=rag_gate, warnings=None)
 
 
 @router.post(
@@ -259,7 +270,7 @@ async def edit_memory_compact_draft(
     compact = await service.edit_draft(
         compact_id, request.markdown_body, request.expected_draft_hash
     )
-    return MemoryCompactResponse.from_entity(compact)
+    return MemoryCompactResponse.from_entity(compact, warnings=None, rag_gate=None)
 
 
 def _rag_gate_response(

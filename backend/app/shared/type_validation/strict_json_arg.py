@@ -21,10 +21,6 @@ def json_mode_arg(
     value is round-tripped through the same strict JSON-mode validation the
     public schema declares, while already-validated instances pass through.
 
-    Args:
-        schema: Pydantic schema class or annotated union advertised for the
-            tool argument.
-
     Returns:
         Before-validator metadata for an ``Annotated`` tool parameter.
     """
@@ -33,12 +29,6 @@ def json_mode_arg(
 
     def validate(value: object) -> object:
         """Validate one framework-decoded tool argument value.
-
-        Args:
-            value: Raw value delivered by the tool framework.
-
-        Returns:
-            Strictly validated schema instance.
 
         Raises:
             ValueError: If `value` contains non-JSON-compatible values or fails schema validation.

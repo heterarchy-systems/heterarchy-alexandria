@@ -10,11 +10,7 @@ from app.shared.types.extra_types import JSONValue
 
 
 def emit_json(payload: JSONValue) -> None:
-    """Print a JSON payload to stdout.
-
-    Args:
-        payload: JSON-compatible payload to render.
-    """
+    """Print a JSON payload to stdout."""
     sys.stdout.buffer.write(dumps_pretty_json(payload))
     sys.stdout.buffer.write(b"\n")
 
@@ -22,17 +18,13 @@ def emit_json(payload: JSONValue) -> None:
 def run_json_command(
     operation: Callable[[], Awaitable[JSONValue]],
     error_prefix: str,
-    attention_required: Callable[[JSONValue], bool] | None = None,
+    attention_required: Callable[[JSONValue], bool] | None,
 ) -> int:
     """Run an async CLI operation and map its JSON result to an exit code.
 
     Args:
-        operation: No-argument async operation returning a JSON payload.
         error_prefix: Human-readable stderr prefix for backend/API failures.
         attention_required: Optional predicate that maps a payload to exit code 2.
-
-    Returns:
-        Process-style exit code.
     """
     # Imported here so `--help` does not pay for the HTTP client stack (105 ms).
     import anyio

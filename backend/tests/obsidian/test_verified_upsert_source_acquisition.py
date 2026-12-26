@@ -15,6 +15,7 @@ import anyio
 import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.application.graph.relations.native_obsidian_graph_edge_builder import (
     NativeObsidianGraphEdgeBuilder,
@@ -35,7 +36,6 @@ from app.obsidian.application.service.notes.obsidian_canonical_identity_service 
 from app.obsidian.application.service.notes.obsidian_write_target_resolver import (
     ObsidianWriteTargetResolver,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianEdgeIndex
 from app.obsidian.domain.contracts.obsidian_logical_identity import (
     ObsidianLogicalIdentity,
@@ -61,13 +61,9 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
-)
-from app.shared.compute.native_text_hashing import (
-    NativeTextHashBatcher,
-    TextHashInput,
-    TextHashResult,
 )
 from app.shared.infrastructure.database import Database
 from app.shared.infrastructure.postgres_advisory_lock import PostgresAdvisoryLock
@@ -115,7 +111,7 @@ def _real_service(
             namespace="heterarchy-alexandria:test-verified-upsert-acquisition",
         )
     )
-    obsidian = create_obsidian_runtime(
+    obsidian = create_test_obsidian_runtime(
         repository=repository,
         vault_config_store=store,
         index_maintenance_coordinator=coordinator,
@@ -139,7 +135,6 @@ class _AcquisitionCounters:
     """Count Markdown parses, FFI crossings, reads, and SQL statements."""
 
     def __init__(self) -> None:
-        """Initialize all counters to zero."""
         self.reset()
 
     def reset(self) -> None:
@@ -147,7 +142,6 @@ class _AcquisitionCounters:
         self.index_parses = 0
         self.analysis_parses = 0
         self.edge_ffis = 0
-        self.hash_ffis = 0
         self.indexer_reads = 0
         self.verification_reads = 0
         self.id_fallback_reads = 0
@@ -161,7 +155,7 @@ class _AcquisitionCounters:
     @property
     def tracked_ffi_crossings(self) -> int:
         """Return crossings through the measured parse, edge, and hash adapters."""
-        return self.markdown_parses + self.edge_ffis + self.hash_ffis
+        return self.markdown_parses + self.edge_ffis
 
     def summary(self) -> str:
         """Return one human-readable measurement line."""
@@ -169,7 +163,7 @@ class _AcquisitionCounters:
             f"parses={self.markdown_parses} "
             f"(index={self.index_parses} analysis={self.analysis_parses}) "
             f"tracked_ffi={self.tracked_ffi_crossings} "
-            f"(edges={self.edge_ffis} hashes={self.hash_ffis}) "
+            f"(edges={self.edge_ffis}) "
             f"tracked_reads={self.indexer_reads + self.verification_reads + self.id_fallback_reads} "
             f"(indexer={self.indexer_reads} verification={self.verification_reads} "
             f"id_fallback={self.id_fallback_reads}) "
@@ -222,16 +216,6 @@ def acquisition_counters(monkeypatch: pytest.MonkeyPatch) -> _AcquisitionCounter
         )
 
     monkeypatch.setattr(NativeObsidianGraphEdgeBuilder, "build", count_edge_build)
-
-    hash_texts = NativeTextHashBatcher.hash_texts
-
-    def count_hash_texts(
-        self: NativeTextHashBatcher, items: tuple[TextHashInput, ...]
-    ) -> tuple[TextHashResult, ...]:
-        counters.hash_ffis += 1
-        return hash_texts(self, items)
-
-    monkeypatch.setattr(NativeTextHashBatcher, "hash_texts", count_hash_texts)
 
     def count_indexer_read(path: Path, max_source_bytes: int | None) -> str:
         counters.indexer_reads += 1
@@ -289,9 +273,7 @@ def test_verified_upsert_source_acquisition_parse_budget(
     async def scenario() -> tuple[str, str, str]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         vault_path = tmp_path / "acquisition-vault"
         (vault_path / "Alexandria").mkdir(parents=True)
@@ -427,8 +409,7 @@ def test_verified_snapshot_cannot_be_reused_for_another_path(tmp_path: Path) -> 
     """Equal source text does not prove path-dependent titles or identity."""
 
     async def scenario() -> None:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         vault = tmp_path / "path-bound-vault"
         (vault / "Alexandria").mkdir(parents=True)
@@ -457,8 +438,7 @@ def test_verified_write_readback_rejects_changed_projection(tmp_path: Path) -> N
     """A matching source hash cannot authenticate different indexed metadata."""
 
     async def scenario() -> None:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         vault = tmp_path / "projection-drift-vault"
         (vault / "Alexandria").mkdir(parents=True)

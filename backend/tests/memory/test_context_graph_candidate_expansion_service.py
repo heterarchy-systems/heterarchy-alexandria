@@ -125,10 +125,6 @@ class _RecordingSelector(IObsidianGraphCandidateSelectionComputeProvider):
             ]
         ] = []
 
-    @property
-    def authority(self) -> str:
-        return "rust:graph_compute:candidate_selection:v1"
-
     def select_candidates(
         self,
         projection: ObsidianGraphProjection,
@@ -367,6 +363,8 @@ def _recall_filter() -> ContextRecallFilter:
             session_id=None,
         ),
         lifecycle_statuses=None,
+        created_after=None,
+        created_before=None,
     )
 
 
@@ -409,6 +407,7 @@ def _context(
         archived_at=None,
         access_count=0,
         is_archived=False,
+        memory_function=None,
     )
 
 
@@ -441,6 +440,7 @@ def _match(
         fts_score=score,
         vector_score=None,
         why_retrieved="Primary retrieval evidence.",
+        graph_score=None,
     )
 
 
@@ -448,10 +448,6 @@ class _TwoHopSelector(IObsidianGraphCandidateSelectionComputeProvider):
     def __init__(self, *, bridge_id: str, target_id: str) -> None:
         self._bridge_id = bridge_id
         self._target_id = target_id
-
-    @property
-    def authority(self) -> str:
-        return "test"
 
     def select_candidates(
         self,
@@ -516,8 +512,7 @@ class _TwoHopSelector(IObsidianGraphCandidateSelectionComputeProvider):
 
 @asynccontextmanager
 async def _database() -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
+    database = Database(database_url=os.environ["DATABASE_URL"])
     try:
         yield database
     finally:
@@ -580,6 +575,8 @@ def test_d4_auto_two_hop_hidden_bridge_drops_target_with_zero_leak() -> None:
         kind=None,
         scope_identity=_project_scope("alpha"),
         lifecycle_statuses=None,
+        created_after=None,
+        created_before=None,
     )
     seed_match = _match(
         "primary-a",
@@ -650,19 +647,35 @@ def test_d4_real_postgres_hydrator_blocks_cross_project_hidden_bridge(
                 note_id="visible-target",
                 title="Visible Alpha Target",
                 body="# Visible Alpha Target\n\nVisible in alpha.",
+                extra_frontmatter={"date": "2026-12-12"},
                 project="alpha",
                 scope=ContextScope.PROJECT,
             )
 
+            await seed_obsidian_context(
+                session,
+                vault,
+                note_id="future-bridge",
+                title="Unreleased decision",
+                body="Not yet available.",
+                project="alpha",
+                extra_frontmatter={
+                    "date": "2026-12-12",
+                    "available_at": "2099-01-01T00:00:00Z",
+                },
+            )
             recall_filter = ContextRecallFilter(
                 limit=5,
                 kind=None,
                 scope_identity=_project_scope("alpha"),
                 lifecycle_statuses=None,
+                created_after=None,
+                created_before=None,
+                report_period="2026-12-12",
             )
             hydrator = ObsidianGraphCandidateHydrator(session=session)
             visible_ids = await hydrator.visible_note_ids(
-                ("hidden-bridge", "visible-target"),
+                ("hidden-bridge", "primary-a", "future-bridge", "visible-target"),
                 recall_filter,
             )
             projection = ObsidianGraphProjection(

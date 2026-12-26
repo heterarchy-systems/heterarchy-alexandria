@@ -17,6 +17,7 @@ use heterarchy_alexandria_core::onnx_initializer_projection::{
 use heterarchy_alexandria_model_buffer::ModelBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::PyBytes;
 
 const PROVIDER_NAME: &str = "FASTEMBED_LOCAL";
@@ -115,6 +116,7 @@ impl<T> InferenceGate<T> {
                 Err(poisoned) => {
                     let mut recovered = poisoned.into_inner();
                     recovered.waiting_queries = recovered.waiting_queries.saturating_sub(1);
+                    drop(recovered);
                     return Err(poison_error.to_owned());
                 }
             }
@@ -154,13 +156,12 @@ pub(crate) struct MultilingualE5Session {
 #[pymethods]
 impl MultilingualE5Session {
     /// Embed one query using the exact E5-prefixed input supplied by Python.
-    fn embed_query(&self, python: Python<'_>, query_input: String) -> PyResult<Vec<f32>> {
-        let gate = &self.gate;
+    fn embed_query(&self, python: Python<'_>, query_input: &str) -> PyResult<Vec<f32>> {
         python
-            .detach(move || {
-                validate_query_input(&query_input)?;
-                gate.with_query(QUERY_LOCK_POISONED_ERROR, |model| {
-                    infer_validated_query_input(model, &query_input)
+            .detach(|| {
+                validate_query_input(query_input)?;
+                self.gate.with_query(QUERY_LOCK_POISONED_ERROR, |model| {
+                    infer_validated_query_input(model, query_input)
                 })
             })
             .map_err(PyValueError::new_err)
@@ -170,18 +171,16 @@ impl MultilingualE5Session {
     fn run_bulk_embedding_batch_json<'python>(
         &self,
         python: Python<'python>,
-        payload: &[u8],
+        payload: PyBackedBytes,
     ) -> PyResult<Bound<'python, PyBytes>> {
-        let owned_payload = payload.to_vec();
-        let gate = &self.gate;
         let encoded = python
             .detach(move || {
                 crate::bulk_embedding_runtime_wire::run_bulk_embedding_payload_with(
-                    &owned_payload,
+                    &payload,
                     |preparation, batch_size| {
                         infer_prepared_batches_with_gate(
                             preparation,
-                            gate,
+                            &self.gate,
                             batch_size,
                             |model, inputs, size| model.embed(inputs, Some(size)).map_err(|_| ()),
                         )

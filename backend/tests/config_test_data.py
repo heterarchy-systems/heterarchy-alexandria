@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 _SERVICE_CONFIG_VALUES: dict[str, object] = {
     "app_name": "heterarchy-alexandria",
     "app_env": "local",
@@ -206,13 +204,14 @@ def application_container(**overrides: object) -> Any:
     from dependency_injector import providers
 
     from app.container import ApplicationContainer
+    from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
     from app.platform.config.app_config import AppConfig
     from app.platform.config.database_config import DatabaseConfig
     from app.platform.config.maintenance_config import (
         MaintenanceQueueConfig,
         StatusCacheConfig,
     )
-    from app.platform.config.mcp_config import McpApiConfig, McpConfig
+    from app.platform.config.mcp_config import McpConfig
     from app.platform.config.memory_config import EmbeddingConfig
     from app.platform.config.vault_config import VaultConfig
 
@@ -253,10 +252,3 @@ def application_container(**overrides: object) -> Any:
             providers.Object(model(_env_file=None, **(values | selected)))
         )
     return container
-
-
-@pytest.fixture
-def maintenance_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Supply explicit worker inputs for isolated maintenance queue tests."""
-    set_config_environment(monkeypatch, "SERVICE_", maintenance_queue_config_values())
-    set_config_environment(monkeypatch, "SERVICE_", embedding_config_values())

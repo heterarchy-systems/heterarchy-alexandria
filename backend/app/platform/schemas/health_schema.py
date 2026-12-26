@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pydantic import ConfigDict, StrictStr
 
-from app.platform.lifecycle.dependency_health_enums import DependencyHealthStatus
-from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
-from app.platform.lifecycle.snapshot import LifecycleSnapshot
+from app.platform.lifecycle.lifecycle_enums import (
+    DatabaseHealthStatus,
+    LifecycleStatus,
+)
+from app.platform.lifecycle.state import LifecycleSnapshot
 from app.shared.schemas.common_schemas import StrictSchemaModel
 
 
@@ -49,72 +51,18 @@ class ReadyHealthPayload(HealthPayloadModel):
     reason: StrictStr | None
 
 
-def app_check_from_status(status: LifecycleStatus) -> str:
-    """Convert lifecycle status to an app check string.
-
-    Args:
-        status: Current lifecycle status.
-
-    Returns:
-        Normalized app check string.
-    """
-    if status is LifecycleStatus.RUNNING:
-        return "ok"
-    return status.value
-
-
-def dependency_check_from_status(status: DependencyHealthStatus) -> str:
-    """Convert dependency status to a check string.
-
-    Args:
-        status: Dependency health status.
-
-    Returns:
-        Normalized dependency check string.
-    """
-    return status.value
-
-
 def ready_payload_from_snapshot(snapshot: LifecycleSnapshot) -> ReadyHealthPayload:
-    """Build ready payload from a lifecycle snapshot.
-
-    Args:
-        snapshot: Read-only lifecycle state snapshot.
-
-    Returns:
-        Serialized readiness health payload.
-    """
-    app_check = app_check_from_status(snapshot.status)
-    database_check = dependency_check_from_status(snapshot.database_status)
-    if snapshot.ready:
-        return ReadyHealthPayload(
-            status="ok",
-            checks=ReadyHealthChecksPayload(
-                app=app_check,
-                database=database_check,
-            ),
-            reason=None,
-        )
-
+    """Build the readiness payload from a lifecycle snapshot."""
+    running = snapshot.status is LifecycleStatus.RUNNING
     return ReadyHealthPayload(
-        status="not_ready",
+        status="ok" if snapshot.ready else "not_ready",
         checks=ReadyHealthChecksPayload(
-            app=app_check,
-            database=database_check,
+            app="ok" if running else snapshot.status.value,
+            database=snapshot.database_status.value,
         ),
-        reason=_dependency_unavailable_reason(snapshot),
+        reason=(
+            "database_unavailable"
+            if snapshot.database_status is DatabaseHealthStatus.UNAVAILABLE
+            else None
+        ),
     )
-
-
-def _dependency_unavailable_reason(snapshot: LifecycleSnapshot) -> str | None:
-    """Return the failure reason code when a required dependency is unavailable.
-
-    Args:
-        snapshot: Current lifecycle snapshot.
-
-    Returns:
-        Reason code string, or None when no dependency is marked unavailable.
-    """
-    if snapshot.database_status is DependencyHealthStatus.UNAVAILABLE:
-        return "database_unavailable"
-    return None

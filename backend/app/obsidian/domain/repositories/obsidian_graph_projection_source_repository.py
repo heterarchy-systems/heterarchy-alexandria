@@ -39,18 +39,10 @@ class IObsidianGraphProjectionSourceRepository(ABC):
     async def list_projection_notes(
         self,
     ) -> tuple[ObsidianGraphProjectionSourceNote, ...]:
-        """Return all indexed-note rows considered by projection building.
-
-        Returns:
-            Lightweight note rows from the rebuildable index.
-        """
+        """Return all indexed-note rows considered by projection building."""
 
     @abstractmethod
     async def list_projection_edges(
         self,
     ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
-        """Return all cached graph-edge rows considered by projection building.
-
-        Returns:
-            Lightweight edge rows derived from canonical Markdown.
-        """
+        """Return all cached graph-edge rows considered by projection building."""

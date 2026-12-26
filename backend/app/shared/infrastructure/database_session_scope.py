@@ -22,12 +22,6 @@ class DatabaseSessionScope:
         owner_identity: int,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Initialize session scope state.
-
-        Args:
-            owner_identity: Stable identity for one Database coordinator.
-            session_factory: Configured async SQLAlchemy session factory.
-        """
         self._owner_identity = owner_identity
         self._session_factory = session_factory
 
@@ -64,9 +58,5 @@ class DatabaseSessionScope:
                 _current_request_sessions.reset(token)
 
     def session_factory(self) -> async_sessionmaker[AsyncSession]:
-        """Return the configured async session factory.
-
-        Returns:
-            Configured session maker.
-        """
+        """Return the configured async session factory."""
         return self._session_factory

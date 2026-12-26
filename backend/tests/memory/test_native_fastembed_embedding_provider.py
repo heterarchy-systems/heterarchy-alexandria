@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier, Event
 from typing import cast
 
@@ -15,6 +16,20 @@ from app.memory.infrastructure.providers import native_fastembed_embedding_provi
 from app.memory.infrastructure.providers.native_fastembed_embedding_provider import (
     NativeFastEmbedEmbeddingProvider,
 )
+from app.platform.config.memory_config import EmbeddingModelArtifactConfig
+
+
+def _artifact_config() -> EmbeddingModelArtifactConfig:
+    return EmbeddingModelArtifactConfig(
+        _env_file=None,
+        hf_home=None,
+        fallback_cache_dir=Path(".fastembed_cache"),
+        endpoint="https://huggingface.co",
+        ort_load_config_from_model=0,
+        token_path=Path("/run/secrets/huggingface-token"),
+    )
+
+
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 from app.shared.types.extra_types import JSONObject, JSONValue
 
@@ -198,6 +213,7 @@ def test_native_provider_delegates_documents_and_query_without_python_fallback(
 ):
     native_module = _FakeNativeFastEmbedModule()
     provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(),
         native_module=native_module,
         cache_dir="model-cache",
         threads=3,
@@ -209,12 +225,13 @@ def test_native_provider_delegates_documents_and_query_without_python_fallback(
     assert len(vectors) == 2
     assert all(len(vector) == DEFAULT_EMBEDDING_DIMENSIONS for vector in vectors)
     assert len(query_vector) == DEFAULT_EMBEDDING_DIMENSIONS
-    assert provider.provider_name == "FASTEMBED_LOCAL"
-    assert provider.provider_version == "5.17.4"
-    assert provider.pooling_mode == "mean"
-    assert provider.normalize is True
-    assert provider.document_input_format.endswith("+e5-passage-prefix-v1")
-
+    # Changing the serialized key invalidates existing pgvector rows.
+    assert provider.fingerprint().key() == (
+        '{"dimensions":384,"document_input_format":'
+        '"context-title-heading-content-v1+e5-passage-prefix-v1",'
+        '"model":"intfloat/multilingual-e5-small","normalize":true,'
+        '"pooling_mode":"mean","provider":"FASTEMBED_LOCAL","provider_version":"5.17.4"}'
+    )
     request = native_module.document_requests[0]
     runtime = request.get("runtime")
     request_body = request.get("request")
@@ -258,7 +275,9 @@ def test_native_provider_empty_document_batch_does_not_initialize_runtime(
     artifact_reads,
 ) -> None:
     native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
 
     assert provider.embed_documents([]) == []
     assert native_module.document_requests == []
@@ -271,22 +290,33 @@ def test_native_provider_rejects_unsupported_configuration() -> None:
 
     with pytest.raises(ValueError, match="only multilingual-e5-small"):
         NativeFastEmbedEmbeddingProvider(
+            artifact_config=_artifact_config(),
             native_module=native_module,
             model_name="unsupported-model",
+            cache_dir=None,
         )
     with pytest.raises(ValueError, match="requires 384 dimensions"):
         NativeFastEmbedEmbeddingProvider(
+            artifact_config=_artifact_config(),
             native_module=native_module,
             dimensions=DEFAULT_EMBEDDING_DIMENSIONS - 1,
+            cache_dir=None,
         )
     with pytest.raises(ValueError, match="threads must be positive"):
-        NativeFastEmbedEmbeddingProvider(native_module=native_module, threads=0)
+        NativeFastEmbedEmbeddingProvider(
+            artifact_config=_artifact_config(),
+            native_module=native_module,
+            threads=0,
+            cache_dir=None,
+        )
 
 
 def test_native_provider_rejects_document_cardinality_drift() -> None:
     native_module = _FakeNativeFastEmbedModule()
     native_module.record_count_offset = -1
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
 
     with pytest.raises(ValueError, match="unexpected record cardinality"):
         provider.embed_documents(["one", "two"])
@@ -295,7 +325,9 @@ def test_native_provider_rejects_document_cardinality_drift() -> None:
 def test_native_provider_rejects_query_dimension_drift() -> None:
     native_module = _FakeNativeFastEmbedModule()
     native_module.query_dimensions = DEFAULT_EMBEDDING_DIMENSIONS - 1
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
 
     with pytest.raises(ValueError, match="query vector has unexpected dimensions"):
         provider.embed_query("query")
@@ -305,7 +337,9 @@ def test_repeated_query_replays_cached_vector_without_leaking_caller_mutation(
     artifact_reads,
 ) -> None:
     native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
 
     first = provider.embed_query("same query")
     first[0] = 99.0
@@ -324,7 +358,9 @@ def test_bootstrap_failure_is_not_published_and_next_call_retries(
 ) -> None:
     native_module = _FakeNativeFastEmbedModule()
     native_module.bootstrap_failures = 1
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
     with pytest.raises(ValueError, match="native initialization failed"):
         provider.embed_query("first")
     assert native_module.query_calls == []
@@ -339,8 +375,12 @@ def test_bootstrap_failure_is_not_published_and_next_call_retries(
 
 def test_provider_sessions_are_independent_per_provider(artifact_reads) -> None:
     native_module = _FakeNativeFastEmbedModule()
-    first = NativeFastEmbedEmbeddingProvider(native_module=native_module)
-    second = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    first = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
+    second = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
 
     first.embed_query("first provider")
     second.embed_query("second provider")
@@ -359,7 +399,11 @@ def test_runtime_version_mismatch_fails_before_artifact_read(artifact_reads) -> 
     native_module = _FakeNativeFastEmbedModule()
     native_module.runtime_version = 1
     with pytest.raises(ValueError, match="runtime contract version"):
-        NativeFastEmbedEmbeddingProvider(native_module=native_module)
+        NativeFastEmbedEmbeddingProvider(
+            artifact_config=_artifact_config(),
+            native_module=native_module,
+            cache_dir=None,
+        )
     assert artifact_reads == []
 
 
@@ -376,7 +420,9 @@ def test_concurrent_first_uses_share_one_completed_bootstrap(artifact_reads) -> 
             return super().complete_bootstrap(*args)
 
     native_module = BlockingModule()
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
 
     def query(index: int) -> list[float]:
         callers.wait(timeout=5)
@@ -414,7 +460,9 @@ def test_artifact_acquisition_failure_closes_builder_and_retries(
         return stream(cache_dir, config, sink)
 
     native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
     monkeypatch.setattr(
         native_fastembed_embedding_provider,
         "stream_embedding_model_artifacts",
@@ -448,7 +496,9 @@ def test_stream_validation_failure_closes_buffers_without_publishing(
         raise ValueError("snapshot changed")
 
     native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
     monkeypatch.setattr(
         native_fastembed_embedding_provider,
         "stream_embedding_model_artifacts",
@@ -486,7 +536,9 @@ def test_later_reference_failure_drops_verified_onnx_preparation(
         raise ValueError("cached reference changed during read")
 
     native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(native_module=native_module)
+    provider = NativeFastEmbedEmbeddingProvider(
+        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
+    )
     monkeypatch.setattr(
         native_fastembed_embedding_provider,
         "stream_embedding_model_artifacts",
@@ -509,7 +561,7 @@ def test_later_reference_failure_drops_verified_onnx_preparation(
 
 
 @pytest.mark.parametrize(
-    "enabled,provider_name", [(False, "fastembed"), (True, "fake-test")]
+    "enabled,provider_name", [(False, "fastembed"), (True, "disabled")]
 )
 def test_inactive_native_embedding_does_not_resolve_artifact_settings(
     monkeypatch, enabled: bool, provider_name: str
@@ -534,9 +586,4 @@ def test_inactive_native_embedding_does_not_resolve_artifact_settings(
         ),
         vault_config=VaultConfig(_env_file=None, **vault_config_values()),
     )
-    provider = container.embedding_provider()
-    if enabled:
-        assert provider is not None
-        assert provider.provider_name == "FAKE_LOCAL"
-    else:
-        assert provider is None
+    assert container.embedding_provider() is None

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Annotated, Protocol
+from dataclasses import dataclass, field
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,24 +37,13 @@ class McpApiConfig(BaseSettings):
 
     @classmethod
     def from_env(cls) -> McpApiConfig:
-        """Create settings through the typed MCP settings boundary.
-
-        Returns:
-            Environment-backed MCP API client configuration.
-        """
+        """Create settings through the typed MCP settings boundary."""
         return cls()
 
     @field_validator("base_url")
     @classmethod
     def normalize_base_url(cls, value: str) -> str:
-        """Normalize the explicitly configured backend URL.
-
-        Args:
-            value: Raw backend URL string.
-
-        Returns:
-            Trimmed backend URL without a trailing slash.
-        """
+        """Normalize the explicitly configured backend URL."""
         stripped = value.strip()
         if not stripped:
             raise ValueError("Alexandria API base URL must not be blank")
@@ -63,33 +52,47 @@ class McpApiConfig(BaseSettings):
     @field_validator("timeout")
     @classmethod
     def normalize_timeout(cls, value: float) -> float:
-        """Clamp configured timeout to at least one second.
-
-        Args:
-            value: Raw timeout value in seconds.
-
-        Returns:
-            Bounded timeout value in seconds.
-        """
+        """Clamp configured timeout to at least one second."""
         return max(1.0, value)
 
 
-# protocol-contract: structural-seam
-class McpHttpAuthConfig(Protocol):
-    """Configuration surface required by the public MCP bearer-token gate."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NoAuthSettings:
+    """Explicit no-authentication MCP transport settings."""
 
-    mcp_auth_mode: McpAuthMode
-    mcp_oauth_issuer: str | None
-    mcp_oauth_audience: str | None
-    mcp_oauth_jwks_url: str | None
+    mode: Literal[McpAuthMode.NONE] = McpAuthMode.NONE
 
-    def mcp_oauth_required_scopes(self) -> tuple[str, ...]:
-        """Return normalized scopes required by the MCP resource.
 
-        Returns:
-            Ordered scopes enforced by the protected resource.
-        """
-        ...
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExternalOAuth2Settings:
+    """Validated non-null settings for external JWT/JWKS OAuth2 protection."""
+
+    mode: Literal[McpAuthMode.OAUTH2] = McpAuthMode.OAUTH2
+    issuer: str
+    audience: str
+    jwks_url: str
+    required_scopes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LocalOAuth2Settings:
+    """Validated non-null settings for self-hosted local MCP OAuth2."""
+
+    mode: Literal[McpAuthMode.LOCAL_OAUTH2] = McpAuthMode.LOCAL_OAUTH2
+    issuer: str
+    resource: str
+    approval_key: str = field(repr=False)
+    required_scopes: tuple[str, ...]
+    default_scopes: tuple[str, ...]
+    access_token_ttl_seconds: int
+    refresh_token_ttl_seconds: int
+    authorization_code_ttl_seconds: int
+    approval_ttl_seconds: int
+    pairing_code_ttl_seconds: int
+    max_approval_attempts: int
+
+
+type McpAuthSettings = NoAuthSettings | ExternalOAuth2Settings | LocalOAuth2Settings
 
 
 # protocol-contract: structural-seam
@@ -99,78 +102,9 @@ class McpProtectedResourceConfig(Protocol):
     mcp_oauth_resource: str | None
 
     def mcp_oauth_required_scopes(self) -> tuple[str, ...]:
-        """Return normalized scopes required by the MCP resource.
-
-        Returns:
-            Ordered scopes enforced by the protected resource.
-        """
+        """Return normalized scopes required by the MCP resource."""
         ...
 
     def mcp_oauth_authorization_server_urls(self) -> tuple[str, ...]:
-        """Return authorization-server URLs advertised by the MCP resource.
-
-        Returns:
-            Canonical authorization-server discovery URLs.
-        """
+        """Return authorization-server URLs advertised by the MCP resource."""
         ...
-
-
-# protocol-contract: structural-seam
-class LocalMcpOAuthRuntimeConfig(Protocol):
-    """Configuration surface required to assemble self-hosted MCP OAuth."""
-
-    mcp_oauth_issuer: str | None
-    mcp_oauth_resource: str | None
-    mcp_local_access_token_ttl_seconds: int
-    mcp_local_refresh_token_ttl_seconds: int
-    mcp_local_authorization_code_ttl_seconds: int
-    mcp_local_approval_ttl_seconds: int
-    mcp_local_pairing_code_ttl_seconds: int
-    mcp_local_max_approval_attempts: int
-
-    def mcp_local_approval_key_value(self) -> str:
-        """Return the validated local approval credential.
-
-        Returns:
-            Secret bootstrap credential for local operator approval.
-        """
-        ...
-
-    def mcp_oauth_required_scopes(self) -> tuple[str, ...]:
-        """Return normalized scopes required by the MCP resource.
-
-        Returns:
-            Ordered scopes enforced by the protected resource.
-        """
-        ...
-
-    def mcp_local_oauth_default_scopes(self) -> tuple[str, ...]:
-        """Return default scopes granted by the local authorization server.
-
-        Returns:
-            Ordered default scopes for dynamic local clients.
-        """
-        ...
-
-
-@dataclass(slots=True)
-class DefaultMcpProtectedResourceConfig:
-    """Safe metadata fallback used before application state is initialized."""
-
-    mcp_oauth_resource: str | None
-
-    def mcp_oauth_required_scopes(self) -> tuple[str, ...]:
-        """Return the repository default protected-resource scope.
-
-        Returns:
-            Minimal scope exposed before application state is initialized.
-        """
-        return ("alexandria:mcp",)
-
-    def mcp_oauth_authorization_server_urls(self) -> tuple[str, ...]:
-        """Return no authorization server when runtime config is unavailable.
-
-        Returns:
-            Empty discovery URL collection for the safe fallback state.
-        """
-        return ()

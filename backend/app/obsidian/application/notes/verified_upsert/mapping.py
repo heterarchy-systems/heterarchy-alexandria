@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_policy import (
     verified_upsert_frontmatter,
 )
@@ -91,37 +93,12 @@ class EvidenceMapper:
         request: ObsidianVerifiedUpsertRequest,
         note: ObsidianNote,
         operation: ObsidianVerifiedUpsertOperation,
-        warnings: tuple[str, ...] = (),
-        write_result_statuses: tuple[str, str, str, str] | None = None,
-        readback_verified: bool = True,
-        metadata_status: ObsidianVerifiedProjectionStatus | None = None,
-        fts_status: ObsidianVerifiedProjectionStatus | None = None,
-        graph_edge_index_status: ObsidianVerifiedProjectionStatus | None = None,
-        graph_projection_status: ObsidianVerifiedProjectionStatus | None = None,
-        storage_status: ObsidianVerifiedProjectionStatus | None = None,
-        error_code: str | None = None,
+        warnings: tuple[str, ...],
     ) -> ObsidianVerifiedUpsertResult:
-        """Map canonical note evidence into the agent-facing result contract."""
-        metadata = metadata_status or self.metadata_status(note.index_status)
-        if write_result_statuses is None:
-            fts = fts_status or (
-                ObsidianVerifiedProjectionStatus.VERIFIED
-                if metadata is ObsidianVerifiedProjectionStatus.VERIFIED
-                else ObsidianVerifiedProjectionStatus.UNKNOWN
-            )
-            graph_edge = (
-                graph_edge_index_status or ObsidianVerifiedProjectionStatus.UNKNOWN
-            )
-            graph_projection = (
-                graph_projection_status or ObsidianVerifiedProjectionStatus.UNKNOWN
-            )
-        else:
-            _, fts_raw, edge_raw, projection_raw = write_result_statuses
-            fts = fts_status or self.projection_status(fts_raw)
-            graph_edge = graph_edge_index_status or self.projection_status(edge_raw)
-            graph_projection = graph_projection_status or self.projection_status(
-                projection_raw
-            )
+        """Map a verified source readback; graph projections stay unknown."""
+        metadata = self.metadata_status(note.index_status)
+        unknown = ObsidianVerifiedProjectionStatus.UNKNOWN
+        verified = ObsidianVerifiedProjectionStatus.VERIFIED
         return ObsidianVerifiedUpsertResult(
             operation=operation,
             idempotency_key=request.idempotency_key,
@@ -130,17 +107,35 @@ class EvidenceMapper:
             canonical_path=note.relative_path,
             content_hash=note.content_hash,
             version=self.note_version(note),
-            storage_status=(
-                storage_status or ObsidianVerifiedProjectionStatus.VERIFIED
-            ),
-            readback_verified=readback_verified,
+            storage_status=verified,
+            readback_verified=True,
             metadata_status=metadata,
-            fts_status=fts,
-            vector_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-            graph_edge_index_status=graph_edge,
-            graph_projection_status=graph_projection,
+            fts_status=verified if metadata is verified else unknown,
+            vector_status=unknown,
+            graph_edge_index_status=unknown,
+            graph_projection_status=unknown,
             duplicate_safety=ObsidianVerifiedDuplicateSafety.VERIFIED,
             warnings=warnings,
+            error_code=None,
+        )
+
+    def projection_failed(
+        self,
+        result: ObsidianVerifiedUpsertResult,
+        error_code: str,
+        storage_status: ObsidianVerifiedProjectionStatus,
+        readback_verified: bool,
+    ) -> ObsidianVerifiedUpsertResult:
+        """Withdraw projection evidence after a projection write or commit failed."""
+        unknown = ObsidianVerifiedProjectionStatus.UNKNOWN
+        return replace(
+            result,
+            storage_status=storage_status,
+            readback_verified=readback_verified,
+            metadata_status=unknown,
+            fts_status=unknown,
+            graph_edge_index_status=unknown,
+            graph_projection_status=unknown,
             error_code=error_code,
         )
 
@@ -170,4 +165,5 @@ def build_write_command(
         write_mode=ObsidianWriteMode.UPSERT,
         match_by=ObsidianWriteMatchBy.PATH,
         frontmatter_mode=ObsidianFrontmatterMode.MERGE,
+        provided_fields=None,
     )

@@ -1,4 +1,4 @@
-"""Recall filter reconstruction and ±1 sibling-chunk stitching for Context Briefs."""
+"""Sibling-chunk stitching (±1) for Context Briefs."""
 
 from __future__ import annotations
 
@@ -6,19 +6,9 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import replace
 
-from app.memory.domain.contracts.context_recall_contracts import (
-    ContextRecallFilter,
-    project_less_scope_boundary,
-    validated_scope_identity,
-)
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
     ContextSearchMatch,
-)
-from app.memory.domain.event_enum.context_enums import (
-    ContextKind,
-    ContextRecallLifecycleStatus,
-    ContextScope,
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextStitchCandidateInput,
@@ -27,76 +17,6 @@ from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider i
 from app.memory.domain.repositories.contexts.context_sibling_chunk_reader import (
     ContextChunkNeighbors,
 )
-from app.shared.types.types_convert_utils import enum_value
-
-
-def build_brief_recall_filter(
-    *,
-    limit: int,
-    project: str | None,
-    kind: ContextKind | None,
-    include_scopes: Sequence[ContextScope] | None,
-    workspace_id: str | None,
-    agent_id: str | None,
-    user_id: str | None,
-    session_id: str | None,
-    include_lifecycle_statuses: Sequence[ContextRecallLifecycleStatus] | None,
-) -> ContextRecallFilter:
-    """Reconstruct the validated recall filter matching ``ContextSearchExecutor``.
-
-    Args:
-        limit: Maximum matches requested.
-        project: Optional project scope filter.
-        kind: Optional Context kind filter.
-        include_scopes: Optional scope filters.
-        workspace_id: Optional workspace identifier.
-        agent_id: Optional agent identifier.
-        user_id: Optional user identifier.
-        session_id: Optional session identifier.
-        include_lifecycle_statuses: Optional administrative lifecycle filter.
-
-    Returns:
-        Validated Context recall filter for sibling-chunk queries.
-    """
-    resolved_kind = (
-        enum_value(value=kind, enum_type=ContextKind, field_name="kind")
-        if kind is not None
-        else None
-    )
-    resolved_scopes = [
-        enum_value(value=scope, enum_type=ContextScope, field_name="include_scopes")
-        for scope in (include_scopes or ())
-    ]
-    if not resolved_scopes:
-        resolved_scopes = [ContextScope.PROJECT, ContextScope.GLOBAL]
-    resolved_lifecycle: tuple[ContextRecallLifecycleStatus, ...] | None = None
-    if include_lifecycle_statuses:
-        resolved_lifecycle = tuple(
-            enum_value(
-                value=status,
-                enum_type=ContextRecallLifecycleStatus,
-                field_name="include_lifecycle_statuses",
-            )
-            for status in include_lifecycle_statuses
-        )
-    scope_filter = project_less_scope_boundary(
-        resolved_scopes,
-        project,
-        lambda scopes: validated_scope_identity(
-            include_scopes=scopes,
-            project=project,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
-            user_id=user_id,
-            session_id=session_id,
-        ),
-    )
-    return ContextRecallFilter(
-        limit=limit,
-        kind=resolved_kind,
-        scope_identity=scope_filter,
-        lifecycle_statuses=resolved_lifecycle,
-    )
 
 
 def apply_brief_stitching(
@@ -111,12 +31,9 @@ def apply_brief_stitching(
     """Plan and assemble ±1 stitched chunks for unsuppressed brief candidates.
 
     Args:
-        selected: Ranked seed matches chosen for brief assembly.
         neighbors_by_chunk_id: Adjacent ±1 chunks keyed by seed chunk ID.
         previously_delivered: Prior ``(context_id, content_hash)`` deliveries.
-        retrieval_kernel_provider: Rust retrieval kernel planning stitched chunks.
         byte_budget: Maximum UTF-8 byte budget for the brief.
-        record_budget: Maximum context entry budget for the brief.
 
     Returns:
         Updated matches with stitched chunks and per-context valid hash sets.

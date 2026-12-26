@@ -25,14 +25,7 @@ _BLOCKING_CONTRADICTION_PATTERNS = (
 def missing_ref_reasons(
     source_refs: tuple[MemoryCompactSourceRef, ...],
 ) -> tuple[str, ...]:
-    """Identify missing, incomplete, or broken source reference declarations.
-
-    Args:
-        source_refs: Declared source references on the compact.
-
-    Returns:
-        Tuple of missing or broken source-reference reason codes.
-    """
+    """Identify missing, incomplete, or broken source reference declarations."""
     if not source_refs:
         return ("source_refs_missing",)
     reasons: list[str] = []
@@ -53,15 +46,7 @@ def unlinked_source_refs(
     evidence_summary: str,
     source_refs: tuple[MemoryCompactSourceRef, ...],
 ) -> tuple[str, ...]:
-    """Find declared source references that are not cited in the evidence summary.
-
-    Args:
-        evidence_summary: Extracted Markdown text of the Evidence Summary section.
-        source_refs: Declared source references on the compact.
-
-    Returns:
-        Tuple of unlinked source-reference reason codes.
-    """
+    """Find declared source references that are not cited in the evidence summary."""
     normalized_summary = evidence_summary.lower()
     reasons: list[str] = []
     for source_ref in source_refs:
@@ -79,15 +64,7 @@ def stale_reasons(
     source_refs: tuple[MemoryCompactSourceRef, ...],
     source_observations: tuple[MemoryCompactSourceObservation, ...],
 ) -> tuple[str, ...]:
-    """Compare declared source hashes against current source observations.
-
-    Args:
-        source_refs: Declared source references on the compact.
-        source_observations: Current canonical source observations.
-
-    Returns:
-        Tuple of staleness or unavailability reason codes.
-    """
+    """Compare declared source hashes against current source observations."""
     observations = {
         (observation.source_id, observation.detail_path): observation
         for observation in source_observations
@@ -98,8 +75,7 @@ def stale_reasons(
         if observation is None:
             observation = observations.get((source_ref.source_id, None))
         if observation is not None and not observation.available:
-            reason = observation.unavailable_reason or "source_unavailable"
-            reasons.append(f"source_unavailable:{source_ref.source_id}:{reason}")
+            reasons.append("source_unavailable")
             continue
         if (
             observation is not None
@@ -118,14 +94,7 @@ def stale_reasons(
 
 
 def contradictions(markdown_body: str) -> tuple[str, ...]:
-    """Detect blocking contradiction markers in the compact Markdown body.
-
-    Args:
-        markdown_body: Full Markdown body of the compact under review.
-
-    Returns:
-        Tuple of normalized contradiction marker codes found in the body.
-    """
+    """Detect blocking contradiction markers in the compact Markdown body."""
     body = markdown_body.lower()
     return tuple(
         pattern.replace(" ", "_")
@@ -144,14 +113,7 @@ def recommended_actions(
     """Derive deterministic remediation or promotion actions from review findings.
 
     Args:
-        verdict: Computed review verdict for the compact.
-        scores: Rubric item score breakdown.
         missing_refs: Missing or incomplete source reference reasons.
-        stale_reasons: Source hash mismatch or unavailability reasons.
-        contradictions: Blocking contradiction markers found in the body.
-
-    Returns:
-        Tuple of recommended next action codes.
     """
     actions: list[str] = []
     if missing_refs:

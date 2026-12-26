@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy import (
     DDL,
     JSON,
+    CheckConstraint,
     Computed,
     Float,
     ForeignKey,
@@ -133,6 +134,7 @@ class ObsidianFileORM(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     modified_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    revision_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     indexed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     search_document: Mapped[str] = deferred(
         mapped_column(
@@ -194,6 +196,25 @@ class ObsidianFileORM(Base):
     __table_args__ = (
         UniqueConstraint("relative_path", name="uq_obsidian_files_path"),
         Index(
+            "ix_context_content_owner", "content_hash", "recall_scope", "recall_project"
+        ),
+        Index("ix_obsidian_files_title", "title"),
+        Index(
+            "ix_obsidian_files_date",
+            sql_text("(frontmatter_json ->> 'date')"),
+            postgresql_using="hash",
+        ),
+        Index(
+            "ix_obsidian_files_week",
+            sql_text("(frontmatter_json ->> 'week')"),
+            postgresql_using="hash",
+        ),
+        Index(
+            "ix_obsidian_files_entity",
+            sql_text("btrim(frontmatter_json ->> 'entity')"),
+            postgresql_using="hash",
+        ),
+        Index(
             "ix_obsidian_files_search_document",
             "search_document",
             postgresql_using="gin",
@@ -211,6 +232,24 @@ class ObsidianFileORM(Base):
             "recall_project",
         ),
     )
+
+
+class ObsidianContextRevisionORM(Base):
+    """Prior dated Context data with the server-observed half-open interval."""
+
+    __tablename__ = "obsidian_context_revisions"
+    __table_args__ = (
+        CheckConstraint("seen_at < replaced_at", name="ck_context_revision_window"),
+    )
+
+    note_id: Mapped[str] = mapped_column(
+        String(255),
+        ForeignKey("obsidian_files.note_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
+    replaced_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    snapshot: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class ObsidianChunkORM(Base):

@@ -67,8 +67,12 @@ class ContextRecallFilter:
     lifecycle_statuses: tuple[ContextRecallLifecycleStatus, ...] | None
     # Daily temporal compacts summarize everything, so they flood unrelated recall.
     include_daily_compacts: bool = False
-    created_after: datetime | None = None
-    created_before: datetime | None = None
+    created_after: datetime | None
+    created_before: datetime | None
+    report_period: str | None = None
+    include_vector_candidates: bool = False
+    known_at: datetime | None = None
+    entity: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,8 +81,9 @@ class ContextFtsRecall:
 
     query: str
     recall_filter: ContextRecallFilter
-    original_query: str | None = None
+    original_query: str | None
     queries: tuple[str, ...] = ()
+    title_only: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -103,15 +108,7 @@ def validated_scope_identity(
     """Validate required identities and return one recall scope boundary.
 
     Args:
-        include_scopes: Requested recall lanes.
-        project: Project identity.
         workspace_id: Workspace identity, or None for the no-workspace lane.
-        agent_id: Agent identity.
-        user_id: User identity.
-        session_id: Session identity.
-
-    Returns:
-        Validated scope and identity boundary.
     """
     if not include_scopes:
         raise ValueError("include_scopes must not be empty")
@@ -146,14 +143,6 @@ def project_less_scope_boundary(
 
     Identity validation requires a project for PROJECT, so a project-less
     boundary is validated without it and PROJECT is restored afterwards.
-
-    Args:
-        include_scopes: Requested recall scopes.
-        project: Optional project identity.
-        build: Validating identity builder for a scope tuple.
-
-    Returns:
-        Validated scope boundary.
     """
     scopes = tuple(dict.fromkeys(include_scopes))
     if project is not None or ContextScope.PROJECT not in scopes:

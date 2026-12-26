@@ -29,7 +29,8 @@ from pydantic import BaseModel
 
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
-from app.platform.config.mcp_config import McpApiConfig
+from app.mcp_server.tools.mcp_backend_gateway import HttpMcpBackendGateway
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.shared.serialization.orjson_codec import dumps_json
 from app.shared.types.extra_types import JSONValue
 
@@ -41,14 +42,7 @@ _DATE_PATTERN_MARKERS = (r"\d{4}", r"\d{2}", r"\d{2}")
 def _stub_client(
     response_payload: JSONValue,
 ) -> tuple[AlexandriaApiClient, list[JSONValue]]:
-    """Build one backend client that records request payloads.
-
-    Args:
-        response_payload: JSON payload returned for every backend call.
-
-    Returns:
-        Client and the list of recorded request payloads.
-    """
+    """Build one backend client that records request payloads."""
 
     recorded: list[JSONValue] = []
 
@@ -66,12 +60,6 @@ def _stub_client(
 
 def _synthetic_string(schema: dict[str, Any]) -> str:
     """Synthesize one minimal string satisfying the schema constraints.
-
-    Args:
-        schema: Advertised JSON-schema string constraints.
-
-    Returns:
-        Minimal legal string value.
 
     Raises:
         AssertionError: When the constraint vocabulary is unknown, so new
@@ -91,13 +79,6 @@ def _synthetic_string(schema: dict[str, Any]) -> str:
 
 def _generate_value(schema: dict[str, Any], root: dict[str, Any]) -> JSONValue:
     """Synthesize one minimal legal value for one advertised JSON schema node.
-
-    Args:
-        schema: JSON-schema node to satisfy.
-        root: Root schema used to resolve local references.
-
-    Returns:
-        Minimal legal JSON value.
 
     Raises:
         AssertionError: When the node cannot be synthesized, so a new advertised
@@ -172,14 +153,7 @@ def _generate_value(schema: dict[str, Any], root: dict[str, Any]) -> JSONValue:
 
 
 def _minimal_request(tool_parameters: dict[str, Any]) -> dict[str, Any]:
-    """Synthesize one minimal legal request for one advertised tool schema.
-
-    Args:
-        tool_parameters: Advertised tool input schema.
-
-    Returns:
-        Minimal legal JSON request arguments.
-    """
+    """Synthesize one minimal legal request for one advertised tool schema."""
     generated = _generate_value(tool_parameters, tool_parameters)
     assert isinstance(generated, dict)
     return generated
@@ -189,7 +163,6 @@ def _assert_json_primitives(value: JSONValue, path: str = "$") -> None:
     """Assert that one emitted value contains only JSON primitives.
 
     Args:
-        value: Emitted structured-content value.
         path: Location used in failure messages.
     """
     if value is None or isinstance(value, str | int | float | bool):
@@ -207,23 +180,12 @@ def _assert_json_primitives(value: JSONValue, path: str = "$") -> None:
 
 
 def _run_tool(tool: Any, arguments: dict[str, Any]) -> Any:
-    """Run one registered tool through the framework production path.
-
-    Args:
-        tool: Framework tool object.
-        arguments: Raw decoded JSON arguments.
-
-    Returns:
-        CallToolResult produced by the framework conversion.
-    """
+    """Run one registered tool through the framework production path."""
     return asyncio.run(tool.run(dict(arguments), None, convert_result=True))
 
 
 def _declares_typed_response(tool: Any) -> bool:
     """Return whether one tool declares a typed response schema.
-
-    Args:
-        tool: Framework tool object.
 
     Returns:
         True when the return annotation names Pydantic response models, as
@@ -241,7 +203,9 @@ def _declares_typed_response(tool: Any) -> bool:
 def test_every_mcp_tool_consumes_its_advertised_json_request() -> None:
     """Every registered tool must accept a minimal legal JSON request."""
     client, _ = _stub_client({"ok": True})
-    server = build_mcp_server(client=client)
+    server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(client), local_oauth_runtime=None
+    )
     failures: list[str] = []
     for tool in server._tool_manager.list_tools():
         try:
@@ -256,7 +220,9 @@ def test_every_mcp_tool_consumes_its_advertised_json_request() -> None:
 def test_every_typed_mcp_tool_emits_schema_valid_json() -> None:
     """Every typed tool must emit JSON valid against its advertised schema."""
     probe_client, _ = _stub_client({"ok": True})
-    probe_server = build_mcp_server(client=probe_client)
+    probe_server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(probe_client), local_oauth_runtime=None
+    )
     typed_output_schemas = {
         tool.name: tool.output_schema
         for tool in probe_server._tool_manager.list_tools()
@@ -274,7 +240,9 @@ def test_every_typed_mcp_tool_emits_schema_valid_json() -> None:
             )
             response_payload = _generate_value(backend_schema, output_schema)
             client, _ = _stub_client(response_payload)
-            server = build_mcp_server(client=client)
+            server = build_mcp_server(
+                gateway=HttpMcpBackendGateway(client), local_oauth_runtime=None
+            )
             tool = server._tool_manager.get_tool(name)
             assert tool is not None
             result = _run_tool(tool, _minimal_request(tool.parameters))
@@ -293,7 +261,9 @@ def test_every_typed_mcp_tool_emits_schema_valid_json() -> None:
 def test_recall_golden_fixture_with_unavailable_provenance() -> None:
     """AUTO recall must pass with omitted unavailable provenance evidence."""
     probe_client, _ = _stub_client({"ok": True})
-    probe_server = build_mcp_server(client=probe_client)
+    probe_server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(probe_client), local_oauth_runtime=None
+    )
     probe_tool = probe_server._tool_manager.get_tool("alexandria_recall")
     assert probe_tool is not None
     backend_response = _generate_value(
@@ -304,7 +274,9 @@ def test_recall_golden_fixture_with_unavailable_provenance() -> None:
         _generate_value(matches_schema["items"], probe_tool.output_schema)
     ]
     client, recorded = _stub_client(backend_response)
-    server = build_mcp_server(client=client)
+    server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(client), local_oauth_runtime=None
+    )
     tool = server._tool_manager.get_tool("alexandria_recall")
     assert tool is not None
     result = _run_tool(
@@ -329,14 +301,18 @@ def test_recall_golden_fixture_with_unavailable_provenance() -> None:
 def test_verified_upsert_golden_fixture_and_same_key_replay() -> None:
     """String alexandria_type writes must work and replay identically."""
     probe_client, _ = _stub_client({"ok": True})
-    probe_server = build_mcp_server(client=probe_client)
+    probe_server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(probe_client), local_oauth_runtime=None
+    )
     probe_tool = probe_server._tool_manager.get_tool("alexandria_verified_upsert")
     assert probe_tool is not None
     backend_response = _generate_value(
         probe_tool.output_schema, probe_tool.output_schema
     )
     client, recorded = _stub_client(backend_response)
-    server = build_mcp_server(client=client)
+    server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(client), local_oauth_runtime=None
+    )
     tool = server._tool_manager.get_tool("alexandria_verified_upsert")
     assert tool is not None
     arguments = {
@@ -366,7 +342,9 @@ def test_verified_upsert_golden_fixture_and_same_key_replay() -> None:
 def test_invalid_alexandria_type_rejected_at_boundary() -> None:
     """Unknown alexandria_type strings stay rejected before the gateway."""
     client, _ = _stub_client({"ok": True})
-    server = build_mcp_server(client=client)
+    server = build_mcp_server(
+        gateway=HttpMcpBackendGateway(client), local_oauth_runtime=None
+    )
     tool = server._tool_manager.get_tool("alexandria_verified_upsert")
     assert tool is not None
     arguments = {

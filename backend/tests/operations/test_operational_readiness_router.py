@@ -7,13 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
-import pytest
 from dependency_injector import providers
 from fastapi.testclient import TestClient
 from tests.config_test_data import application_container
 from tests.operations.operational_readiness_fakes import HealthyGraphProjectionService
 
-from app.main import app as default_app, create_app
+from app.main import app as default_app
+from app.main import create_app
 from app.memory.domain.entities.context_read_models import (
     ContextEmbeddingSourceStatus,
     RagDependencyHealth,
@@ -33,13 +33,6 @@ from app.operations.interface.routers.operational_readiness_router import (
     operational_readiness,
 )
 from app.shared.infrastructure.database import Database
-
-_ROUTER_PACKAGES = [
-    "app.connections.interface.routers",
-    "app.memory.interface.routers",
-    "app.obsidian.interface.routers",
-    "app.operations.interface.routers",
-]
 
 
 class _FakeContextMaintenanceService:
@@ -101,9 +94,7 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
     async def scenario() -> dict[str, object]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             service = OperationalReadinessService(
                 database=database,
@@ -171,18 +162,9 @@ def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) ->
 
 def test_fastapi_resolves_readiness_dependencies(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """FastAPI requests must never leak dependency-injector Provide markers."""
 
-    database_url = os.environ["DATABASE_URL"]
-    database = Database(
-        database_url=database_url,
-        create_schema=True,
-    )
-    anyio.run(database.initialize)
-    anyio.run(database.shutdown)
-    monkeypatch.setenv("DATABASE_URL", database_url)
     app = create_app(
         application_container(
             obsidian_vault_path=str(tmp_path / "vault"),
@@ -206,11 +188,13 @@ def test_fastapi_resolves_readiness_dependencies(
                     )
                 )
             ),
-            TestClient(app, raise_server_exceptions=False) as client,
+            TestClient(
+                app, base_url="http://localhost", raise_server_exceptions=False
+            ) as client,
         ):
             readiness_response = client.get("/operations/readiness")
     finally:
-        default_app.state.container.wire(packages=_ROUTER_PACKAGES)
+        default_app.state.container.wire()
 
     assert readiness_response.status_code == 200
     assert "reconciliation" not in readiness_response.json()

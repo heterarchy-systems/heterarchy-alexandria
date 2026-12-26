@@ -8,9 +8,8 @@ from app.memory.application.retrieval.context_retrieval_metadata import (
     canonical_context_id,
 )
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
+from app.memory.domain.types.context_payload_types import MAX_CONTEXTS_PER_BRIEF
 from app.shared.types.extra_types import JSONValue
-
-MAX_CONTEXTS_PER_PACK = 10
 
 _PACK_LIFECYCLE_STATUSES = frozenset({"active", "current"})
 
@@ -20,11 +19,8 @@ def select_pack_matches(
 ) -> list[ContextSearchMatch]:
     """Deduplicate active retrieval matches by canonical context in input order.
 
-    Args:
-        matches: Candidate context search matches in upstream rank order.
-
     Returns:
-        Up to MAX_CONTEXTS_PER_PACK eligible matches preserving input order.
+        Up to MAX_CONTEXTS_PER_BRIEF eligible matches preserving input order.
     """
     selected: list[ContextSearchMatch] = []
     seen_context_keys: set[str] = set()
@@ -41,16 +37,13 @@ def select_pack_matches(
             continue
         seen_context_keys.add(context_key)
         selected.append(match)
-        if len(selected) >= MAX_CONTEXTS_PER_PACK:
+        if len(selected) >= MAX_CONTEXTS_PER_BRIEF:
             break
     return selected
 
 
 def evidence_references(matches: list[ContextSearchMatch]) -> list[str]:
     """Collect deduplicated artifact, provenance, and graph evidence references.
-
-    Args:
-        matches: Selected context search matches.
 
     Returns:
         Up to 20 deduplicated and length-bounded evidence reference strings.
@@ -71,29 +64,14 @@ def evidence_references(matches: list[ContextSearchMatch]) -> list[str]:
 
 
 def _reference_values(value: JSONValue | None) -> list[str]:
-    """Extract non-empty string items from a metadata reference sequence.
-
-    Args:
-        value: Raw metadata field value.
-
-    Returns:
-        List of non-empty string references.
-    """
+    """Extract non-empty string items from a metadata reference sequence."""
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return []
     return [item for item in value if isinstance(item, str) and item.strip()]
 
 
 def _trim_text(value: str, limit: int) -> str:
-    """Truncate text to at most limit characters with an ellipsis suffix.
-
-    Args:
-        value: Input string to bound.
-        limit: Maximum character length.
-
-    Returns:
-        Original or truncated string within the character limit.
-    """
+    """Truncate text to at most limit characters with an ellipsis suffix."""
     if limit <= 0:
         return ""
     if len(value) <= limit:

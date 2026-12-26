@@ -30,23 +30,16 @@ def authoritative_note_from_path(
     vault_path: Path,
     relative_path: str,
     alexandria_root: str,
-    indexed: ObsidianNote | None = None,
+    indexed: ObsidianNote | None,
     *,
-    expected_note_id: str | None = None,
-    index_error: str | None = None,
+    expected_note_id: str | None,
+    index_error: str | None,
 ) -> ObsidianNote:
     """Reload one managed note from canonical Markdown.
 
     Args:
         vault_path: Absolute Obsidian vault root.
-        relative_path: Vault-relative Markdown path.
-        alexandria_root: Managed Alexandria folder inside the vault.
-        indexed: Optional PostgreSQL index row used for projection metadata.
         expected_note_id: Optional stable id that source frontmatter must match.
-        index_error: Optional diagnostic explaining unavailable index metadata.
-
-    Returns:
-        Authoritative note body/frontmatter loaded from Markdown.
     """
     safe_path = _validated_source_path(
         vault_path=vault_path,
@@ -60,6 +53,7 @@ def authoritative_note_from_path(
         payload = note_snapshot_payload_from_path(
             absolute,
             relative_path,
+            max_source_bytes=None,
         )
     except (OSError, UnicodeError) as exc:
         raise ObsidianValidationError("SOURCE_READ_FAILED") from exc
@@ -81,10 +75,10 @@ async def authoritative_note_from_path_async(
     vault_path: Path,
     relative_path: str,
     alexandria_root: str,
-    indexed: ObsidianNote | None = None,
+    indexed: ObsidianNote | None,
     *,
-    expected_note_id: str | None = None,
-    index_error: str | None = None,
+    expected_note_id: str | None,
+    index_error: str | None,
 ) -> ObsidianNote:
     """Reload canonical Markdown through the bounded framework thread lane."""
     loader = partial(
@@ -120,10 +114,6 @@ def source_matches_hash(
 
     Args:
         vault_path: Absolute Obsidian vault root.
-        relative_path: Vault-relative Markdown path.
-        alexandria_root: Managed Alexandria folder inside the vault.
-        source_hash: Rust-computed hash of the previously parsed source text.
-        max_source_bytes: Previously observed source size bounding this fast read.
 
     Returns:
         Whether the source text still matches ``source_hash``; the read buffer
@@ -148,9 +138,9 @@ def source_matches_hash(
 def authoritative_note_from_index(
     payload: ObsidianNoteIndex,
     *,
-    indexed: ObsidianNote | None = None,
-    expected_note_id: str | None = None,
-    index_error: str | None = None,
+    indexed: ObsidianNote | None,
+    expected_note_id: str | None,
+    index_error: str | None,
 ) -> ObsidianNote:
     """Map one already-parsed source payload into a truthful read model.
 
@@ -174,6 +164,13 @@ def authoritative_note_from_index(
         index_status = ObsidianIndexStatus.STALE
         indexed_at = indexed.indexed_at
         error_message = "INDEX_CONTENT_STALE"
+    elif (
+        indexed is not None
+        and indexed.source_hash
+        and indexed.source_hash != payload.source_hash
+    ):
+        index_status = ObsidianIndexStatus.STALE
+        error_message = "INDEX_SOURCE_STALE"
     elif indexed is not None and indexed.frontmatter != payload.frontmatter:
         index_status = ObsidianIndexStatus.STALE
         indexed_at = indexed.indexed_at
@@ -198,6 +195,11 @@ def authoritative_note_from_index(
         modified_at=payload.modified_at,
         indexed_at=indexed_at,
         source_hash=payload.source_hash,
+        revision_seen_at=(
+            indexed.revision_seen_at
+            if indexed is not None and indexed.source_hash == payload.source_hash
+            else None
+        ),
     )
 
 

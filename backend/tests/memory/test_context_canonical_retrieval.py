@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import shutil
-import sysconfig
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import ModuleType
-from typing import cast
 
 import anyio
 import pytest
@@ -20,30 +15,38 @@ from tests.memory.context_embedding_test_providers import (
     KeywordEmbeddingProvider,
     unit_vector,
 )
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
-)
 from tests.memory.context_services import create_context_services
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
+from app.memory.application.contexts.records.context_search_service import (
+    ContextSearchService,
+)
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
-from app.memory.domain.entities.context_read_models import ContextEmbeddingSourceStatus
+from app.memory.domain.entities.context_read_models import (
+    ContextEmbeddingSourceStatus,
+    ContextPack,
+)
 from app.memory.domain.event_enum.context_enums import (
     ContextScope,
     RagHealthState,
     RagStrategy,
 )
-from app.memory.infrastructure.providers.native_context_retrieval_kernel_provider import (
-    NativeContextRetrievalKernelProvider,
-    NativeRetrievalKernelModule,
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
 )
 from app.shared.infrastructure.database import Database
 from app.shared.types.extra_types import JSONObject
+
+_FIXED_STRATEGIES = (
+    RagStrategy.FTS_ONLY,
+    RagStrategy.VECTOR_ONLY,
+    RagStrategy.HYBRID,
+)
 
 
 class NativeQualityEmbeddingProvider(EmbeddingProvider):
@@ -80,42 +83,43 @@ class NativeQualityEmbeddingProvider(EmbeddingProvider):
         return unit_vector(2)
 
 
-def _real_native_retrieval_kernel_provider(
-    temporary_directory: Path,
-) -> NativeContextRetrievalKernelProvider:
-    configured = os.environ.get("HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY")
-    if configured is None or not configured.strip():
-        pytest.skip("real native extension path is not configured")
-    library = Path(configured).resolve()
-    if not library.is_file():
-        raise AssertionError(f"native extension artifact is missing: {library}")
-    suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    if not isinstance(suffix, str) or not suffix:
-        raise AssertionError("Python EXT_SUFFIX is unavailable")
-    destination = temporary_directory / f"heterarchy_alexandria_native{suffix}"
-    shutil.copy2(library, destination)
-    specification = importlib.util.spec_from_file_location(
-        "heterarchy_alexandria_native", destination
-    )
-    if specification is None or specification.loader is None:
-        raise AssertionError(f"unable to load native extension from {destination}")
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-    if not isinstance(module, ModuleType):
-        raise AssertionError("native extension loader returned an invalid module")
-    native_module = cast(NativeRetrievalKernelModule, module)
-    assert native_module.compute_contract_version() == 1
-    return NativeContextRetrievalKernelProvider(native_module)
-
-
 @asynccontextmanager
 async def _temporary_database() -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
+    database = Database(database_url=os.environ["DATABASE_URL"])
     try:
         yield database
     finally:
         await database.shutdown()
+
+
+async def _search(
+    retrieval: ContextSearchService,
+    *,
+    query: str,
+    strategy: RagStrategy,
+    limit: int,
+    project: str | None = None,
+    include_scopes: list[ContextScope] | None = None,
+    workspace_id: str | None = None,
+    agent_id: str | None = None,
+) -> ContextPack:
+    """Search with every filter this module does not exercise switched off."""
+    return await retrieval.search(
+        query=query,
+        strategy=strategy,
+        limit=limit,
+        project=project,
+        kind=None,
+        include_scopes=include_scopes,
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        user_id=None,
+        session_id=None,
+        include_lifecycle_statuses=None,
+        prefer_memory_functions=None,
+        created_after=None,
+        created_before=None,
+    )
 
 
 def test_hybrid_retrieval_degrades_to_fts_only_when_vector_provider_is_unavailable(
@@ -127,7 +131,7 @@ def test_hybrid_retrieval_degrades_to_fts_only_when_vector_provider_is_unavailab
         async with _temporary_database() as database, database.session() as session:
             service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
             )
             await seed_obsidian_context(
                 session,
@@ -142,13 +146,29 @@ def test_hybrid_retrieval_degrades_to_fts_only_when_vector_provider_is_unavailab
             )
 
             health = service.embedding.health()
-            pack = await service.retrieval.search(
-                query="vectors degrade", strategy=RagStrategy.HYBRID, limit=2
+            pack = await _search(
+                service.retrieval,
+                query="vectors degrade",
+                strategy=RagStrategy.HYBRID,
+                limit=2,
             )
-            vector_only_pack = await service.retrieval.search(
-                query="vectors degrade", strategy=RagStrategy.VECTOR_ONLY, limit=2
+            vector_only_pack = await _search(
+                service.retrieval,
+                query="vectors degrade",
+                strategy=RagStrategy.VECTOR_ONLY,
+                limit=2,
             )
 
+            auto = await _search(
+                service.retrieval,
+                query="vectors degrade",
+                strategy=RagStrategy.AUTO,
+                limit=2,
+            )
+        assert auto.effective_strategy is RagStrategy.FTS_ONLY
+        assert [m.context.id for m in auto.matches] == [
+            m.context.id for m in pack.matches
+        ]
         assert health.default_strategy is RagStrategy.FTS_ONLY
         assert health.vector.value == "DISABLED"
         assert pack.effective_strategy is RagStrategy.FTS_ONLY
@@ -160,17 +180,13 @@ def test_hybrid_retrieval_degrades_to_fts_only_when_vector_provider_is_unavailab
     anyio.run(scenario)
 
 
-def test_native_hybrid_fusion_matches_python_authority_on_real_postgresql_retrieval(
+def test_hybrid_fusion_ranks_the_expected_context_first(
     tmp_path: Path,
 ) -> None:
     """Real PyO3 fusion must preserve PostgreSQL FTS/pgvector retrieval quality."""
 
-    async def scenario() -> tuple[
-        list[tuple[str, list[str]]], list[tuple[str, list[str]]]
-    ]:
+    async def scenario() -> None:
         async with _temporary_database() as database, database.session() as session:
-            embedding_provider = NativeQualityEmbeddingProvider()
-            native_provider = _real_native_retrieval_kernel_provider(tmp_path)
             notes = {
                 "dual": (
                     "Dual target",
@@ -195,65 +211,25 @@ def test_native_hybrid_fusion_matches_python_authority_on_real_postgresql_retrie
                 )
                 for note_id, (title, body) in notes.items()
             }
-            python_service = create_context_services(
+            service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
-                embedding_provider=embedding_provider,
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
+                embedding_provider=NativeQualityEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
-            native_service = create_context_services(
-                session=session,
-                embedding_provider=embedding_provider,
-                vector_retrieval_enabled=True,
-                retrieval_kernel_provider=native_provider,
-            )
-            await python_service.maintenance.reindex_embeddings(limit=20, force=True)
+            await service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
-
-            cases = (
+            for query, expected_id in (
                 ("needle", ids["dual"]),
                 ("semantic-alias", ids["dual"]),
                 ("lexicalkey", ids["lexical"]),
-            )
-            python_results: list[tuple[str, list[str]]] = []
-            native_results: list[tuple[str, list[str]]] = []
-            for query, expected_id in cases:
-                python_pack = await python_service.retrieval.search(
-                    query=query, strategy=RagStrategy.HYBRID, limit=3
+            ):
+                pack = await _search(
+                    service.retrieval, query=query, strategy=RagStrategy.HYBRID, limit=3
                 )
-                native_pack = await native_service.retrieval.search(
-                    query=query, strategy=RagStrategy.HYBRID, limit=3
-                )
-                python_ids = [match.context.id for match in python_pack.matches]
-                native_ids = [match.context.id for match in native_pack.matches]
-                assert python_ids[0] == expected_id
-                assert native_ids[0] == expected_id
-                assert [
-                    (
-                        match.context.id,
-                        match.score,
-                        match.fts_score,
-                        match.vector_score,
-                        match.why_retrieved,
-                    )
-                    for match in native_pack.matches
-                ] == [
-                    (
-                        match.context.id,
-                        match.score,
-                        match.fts_score,
-                        match.vector_score,
-                        match.why_retrieved,
-                    )
-                    for match in python_pack.matches
-                ]
-                python_results.append((query, python_ids))
-                native_results.append((query, native_ids))
-            return python_results, native_results
+                assert pack.matches[0].context.id == expected_id
 
-    python_results, native_results = anyio.run(scenario)
-
-    assert native_results == python_results
+    anyio.run(scenario)
 
 
 def test_concurrent_agents_preserve_scope_isolation_across_all_strategies(
@@ -279,7 +255,7 @@ def test_concurrent_agents_preserve_scope_isolation_across_all_strategies(
                 }
                 seeding = create_context_services(
                     session=seed_session,
-                    retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                    retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                     embedding_provider=KeywordEmbeddingProvider(),
                     vector_retrieval_enabled=True,
                 )
@@ -292,11 +268,12 @@ def test_concurrent_agents_preserve_scope_isolation_across_all_strategies(
                 async with database.session() as query_session:
                     service = create_context_services(
                         session=query_session,
-                        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                         embedding_provider=KeywordEmbeddingProvider(),
                         vector_retrieval_enabled=True,
                     )
-                    pack = await service.retrieval.search(
+                    pack = await _search(
+                        service.retrieval,
                         query="concurrent-scope-token",
                         strategy=strategy,
                         limit=10,
@@ -310,7 +287,7 @@ def test_concurrent_agents_preserve_scope_isolation_across_all_strategies(
 
             async with anyio.create_task_group() as task_group:
                 for agent_id in expected:
-                    for strategy in RagStrategy.fixed():
+                    for strategy in _FIXED_STRATEGIES:
                         task_group.start_soon(recall, agent_id, strategy)
         return {
             agent_id: [matches - {expected[agent_id]} for matches in observed]
@@ -338,7 +315,7 @@ def test_recall_isolates_no_workspace_and_named_workspaces(tmp_path: Path) -> No
             provider = KeywordEmbeddingProvider()
             service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 embedding_provider=provider,
                 vector_retrieval_enabled=True,
             )
@@ -358,9 +335,10 @@ def test_recall_isolates_no_workspace_and_named_workspaces(tmp_path: Path) -> No
             await session.commit()
 
             results: dict[tuple[RagStrategy, str | None], set[str]] = {}
-            for strategy in RagStrategy.fixed():
+            for strategy in _FIXED_STRATEGIES:
                 for workspace_id in contexts:
-                    pack = await service.retrieval.search(
+                    pack = await _search(
+                        service.retrieval,
                         query="workspace-boundary-token",
                         strategy=strategy,
                         limit=10,
@@ -391,7 +369,7 @@ def test_retrieval_binds_sql_looking_filters_and_operator_words_as_data(
         async with _temporary_database() as database, database.session() as session:
             service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
             )
@@ -418,25 +396,29 @@ def test_retrieval_binds_sql_looking_filters_and_operator_words_as_data(
             await service.maintenance.reindex_embeddings(limit=20, force=True)
             await session.commit()
 
-            fts_pack = await service.retrieval.search(
+            fts_pack = await _search(
+                service.retrieval,
                 query="sharedmarker",
                 strategy=RagStrategy.FTS_ONLY,
                 project=sql_like_project,
                 limit=5,
             )
-            vector_pack = await service.retrieval.search(
+            vector_pack = await _search(
+                service.retrieval,
                 query="query-alias",
                 strategy=RagStrategy.VECTOR_ONLY,
                 project=sql_like_project,
                 limit=5,
             )
-            operator_pack = await service.retrieval.search(
+            operator_pack = await _search(
+                service.retrieval,
                 query="foo OR bar",
                 strategy=RagStrategy.FTS_ONLY,
                 project=sql_like_project,
                 limit=5,
             )
-            punctuation_pack = await service.retrieval.search(
+            punctuation_pack = await _search(
+                service.retrieval,
                 query="foo!!! OR??? bar",
                 strategy=RagStrategy.FTS_ONLY,
                 project=sql_like_project,
@@ -466,8 +448,6 @@ def test_rag_health_degrades_when_embedding_status_probe_hits_storage_error(
 
             async def failing_embedding_source_status(
                 *,
-                model_name: str,
-                dimensions: int,
                 fingerprint_key: str,
                 current_fingerprint: JSONObject,
             ) -> ContextEmbeddingSourceStatus:
@@ -480,7 +460,7 @@ def test_rag_health_degrades_when_embedding_status_probe_hits_storage_error(
             )
             service = create_context_services(
                 session=session,
-                retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 embedding_provider=KeywordEmbeddingProvider(),
                 vector_retrieval_enabled=True,
                 search_sources=[source],

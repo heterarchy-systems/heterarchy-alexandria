@@ -50,6 +50,31 @@ token material. Disconnect and extension are explicit POST operations at
 Generate a new code only after the previous one expired or was consumed. Do not
 paste a code into an unrelated endpoint or expose it through a log.
 
+## Check the actual consumer contract
+
+On a local HTTP endpoint that accepts this CLI, check advertised fields
+without invoking a tool:
+
+```sh
+writer=alexandria_verified_upsert
+heterarchy-alexandria mcp smoke-tools \
+  --required-input alexandria_context_brief.report_period \
+  --required-input alexandria_recall.request.exact_only \
+  --required-input alexandria_recall.request.known_at \
+  --required-input alexandria_recall.request.entity \
+  --required-input alexandria_context_brief.entity \
+  --required-input "${writer}.request.valid_from" \
+  --required-input "${writer}.request.supersedes_context_id" \
+  --required-input "${writer}.request.available_at" \
+  --required-input "${writer}.request.context_kind" \
+  --required-input "${writer}.request.memory_function"
+```
+
+For OAuth, inspect tools/list through the authorized consumer. Compare its
+schema with the deployed server and loaded skill version. If an input is
+absent, refresh only the affected connection when authorized. Do not drop
+a scope, time or exactness requirement, or reindex a healthy vault.
+
 ## Verify delivery separately
 
 Health, readiness, the local page, and MCP tool discovery prove server-side

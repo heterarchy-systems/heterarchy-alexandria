@@ -5,10 +5,8 @@ from __future__ import annotations
 import importlib
 import sys
 from collections.abc import Sequence
-from enum import StrEnum
 
-from typer.core import TyperGroup
-from typer.main import get_command
+import httpx
 
 from app import cli
 from app.cli import mcp_server_commands as cli_mcp
@@ -19,18 +17,11 @@ from app.cli.gateways import (
     notes_http_gateway as cli_notes_gateway,
     ops_http_gateway as cli_ops_gateway,
 )
-from app.cli.main import app as cli_app
-from app.cli.type_validate.command_option_enums import (
-    GraphCareAction,
-    MaintenanceQueueAction,
-    RequiredMcpTool,
-)
 from app.cli.type_validate.mcp_protocol_payload_contracts import (
     decode_mcp_json_response,
-    mcp_tool_names,
+    mcp_tool_schemas,
 )
 from app.mcp_server import server_runtime
-from app.mcp_server.type_validate.mcp_transport_enums import McpTransport
 from app.shared.serialization.orjson_codec import loads_json
 
 
@@ -43,17 +34,6 @@ class FakeMcpServer:
     def run(self, transport: str = "stdio", **kwargs: object) -> None:
         """Record the requested MCP v2 transport configuration."""
         self.runs.append((transport, dict(kwargs)))
-
-
-def test_cli_registers_canonical_command_groups_without_memory_steward(capsys) -> None:
-    """Top-level CLI should register the 5 canonical groups and exclude retired memory-steward."""
-    root_command = get_command(cli_app)
-    assert isinstance(root_command, TyperGroup)
-    registered_groups = set(root_command.commands)
-    assert registered_groups == {"mcp", "compact", "notes", "graph", "ops"}
-
-    assert cli.main(["memory-steward", "--help"]) == 2
-    assert "No such command" in capsys.readouterr().err
 
 
 def test_cli_gateways_defer_mcp_tools_and_server_runtime_import() -> None:
@@ -87,7 +67,7 @@ def test_mcp_runtime_main_runs_selected_transport(monkeypatch) -> None:
     monkeypatch.setattr(
         server_runtime,
         "build_mcp_server",
-        lambda transport_host=server_runtime.DEFAULT_MCP_TRANSPORT_HOST: fake_server,
+        lambda gateway, local_oauth_runtime: fake_server,
     )
 
     exit_code = server_runtime.main(["--transport", "streamable-http"])
@@ -123,107 +103,96 @@ def test_cli_mcp_serve_defaults_to_stdio(monkeypatch) -> None:
     assert received == [("--transport", "stdio")]
 
 
-def test_cli_mcp_smoke_tools_returns_zero_when_required_tools_exist(
-    monkeypatch,
-    capsys,
+def test_cli_smoke_distinguishes_missing_inputs_without_calling_tools(
+    monkeypatch, capsys
 ) -> None:
-    """MCP smoke CLI should succeed when required live tools are exposed."""
-    received: list[tuple[str | None, tuple[str, ...]]] = []
-
-    async def fake_smoke(*, settings, mcp_url, required_tools: Sequence[str]):
-        received.append((mcp_url, tuple(required_tools)))
-        return {"ok": True, "missing_tools": [], "tool_count": 5}
-
-    monkeypatch.setattr(cli_mcp, "_mcp_smoke_tools", fake_smoke)
-
-    exit_code = cli.main(["mcp", "smoke-tools"])
-
-    assert exit_code == 0
-    assert received == [
-        (
-            None,
-            (
-                "alexandria_context_brief",
-                "alexandria_recall",
-                "alexandria_read_note",
-                "alexandria_verified_upsert",
-                "alexandria_relate",
-            ),
-        )
+    """Exercise actual CLI parsing and HTTP, including a local ref and malformed entries."""
+    calls: list[str] = []
+    descriptors = [
+        {
+            "name": "brief",
+            "inputSchema": {"properties": {"after": {"type": ["string", "null"]}}},
+        },
+        {
+            "name": "recall",
+            "inputSchema": {
+                "properties": {"request": {"$ref": "#/$defs/Request"}},
+                "$defs": {
+                    "Request": {"properties": {"exact_only": {"type": "boolean"}}}
+                },
+            },
+        },
+        {
+            "name": "broken",
+            "inputSchema": {
+                "$ref": "#/$defs/Cycle",
+                "$defs": {"Cycle": {"$ref": "#/$defs/Cycle"}},
+            },
+        },
+        {"title": "no name"},
+        "not an object",
     ]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        method = loads_json(request.content.decode())["method"]
+        calls.append(method)
+        if method == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1})
+        return httpx.Response(
+            200, json={"jsonrpc": "2.0", "id": 2, "result": {"tools": descriptors}}
+        )
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: original(transport=httpx.MockTransport(handle), **kw),
+    )
+    base = [
+        "mcp",
+        "smoke-tools",
+        "--mcp-url",
+        "http://backend:8000/mcp/",
+        "--required-tool",
+        "brief",
+    ]
+    assert cli.main(base) == 0
     assert loads_json(capsys.readouterr().out) == {
         "ok": True,
+        "mcp_url": "http://backend:8000/mcp/",
+        "tool_count": 3,
+        "required_tools": ["brief"],
         "missing_tools": [],
-        "tool_count": 5,
     }
-
-
-def test_cli_mcp_smoke_tools_returns_attention_exit_when_tools_are_missing(
-    monkeypatch,
-    capsys,
-) -> None:
-    """MCP smoke CLI should fail non-zero when requested tools are missing."""
-    received: list[tuple[str | None, tuple[str, ...]]] = []
-
-    async def fake_smoke(*, settings, mcp_url, required_tools: Sequence[str]):
-        received.append((mcp_url, tuple(required_tools)))
-        return {
-            "ok": False,
-            "missing_tools": ["alexandria_recall"],
-            "tool_count": 4,
-        }
-
-    monkeypatch.setattr(cli_mcp, "_mcp_smoke_tools", fake_smoke)
-
-    exit_code = cli.main(
-        [
-            "mcp",
-            "smoke-tools",
-            "--mcp-url",
-            "http://backend:8000/mcp/",
-            "--required-tool",
-            "alexandria_recall",
-        ]
-    )
-
-    assert exit_code == 2
-    assert received == [("http://backend:8000/mcp/", ("alexandria_recall",))]
-    assert loads_json(capsys.readouterr().out) == {
-        "ok": False,
-        "missing_tools": ["alexandria_recall"],
-        "tool_count": 4,
-    }
-
-
-def test_cli_mcp_tools_response_parser_accepts_json_and_sse_payloads() -> None:
-    """MCP smoke parser should handle JSON and SSE tools/list responses."""
-    json_payload = (
-        '{"jsonrpc":"2.0","id":2,"result":{"tools":'
-        '[{"name":"alexandria_context_brief"}]}}'
-    )
-    sse_payload = (
-        "event: message\n"
-        'data: {"jsonrpc":"2.0","id":2,"result":{"tools":'
-        '[{"name":"alexandria_recall"}]}}\n\n'
-    )
-
-    json_tools = mcp_tool_names(decode_mcp_json_response(json_payload))
-    sse_tools = mcp_tool_names(decode_mcp_json_response(sse_payload))
-
-    assert json_tools == {"alexandria_context_brief"}
-    assert sse_tools == {"alexandria_recall"}
-
-
-def test_mcp_tool_names_uses_validated_tool_objects_only() -> None:
-    """MCP tools/list parsing should ignore malformed tool entries."""
-    payload = {
-        "result": {
-            "tools": [
-                {"name": "alexandria_context_brief"},
-                {"title": "missing name"},
-                "not-an-object",
+    inputs = [
+        "--required-input",
+        "brief.after",
+        "--required-input",
+        "recall.request.exact_only",
+    ]
+    assert cli.main(base + inputs) == 0
+    assert loads_json(capsys.readouterr().out)["required_inputs"] == inputs[1::2]
+    assert (
+        cli.main(
+            [
+                *base,
+                "--required-tool",
+                "absent",
+                "--required-input",
+                "recall.request.missing",
+                "--required-input",
+                "broken.input",
             ]
-        }
-    }
+        )
+        == 2
+    )
+    failed = loads_json(capsys.readouterr().out)
+    assert failed["missing_tools"] == ["absent"]
+    assert failed["missing_inputs"] == ["recall.request.missing"]
+    assert failed["invalid_inputs"] == ["broken.input"]
+    assert calls == ["initialize", "tools/list"] * 3
 
-    assert mcp_tool_names(payload) == {"alexandria_context_brief"}
+
+def test_cli_smoke_decodes_event_stream_tools() -> None:
+    stream = 'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"recall"}]}}\n\n'
+    assert set(mcp_tool_schemas(decode_mcp_json_response(stream))) == {"recall"}

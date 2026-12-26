@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
+
 from app.memory.application.retrieval.embeddings.embedding_document import (
     EMBEDDING_DOCUMENT_INPUT_FORMAT,
     build_embedding_document_text,
-)
-from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
-    FakeEmbeddingProvider,
 )
 from app.memory.application.retrieval.planning.context_query_planning import (
     context_query_variants,
@@ -69,17 +68,6 @@ def test_markdown_chunker_bounds_single_unbroken_paragraph() -> None:
     )
 
     assert [len(chunk.content) for chunk in chunks] == [1400, 1400, 400]
-
-
-def test_fake_embedding_provider_is_deterministic_without_model_downloads() -> None:
-    """Tests should embed text without touching external model caches."""
-    provider = FakeEmbeddingProvider()
-
-    first = provider.embed_query("context recall")
-    second = provider.embed_documents(["context recall"])[0]
-
-    assert first == second
-    assert len(first) == provider.dimensions
 
 
 def test_embedding_document_text_includes_title_and_heading() -> None:

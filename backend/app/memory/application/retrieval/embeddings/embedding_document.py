@@ -10,16 +10,7 @@ def build_embedding_document_text(
     title: str | None,
     heading: str | None,
 ) -> str:
-    """Return deterministic embedding text with available document structure.
-
-    Args:
-        content: Canonical chunk content.
-        title: Optional parent document title.
-        heading: Optional chunk heading or heading path.
-
-    Returns:
-        Metadata-prefixed text used for document embedding.
-    """
+    """Return deterministic embedding text with available document structure."""
     metadata_lines: list[str] = []
     normalized_title = _normalized_optional_text(title)
     normalized_heading = _normalized_optional_text(heading)
@@ -35,9 +26,6 @@ def build_embedding_document_text(
 
 def _normalized_optional_text(value: str | None) -> str | None:
     """Collapse internal whitespace and return None for blank text.
-
-    Args:
-        value: Optional raw text string.
 
     Returns:
         Single-space normalized text, or None if missing or blank.

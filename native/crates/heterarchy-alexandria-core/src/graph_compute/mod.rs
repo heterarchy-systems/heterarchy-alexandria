@@ -1,54 +1,26 @@
-//! Deterministic graph projection, diff, and bounded algorithm compute.
+//! Deterministic graph projection and bounded traversal compute.
 
-mod algorithms;
 mod candidate_selection;
 pub(crate) mod projection;
 mod read_semantics;
+mod traversal;
 mod types;
 
-use crate::ComputeContractVersion;
-
+pub use projection::compute_graph;
 pub use read_semantics::{
     GraphContextEvidence, GraphContextSignal, GraphProjectionReadResult, GraphReadDirection,
     GraphRelatedNote, read_projection,
 };
 pub use types::{
-    AmbiguousLinkName, GRAPH_COMPUTE_VERSION, GraphAdjacency, GraphAnalysis, GraphCandidatePathHop,
-    GraphCandidateSelection, GraphComputeError, GraphComputeRequest, GraphComputeResult,
-    GraphCycleComponent, GraphIndexStatus, GraphLineageRequest, GraphLineageResult,
-    GraphProjection, GraphProjectionBatch, GraphProjectionDiff, GraphProjectionEdge,
-    GraphProjectionIssue, GraphProjectionIssueCode, GraphProjectionMetrics, GraphProjectionNode,
-    GraphSelectedCandidate, GraphSourceEdge, GraphSourceNote, GraphStructuralDiagnostics,
-    GraphTitleRelevance, GraphTraversalRequest, GraphTraversalResult, GraphTraversalVisit,
-    TraversalDirection,
+    GRAPH_COMPUTE_VERSION, GraphCandidatePathHop, GraphCandidateSelection, GraphComputeError,
+    GraphComputeRequest, GraphComputeResult, GraphIndexStatus, GraphProjection,
+    GraphProjectionEdge, GraphProjectionIssue, GraphProjectionIssueCode, GraphProjectionIssueKind,
+    GraphProjectionMetrics, GraphProjectionNode, GraphSelectedCandidate, GraphSourceEdge,
+    GraphSourceNote, GraphTitleRelevance, GraphTraversalRequest, GraphTraversalResult,
+    GraphTraversalVisit, MAX_SOURCE_EDGES, MAX_SOURCE_NOTES, TraversalDirection,
 };
 
 use types::{MAX_REQUESTS, MAX_SELECTED_GRAPH_CANDIDATES, validate_non_blank};
-
-/// Execute bounded deterministic traversal over an already-built active projection.
-///
-/// This path intentionally skips projection construction, cycle analysis, orphan analysis, and
-/// diff calculation so retrieval can reuse the Python-owned active graph snapshot without
-/// rebuilding it for every search.
-///
-/// # Errors
-///
-/// Returns an error for excessive request counts, invalid traversal bounds, duplicate projected
-/// node identities, or projected edges whose endpoints are missing.
-pub fn traverse_projection(
-    projection: &GraphProjection,
-    traversal_requests: &[GraphTraversalRequest],
-) -> Result<Vec<GraphTraversalResult>, GraphComputeError> {
-    if traversal_requests.len() > MAX_REQUESTS {
-        return Err(GraphComputeError::new(format!(
-            "graph traversal request count exceeds the {MAX_REQUESTS} item limit"
-        )));
-    }
-    for request in traversal_requests {
-        request.validate()?;
-    }
-    algorithms::traverse_projection(projection, traversal_requests)
-}
 
 /// Traverse one active projection and select a small relevance-bounded graph candidate set.
 ///
@@ -92,7 +64,7 @@ pub fn select_projection_candidates(
     for request in traversal_requests {
         request.validate()?;
     }
-    let traversals = algorithms::traverse_projection(projection, traversal_requests)?;
+    let traversals = traversal::traverse_projection(projection, traversal_requests)?;
     candidate_selection::select_candidates(
         projection,
         traversals,
@@ -104,61 +76,12 @@ pub fn select_projection_candidates(
     )
 }
 
-/// Build the healthy projection and execute bounded deterministic graph algorithms.
-///
-/// # Errors
-///
-/// Returns an error when source projection inputs violate graph invariants or when bounded graph
-/// analysis cannot be completed for the validated request.
-pub fn compute_graph(
-    request: GraphComputeRequest,
-) -> Result<GraphComputeResult, GraphComputeError> {
-    let GraphComputeRequest {
-        source_notes,
-        source_edges,
-        previous_projection,
-        batch_size,
-        traversal_requests,
-        lineage_requests,
-        include_batches,
-        include_analysis,
-    } = request;
-    let projection_result = projection::build_projection(
-        source_notes,
-        source_edges,
-        batch_size,
-        include_batches,
-        include_analysis,
-    );
-    let analysis = if include_analysis {
-        algorithms::analyze_projection(
-            &projection_result.projection,
-            previous_projection.as_ref(),
-            &traversal_requests,
-            &lineage_requests,
-        )?
-    } else {
-        GraphAnalysis::default()
-    };
-    Ok(GraphComputeResult {
-        contract_version: ComputeContractVersion::CURRENT.value(),
-        graph_compute_version: GRAPH_COMPUTE_VERSION,
-        projection: projection_result.projection,
-        batches: projection_result.batches,
-        issues: projection_result.issues,
-        metrics: projection_result.metrics,
-        structural_diagnostics: projection_result.structural_diagnostics,
-        analysis,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        GraphComputeRequest, GraphIndexStatus, GraphLineageRequest, GraphProjection,
-        GraphProjectionEdge, GraphProjectionIssueCode, GraphProjectionNode, GraphSourceEdge,
-        GraphSourceNote, GraphTraversalRequest, TraversalDirection, compute_graph,
-        traverse_projection,
+        GraphComputeRequest, GraphIndexStatus, GraphProjection, GraphProjectionEdge,
+        GraphProjectionIssueCode, GraphProjectionNode, GraphSourceEdge, GraphSourceNote,
+        GraphTraversalRequest, TraversalDirection, compute_graph, traversal::traverse_projection,
     };
     use crate::document_analysis::{DocumentId, RelativeVaultPath};
     use unicode_normalization::UnicodeNormalization;
@@ -181,19 +104,6 @@ mod tests {
             project: None,
             aliases: Vec::new(),
             index_status: status,
-        }
-    }
-
-    fn edge(edge_id: &str, source: &str, target: &str, relation: &str) -> GraphSourceEdge {
-        GraphSourceEdge {
-            edge_id: edge_id.to_owned(),
-            source_note_id: source.to_owned(),
-            source_path: format!("Contexts/{source}.md"),
-            target_note_id: Some(target.to_owned()),
-            target_path: format!("Contexts/{target}.md"),
-            relation: relation.to_owned(),
-            confidence: 1.0,
-            source_kind: "frontmatter".to_owned(),
         }
     }
 
@@ -243,72 +153,6 @@ mod tests {
             confidence: 1.0,
             source_kind: "wikilink".to_owned(),
         }
-    }
-
-    #[test]
-    fn computes_projection_cycles_orphans_traversal_lineage_and_diff() {
-        let notes = vec![
-            note("a", "Contexts/a.md", GraphIndexStatus::Indexed),
-            note("b", "Contexts/b.md", GraphIndexStatus::Indexed),
-            note("c", "Contexts/c.md", GraphIndexStatus::Indexed),
-            note("orphan", "Contexts/orphan.md", GraphIndexStatus::Indexed),
-        ];
-        let edges = vec![
-            edge("e1", "a", "b", "supersedes"),
-            edge("e2", "b", "c", "supersedes"),
-            edge("e3", "c", "a", "related"),
-        ];
-        let request = match GraphComputeRequest::new(
-            notes,
-            edges,
-            Some(GraphProjection::default()),
-            2,
-            vec![GraphTraversalRequest {
-                request_id: "impact-a".to_owned(),
-                start_note_id: "a".to_owned(),
-                direction: TraversalDirection::Outgoing,
-                relations: Vec::new(),
-                max_depth: 3,
-                max_results: 10,
-            }],
-            vec![GraphLineageRequest {
-                request_id: "lineage-b".to_owned(),
-                note_id: "b".to_owned(),
-                max_depth: 4,
-                max_results: 10,
-            }],
-        ) {
-            Ok(value) => value,
-            Err(error) => unreachable!("valid graph request rejected: {error}"),
-        };
-        let result = match compute_graph(request) {
-            Ok(value) => value,
-            Err(error) => unreachable!("graph compute failed: {error}"),
-        };
-        assert_eq!(result.projection.nodes.len(), 4);
-        assert_eq!(result.batches.len(), 2);
-        assert_eq!(result.analysis.orphan_note_ids, vec!["orphan"]);
-        assert_eq!(result.analysis.cycles.len(), 1);
-        assert_eq!(result.analysis.cycles[0].note_ids, vec!["a", "b", "c"]);
-        assert_eq!(result.analysis.traversals[0].visits.len(), 3);
-        assert_eq!(
-            result.analysis.lineages[0]
-                .supersedes
-                .iter()
-                .map(|visit| visit.note_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["c"]
-        );
-        assert_eq!(
-            result.analysis.lineages[0]
-                .superseded_by
-                .iter()
-                .map(|visit| visit.note_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["a"]
-        );
-        assert_eq!(result.analysis.diff.added_node_ids.len(), 4);
-        assert_eq!(result.analysis.diff.added_edge_ids.len(), 3);
     }
 
     #[test]
@@ -392,15 +236,11 @@ mod tests {
             "Contexts/기능/Café.md",
             "related",
         )];
-        let request = match GraphComputeRequest::new(notes, edges, None, 10, Vec::new(), Vec::new())
-        {
+        let request = match GraphComputeRequest::new(notes, edges) {
             Ok(value) => value,
             Err(error) => unreachable!("valid graph request rejected: {error}"),
         };
-        let result = match compute_graph(request) {
-            Ok(value) => value,
-            Err(error) => unreachable!("graph compute failed: {error}"),
-        };
+        let result = compute_graph(request);
 
         assert!(result.issues.is_empty());
         assert_eq!(result.projection.edges.len(), 1);
@@ -425,15 +265,11 @@ mod tests {
             "Contexts/기능/Café.md",
             "related",
         )];
-        let request = match GraphComputeRequest::new(notes, edges, None, 10, Vec::new(), Vec::new())
-        {
+        let request = match GraphComputeRequest::new(notes, edges) {
             Ok(value) => value,
             Err(error) => unreachable!("valid graph request rejected: {error}"),
         };
-        let result = match compute_graph(request) {
-            Ok(value) => value,
-            Err(error) => unreachable!("graph compute failed: {error}"),
-        };
+        let result = compute_graph(request);
 
         assert!(result.issues.is_empty());
         assert_eq!(result.projection.edges.len(), 1);
@@ -458,68 +294,17 @@ mod tests {
             "Contexts/기능/Café.md",
             "related",
         )];
-        let request = match GraphComputeRequest::new(notes, edges, None, 10, Vec::new(), Vec::new())
-        {
+        let request = match GraphComputeRequest::new(notes, edges) {
             Ok(value) => value,
             Err(error) => unreachable!("valid graph request rejected: {error}"),
         };
-        let result = match compute_graph(request) {
-            Ok(value) => value,
-            Err(error) => unreachable!("graph compute failed: {error}"),
-        };
+        let result = compute_graph(request);
 
         assert!(result.projection.edges.is_empty());
         assert_eq!(result.issues.len(), 1);
         assert_eq!(
-            result.issues[0].code,
+            result.issues[0].code(),
             GraphProjectionIssueCode::AmbiguousTargetNote
         );
-    }
-
-    #[test]
-    fn fast_projection_only_mode_skips_batches_and_analysis_preserving_projection() {
-        let notes = vec![
-            note("a", "Contexts/a.md", GraphIndexStatus::Indexed),
-            note("b", "Contexts/b.md", GraphIndexStatus::Indexed),
-            note("err", "Contexts/err.md", GraphIndexStatus::Error),
-        ];
-        let edges = vec![
-            edge("e1", "a", "b", "related"),
-            unresolved_edge("e2", "a", "Contexts/missing.md", "related"),
-        ];
-        let full_request = match GraphComputeRequest::new(
-            notes.clone(),
-            edges.clone(),
-            None,
-            1,
-            Vec::new(),
-            Vec::new(),
-        ) {
-            Ok(value) => value,
-            Err(error) => unreachable!("valid full request rejected: {error}"),
-        };
-        let fast_request =
-            match GraphComputeRequest::new(notes, edges, None, 1, Vec::new(), Vec::new()) {
-                Ok(value) => value.with_output_options(false, false),
-                Err(error) => unreachable!("valid fast request rejected: {error}"),
-            };
-        let full = match compute_graph(full_request) {
-            Ok(value) => value,
-            Err(error) => unreachable!("full graph compute failed: {error}"),
-        };
-        let fast = match compute_graph(fast_request) {
-            Ok(value) => value,
-            Err(error) => unreachable!("fast graph compute failed: {error}"),
-        };
-
-        assert_eq!(fast.projection, full.projection);
-        assert_eq!(fast.issues, full.issues);
-        assert_eq!(fast.metrics, full.metrics);
-        assert!(!full.batches.is_empty());
-        assert!(fast.batches.is_empty());
-        assert!(!full.analysis.adjacency.is_empty());
-        assert!(fast.analysis.adjacency.is_empty());
-        assert!(fast.analysis.cycles.is_empty());
-        assert!(fast.analysis.orphan_note_ids.is_empty());
     }
 }

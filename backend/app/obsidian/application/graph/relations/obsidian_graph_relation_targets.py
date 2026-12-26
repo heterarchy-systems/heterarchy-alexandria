@@ -20,7 +20,7 @@ class _RelationTarget:
 
 def _relation_targets(
     value: object,
-    field_name: str | None = None,
+    field_name: str | None,
 ) -> Iterable[_RelationTarget]:
     if value is None:
         return ()
@@ -56,11 +56,6 @@ def _relation_targets(
 
 
 def _target_mapping_from_string(value: str) -> Mapping[object, object] | None:
-    """Execute target mapping from string.
-
-    Returns:
-        Mapping decoded from a serialized literal string, when present.
-    """
     if not value.lstrip().startswith("{"):
         return None
     parsed = _structured_value(value)
@@ -70,11 +65,6 @@ def _target_mapping_from_string(value: str) -> Mapping[object, object] | None:
 
 
 def _target_sequence_from_string(value: str) -> Sequence[object] | None:
-    """Execute target sequence from string.
-
-    Returns:
-        Sequence decoded from a serialized literal string, when present.
-    """
     if not value.lstrip().startswith("["):
         return None
     parsed = _structured_value(value)
@@ -84,11 +74,6 @@ def _target_sequence_from_string(value: str) -> Sequence[object] | None:
 
 
 def _structured_value(value: str) -> object:
-    """Parse JSON text for subsequent runtime narrowing.
-
-    Returns:
-        Decoded JSON value, or None on parse failure.
-    """
     try:
         return loads_json(value)
     except ValueError:

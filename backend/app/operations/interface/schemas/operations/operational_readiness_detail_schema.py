@@ -91,14 +91,7 @@ class OperationalReadinessSnapshotResponse(StrictSchemaModel):
         cls,
         snapshot: OperationalReadinessSnapshot,
     ) -> OperationalReadinessSnapshotResponse:
-        """Create response schema from read model.
-
-        Args:
-            snapshot: Operational readiness read model.
-
-        Returns:
-            Operational readiness response schema.
-        """
+        """Create response schema from read model."""
         return cls(
             status=snapshot.status,
             overall_status=overall_readiness_status(snapshot),

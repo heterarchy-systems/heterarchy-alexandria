@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -11,7 +11,7 @@ from app.mcp_server.backend_api_client import AlexandriaApiError
 
 
 @contextmanager
-def backend_errors_for_client() -> Iterator[None]:
+def backend_errors_for_client() -> Generator[None]:
     """Re-raise backend API errors as tool errors.
 
     The MCP SDK reports any other exception as a bare ``Error executing tool``,

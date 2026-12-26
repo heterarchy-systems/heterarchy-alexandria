@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from itertools import batched
+from typing import TypedDict
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -26,6 +28,7 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
+    displaced_revision,
     note_from_model,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_row_cleanup import (
@@ -37,6 +40,12 @@ from app.shared.infrastructure.identifiers import new_uuid
 from app.shared.types.types_convert_utils import aware_utc_datetime
 
 
+class _ChunkUpdate(TypedDict):
+    id: str
+    heading_path: str | None
+    token_count: int
+
+
 class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
     """Write note metadata, chunks, FTS rows, and graph edges atomically."""
 
@@ -44,22 +53,10 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         self,
         session: AsyncSession,
     ) -> None:
-        """Create the write store.
-
-        Args:
-            session: Active async database session.
-        """
         self._session = session
 
     async def upsert_note(self, payload: ObsidianNoteIndex) -> ObsidianNote:
-        """Create or update one indexed note and its chunks.
-
-        Args:
-            payload: Indexed note payload.
-
-        Returns:
-            Persisted note entity.
-        """
+        """Create or update one indexed note and its chunks."""
         try:
             async with self._session.begin_nested():
                 return await self._upsert_note(payload)
@@ -69,16 +66,17 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
             ) from exc
 
     async def _upsert_note(self, payload: ObsidianNoteIndex) -> ObsidianNote:
-        """Execute upsert note.
-
-        Args:
-            payload: Validated payload for this operation.
-        """
-        now = datetime.now(UTC)
         path_model = await get_obsidian_file_by_path(
             session=self._session, relative_path=payload.relative_path
         )
-        model = await self._session.get(entity=ObsidianFileORM, ident=payload.note_id)
+        dated = payload.frontmatter.get("available_at") is not None
+        model = await self._session.get(
+            entity=ObsidianFileORM,
+            ident=payload.note_id,
+            with_for_update=dated,
+            populate_existing=dated,
+        )
+        now = datetime.now(UTC)
         if path_model is not None and path_model.note_id != payload.note_id:
             await discard_obsidian_note_index(
                 session=self._session, note_id=path_model.note_id
@@ -89,6 +87,7 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         if model is None:
             model = ObsidianFileORM(note_id=payload.note_id)
             self._session.add(model)
+        prior = note_from_model(model) if dated and not is_new_note else None
         model.relative_path = payload.relative_path
         model.alexandria_type = payload.alexandria_type.value
         model.title = payload.title
@@ -105,6 +104,23 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         model.size_bytes = payload.size_bytes
         model.modified_at = aware_utc_datetime(payload.modified_at)
         model.indexed_at = now
+        model.revision_seen_at = max(now, model.modified_at) if dated else None
+        if (
+            prior is not None
+            and prior.project == model.project
+            and prior.indexed_at is not None
+        ):
+            if (
+                prior.source_hash == model.source_hash
+                and prior.index_status is ObsidianIndexStatus.INDEXED
+            ):
+                model.revision_seen_at = prior.revision_seen_at or max(
+                    prior.indexed_at, prior.modified_at
+                )
+            elif note_from_model(model).retains_history():
+                edition = await displaced_revision(prior=prior, replaced_at=now)
+                if edition is not None:
+                    self._session.add(edition)
         if is_new_note:
             await self._session.flush()
         await self._replace_chunks(payload=payload, now=now, is_new_note=is_new_note)
@@ -117,25 +133,24 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
 
         Args:
             relative_paths: Paths removed per the compile plan.
-
-        Returns:
-            Number of note indexes discarded.
         """
-        if not relative_paths:
-            return 0
-        rows = await self._session.execute(
-            select(ObsidianFileORM).where(
-                ObsidianFileORM.relative_path.in_(relative_paths)
-            )
-        )
         discarded = 0
-        for model in rows.scalars().all():
-            await discard_obsidian_note_index(
-                session=self._session, note_id=model.note_id
-            )
-            await self._session.delete(model)
-            discarded += 1
-        await self._session.flush()
+        for paths in batched(relative_paths, 1000, strict=False):
+            removed = (
+                await self._session.scalars(
+                    delete(ObsidianFileORM)
+                    .where(ObsidianFileORM.relative_path.in_(paths))
+                    .returning(ObsidianFileORM.note_id)
+                )
+            ).all()
+            if removed:
+                # Only incoming edges lack an ON DELETE CASCADE foreign key.
+                await self._session.execute(
+                    delete(ObsidianEdgeORM).where(
+                        ObsidianEdgeORM.target_note_id.in_(removed)
+                    )
+                )
+                discarded += len(removed)
         return discarded
 
     async def _replace_chunks(
@@ -148,25 +163,21 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         """Diff and persist chunks while keeping unchanged chunk rows intact.
 
         Args:
-            payload: Validated indexed note payload containing chunks.
             now: Shared UTC index timestamp for newly created chunks.
-            is_new_note: Whether the parent file row has no prior indexed chunks.
         """
         existing_by_index: dict[int, tuple[str, str, str | None, int]] = {}
         stale_chunk_ids: list[str] = []
         if not is_new_note:
             with self._session.no_autoflush:
-                existing_rows = (
-                    await self._session.execute(
-                        select(
-                            ObsidianChunkORM.id,
-                            ObsidianChunkORM.chunk_index,
-                            ObsidianChunkORM.content_hash,
-                            ObsidianChunkORM.heading_path,
-                            ObsidianChunkORM.token_count,
-                        ).where(ObsidianChunkORM.note_id == payload.note_id)
-                    )
-                ).all()
+                existing_rows = await self._session.execute(
+                    select(
+                        ObsidianChunkORM.id,
+                        ObsidianChunkORM.chunk_index,
+                        ObsidianChunkORM.content_hash,
+                        ObsidianChunkORM.heading_path,
+                        ObsidianChunkORM.token_count,
+                    ).where(ObsidianChunkORM.note_id == payload.note_id)
+                )
             for (
                 chunk_id,
                 chunk_index,
@@ -184,20 +195,22 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
                         token_count,
                     )
 
-        handled_indexes: set[int] = set()
         new_chunk_models: list[ObsidianChunkORM] = []
-        metadata_updates: list[tuple[str, str | None, int]] = []
+        metadata_updates: list[_ChunkUpdate] = []
         for chunk in payload.chunks:
-            existing = existing_by_index.get(chunk.chunk_index)
+            existing = existing_by_index.pop(chunk.chunk_index, None)
             if existing is not None:
-                handled_indexes.add(chunk.chunk_index)
                 if existing[1] == chunk.content_hash:
                     if (
                         existing[2] != chunk.heading_path
                         or existing[3] != chunk.token_count
                     ):
                         metadata_updates.append(
-                            (existing[0], chunk.heading_path, chunk.token_count)
+                            _ChunkUpdate(
+                                id=existing[0],
+                                heading_path=chunk.heading_path,
+                                token_count=chunk.token_count,
+                            )
                         )
                     continue
                 stale_chunk_ids.append(existing[0])
@@ -213,20 +226,13 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
                     created_at=now,
                 )
             )
-        for chunk_index, existing in existing_by_index.items():
-            if chunk_index not in handled_indexes:
-                stale_chunk_ids.append(existing[0])
-
+        stale_chunk_ids.extend(record[0] for record in existing_by_index.values())
         if stale_chunk_ids:
             await self._session.execute(
                 delete(ObsidianChunkORM).where(ObsidianChunkORM.id.in_(stale_chunk_ids))
             )
-        for chunk_id, heading_path, token_count in metadata_updates:
-            await self._session.execute(
-                update(ObsidianChunkORM)
-                .where(ObsidianChunkORM.id == chunk_id)
-                .values(heading_path=heading_path, token_count=token_count)
-            )
+        if metadata_updates:
+            await self._session.execute(update(ObsidianChunkORM), metadata_updates)
         if new_chunk_models:
             self._session.add_all(new_chunk_models)
 
@@ -238,7 +244,6 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         """Replace outbound graph edges for one indexed note using batched target lookup.
 
         Args:
-            payload: Validated indexed note payload containing outbound edges.
             now: Shared UTC index timestamp for the write transaction.
         """
         await self._session.execute(

@@ -88,14 +88,7 @@ class ObsidianNoteResponse(StrictSchemaModel):
 
     @classmethod
     def from_entity(cls, note: ObsidianNote) -> ObsidianNoteResponse:
-        """Create schema from entity.
-
-        Args:
-            note: Domain note entity.
-
-        Returns:
-            HTTP response schema.
-        """
+        """Create schema from entity."""
         return cls(
             id=note.note_id,
             alexandria_type=note.alexandria_type,
@@ -176,37 +169,19 @@ class ObsidianWriteNoteRequest(StrictSchemaModel):
     @field_validator("tags", mode="before")
     @classmethod
     def normalize_tags(cls, value: JSONValue) -> list[str]:
-        """Normalize note tags at the external HTTP boundary.
-
-        Args:
-            value: Raw note tag input.
-
-        Returns:
-            Canonical ordered note tags.
-        """
+        """Normalize note tags at the external HTTP boundary."""
         return normalize_string_collection(value)
 
     @field_validator("frontmatter", mode="before")
     @classmethod
     def normalize_frontmatter(cls, value: JSONObject) -> JSONObject:
-        """Normalize known typed metadata before building the internal command.
-
-        Args:
-            value: Raw JSON-compatible frontmatter payload.
-
-        Returns:
-            Copied frontmatter with canonical collection and Boolean values.
-        """
+        """Normalize known typed metadata before building the internal command."""
         normalized = dict(value)
         normalize_known_frontmatter_metadata(normalized)
         return normalized
 
     def to_command(self) -> ObsidianSaveNote:
-        """Convert request into application save command.
-
-        Returns:
-            Application save command.
-        """
+        """Convert request into application save command."""
         return ObsidianSaveNote(
             title=self.title,
             body=self.body,
@@ -222,14 +197,7 @@ class ObsidianWriteNoteRequest(StrictSchemaModel):
         )
 
     def to_write_command(self, write_mode: ObsidianWriteMode) -> ObsidianWriteNote:
-        """Convert the external request to an explicit application command.
-
-        Args:
-            write_mode: Explicit write mode selected by the route.
-
-        Returns:
-            Validated application note write command.
-        """
+        """Convert the external request to an explicit application command."""
         return ObsidianWriteNote(
             note=self.to_command(),
             write_mode=write_mode,
@@ -303,14 +271,7 @@ class ObsidianNoteWriteResponse(StrictSchemaModel):
         cls,
         result: ObsidianNoteWriteResult,
     ) -> ObsidianNoteWriteResponse:
-        """Create a response from the domain write outcome.
-
-        Args:
-            result: Value supplied to from_entity.
-
-        Returns:
-            Result produced by from_entity.
-        """
+        """Create a response from the domain write outcome."""
         return cls(
             operation=result.operation,
             write_mode=result.write_mode,

@@ -34,11 +34,7 @@ class RecallHealthTtlCache:
         self,
         ttl_seconds: float = RECALL_HEALTH_CACHE_TTL_SECONDS,
     ) -> None:
-        """Initialize an empty monotonic TTL cache.
-
-        Args:
-            ttl_seconds: Cache lifetime in monotonic seconds.
-        """
+        """Initialize an empty monotonic TTL cache."""
         self._ttl_seconds = ttl_seconds
         self._entry: (
             tuple[tuple[bool, str | None], float, RagDependencyHealth] | None
@@ -69,7 +65,6 @@ class RecallHealthTtlCache:
 
         Args:
             key: Tuple of `(vector_retrieval_enabled, fingerprint_key)`.
-            health: Computed recall health snapshot.
         """
         self._entry = (key, time.monotonic() + self._ttl_seconds, health)
 
@@ -86,29 +81,16 @@ class ContextEmbeddingHealthService:
         provider: EmbeddingProvider | None,
         vector_retrieval_enabled: bool,
         search_sources: list[IContextSearchSource],
-        health_cache: RecallHealthTtlCache | None = None,
+        health_cache: RecallHealthTtlCache,
     ) -> None:
         """Initialize health dependencies.
 
         Args:
-            provider: Optional embedding provider.
-            vector_retrieval_enabled: Whether vector retrieval is configured.
-            search_sources: Configured retrieval and index sources.
-            health_cache: Optional shared monotonic TTL cache for `recall_health()`.
+            health_cache: Shared monotonic TTL cache for `recall_health()`.
         """
         self._provider = provider
         self._vector_retrieval_enabled = vector_retrieval_enabled
         self._search_sources = search_sources
-        self._health_cache = (
-            health_cache if health_cache is not None else RecallHealthTtlCache()
-        )
-
-    def bind_cache(self, health_cache: RecallHealthTtlCache) -> None:
-        """Attach a shared monotonic TTL cache instance.
-
-        Args:
-            health_cache: Shared monotonic TTL cache.
-        """
         self._health_cache = health_cache
 
     def invalidate_cache(self) -> None:
@@ -119,23 +101,14 @@ class ContextEmbeddingHealthService:
             cache.recall_health = None
 
     def health(self) -> RagDependencyHealth:
-        """Return current embedding and vector dependency health.
-
-        Returns:
-            Health state for FTS, vector, and embedding dependencies.
-        """
+        """Return current embedding and vector dependency health."""
         return build_rag_dependency_health(
             embedding_provider=self._provider,
             vector_retrieval_enabled=self._vector_retrieval_enabled,
         )
 
     async def recall_health(self) -> RagDependencyHealth:
-        """Return the lightweight dependency health required by one recall request.
-
-        Returns:
-            Health state based on the first persisted fingerprint mismatch without
-            calculating source-level diagnostic row counts.
-        """
+        """Return the lightweight dependency health required by one recall request."""
         cache = current_recall_request_cache()
         if cache is not None and cache.recall_health is not None:
             return cache.recall_health
@@ -179,11 +152,7 @@ class ContextEmbeddingHealthService:
         return result
 
     async def health_with_index_status(self) -> RagDependencyHealth:
-        """Return dependency health including persisted fingerprint diagnostics.
-
-        Returns:
-            Health state and source-level embedding fingerprint row counts.
-        """
+        """Return dependency health including persisted fingerprint diagnostics."""
         health = self.health()
         provider = self._provider
         if provider is None or not _requires_embedding_index_probe(
@@ -212,39 +181,11 @@ class ContextEmbeddingHealthService:
             source_statuses=tuple(source_statuses),
         )
 
-    async def source_statuses(self) -> list[ContextEmbeddingSourceStatus]:
-        """Return source-level embedding fingerprint diagnostics.
-
-        Returns:
-            One status object per configured Context retrieval source.
-        """
-        provider = self._provider
-        health = self.health()
-        if (
-            provider is None
-            or not self._vector_retrieval_enabled
-            or health.vector is not RagHealthState.HEALTHY
-            or health.embedding is not RagHealthState.HEALTHY
-        ):
-            return []
-        return await _embedding_source_statuses(
-            provider=provider,
-            sources=self._search_sources,
-        )
-
 
 def _requires_embedding_index_probe(
     health: RagDependencyHealth,
     vector_retrieval_enabled: bool,
 ) -> bool:
-    """Execute requires embedding index probe.
-
-    Args:
-        vector_retrieval_enabled: Whether vector retrieval is enabled.
-
-    Returns:
-        Whether requires embedding index probe.
-    """
     return (
         vector_retrieval_enabled
         and health.vector is RagHealthState.HEALTHY
@@ -260,12 +201,7 @@ def _health_with_embedding_index_status(
     """Apply persisted embedding index status to baseline dependency health.
 
     Args:
-        health: Baseline RAG dependency health snapshot.
-        index_status: Persisted embedding index health state.
         source_statuses: Optional per-source fingerprint diagnostics.
-
-    Returns:
-        Updated RAG dependency health snapshot.
     """
     if index_status is not RagHealthState.REINDEX_REQUIRED:
         return replace(health, source_statuses=source_statuses)
@@ -287,11 +223,6 @@ def _embedding_index_status_probe_failed_health(
     health: RagDependencyHealth,
     error: SQLAlchemyError,
 ) -> RagDependencyHealth:
-    """Execute embedding index status probe failed health.
-
-    Args:
-        error: Error value being processed.
-    """
     warning = (
         "Embedding index status check failed; vector recall is disabled until "
         f"the storage probe succeeds: {error.__class__.__name__}"
@@ -308,20 +239,10 @@ async def _embedding_source_statuses(
     provider: EmbeddingProvider,
     sources: list[IContextSearchSource],
 ) -> list[ContextEmbeddingSourceStatus]:
-    """Collect per-source embedding fingerprint diagnostics across search sources.
-
-    Args:
-        provider: Active embedding provider supplying the current fingerprint.
-        sources: Configured Context retrieval sources.
-
-    Returns:
-        Source-level embedding fingerprint statuses in source order.
-    """
+    """Collect per-source embedding fingerprint diagnostics across search sources."""
     fingerprint = provider.fingerprint()
     return [
         await source.embedding_source_status(
-            model_name=provider.model_name,
-            dimensions=provider.dimensions,
             fingerprint_key=fingerprint.key(),
             current_fingerprint=fingerprint.identity_payload(),
         )
@@ -335,18 +256,12 @@ async def _embedding_index_status(
 ) -> RagHealthState:
     """Return the first persisted fingerprint mismatch status across search sources.
 
-    Args:
-        provider: Active embedding provider supplying the current fingerprint.
-        sources: Configured Context retrieval sources.
-
     Returns:
         ``REINDEX_REQUIRED`` on the first mismatched source, otherwise ``HEALTHY``.
     """
     fingerprint = provider.fingerprint()
     for source in sources:
         source_status = await source.embedding_index_status(
-            model_name=provider.model_name,
-            dimensions=provider.dimensions,
             fingerprint_key=fingerprint.key(),
         )
         if source_status is RagHealthState.REINDEX_REQUIRED:

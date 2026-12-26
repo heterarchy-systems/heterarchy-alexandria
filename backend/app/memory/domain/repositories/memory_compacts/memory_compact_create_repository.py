@@ -15,11 +15,4 @@ class IMemoryCompactCreateRepository(ABC):
 
     @abstractmethod
     async def create(self, payload: MemoryCompactCreate) -> MemoryCompact:
-        """Create a compact and its source refs.
-
-        Args:
-            payload: Memory Compact creation contract.
-
-        Returns:
-            Created Memory Compact entity.
-        """
+        """Create a compact and its source refs."""

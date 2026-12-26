@@ -7,11 +7,9 @@ from contextlib import asynccontextmanager
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.http_auth_gate import McpHttpAuthGate
 from app.mcp_server.local_oauth.runtime import LocalMcpOAuthRuntime
 from app.mcp_server.server_runtime import (
-    DEFAULT_MCP_TRANSPORT_HOST,
     build_mcp_server,
     mcp_transport_security,
 )
@@ -27,11 +25,6 @@ class McpHttpMount:
     """Restart-safe ASGI delegate for the mounted FastMCP HTTP app."""
 
     def __init__(self, auth_gate: McpHttpAuthGate) -> None:
-        """Create the guarded MCP mount delegate.
-
-        Args:
-            auth_gate: Public MCP request authorization gate.
-        """
         self._auth_gate = auth_gate
         self._app: ASGIApp | None = None
 
@@ -44,13 +37,7 @@ class McpHttpMount:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Delegate an unmatched FastAPI request to the active MCP app.
-
-        Args:
-            scope: ASGI request scope.
-            receive: ASGI receive callable.
-            send: ASGI send callable.
-        """
+        """Delegate an unmatched FastAPI request to the active MCP app."""
         if _is_public_mcp_request(scope):
             auth_result = await self._auth_gate.authorize(scope)
             if not auth_result.allowed:
@@ -67,6 +54,7 @@ class McpHttpMount:
                     detail="MCP server is not running"
                 ).model_dump_json(),
                 503,
+                headers=None,
             )
             await response(scope, receive, send)
             return
@@ -75,26 +63,14 @@ class McpHttpMount:
 
 @asynccontextmanager
 async def mcp_streamable_http_lifespan(
-    client: AlexandriaApiClient | None = None,
-    transport_host: str = DEFAULT_MCP_TRANSPORT_HOST,
-    local_oauth_runtime: LocalMcpOAuthRuntime | None = None,
-    gateway: McpBackendGateway | None = None,
+    gateway: McpBackendGateway,
+    local_oauth_runtime: LocalMcpOAuthRuntime | None,
+    transport_host: str,
 ) -> AsyncGenerator[ASGIApp]:
-    """Run one restart-safe FastMCP Streamable HTTP app lifespan.
-
-    Args:
-        client: Optional backend API client for tests.
-        transport_host: Host value used by FastMCP transport security.
-        local_oauth_runtime: Optional self-hosted OAuth provider and settings.
-        gateway: Optional direct in-process or custom backend tool gateway.
-
-    Yields:
-        Active FastMCP Streamable HTTP app.
-    """
+    """Run one restart-safe FastMCP Streamable HTTP app lifespan."""
     server = build_mcp_server(
-        client=client,
-        local_oauth_runtime=local_oauth_runtime,
         gateway=gateway,
+        local_oauth_runtime=local_oauth_runtime,
     )
     mcp_app = server.streamable_http_app(
         streamable_http_path=MCP_PUBLIC_PATH,
@@ -107,14 +83,6 @@ async def mcp_streamable_http_lifespan(
 
 
 def _is_public_mcp_request(scope: Scope) -> bool:
-    """Return whether public mcp request.
-
-    Args:
-        scope: Scope used by this operation.
-
-    Returns:
-        Whether public mcp request.
-    """
     if scope["type"] != "http":
         return False
     path = str(scope.get("path", ""))

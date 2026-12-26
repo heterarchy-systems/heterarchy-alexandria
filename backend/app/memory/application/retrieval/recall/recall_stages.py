@@ -10,12 +10,16 @@ from app.memory.application.contexts.records.context_service_ports import (
     ContextTemporalSearchPort,
 )
 from app.memory.application.retrieval.planning.context_scope_filter import (
-    filter_context_matches,
+    context_matches_scope,
 )
-from app.memory.application.retrieval.recall.recall_policy import RecallStagePolicy
+from app.memory.application.retrieval.recall.recall_policy import (
+    RecallScopePolicy,
+    RecallStagePolicy,
+)
 from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
+    temporal_candidate_limit,
 )
 from app.memory.domain.contracts.context_recall_contracts import ScopeIdentity
 from app.memory.domain.contracts.recall_contracts import (
@@ -30,19 +34,23 @@ from app.memory.domain.entities.context_read_models import (
     ContextSearchMatch,
 )
 from app.memory.domain.entities.recall import RecallStageTrace
-from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
+from app.memory.domain.event_enum.context_enums import (
+    ContextRecallLifecycleStatus,
+    ContextScope,
+    RagStrategy,
+)
 from app.memory.domain.event_enum.recall_enums import RecallRoute, RecallStageStatus
 from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _StageOutput:
+class RecallStageOutput:
     """Internal output from one bounded retrieval stage."""
 
     matches: tuple[ContextSearchMatch, ...]
     trace: RecallStageTrace
-    temporal_eligible: bool | None = None
+    temporal_eligible: bool | None
 
 
 class RecallStageExecutor:
@@ -53,14 +61,11 @@ class RecallStageExecutor:
         context_service: ContextTemporalSearchPort,
         temporal_recall_service: MemoryTemporalRecallService,
         exact_selector_resolver: RecallExactSelectorResolver,
-        session_rollback: Callable[[], Awaitable[None]] | None = None,
+        session_rollback: Callable[[], Awaitable[None]],
     ) -> None:
         """Initialize the existing retrieval and temporal authorities.
 
         Args:
-            context_service: Context search service dependency.
-            temporal_recall_service: Temporal recall projection service dependency.
-            exact_selector_resolver: Canonical source-read adapter for exact selectors.
             session_rollback: Optional async rollback callback after failed SQL stages.
         """
         self._context_service = context_service
@@ -72,22 +77,15 @@ class RecallStageExecutor:
         self,
         request: RecallRequest,
         scope_identity: ScopeIdentity,
-    ) -> _StageOutput:
+    ) -> RecallStageOutput:
         """Resolve one exact selector through the optional canonical source port.
-
-        Args:
-            request: Validated recall request.
-            scope_identity: Validated scope identity filter.
-
-        Returns:
-            Stage output with resolved exact matches and stage trace.
 
         Raises:
             MemoryContextValidationError: If exact selector or temporal validation fails.
             asyncio.CancelledError: If the async operation is cancelled.
         """
         if request.selector is None:
-            return _StageOutput(
+            return RecallStageOutput(
                 matches=(),
                 trace=RecallStageTrace(
                     route=RecallRoute.EXACT_SELECTOR,
@@ -97,11 +95,11 @@ class RecallStageExecutor:
                     effective_strategy=None,
                     reason="selector_not_requested",
                 ),
+                temporal_eligible=None,
             )
         try:
             matches = await self._exact_selector_resolver.resolve(
-                request.selector,
-                scope_identity,
+                request.selector, known_at=request.known_at
             )
         except MemoryContextValidationError:
             raise
@@ -109,7 +107,7 @@ class RecallStageExecutor:
             raise
         except Exception as exc:
             await safe_session_rollback(self._session_rollback)
-            return _StageOutput(
+            return RecallStageOutput(
                 matches=(),
                 trace=RecallStageTrace(
                     route=RecallRoute.EXACT_SELECTOR,
@@ -120,17 +118,40 @@ class RecallStageExecutor:
                     reason="exact_selector_failed",
                     warnings=(
                         "Exact selector unavailable "
-                        f"[{RecallStagePolicy.exception_name(exc)}]; retrieval cascade continued.",
+                        f"[{RecallStagePolicy.exception_name(exc)}].",
                     ),
                     degraded=True,
                 ),
+                temporal_eligible=None,
             )
-        filtered = filter_context_matches(
-            matches=list(matches),
-            scope_filter=scope_identity,
-        )
+        statuses = request.include_lifecycle_statuses
+        if not statuses and request.as_of is not None:
+            statuses = RecallScopePolicy.historical_lifecycle_statuses(request)
+        allowed = ContextRecallLifecycleStatus.obsidian_values(statuses)
+        filtered = [
+            match
+            for match in matches
+            if context_matches_scope(context=match.context, scope_filter=scope_identity)
+            and (request.kind is None or match.context.kind is request.kind)
+            and (
+                request.entity is None
+                or request.entity == match.context.context_metadata.get("entity")
+            )
+            and (
+                request.report_period is None
+                or request.report_period
+                == match.context.context_metadata.get(
+                    "week" if "-W" in request.report_period else "date"
+                )
+            )
+            and (
+                match.context.context_metadata.get("source_status")
+                or match.context.context_metadata.get("lifecycle_status", "active")
+            ).lower()
+            in allowed
+        ]
         if not filtered:
-            return _StageOutput(
+            return RecallStageOutput(
                 matches=(),
                 trace=RecallStageTrace(
                     route=RecallRoute.EXACT_SELECTOR,
@@ -140,6 +161,7 @@ class RecallStageExecutor:
                     effective_strategy=None,
                     reason="exact_selector_not_found",
                 ),
+                temporal_eligible=None,
             )
         source_pack = ContextPack(
             query=request.query,
@@ -154,7 +176,11 @@ class RecallStageExecutor:
                 source_pack,
                 MemoryTemporalRecallRequest(
                     query=request.query,
-                    mode=MemoryTemporalRecallMode.CURRENT,
+                    mode=(
+                        MemoryTemporalRecallMode.CURRENT
+                        if request.as_of is None
+                        else MemoryTemporalRecallMode.HISTORICAL
+                    ),
                     strategy=RagStrategy.AUTO,
                     limit=request.limit,
                     project=request.project,
@@ -165,6 +191,8 @@ class RecallStageExecutor:
                     user_id=request.user_id,
                     session_id=request.session_id,
                     include_lifecycle_statuses=request.include_lifecycle_statuses,
+                    as_of=request.as_of,
+                    known_at=request.known_at,
                 ),
             )
         except MemoryContextValidationError:
@@ -173,7 +201,22 @@ class RecallStageExecutor:
             raise
         except Exception as exc:
             await safe_session_rollback(self._session_rollback)
-            return _StageOutput(
+            if request.exact_only:
+                return RecallStageOutput(
+                    matches=(),
+                    trace=RecallStageTrace(
+                        route=RecallRoute.EXACT_SELECTOR,
+                        status=RecallStageStatus.FAILED,
+                        hit_count=0,
+                        project=request.project,
+                        effective_strategy=None,
+                        reason="exact_temporal_check_failed",
+                        warnings=("Exact source eligibility could not be verified.",),
+                        degraded=True,
+                    ),
+                    temporal_eligible=None,
+                )
+            return RecallStageOutput(
                 matches=tuple(filtered),
                 trace=RecallStageTrace(
                     route=RecallRoute.EXACT_SELECTOR,
@@ -188,9 +231,10 @@ class RecallStageExecutor:
                     ),
                     degraded=True,
                 ),
+                temporal_eligible=None,
             )
         viewed_matches = tuple(item.match for item in temporal_view.matches)
-        return _StageOutput(
+        return RecallStageOutput(
             matches=viewed_matches,
             trace=RecallStageTrace(
                 route=RecallRoute.EXACT_SELECTOR,
@@ -199,44 +243,40 @@ class RecallStageExecutor:
                 project=request.project,
                 effective_strategy=None,
                 reason=(
-                    "exact_match" if viewed_matches else "exact_selector_not_current"
+                    "exact_match"
+                    if viewed_matches
+                    else "exact_version_unavailable"
+                    if request.known_at is not None
+                    else "exact_selector_not_current"
                 ),
                 warnings=tuple(temporal_view.warnings),
             ),
-            temporal_eligible=True,
+            temporal_eligible=bool(viewed_matches),
         )
 
     async def run_stage(
         self,
         route: RecallRoute,
-        query: str,
         project: str | None,
         scopes: tuple[ContextScope, ...],
         request: RecallRequest,
-        strategy: RagStrategy,
-    ) -> _StageOutput:
+    ) -> RecallStageOutput:
         """Run an existing Context search lane and classify degradation.
-
-        Args:
-            route: Recall route stage being executed.
-            query: Search query string.
-            project: Optional project filter for the stage.
-            scopes: Scopes to include in the stage search.
-            request: Validated recall request.
-            strategy: RAG retrieval strategy to execute.
-
-        Returns:
-            Stage output with temporal-projected matches and stage trace.
 
         Raises:
             MemoryContextValidationError: If search or temporal validation fails.
             asyncio.CancelledError: If the async operation is cancelled.
         """
         try:
+            candidate_limit = max(request.limit, 2)
             pack = await self._context_service.search(
-                query=query,
-                strategy=strategy,
-                limit=request.limit,
+                query=request.query,
+                strategy=request.strategy,
+                limit=(
+                    temporal_candidate_limit(request.limit)
+                    if request.strategy is RagStrategy.VECTOR_ONLY
+                    else candidate_limit
+                ),
                 project=project,
                 kind=request.kind,
                 include_scopes=list(scopes),
@@ -246,14 +286,20 @@ class RecallStageExecutor:
                 session_id=request.session_id,
                 include_lifecycle_statuses=list(request.include_lifecycle_statuses)
                 or None,
+                prefer_memory_functions=None,
+                created_after=None,
+                created_before=None,
+                report_period=request.report_period,
+                entity=request.entity,
+                include_vector_candidates=request.strategy is RagStrategy.VECTOR_ONLY,
             )
             temporal_view = await self._temporal_recall_service.apply_view(
                 pack,
                 MemoryTemporalRecallRequest(
-                    query=query,
+                    query=request.query,
                     mode=MemoryTemporalRecallMode.CURRENT,
-                    strategy=strategy,
-                    limit=request.limit,
+                    strategy=request.strategy,
+                    limit=candidate_limit,
                     project=project,
                     kind=request.kind,
                     include_scopes=scopes,
@@ -262,6 +308,8 @@ class RecallStageExecutor:
                     user_id=request.user_id,
                     session_id=request.session_id,
                     include_lifecycle_statuses=request.include_lifecycle_statuses,
+                    as_of=request.as_of,
+                    known_at=request.known_at,
                 ),
             )
         except MemoryContextValidationError:
@@ -270,7 +318,7 @@ class RecallStageExecutor:
             raise
         except Exception as exc:
             await safe_session_rollback(self._session_rollback)
-            return _StageOutput(
+            return RecallStageOutput(
                 matches=(),
                 trace=RecallStageTrace(
                     route=route,
@@ -285,13 +333,14 @@ class RecallStageExecutor:
                     ),
                     degraded=True,
                 ),
+                temporal_eligible=None,
             )
         degraded = RecallStagePolicy.pack_is_degraded(
             warnings=temporal_view.warnings,
             effective_strategy=pack.effective_strategy,
-            requested_strategy=strategy,
+            requested_strategy=request.strategy,
         )
-        return _StageOutput(
+        return RecallStageOutput(
             matches=tuple(item.match for item in temporal_view.matches),
             trace=RecallStageTrace(
                 route=route,

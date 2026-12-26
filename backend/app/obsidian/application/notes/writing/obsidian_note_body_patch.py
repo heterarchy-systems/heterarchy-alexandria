@@ -80,15 +80,7 @@ def body_patch_result(
     """Build one secret-free outcome from verified source evidence.
 
     Args:
-        relative_path: Validated path of the patched source.
-        note_id: Stable source identity.
         content_hash_before: Rust hash before applying replacement spans.
-        content_hash_after: Rust hash of committed replacement bytes.
-        index_status: Committed index status.
-        prepared: Validated replacement and byte-preservation evidence.
-
-    Returns:
-        The same bounded patch evidence exposed by the existing API.
     """
     return ObsidianNoteBodyPatchResult(
         relative_path=relative_path,
@@ -114,16 +106,14 @@ class ObsidianNoteBodyPatcher:
         vault_config_store: ObsidianVaultConfigStore,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
         record_index_error: Callable[[ObsidianIndexError], Awaitable[None]],
-        on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
+        on_chunks_mutated: Callable[[], Awaitable[None]],
     ) -> None:
         """Bind byte patches to the existing source write lifecycle.
 
         Args:
-            repository: PostgreSQL index used to commit parsed source.
-            vault_config_store: Authoritative runtime Vault location.
             index_maintenance_coordinator: Existing source mutation lock owner.
             record_index_error: Best-effort owner for reindex diagnostics.
-            on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
+            on_chunks_mutated: Required hook invoked after chunk mutations.
         """
         self._repository = repository
         self._vault_config_store = vault_config_store
@@ -146,11 +136,6 @@ class ObsidianNoteBodyPatcher:
 
         Args:
             path: Managed Vault-relative Markdown path to patch.
-            expected_content_hash: Required current raw-source hash.
-            replacements: Bounded exact body spans and their replacement text.
-
-        Returns:
-            Patch and source-durability evidence with index status.
         """
         try:
             encoded_replacements = validate_body_patch_replacements(replacements)
@@ -235,10 +220,20 @@ class ObsidianNoteBodyPatcher:
                     "BODY_PATCH_INVALID: patched source failed parse or identity checks"
                 ) from exc
 
+            after_index_failure = partial(
+                self._after_index_failure,
+                absolute=absolute,
+                safe_path=canonical_path,
+                note_id=indexed_before.note_id,
+                original_bytes=source_bytes,
+                candidate_bytes=prepared.source_bytes,
+                content_hash_before=content_hash_before,
+                prepared=prepared,
+            )
             try:
                 index_payload = await run_critical_sync(
                     partial(
-                        source_persistence.persist_and_index,
+                        source_persistence.persist_existing_cas_and_index,
                         absolute,
                         prepared_text,
                         canonical_path,
@@ -254,15 +249,7 @@ class ObsidianNoteBodyPatcher:
                     "could not be confirmed"
                 ) from exc
             except OSError, UnicodeError, ValueError:
-                return await self._after_index_failure(
-                    absolute=absolute,
-                    safe_path=canonical_path,
-                    note_id=indexed_before.note_id,
-                    original_bytes=source_bytes,
-                    candidate_bytes=prepared.source_bytes,
-                    content_hash_before=content_hash_before,
-                    prepared=prepared,
-                )
+                return await after_index_failure()
 
             try:
                 verified_bytes = await anyio.to_thread.run_sync(absolute.read_bytes)
@@ -288,28 +275,12 @@ class ObsidianNoteBodyPatcher:
                 or index_payload.relative_path != canonical_path
                 or index_payload.source_hash != hash_text(prepared_text)
             ):
-                return await self._after_index_failure(
-                    absolute=absolute,
-                    safe_path=canonical_path,
-                    note_id=indexed_before.note_id,
-                    original_bytes=source_bytes,
-                    candidate_bytes=prepared.source_bytes,
-                    content_hash_before=content_hash_before,
-                    prepared=prepared,
-                )
+                return await after_index_failure()
 
             try:
                 note = await self._repository.upsert_note(index_payload)
             except ObsidianIndexWriteError:
-                return await self._after_index_failure(
-                    absolute=absolute,
-                    safe_path=canonical_path,
-                    note_id=index_payload.note_id,
-                    original_bytes=source_bytes,
-                    candidate_bytes=prepared.source_bytes,
-                    content_hash_before=content_hash_before,
-                    prepared=prepared,
-                )
+                return await after_index_failure()
 
             result = body_patch_result(
                 relative_path=canonical_path,
@@ -319,8 +290,7 @@ class ObsidianNoteBodyPatcher:
                 index_status=note.index_status,
                 prepared=prepared,
             )
-        if self._on_chunks_mutated is not None:
-            await self._on_chunks_mutated()
+        await self._on_chunks_mutated()
         return result
 
     async def _after_index_failure(
@@ -337,13 +307,9 @@ class ObsidianNoteBodyPatcher:
         """Return durable-source/index-error evidence only after readback.
 
         Args:
-            absolute: Canonical source path to inspect.
             safe_path: Validated Vault-relative path.
-            note_id: Stable identity to associate with an index error.
             original_bytes: Source bytes before the patch attempt.
-            candidate_bytes: Exact replacement bytes.
             content_hash_before: Source hash observed before patching.
-            prepared: Validated patch metadata and preservation evidence.
 
         Returns:
             Patch outcome when replacement bytes are durable but the index failed.

@@ -28,7 +28,7 @@ class ContextGraphCandidateExpansionResult:
 
 
 class IContextGraphCandidateExpansionProvider(ABC):
-    """Expand and rerank AUTO graph-intent results without changing fixed strategies."""
+    """Expand and rerank current results for an explicit AUTO request."""
 
     @abstractmethod
     async def expand(
@@ -39,15 +39,4 @@ class IContextGraphCandidateExpansionProvider(ABC):
         limit: int,
         graph_depth: int,
     ) -> ContextGraphCandidateExpansionResult:
-        """Return one bounded graph-aware final match set.
-
-        Args:
-            query: Original retrieval query.
-            matches: Primary retrieval results in their existing rank order.
-            recall_filter: Existing visibility and scope boundary.
-            limit: Public final result bound.
-            graph_depth: AUTO-resolved traversal depth for this request.
-
-        Returns:
-            Graph-aware matches and bounded degradation warnings.
-        """
+        """Return one bounded graph-aware final match set."""

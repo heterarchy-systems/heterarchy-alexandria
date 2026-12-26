@@ -57,8 +57,8 @@ struct DocumentIndexBatchOutput {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum DocumentIndexOutcome {
     Success {
-        document_id: String,
-        relative_path: String,
+        document_id: DocumentId,
+        relative_path: RelativeVaultPath,
         analysis: DocumentIndexAnalysis,
         body: String,
         body_hash: String,
@@ -67,8 +67,8 @@ enum DocumentIndexOutcome {
         chunks: Vec<DocumentIndexChunk>,
     },
     Error {
-        document_id: String,
-        relative_path: String,
+        document_id: DocumentId,
+        relative_path: RelativeVaultPath,
         error: DocumentIndexFailure,
     },
 }
@@ -145,12 +145,12 @@ fn compute_document(
     policy: ChunkPolicy,
     include_chunks: bool,
 ) -> Result<DocumentIndexOutcome, String> {
-    let document_id = DocumentId::new(input.document_id.clone())
+    let document_id = DocumentId::new(input.document_id)
         .map_err(|error| format!("NATIVE_DOCUMENT_INDEX_INPUT_ERROR: {error}"))?;
-    let relative_path = RelativeVaultPath::new(input.relative_path.clone())
+    let relative_path = RelativeVaultPath::new(input.relative_path)
         .map_err(|error| format!("NATIVE_DOCUMENT_INDEX_INPUT_ERROR: {error}"))?;
     let content_hash = sha256_text(&input.text);
-    let analysis_input = DocumentInput::new(document_id.clone(), relative_path.clone(), input.text)
+    let analysis_input = DocumentInput::new(document_id, relative_path, input.text)
         .map_err(|error| format!("NATIVE_DOCUMENT_INDEX_INPUT_ERROR: {error}"))?;
     let analysis_result = analyze_batch(
         DocumentBatch::new(vec![analysis_input])
@@ -159,12 +159,20 @@ fn compute_document(
     let outcome = analysis_result.results.into_iter().next().ok_or_else(|| {
         "NATIVE_DOCUMENT_INDEX_INVARIANT_ERROR: missing analysis result".to_owned()
     })?;
-    let analysis = match outcome {
-        DocumentOutcome::Success { analysis, .. } => analysis,
-        DocumentOutcome::Error { error, .. } => {
+    let (document_id, relative_path, analysis) = match outcome {
+        DocumentOutcome::Success {
+            document_id,
+            relative_path,
+            analysis,
+        } => (document_id, relative_path, analysis),
+        DocumentOutcome::Error {
+            document_id,
+            relative_path,
+            error,
+        } => {
             return Ok(DocumentIndexOutcome::Error {
-                document_id: input.document_id,
-                relative_path: input.relative_path,
+                document_id,
+                relative_path,
                 error: DocumentIndexFailure {
                     code: "FRONTMATTER_PARSE_ERROR",
                     message: error.message,
@@ -183,15 +191,15 @@ fn compute_document(
         body.pop();
     }
     let body_hash = sha256_text(body.trim_matches('\n'));
-    let title = title_from_parts(&frontmatter, &body, &input.relative_path);
+    let title = title_from_parts(&frontmatter, &body, relative_path.as_str());
     let chunks = if include_chunks {
-        indexed_chunks(document_id, relative_path, &title, &body, policy)?
+        indexed_chunks(&document_id, &relative_path, &title, &body, policy)?
     } else {
         Vec::new()
     };
     Ok(DocumentIndexOutcome::Success {
-        document_id: input.document_id,
-        relative_path: input.relative_path,
+        document_id,
+        relative_path,
         body,
         body_hash,
         title,
@@ -205,8 +213,8 @@ fn compute_document(
 }
 
 fn indexed_chunks(
-    document_id: DocumentId,
-    relative_path: RelativeVaultPath,
+    document_id: &DocumentId,
+    relative_path: &RelativeVaultPath,
     title: &str,
     body: &str,
     policy: ChunkPolicy,
@@ -219,13 +227,8 @@ fn indexed_chunks(
             content_hash: sha256_text(""),
         }]);
     }
-    let input = ChunkDocumentInput::new(
-        document_id,
-        relative_path,
-        title.to_owned(),
-        body.to_owned(),
-    )
-    .map_err(|error| format!("NATIVE_DOCUMENT_INDEX_INPUT_ERROR: {error}"))?;
+    let input = ChunkDocumentInput::new(document_id.clone(), relative_path.clone(), title, body)
+        .map_err(|error| format!("NATIVE_DOCUMENT_INDEX_INPUT_ERROR: {error}"))?;
     let batch = ChunkBatch::new(policy, vec![input])
         .map_err(|error| format!("NATIVE_DOCUMENT_INDEX_INPUT_ERROR: {error}"))?;
     let result = chunk_batch(batch)

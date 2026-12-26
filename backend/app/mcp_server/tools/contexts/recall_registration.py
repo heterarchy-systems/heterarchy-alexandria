@@ -35,7 +35,9 @@ def register_high_level_recall_tool(
             json_mode_arg(RecallRequestSchema),
         ],
     ) -> RecallResponseSchema:
-        """Recall memory through the bounded canonical cascade.
+        """Use exact_only for one source, AUTO strategy for links.
+
+        VECTOR_ONLY may return unverified leads. Check outcome and original sources.
 
         Args:
             request: Validated high-level recall request payload.

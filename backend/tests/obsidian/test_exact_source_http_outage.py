@@ -50,7 +50,11 @@ def test_exact_source_http_remains_readable_when_database_cannot_connect(
             application.state.container.database_config.override(
                 providers.Object(database_config)
             ),
-            TestClient(application, raise_server_exceptions=False) as client,
+            TestClient(
+                application,
+                base_url="http://localhost",
+                raise_server_exceptions=False,
+            ) as client,
         ):
             by_path = client.get(
                 "/obsidian/notes", params={"path": "Alexandria/source.md"}

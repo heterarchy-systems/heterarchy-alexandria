@@ -21,12 +21,6 @@ class ObsidianContextLifecycleService:
         repository: ObsidianIndexRepositories,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
-        """Create the Context lifecycle service.
-
-        Args:
-            repository: Rebuildable PostgreSQL index repository.
-            vault_config_store: Runtime vault location provider.
-        """
         self._repository = repository
         self._vault_config_store = vault_config_store
 
@@ -35,12 +29,7 @@ class ObsidianContextLifecycleService:
         superseded_context_id: str,
         replacement_context_id: str,
     ) -> None:
-        """Update one Context backlink during save or reindex reconciliation.
-
-        Args:
-            superseded_context_id: Context being replaced.
-            replacement_context_id: Canonical replacement Context.
-        """
+        """Update one Context backlink during save or reindex reconciliation."""
         await self._engine().mark_superseded(
             superseded_context_id,
             replacement_context_id,

@@ -88,7 +88,7 @@ def bootstrap_cached_fastembed_runtime(
     started = perf_counter_ns()
     try:
         with ArtifactCache(resolved_cache) as cache:
-            revision = cache.reader.stream_complete_snapshot(builder)
+            revision = cache.reader.stream_complete_snapshot(builder, expected_revision=None)
         if revision is None:
             raise FastEmbedCacheUnavailableError(
                 "complete model snapshot required for offline probe"

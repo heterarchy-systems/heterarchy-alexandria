@@ -15,14 +15,7 @@ def build_rag_dependency_health(
     embedding_provider: EmbeddingProvider | None,
     vector_retrieval_enabled: bool,
 ) -> RagDependencyHealth:
-    """Return current RAG dependency health.
-
-    Args:
-        embedding_provider: Optional local embedding provider.
-        vector_retrieval_enabled: Whether vector indexing/query paths are wired.
-    Returns:
-        Health state for FTS, vector, and embedding dependencies.
-    """
+    """Return current RAG dependency health."""
     embedding_state = (
         RagHealthState.HEALTHY
         if embedding_provider is not None
@@ -43,7 +36,7 @@ def build_rag_dependency_health(
         warnings.append("Vector retrieval is disabled by configuration.")
     if embedding_provider is None:
         warnings.append("Embedding provider not assigned; vector recall disabled.")
-    health = RagDependencyHealth(
+    return RagDependencyHealth(
         fts=RagHealthState.HEALTHY,
         vector=vector_state,
         embedding=embedding_state,
@@ -65,4 +58,3 @@ def build_rag_dependency_health(
         ),
         warnings=tuple(warnings),
     )
-    return health

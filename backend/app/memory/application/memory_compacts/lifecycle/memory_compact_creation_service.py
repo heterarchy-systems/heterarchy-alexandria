@@ -17,14 +17,11 @@ from app.memory.application.memory_compacts.lifecycle.memory_compact_signature i
     compact_signature,
     create_signature,
 )
-from app.memory.application.memory_compacts.review.memory_compact_review import (
-    review_memory_compact,
-)
 from app.memory.application.memory_compacts.review.memory_compact_review_contracts import (
     MemoryCompactSourceReader,
 )
 from app.memory.application.memory_compacts.review.memory_compact_source_reader import (
-    read_current_source_observations,
+    review_current_sources,
 )
 from app.memory.domain.entities.memory_compact import MemoryCompact
 from app.memory.domain.event_enum.memory_compact_enums import MemoryCompactStatus
@@ -42,26 +39,13 @@ class MemoryCompactCreationService:
     def __init__(
         self,
         repository: IMemoryCompactCreationRepository,
-        source_reader: MemoryCompactSourceReader | None = None,
+        source_reader: MemoryCompactSourceReader,
     ) -> None:
-        """Create the Memory Compact creation service.
-
-        Args:
-            repository: Persistence port for Memory Compact artifacts.
-            source_reader: Owning source reader used for current evidence.
-        """
         self._repository = repository
         self._source_reader = source_reader
 
     async def create(self, payload: MemoryCompactCreate) -> MemoryCompact:
-        """Create one compact while enforcing lifecycle and idempotency rules.
-
-        Args:
-            payload: Validated Memory Compact creation contract.
-
-        Returns:
-            Created or deduplicated Memory Compact entity.
-        """
+        """Create one compact while enforcing lifecycle and idempotency rules."""
         normalized = normalized_create(payload)
         async with self._repository.creation_guard():
             if normalized.status is MemoryCompactStatus.CURRENT:
@@ -74,21 +58,12 @@ class MemoryCompactCreationService:
     async def _review_current(
         self, payload: MemoryCompactCreate
     ) -> MemoryCompactCreate:
-        """Review a CURRENT create candidate under the creation lock.
-
-        Args:
-            payload: Normalized CURRENT creation payload to review.
-
-        Returns:
-            Creation payload enriched with verified review metadata.
-        """
+        """Review a CURRENT create candidate under the creation lock."""
         candidate = candidate_compact(payload)
-        observations = await read_current_source_observations(
-            candidate,
-            self._source_reader,
+        review = await review_current_sources(
+            compact=candidate, source_reader=self._source_reader
         )
-        ensure_current_sources_publishable(observations)
-        review = review_memory_compact(candidate, source_observations=observations)
+        ensure_current_sources_publishable(review.source_observations)
         ensure_review_passes(review)
         return with_review_metadata(payload, review)
 
@@ -96,14 +71,6 @@ class MemoryCompactCreationService:
         self,
         payload: MemoryCompactCreate,
     ) -> MemoryCompact | None:
-        """Find existing by signature.
-
-        Args:
-            payload: Validated payload for this operation.
-
-        Returns:
-            Matched existing by signature.
-        """
         signature = create_signature(payload)
         compacts = await self._repository.creation_snapshot(
             project=payload.project,

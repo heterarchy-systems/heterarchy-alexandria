@@ -21,7 +21,17 @@ class MemoryCompactSourceRef:
     source_id: str
     title: str
     detail_path: str
-    source_hash: str | None = None
+    source_hash: str | None
+
+    @property
+    def obsidian_note_id(self) -> str | None:
+        """Resolve prefixed Context IDs and explicit Obsidian note references."""
+        if self.source_id.startswith("obsidian:") or self.source_type.casefold() in (
+            "obsidian",
+            "obsidian_note",
+        ):
+            return self.source_id.removeprefix("obsidian:")
+        return None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -38,26 +48,22 @@ class MemoryCompact:
     created_at: datetime
     updated_at: datetime
     archived_at: datetime | None
-    review_verdict: MemoryCompactReviewVerdict | None = None
-    review_score: int | None = None
-    review_max_score: int | None = None
-    reviewed_at: datetime | None = None
-    reviewed_body_hash: str | None = None
-    review_receipt_hash: str | None = None
+    review_verdict: MemoryCompactReviewVerdict | None
+    review_score: int | None
+    review_max_score: int | None
+    reviewed_at: datetime | None
+    reviewed_body_hash: str | None
+    review_receipt_hash: str | None
     metadata_warnings: tuple[str, ...] = ()
     deduplicated: bool = False
-    source_set_hash: str | None = None
-    compaction_policy_version: str | None = None
-    generation_revision: int | None = None
-    generated_at: datetime | None = None
+    source_set_hash: str | None
+    compaction_policy_version: str | None
+    generation_revision: int | None
+    generated_at: datetime | None
 
     @property
     def source_count(self) -> int:
-        """Return the number of durable source references covered by this compact.
-
-        Returns:
-            Source reference count derived from canonical source refs.
-        """
+        """Return the number of durable source references covered by this compact."""
         return len(self.source_refs)
 
     @property

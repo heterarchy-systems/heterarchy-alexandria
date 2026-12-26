@@ -15,11 +15,7 @@ def model_validate_json_value[SchemaT: BaseModel](
     """Validate a decoded JSON value using Pydantic's strict JSON semantics.
 
     Args:
-        schema_type: Pydantic schema class for the decoded value.
         value: JSON-compatible value already decoded by a transport.
-
-    Returns:
-        Strictly validated schema instance.
     """
 
     return schema_type.model_validate_json(dumps_json(value))

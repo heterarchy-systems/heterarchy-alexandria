@@ -1,11 +1,10 @@
 //! Strict wire for the deterministic knowledge compile-plan authority.
 
 use heterarchy_alexandria_core::compile_plan::{
-    CompilePolicy, CurrentSourceSnapshot, PreviousCompilationSnapshot, compile_plan,
+    COMPILE_PLAN_VERSION, CompilePolicy, CurrentSourceSnapshot, PreviousCompilationSnapshot,
+    compile_plan,
 };
 use serde::Deserialize;
-
-const COMPILE_PLAN_CONTRACT_VERSION: u16 = 1;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,9 +24,9 @@ struct CompilePlanRequestWire {
 pub(crate) fn compile_plan_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: CompilePlanRequestWire = serde_json::from_slice(payload)
         .map_err(|error| format!("NATIVE_COMPILE_PLAN_INPUT_ERROR: {error}"))?;
-    if request.contract_version != COMPILE_PLAN_CONTRACT_VERSION {
+    if request.contract_version != COMPILE_PLAN_VERSION {
         return Err(format!(
-            "NATIVE_COMPILE_PLAN_CONTRACT_ERROR: expected contract version {COMPILE_PLAN_CONTRACT_VERSION}, found {}",
+            "NATIVE_COMPILE_PLAN_CONTRACT_ERROR: expected contract version {COMPILE_PLAN_VERSION}, found {}",
             request.contract_version
         ));
     }

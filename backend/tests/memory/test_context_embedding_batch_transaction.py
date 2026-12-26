@@ -7,8 +7,11 @@ from datetime import UTC, datetime
 from typing import cast
 
 import anyio
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.memory.application.contexts.embedding.context_embedding_health_service import (
     ContextEmbeddingHealthService,
+    RecallHealthTtlCache,
 )
 from app.memory.application.contexts.embedding.context_embedding_reindex_service import (
     ContextEmbeddingReindexService,
@@ -37,7 +40,6 @@ from app.memory.infrastructure.context_embedding_batch_transaction import (
     SqlAlchemyContextEmbeddingBatchTransaction,
 )
 from app.shared.types.extra_types import JSONObject
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class _RecordingProvider(EmbeddingProvider):
@@ -82,12 +84,9 @@ class _RecordingSource(IContextSearchSource):
     async def chunks_missing_embeddings(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         limit: int,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> list[ContextChunkRecord]:
         self._events.append(f"select:{force}")
         if force:
@@ -97,8 +96,6 @@ class _RecordingSource(IContextSearchSource):
     async def embedding_index_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
         return RagHealthState.REINDEX_REQUIRED
@@ -106,8 +103,6 @@ class _RecordingSource(IContextSearchSource):
     async def embedding_source_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         current_fingerprint: JSONObject,
     ) -> ContextEmbeddingSourceStatus:
@@ -160,6 +155,7 @@ def test_reindex_commits_each_source_batch_before_next_inference() -> None:
             provider=provider,
             vector_retrieval_enabled=True,
             search_sources=[source],
+            health_cache=RecallHealthTtlCache(),
         )
         service = ContextEmbeddingReindexService(
             provider=provider,

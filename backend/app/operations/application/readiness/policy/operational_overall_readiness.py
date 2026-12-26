@@ -14,14 +14,7 @@ from app.operations.domain.event_enum.operational_readiness_enums import (
 def overall_readiness_status(
     snapshot: OperationalReadinessSnapshot,
 ) -> OperationalOverallStatus:
-    """Return one unambiguous status without replacing existing readiness fields.
-
-    Args:
-        snapshot: Point-in-time operational readiness snapshot.
-
-    Returns:
-        Synthesized overall operational status enum value.
-    """
+    """Return one unambiguous status without replacing existing readiness fields."""
     if snapshot.status is OperationalReadinessStatus.RECOVERING:
         return OperationalOverallStatus.RECOVERING
     if snapshot.ready:

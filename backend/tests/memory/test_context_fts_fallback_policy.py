@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import cast
 
 import anyio
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
+from tests.memory.noop_collaborators import (
+    NoopContextEmbeddingBatchTransaction,
+    NoopGraphCandidateExpansionProvider,
+    NoopGraphSignalProvider,
+    NoopSiblingChunkReader,
+    noop_session_rollback,
 )
 
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
+)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -19,9 +27,6 @@ from app.memory.application.contexts.records.context_search_service import (
 )
 from app.memory.application.retrieval.context_retrieval_lane_executor import (
     ContextRetrievalLaneExecutor,
-)
-from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
-    FakeEmbeddingProvider,
 )
 from app.memory.application.retrieval.recall.recall_request_cache import (
     recall_request_cache_scope,
@@ -36,6 +41,9 @@ from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
+)
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
 )
 
 
@@ -110,15 +118,10 @@ def _recall(query: str) -> ContextFtsRecall:
                 session_id=None,
             ),
             lifecycle_statuses=None,
+            created_after=None,
+            created_before=None,
         ),
-    )
-
-
-def _service(source: _RecordingFtsSource) -> ContextSearchService:
-    return ContextSearchService(
-        search_sources=[cast(IContextSearchSource, source)],
-        embedding_service=cast(ContextEmbeddingService, object()),
-        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+        original_query=None,
     )
 
 
@@ -126,7 +129,7 @@ def _lane_executor(source: _RecordingFtsSource) -> ContextRetrievalLaneExecutor:
     return ContextRetrievalLaneExecutor(
         search_sources=[cast(IContextSearchSource, source)],
         embedding_service=cast(ContextEmbeddingService, object()),
-        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
     )
 
 
@@ -136,7 +139,11 @@ def test_fts_only_search_skips_vector_health_probe() -> None:
     service = ContextSearchService(
         search_sources=[cast(IContextSearchSource, source)],
         embedding_service=cast(ContextEmbeddingService, _FailingEmbeddingService()),
-        retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
+        graph_signal_provider=NoopGraphSignalProvider(),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
     )
 
     async def scenario():
@@ -144,6 +151,17 @@ def test_fts_only_search_skips_vector_health_probe() -> None:
             query="exact lexical query",
             strategy=RagStrategy.FTS_ONLY,
             limit=5,
+            project=None,
+            kind=None,
+            include_scopes=None,
+            workspace_id=None,
+            agent_id=None,
+            user_id=None,
+            session_id=None,
+            include_lifecycle_statuses=None,
+            prefer_memory_functions=None,
+            created_after=None,
+            created_before=None,
         )
 
     pack = anyio.run(scenario)
@@ -160,9 +178,7 @@ def test_fts_original_match_stops_before_broader_fallbacks() -> None:
         _lane_executor(source).retrieve,
         query,
         RagStrategy.FTS_ONLY,
-        5,
         _recall(query).recall_filter,
-        None,
     )
 
     assert [match.context.id for match in matches] == ["original"]
@@ -180,9 +196,7 @@ def test_fts_empty_original_uses_first_nonempty_focused_fallback() -> None:
         _lane_executor(source).retrieve,
         query,
         RagStrategy.FTS_ONLY,
-        5,
         _recall(query).recall_filter,
-        None,
     )
 
     assert [match.context.id for match in matches] == ["focused"]
@@ -238,19 +252,25 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
             self.in_sql = True
             try:
                 self.vector_calls += 1
-                return [_match("vec-hit", score=0.8)]
+                return [
+                    replace(
+                        _match("vec-hit", score=0.8), fts_score=None, vector_score=0.8
+                    )
+                ]
             finally:
                 self.in_sql = False
 
     provider = _SyncProofProvider()
     source = _OverlapSource()
-    kernel = TestContextRetrievalKernelProvider()
+    kernel = create_native_context_retrieval_kernel_provider()
     sources = [cast(IContextSearchSource, source)]
     embedding = ContextEmbeddingService(
         provider=provider,
         vector_retrieval_enabled=True,
         search_sources=sources,
         retrieval_kernel_provider=kernel,
+        batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        health_cache=RecallHealthTtlCache(),
     )
     executor = ContextRetrievalLaneExecutor(
         search_sources=sources,
@@ -264,16 +284,12 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
             cold = await executor.retrieve(
                 "hybrid overlap query",
                 RagStrategy.HYBRID,
-                5,
                 recall_filter,
-                None,
             )
             warm = await executor.retrieve(
                 "hybrid overlap query",
                 RagStrategy.HYBRID,
-                5,
                 recall_filter,
-                None,
             )
             return cold, warm
 

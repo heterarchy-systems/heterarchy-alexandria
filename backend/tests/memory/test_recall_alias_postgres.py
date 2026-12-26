@@ -12,10 +12,11 @@ from time import perf_counter_ns
 
 import anyio
 from sqlalchemy import event, text
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
-)
+from tests.contract_builder import build
 from tests.memory.context_services import create_context_services
+from tests.memory.noop_collaborators import noop_session_rollback
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
@@ -30,6 +31,9 @@ from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
 from app.memory.domain.event_enum.recall_enums import RecallOutcome, RecallScopeMode
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
+)
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_query_store import (
     ObsidianContextQueryStore,
 )
@@ -45,7 +49,7 @@ from app.obsidian.infrastructure.repositories.obsidian_fts import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.infrastructure.database import Database
 from app.shared.types.embedding_types import EMBEDDING_VECTOR_DIMENSIONS
 from app.shared.types.extra_types import JSONValue
@@ -57,9 +61,9 @@ class _ExactEmpty:
     async def resolve(
         self,
         selector: object,
-        scope_identity: object,
+        known_at: datetime | None = None,
     ) -> tuple[ContextSearchMatch, ...]:
-        del selector, scope_identity
+        del selector
         return ()
 
 
@@ -71,8 +75,10 @@ async def _save_note(
     aliases: JSONValue,
     relative_path: str,
 ) -> None:
-    await service.notes.save_note(
-        ObsidianSaveNote(
+    await save_note(
+        service.notes,
+        build(
+            ObsidianSaveNote,
             title="Canonical Architecture Note",
             body="# Canonical Architecture Note\n\nBody has no alias text.",
             alexandria_type=AlexandriaNoteType.CONTEXT,
@@ -80,7 +86,7 @@ async def _save_note(
             project=project,
             relative_path=relative_path,
             frontmatter={"scope": "PROJECT", "aliases": aliases},
-        )
+        ),
     )
 
 
@@ -96,15 +102,12 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
     ]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         try:
             async with database.session() as session:
-                obsidian_service = create_obsidian_runtime(
+                obsidian_service = create_test_obsidian_runtime(
                     repository=create_obsidian_index_repositories(session=session),
                     vault_path=str(tmp_path / "vault"),
-                    alexandria_root="Alexandria",
                 )
                 await _save_note(
                     obsidian_service,
@@ -130,7 +133,7 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                 await session.commit()
                 context_service = create_context_services(
                     session=session,
-                    retrieval_kernel_provider=TestContextRetrievalKernelProvider(),
+                    retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
                 )
                 temporal_service = MemoryTemporalRecallService(
                     context_service=context_service.retrieval,
@@ -139,9 +142,11 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     context_service=context_service.retrieval,
                     temporal_recall_service=temporal_service,
                     exact_selector_resolver=_ExactEmpty(),
+                    session_rollback=noop_session_rollback,
                 )
                 recalled = await recall_service.recall(
-                    RecallRequest(
+                    build(
+                        RecallRequest,
                         query="rare alias",
                         project="alias-primary",
                         scope_mode=RecallScopeMode.STRICT,
@@ -149,7 +154,8 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     )
                 )
                 malformed = await recall_service.recall(
-                    RecallRequest(
+                    build(
+                        RecallRequest,
                         query="malformed alias",
                         project="alias-primary",
                         scope_mode=RecallScopeMode.STRICT,
@@ -165,6 +171,15 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                             limit=3,
                             project="alias-primary",
                             include_scopes=[ContextScope.PROJECT],
+                            kind=None,
+                            workspace_id=None,
+                            agent_id=None,
+                            user_id=None,
+                            session_id=None,
+                            include_lifecycle_statuses=None,
+                            prefer_memory_functions=None,
+                            created_after=None,
+                            created_before=None,
                         )
                     sql_statements = 0
                     elapsed_ms: list[float] = []
@@ -195,6 +210,15 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                                 limit=3,
                                 project="alias-primary",
                                 include_scopes=[ContextScope.PROJECT],
+                                kind=None,
+                                workspace_id=None,
+                                agent_id=None,
+                                user_id=None,
+                                session_id=None,
+                                include_lifecycle_statuses=None,
+                                prefer_memory_functions=None,
+                                created_after=None,
+                                created_before=None,
                             )
                             elapsed_ms.append((perf_counter_ns() - started) / 1_000_000)
                     finally:
@@ -245,8 +269,7 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
     """Reuse note scores without losing chunk-only or note-wide matches."""
 
     async def scenario() -> None:
-        database = Database(os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(os.environ["DATABASE_URL"])
         now = datetime(2026, 10, 22, tzinfo=UTC)
         try:
             async with database.session() as session:
@@ -256,6 +279,7 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                     "alias",
                     "chunk",
                     "excluded",
+                    "policy-excluded",
                     "untagged",
                     "wrong-kind",
                     "archived",
@@ -265,6 +289,7 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                     boosted = note_id in {
                         "title",
                         "excluded",
+                        "policy-excluded",
                         "untagged",
                         "wrong-kind",
                         "archived",
@@ -283,7 +308,7 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                             project="other" if note_id == "excluded" else "project-a",
                             content_hash="a" * 64,
                             frontmatter_json={"aliases": [" EVIDENCE   intelligence "]}
-                            if note_id == "alias"
+                            if note_id in {"alias", "policy-excluded"}
                             else {},
                             body="Evidence Intelligence source."
                             if note_id == "lexical"
@@ -305,7 +330,8 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                                 chunk_index=index,
                                 heading_path=None,
                                 text="Evidence Intelligence"
-                                if index == 0 and note_id in {"lexical", "chunk"}
+                                if index == 0
+                                and note_id in {"lexical", "chunk", "policy-excluded"}
                                 else "Unrelated chunk.",
                                 token_count=2,
                                 content_hash="b" * 64,
@@ -323,6 +349,14 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                         else None,
                         tags=("evidence",) if filtered else None,
                         included_statuses=["current"] if filtered else None,
+                        excluded_alexandria_types=None,
+                        excluded_path_prefixes=None,
+                        extra_file_predicate=(
+                            ObsidianFileORM.note_id != "policy-excluded"
+                            if filtered
+                            else None
+                        ),
+                        original_query_text=None,
                     )
                     assert query is not None
                     actual = (
@@ -340,20 +374,21 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                                 to_tsquery('simple', 'Evidence:* & Intelligence:*')) * 0.5::double precision
                             + CASE WHEN lower(trim(f.title)) = 'evidence intelligence'
                                 THEN 1.0::double precision ELSE 0.0 END
-                            + CASE WHEN f.note_id = 'alias'
+                            + CASE WHEN f.note_id IN ('alias', 'policy-excluded')
                                 THEN 1.0::double precision ELSE 0.0 END AS rank
                         FROM obsidian_chunks c JOIN obsidian_files f ON f.note_id = c.note_id
                         WHERE f.index_status = 'indexed' AND f.note_id <> 'miss'
                             AND (f.note_id <> 'chunk' OR c.chunk_index = 0)
                             AND (NOT :filtered OR (f.project = 'project-a' AND
                                 f.alexandria_type = 'context' AND f.status = 'current'
+                                AND f.note_id <> 'policy-excluded'
                                 AND f.tags::jsonb @> '["evidence"]'::jsonb))
                     """),
                             {"filtered": filtered},
                         )
                     ).all()
                     assert {row.id: row.rank for row in actual} == dict(expected)
-                    assert len(actual) == (7 if filtered else 15)
+                    assert len(actual) == (7 if filtered else 17)
                     assert [row.rank for row in actual] == sorted(
                         (row.rank for row in actual), reverse=True
                     )
@@ -381,8 +416,7 @@ def test_postgres_filtered_hnsw_vector_recall_avoids_topk_starvation() -> None:
         str,
         int,
     ]:
-        database = Database(os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(os.environ["DATABASE_URL"])
         now = datetime(2026, 12, 7, tzinfo=UTC)
         model_name = "hnsw-iterative-scan-test"
         fingerprint_key = "hnsw-iterative-scan-fp"
@@ -492,6 +526,8 @@ def test_postgres_filtered_hnsw_vector_recall_avoids_topk_starvation() -> None:
                         None,
                     ),
                     lifecycle_statuses=None,
+                    created_after=None,
+                    created_before=None,
                 ),
             )
             recall_project_b = ContextVectorRecall(
@@ -511,6 +547,8 @@ def test_postgres_filtered_hnsw_vector_recall_avoids_topk_starvation() -> None:
                         None,
                     ),
                     lifecycle_statuses=None,
+                    created_after=None,
+                    created_before=None,
                 ),
             )
             recall_project_b_top3 = ContextVectorRecall(
@@ -530,6 +568,8 @@ def test_postgres_filtered_hnsw_vector_recall_avoids_topk_starvation() -> None:
                         None,
                     ),
                     lifecycle_statuses=None,
+                    created_after=None,
+                    created_before=None,
                 ),
             )
 

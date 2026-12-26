@@ -37,11 +37,7 @@ class ObsidianGraphProjectionSourceBuilderProtocol(ABC):
 
     @abstractmethod
     async def build(self) -> ObsidianGraphProjectionSourceSnapshot:
-        """Return one read-only source snapshot for projection rebuild.
-
-        Returns:
-            Typed projection source snapshot.
-        """
+        """Return one read-only source snapshot for projection rebuild."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -49,10 +45,10 @@ class ObsidianGraphProjectionOperationError:
     """One non-secret graph projection operation diagnostic."""
 
     code: GraphProjectionOperationFailureCode | ObsidianGraphProjectionIssueCode
-    relative_path: str | None = None
-    note_id: str | None = None
-    edge_id: str | None = None
-    detail: str | None = None
+    relative_path: str | None
+    note_id: str | None
+    edge_id: str | None
+    detail: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -95,8 +91,8 @@ class ObsidianGraphProjectionStatusReport:
     enabled: bool
     node_count: int
     edge_count: int
-    run_id: str | None = None
-    projection_version: int | None = None
+    run_id: str | None
+    projection_version: int | None
     last_run_issue_total: int = 0
     last_run_issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = field(
         default_factory=tuple
@@ -113,6 +109,15 @@ class ObsidianGraphProjectionStatusReport:
         )
 
 
+def _default_run_id() -> str:
+    """Return a newly generated rebuild run identifier.
+
+    Returns:
+        Random UUID4 string.
+    """
+    return str(uuid4())
+
+
 class ObsidianGraphProjectionRebuildService:
     """Coordinate read-only source building with the PostgreSQL projection adapter."""
 
@@ -121,52 +126,37 @@ class ObsidianGraphProjectionRebuildService:
         source_builder: ObsidianGraphProjectionSourceBuilderProtocol,
         reader: IObsidianGraphProjectionReader,
         writer: IObsidianGraphProjectionWriter,
-        run_id_factory: Callable[[], str] | None = None,
-        monotonic_seconds: Callable[[], float] | None = None,
-        index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
+        index_maintenance_coordinator: IndexMaintenanceCoordinator,
+        run_id_factory: Callable[[], str] = _default_run_id,
+        monotonic_seconds: Callable[[], float] = monotonic,
     ) -> None:
         """Create the graph projection operation service.
 
         Args:
             source_builder: Read-only builder over the current relational index/cache.
-            reader: Published projection read capability.
-            writer: Projection staging and publication capability.
-            run_id_factory: Optional deterministic run id source for tests.
-            monotonic_seconds: Optional monotonic clock for duration measurement.
+            index_maintenance_coordinator: Required shared index mutation coordinator.
+            run_id_factory: Callable returning one run identifier per rebuild.
         """
         self._source_builder = source_builder
         self._reader = reader
         self._writer = writer
-        self._run_id_factory = run_id_factory or (lambda: str(uuid4()))
-        self._monotonic_seconds = monotonic_seconds or monotonic
-        self._index_maintenance_coordinator = (
-            index_maintenance_coordinator or IndexMaintenanceCoordinator()
-        )
+        self._run_id_factory = run_id_factory
+        self._monotonic_seconds = monotonic_seconds
+        self._index_maintenance_coordinator = index_maintenance_coordinator
 
     async def rebuild(
         self,
         include_issue_details: bool = False,
         issue_limit: int = 100,
-        *,
-        trigger: str | None = None,
+        operation_name: str = "graph_projection_rebuild",
     ) -> ObsidianGraphProjectionRebuildReport:
         """Run one explicit PostgreSQL graph projection rebuild.
 
         Args:
-            include_issue_details: Include a bounded sample of non-fatal issues.
             issue_limit: Maximum issue details to return when sampling is enabled.
-            trigger: Optional caller trigger label for maintenance diagnostics.
-
-        Returns:
-            Typed rebuild report with deterministic counts and diagnostics.
         """
         if issue_limit < 1:
             raise ValueError("issue_limit must be greater than zero")
-        operation_name = (
-            "graph_projection_rebuild"
-            if not trigger
-            else f"graph_projection_rebuild:{trigger}"
-        )
         async with self._index_maintenance_coordinator.operation(operation_name):
             return await self._rebuild_enabled(
                 include_issue_details=include_issue_details,
@@ -178,11 +168,7 @@ class ObsidianGraphProjectionRebuildService:
         include_issue_details: bool,
         issue_limit: int,
     ) -> ObsidianGraphProjectionRebuildReport:
-        """Build and activate one graph run while holding maintenance ownership.
-
-        Args:
-            include_issue_details: Whether to include issue details.
-        """
+        """Build and activate one graph run while holding maintenance ownership."""
         run_id = self._run_id_factory()
         started_at = self._monotonic_seconds()
         try:
@@ -270,11 +256,7 @@ class ObsidianGraphProjectionRebuildService:
         )
 
     async def status(self) -> ObsidianGraphProjectionStatusReport:
-        """Return status without rebuilding or reading canonical Markdown.
-
-        Returns:
-            Typed projection status report.
-        """
+        """Return status without rebuilding or reading canonical Markdown."""
         try:
             state = await self._reader.state()
         except Exception as exc:
@@ -324,9 +306,6 @@ def _duration(started_at: float, ended_at: float) -> float:
     Args:
         started_at: Monotonic start timestamp in seconds.
         ended_at: Monotonic end timestamp in seconds.
-
-    Returns:
-        Rounded non-negative duration in seconds.
     """
     return round(max(0.0, ended_at - started_at), 6)
 
@@ -335,28 +314,19 @@ def _operation_failure(
     code: GraphProjectionOperationFailureCode,
     exc: Exception,
 ) -> ObsidianGraphProjectionOperationError:
-    """Execute operation failure.
-
-    Args:
-        exc: Exception raised by the underlying operation.
-    """
     return ObsidianGraphProjectionOperationError(
         code=code,
         detail=f"{type(exc).__name__} while updating PostgreSQL graph projection",
+        relative_path=None,
+        note_id=None,
+        edge_id=None,
     )
 
 
 def _operation_issue(
     issue: ObsidianGraphProjectionIssue,
 ) -> ObsidianGraphProjectionOperationError:
-    """Map one non-fatal projection source issue to an operation diagnostic.
-
-    Args:
-        issue: Non-fatal projection source issue.
-
-    Returns:
-        Operation diagnostic carrying source issue coordinates.
-    """
+    """Map one non-fatal projection source issue to an operation diagnostic."""
     return ObsidianGraphProjectionOperationError(
         code=issue.code,
         relative_path=issue.relative_path,
@@ -369,14 +339,7 @@ def _operation_issue(
 def _issue_counts(
     issues: tuple[ObsidianGraphProjectionIssue, ...],
 ) -> tuple[ObsidianGraphProjectionIssueCount, ...]:
-    """Aggregate deterministic issue counts sorted by issue code.
-
-    Args:
-        issues: Non-fatal issues emitted during projection compute.
-
-    Returns:
-        Sorted per-code issue count summary.
-    """
+    """Aggregate deterministic issue counts sorted by issue code."""
     counts = Counter(issue.code for issue in issues)
     return tuple(
         ObsidianGraphProjectionIssueCount(code=code, count=counts[code])

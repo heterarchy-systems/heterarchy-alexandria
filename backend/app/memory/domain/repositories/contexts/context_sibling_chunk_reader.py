@@ -17,8 +17,8 @@ from app.memory.domain.entities.context_read_models import (
 class ContextChunkNeighbors:
     """Adjacent same-generation sibling chunks for one seed match."""
 
-    prev_chunk: ContextChunkRecord | None = None
-    next_chunk: ContextChunkRecord | None = None
+    prev_chunk: ContextChunkRecord | None
+    next_chunk: ContextChunkRecord | None
 
 
 class IContextSiblingChunkReader(ABC):
@@ -31,10 +31,6 @@ class IContextSiblingChunkReader(ABC):
         recall_filter: ContextRecallFilter,
     ) -> dict[str, ContextChunkNeighbors]:
         """Return visible same-generation ±1 neighbors keyed by seed chunk ID.
-
-        Args:
-            matches: Selected seed matches eligible for stitching.
-            recall_filter: Active recall visibility and scope boundary.
 
         Returns:
             Mapping from seed ``match.chunk.id`` to its fenced sibling chunks.

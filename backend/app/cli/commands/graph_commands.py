@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-import app.cli.maintenance_command_context as maintenance_command_context
+from app.cli import maintenance_command_context
 from app.cli.gateways.graph_http_gateway import GraphHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
 from app.cli.type_validate.command_option_enums import GraphCareAction
@@ -26,9 +26,6 @@ def _resolve_relate_arguments(
     """Resolve relate command inputs from explicit flags or a JSON payload.
 
     Args:
-        source_note_id: Optional source note identifier.
-        target_note_id: Optional target note identifier.
-        relation: Optional typed relation kind.
         idempotency_key: Optional replay-safe idempotency key.
         expected_source_hash: Optional 64-char source SHA-256 CAS hash.
         json_inline: Optional inline JSON object or ``@path``.
@@ -147,20 +144,7 @@ class GraphCliCommands:
             ),
         ] = None,
     ) -> int:
-        """Inspect or rebuild graph projection or list link issues.
-
-        Args:
-            action: Graph care operation to perform.
-            note_id: Optional source note identifier filter.
-            path: Optional vault-relative source note path filter.
-            code: Optional issue code filter.
-            limit: Maximum records returned.
-            cursor: Optional pagination cursor.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Inspect or rebuild graph projection or list link issues."""
         return maintenance_command_context.run_api_command(
             lambda client: GraphHttpGateway(client).care(
                 action=action,
@@ -219,20 +203,7 @@ class GraphCliCommands:
             ),
         ] = None,
     ) -> int:
-        """Persist one typed relation between two existing managed notes.
-
-        Args:
-            source_note_id: Existing source note identifier.
-            target_note_id: Existing target note identifier.
-            relation: Typed relation kind.
-            idempotency_key: Replay-safe idempotency key.
-            expected_source_hash: Optional source SHA-256 CAS hash.
-            json_inline: Optional inline JSON request object or ``@path``.
-            json_file: Optional file path or ``-`` for JSON request object.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Persist one typed relation between two existing managed notes."""
         (
             resolved_source,
             resolved_target,

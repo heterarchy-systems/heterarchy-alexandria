@@ -89,14 +89,7 @@ class EmbeddingReindexJobResultResponse(StrictSchemaModel):
         cls,
         result: EmbeddingReindexJobResult,
     ) -> EmbeddingReindexJobResultResponse:
-        """Build this schema from a domain entity.
-
-        Args:
-            result: Operation result to serialize.
-
-        Returns:
-            Schema populated from the domain entity.
-        """
+        """Build this schema from a domain entity."""
         return cls(
             scanned=result.scanned,
             updated=result.updated,
@@ -129,33 +122,26 @@ class MaintenanceJobResponse(StrictSchemaModel):
     started_at: Annotated[
         datetime | None,
         Field(description="UTC timestamp of first execution start."),
-    ] = None
+    ]
     finished_at: Annotated[
         datetime | None,
         Field(description="UTC timestamp of terminal completion or dead-lettering."),
-    ] = None
+    ]
     deduplicated: Annotated[
         bool, Field(description="Whether submission matched an active/recent job.")
     ] = False
     error_summary: Annotated[
         str | None,
         Field(description="Last execution error summary when failed."),
-    ] = None
+    ]
     result: Annotated[
         EmbeddingReindexJobResultResponse | None,
         Field(description="Completed embedding batch result when SUCCEEDED."),
-    ] = None
+    ]
 
     @classmethod
     def from_entity(cls, snapshot: MaintenanceJobSnapshot) -> MaintenanceJobResponse:
-        """Map an immutable domain snapshot to the HTTP response.
-
-        Args:
-            snapshot: Immutable maintenance job domain snapshot.
-
-        Returns:
-            Validated operator-visible maintenance job response model.
-        """
+        """Map an immutable domain snapshot to the HTTP response."""
         mapped_result = (
             None
             if snapshot.result is None
@@ -210,14 +196,7 @@ class MaintenanceQueueStatusResponse(StrictSchemaModel):
         cls,
         snapshot: MaintenanceQueueSnapshot,
     ) -> MaintenanceQueueStatusResponse:
-        """Build this schema from a domain entity.
-
-        Args:
-            snapshot: Operational queue snapshot to serialize.
-
-        Returns:
-            Schema populated from the domain entity.
-        """
+        """Build this schema from a domain entity."""
         return cls(
             queued=snapshot.queued,
             running=snapshot.running,
@@ -280,14 +259,7 @@ class MaintenanceDeadLetterRetryResponse(StrictSchemaModel):
         cls,
         result: MaintenanceDeadLetterRetryResult,
     ) -> MaintenanceDeadLetterRetryResponse:
-        """Map a bounded retry result to the HTTP schema.
-
-        Args:
-            result: Domain retry preview or transition result.
-
-        Returns:
-            Validated HTTP response model.
-        """
+        """Map a bounded retry result to the HTTP schema."""
         return cls(
             job_id=result.job_id,
             dry_run=result.dry_run,

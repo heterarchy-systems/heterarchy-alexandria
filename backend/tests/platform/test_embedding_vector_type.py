@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy.dialects import postgresql, sqlite
+
 from app.shared.infrastructure.embedding_vector_type import EmbeddingVectorType
 from app.shared.types.embedding_types import normalize_embedding_vector
-from sqlalchemy.dialects import postgresql, sqlite
 
 
 def test_embedding_vector_type_compiles_to_pgvector() -> None:
@@ -39,6 +40,6 @@ def test_embedding_vector_type_passes_native_values_to_pgvector() -> None:
 def test_embedding_vector_validation_rejects_non_finite_or_wrong_dimensions() -> None:
     """Invalid vectors should fail before reaching the PostgreSQL driver."""
     with pytest.raises(ValueError, match="non-finite"):
-        normalize_embedding_vector((0.0, float("nan")))
+        normalize_embedding_vector((0.0, float("nan")), expected_dimensions=None)
     with pytest.raises(ValueError, match="unexpected dimensions"):
         normalize_embedding_vector((0.0,), expected_dimensions=2)

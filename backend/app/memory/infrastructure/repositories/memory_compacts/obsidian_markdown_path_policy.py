@@ -8,9 +8,6 @@ from pathlib import Path
 def is_safe_note_id(compact_id: str) -> bool:
     """Return whether a compact id is safe for direct filename lookup.
 
-    Args:
-        compact_id: Memory Compact identifier.
-
     Returns:
         True when the identifier can be used as a local note filename.
     """
@@ -27,11 +24,7 @@ def resolve_base_dir(vault_path: str | Path, relative_dir: str | Path) -> Path:
     """Resolve the Memory Compact note directory inside an Obsidian vault.
 
     Args:
-        vault_path: Obsidian vault root path.
         relative_dir: Memory Compact folder path relative to the vault.
-
-    Returns:
-        Absolute Memory Compact note directory path.
 
     Raises:
         ValueError: If `relative_dir` is absolute or traverses outside the vault.

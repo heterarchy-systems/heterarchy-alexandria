@@ -14,9 +14,4 @@ class ObsidianMarkSupersededHook(Protocol):
         superseded_context_id: str,
         replacement_context_id: str,
     ) -> None:
-        """Mark one Context as superseded.
-
-        Args:
-            superseded_context_id: Context being replaced.
-            replacement_context_id: Canonical replacement Context.
-        """
+        """Mark one Context as superseded."""

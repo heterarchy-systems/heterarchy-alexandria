@@ -10,9 +10,13 @@ from time import perf_counter
 import anyio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.contract_builder import build
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
+from tests.obsidian.note_seed import save_note
+from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
 from app.obsidian.application.graph.projection.obsidian_graph_projection_rebuild_service import (
@@ -68,7 +72,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
-from app.platform.composition.obsidian import ObsidianRuntime, create_obsidian_runtime
+from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
@@ -131,7 +135,7 @@ def _build_services(
         default_alexandria_root="Alexandria",
         config_path=None,
     )
-    obsidian = create_obsidian_runtime(
+    obsidian = create_test_obsidian_runtime(
         repository=repository,
         vault_config_store=vault_config,
         index_maintenance_coordinator=coordinator,
@@ -165,23 +169,27 @@ def _build_services(
 
 
 async def _seed_notes(obsidian: ObsidianRuntime) -> tuple[str, str]:
-    source = await obsidian.notes.save_note(
-        ObsidianSaveNote(
+    source = await save_note(
+        obsidian.notes,
+        build(
+            ObsidianSaveNote,
             title="Harness",
             body="# Harness\n",
             alexandria_type=AlexandriaNoteType.JOB_PLAN,
             note_id="harness",
             relative_path="Alexandria/Indexes/Harness.md",
-        )
+        ),
     )
-    target = await obsidian.notes.save_note(
-        ObsidianSaveNote(
+    target = await save_note(
+        obsidian.notes,
+        build(
+            ObsidianSaveNote,
             title="Engineering Harness",
             body="# Engineering Harness\n",
             alexandria_type=AlexandriaNoteType.JOB_PLAN,
             note_id="engineering-harness",
             relative_path="Alexandria/Indexes/Engineering Harness.md",
-        )
+        ),
     )
     return source.note_id, target.note_id
 
@@ -196,14 +204,16 @@ async def _seed_hierarchy(obsidian: ObsidianRuntime) -> tuple[str, ...]:
         ("typescript-package", "TypeScript Package"),
         ("python-rust-package", "Python-Rust Package"),
     ):
-        note = await obsidian.notes.save_note(
-            ObsidianSaveNote(
+        note = await save_note(
+            obsidian.notes,
+            build(
+                ObsidianSaveNote,
                 title=title,
                 body=f"# {title}\n",
                 alexandria_type=AlexandriaNoteType.JOB_PLAN,
                 note_id=note_id,
                 relative_path=f"Alexandria/Indexes/{title}.md",
-            )
+            ),
         )
         package_ids.append(note.note_id)
     return (source_id, target_id, *package_ids)
@@ -239,15 +249,14 @@ def test_relate_replays_and_converges_harness_hierarchy_through_production_graph
         tuple[float, ...],
         float,
     ]:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             graph_repositories = create_postgresql_obsidian_graph_projection_repositories(
                 database=database,
                 compute_provider=create_native_obsidian_graph_projection_compute_provider(),
             )
-            coordinator = IndexMaintenanceCoordinator()
+            coordinator = create_test_index_maintenance_coordinator()
             obsidian, relate = _build_services(
                 tmp_path=tmp_path,
                 session=session,
@@ -277,6 +286,7 @@ def test_relate_replays_and_converges_harness_hierarchy_through_production_graph
                         target_note_id=package_id,
                         relation=ObsidianRelationType.CONTAINS,
                         idempotency_key=f"engineering-harness:{package_id}",
+                        expected_source_hash=None,
                     ),
                     edge_latencies_ms,
                 )
@@ -413,8 +423,7 @@ def test_relate_replay_rejects_source_body_drift_after_completed_checkpoint(
     """A completed relation checkpoint cannot replay over a changed Markdown body."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             graph_repository = FakeObsidianGraphProjectionRepository()
@@ -426,7 +435,7 @@ def test_relate_replay_rejects_source_body_drift_after_completed_checkpoint(
                 tmp_path=tmp_path,
                 session=session,
                 graph_repositories=graph_repositories,
-                coordinator=IndexMaintenanceCoordinator(),
+                coordinator=create_test_index_maintenance_coordinator(),
             )
             source_id, target_id = await _seed_notes(obsidian)
             request = ObsidianRelateRequest(
@@ -434,6 +443,7 @@ def test_relate_replay_rejects_source_body_drift_after_completed_checkpoint(
                 target_note_id=target_id,
                 relation=ObsidianRelationType.CONTAINS,
                 idempotency_key="body-drift-replay",
+                expected_source_hash=None,
             )
             completed = await relate.relate(request)
             source = await obsidian.notes.reader.read_note(source_id)
@@ -459,8 +469,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
     """Validation and replay fences must fail before source mutation."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             graph_repository = FakeObsidianGraphProjectionRepository()
@@ -472,7 +481,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
                 tmp_path=tmp_path,
                 session=session,
                 graph_repositories=graph_repositories,
-                coordinator=IndexMaintenanceCoordinator(),
+                coordinator=create_test_index_maintenance_coordinator(),
             )
             source_id, target_id = await _seed_notes(obsidian)
             missing = ObsidianRelateRequest(
@@ -480,6 +489,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
                 target_note_id="missing",
                 relation=ObsidianRelationType.RELATED,
                 idempotency_key="missing-target",
+                expected_source_hash=None,
             )
             with pytest.raises(ObsidianRelateTargetNotFoundError):
                 await relate.relate(missing)
@@ -490,6 +500,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
                         target_note_id=source_id,
                         relation=ObsidianRelationType.RELATED,
                         idempotency_key="self-edge",
+                        expected_source_hash=None,
                     )
                 )
             with pytest.raises(ObsidianRelateInvalidRelationError):
@@ -499,6 +510,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
                         target_note_id=target_id,
                         relation=ObsidianRelationType.WIKILINK,
                         idempotency_key="body-derived-link",
+                        expected_source_hash=None,
                     )
                 )
             with pytest.raises(ObsidianWriteConflictError):
@@ -517,6 +529,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
                     target_note_id=target_id,
                     relation=ObsidianRelationType.RELATED,
                     idempotency_key="intent-fence",
+                    expected_source_hash=None,
                 )
             )
             with pytest.raises(ObsidianIdempotencyConflictError):
@@ -526,6 +539,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
                         target_note_id=target_id,
                         relation=ObsidianRelationType.EXTENDS,
                         idempotency_key="intent-fence",
+                        expected_source_hash=None,
                     )
                 )
             source = await obsidian.notes.reader.read_note(source_id)
@@ -549,8 +563,7 @@ def test_relate_returns_projection_warning_and_replay_resumes_after_activation_f
         ObsidianNote,
         ObsidianRelateResult,
     ]:
-        database = Database(database_url=_database_url(), create_schema=True)
-        await database.initialize()
+        database = Database(database_url=_database_url())
         session = database.session()
         try:
             graph_repository = _FailingActivationGraphRepository()
@@ -562,7 +575,7 @@ def test_relate_returns_projection_warning_and_replay_resumes_after_activation_f
                 tmp_path=tmp_path,
                 session=session,
                 graph_repositories=graph_repositories,
-                coordinator=IndexMaintenanceCoordinator(),
+                coordinator=create_test_index_maintenance_coordinator(),
             )
             source_id, target_id = await _seed_notes(obsidian)
             graph_repository.fail_next_activation = True
@@ -571,6 +584,7 @@ def test_relate_returns_projection_warning_and_replay_resumes_after_activation_f
                 target_note_id=target_id,
                 relation=ObsidianRelationType.CONTAINS,
                 idempotency_key="activation-retry",
+                expected_source_hash=None,
             )
             partial = await relate.relate(request)
             source_after_failure = await obsidian.notes.reader.read_note(source_id)

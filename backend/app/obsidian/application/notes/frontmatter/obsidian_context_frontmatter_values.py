@@ -16,12 +16,6 @@ from app.shared.types.extra_types import JSONObject, JSONValue
 def string_or_none(value: JSONValue) -> str | None:
     """Return trimmed frontmatter text or ``None`` for null-like values.
 
-    Args:
-        value: Raw JSON-compatible frontmatter value.
-
-    Returns:
-        Trimmed text when present.
-
     Raises:
         ValueError: If the value is not a string or null.
     """
@@ -37,9 +31,6 @@ def string_or_none(value: JSONValue) -> str | None:
 
 def normalized_context_version(value: JSONValue) -> int | None:
     """Normalize an optional decimal Context version from frontmatter.
-
-    Args:
-        value: Raw JSON-compatible version scalar.
 
     Returns:
         Integer version, or None when the field is absent.
@@ -68,9 +59,6 @@ def normalized_context_version(value: JSONValue) -> int | None:
 def normalized_scope_text(value: JSONValue) -> str | None:
     """Normalize scope-like text to uppercase underscore spelling.
 
-    Args:
-        value: Raw JSON-compatible frontmatter value.
-
     Returns:
         Canonical scope text when present.
     """
@@ -79,9 +67,6 @@ def normalized_scope_text(value: JSONValue) -> str | None:
 
 def normalized_status_text(value: JSONValue) -> str | None:
     """Normalize lifecycle text to lowercase underscore spelling.
-
-    Args:
-        value: Raw JSON-compatible frontmatter value.
 
     Returns:
         Canonical lifecycle text when present.
@@ -94,9 +79,6 @@ def normalized_status_text(value: JSONValue) -> str | None:
 
 def normalized_content_hash(value: JSONValue) -> str | None:
     """Normalize and validate an optional SHA-256 content digest.
-
-    Args:
-        value: Raw content hash value.
 
     Returns:
         Lowercase SHA-256 digest when present.
@@ -118,9 +100,6 @@ def normalized_content_hash(value: JSONValue) -> str | None:
 def normalized_uppercase_text(value: JSONValue) -> str | None:
     """Normalize enum-like text to the repository uppercase convention.
 
-    Args:
-        value: Raw JSON-compatible frontmatter value.
-
     Returns:
         Canonical uppercase text when present.
     """
@@ -132,12 +111,6 @@ def normalized_uppercase_text(value: JSONValue) -> str | None:
 
 def reference_tuple(value: JSONValue) -> tuple[str, ...]:
     """Normalize a provenance reference sequence.
-
-    Args:
-        value: Raw provenance reference collection.
-
-    Returns:
-        Immutable normalized reference values.
 
     Raises:
         ValueError: If the collection or an item has an invalid type.
@@ -156,13 +129,6 @@ def lifecycle_status_value(
 ) -> ObsidianContextLifecycleStatus:
     """Resolve frontmatter and note-level lifecycle status values.
 
-    Args:
-        frontmatter_status: Validated explicit frontmatter status.
-        note_status: Note-level lifecycle status text.
-
-    Returns:
-        Canonical Context lifecycle status.
-
     Raises:
         ValueError: If the note status is invalid.
     """
@@ -176,9 +142,6 @@ def lifecycle_status_value(
 
 def frontmatter_context_id(frontmatter: JSONObject) -> str | None:
     """Read the optional stable Context identifier from raw frontmatter.
-
-    Args:
-        frontmatter: Parsed frontmatter payload.
 
     Returns:
         Trimmed identifier when the field is a non-empty string.
@@ -194,9 +157,6 @@ def frontmatter_validation_message(error: ValidationError) -> str:
 
     Args:
         error: Pydantic validation failure from the boundary model.
-
-    Returns:
-        Stable domain-facing validation message.
     """
     invalid_fields = {
         str(item["loc"][0]) for item in error.errors(include_url=False) if item["loc"]

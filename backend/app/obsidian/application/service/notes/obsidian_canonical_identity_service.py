@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date as calendar_date
 from functools import partial
 from pathlib import Path
@@ -50,13 +51,6 @@ class ObsidianCanonicalIdentityService:
         inventory: ObsidianVaultInventoryService,
         vault_config_store: ObsidianVaultConfigStore,
     ) -> None:
-        """Initialize ObsidianCanonicalIdentityService state and dependencies.
-
-        Args:
-            reader: Canonical note reader.
-            inventory: Bounded Markdown source inventory.
-            vault_config_store: Live managed-root configuration authority.
-        """
         self._reader = reader
         self._inventory = inventory
         self._vault_config_store = vault_config_store
@@ -64,22 +58,35 @@ class ObsidianCanonicalIdentityService:
     async def resolve_logical_identity(
         self,
         identity: ObsidianLogicalIdentity,
+        active_only: bool = True,
     ) -> ObsidianCanonicalIdentityResult:
-        """Resolve one shared logical identity against current active notes.
-
-        Args:
-            identity: Shared logical identity to resolve.
-
-        Returns:
-            Current canonical identity resolution.
-        """
+        """Use active identities for writes and allow retained editions for historical reads."""
         return await self._resolve_from_snapshot(
             project=identity.project,
             report=identity.report,
             date=identity.date,
             entity=identity.entity,
             edition=identity.edition,
-            active_only=True,
+            active_only=active_only,
+        )
+
+    @staticmethod
+    def matches_edition(note: ObsidianNote, identity: ObsidianLogicalIdentity) -> bool:
+        """Verify the original identity without importing later aliases."""
+        family = _text(note.frontmatter.get("report_family")) or _text(
+            note.frontmatter.get("report")
+        )
+        return bool(
+            family
+            and _family_matches(
+                note=note,
+                project=identity.project,
+                family=family,
+                requested_report=identity.report,
+                entity=identity.entity,
+                aliases=_aliases(note),
+            )
+            and _edition_matches(note, identity.date, identity.edition, False)
         )
 
     async def _resolve_from_snapshot(
@@ -99,7 +106,9 @@ class ObsidianCanonicalIdentityService:
             raise ObsidianValidationError(
                 "date must be a valid ISO calendar date"
             ) from exc
-        indexed_candidates = await self._reader.list_identity_candidates(project)
+        indexed_candidates = await self._reader.list_identity_candidates(
+            project=project, entity=entity
+        )
         if indexed_candidates is not None:
             result = self._resolve_candidates(
                 project=project,
@@ -108,7 +117,7 @@ class ObsidianCanonicalIdentityService:
                 entity=entity,
                 edition=edition,
                 parsed_date=parsed_date,
-                candidates=list(indexed_candidates),
+                candidates=indexed_candidates,
                 active_only=active_only,
             )
             config = self._vault_config_store.current()
@@ -137,7 +146,7 @@ class ObsidianCanonicalIdentityService:
             entity=entity,
             edition=edition,
             parsed_date=parsed_date,
-            candidates=list(snapshot.notes),
+            candidates=snapshot.notes,
             active_only=active_only,
         )
 
@@ -149,7 +158,7 @@ class ObsidianCanonicalIdentityService:
         entity: str,
         edition: str | None,
         parsed_date: calendar_date,
-        candidates: list[_CanonicalNote],
+        candidates: Sequence[_CanonicalNote],
         active_only: bool,
     ) -> ObsidianCanonicalIdentityResult:
         """Resolve one already-loaded source snapshot without additional reads."""
@@ -162,7 +171,7 @@ class ObsidianCanonicalIdentityService:
             if not family:
                 continue
             aliases = _aliases(note)
-            if _family_matches(
+            if not _family_matches(
                 note=note,
                 project=project,
                 family=family,
@@ -170,18 +179,9 @@ class ObsidianCanonicalIdentityService:
                 entity=entity,
                 aliases=aliases,
             ):
-                family_candidates.append(note)
-            if _identity_matches(
-                note=note,
-                project=project,
-                family=family,
-                requested_report=report,
-                date=date,
-                entity=entity,
-                edition=edition,
-                aliases=aliases,
-                active_only=active_only,
-            ):
+                continue
+            family_candidates.append(note)
+            if _edition_matches(note, date, edition, active_only):
                 matches.append((note, family, aliases))
 
         if len(matches) == 1:
@@ -212,6 +212,7 @@ class ObsidianCanonicalIdentityService:
                 aliases=(),
                 resolution=ObsidianIdentityResolution.AMBIGUOUS,
                 candidate_paths=tuple(item[0].relative_path for item in matches),
+                source_payload=None,
             )
         return ObsidianCanonicalIdentityResult(
             canonical_report_family=report,
@@ -220,6 +221,7 @@ class ObsidianCanonicalIdentityService:
             existing_note_id=None,
             aliases=(),
             resolution=ObsidianIdentityResolution.NEW,
+            source_payload=None,
         )
 
     def _generated_path(
@@ -235,7 +237,11 @@ class ObsidianCanonicalIdentityService:
             candidates=family_candidates,
             target_date=parsed_date,
         )
-        if inherited_path is not None:
+        # Keep a family's layout, but never reuse another edition's occupied path.
+        if inherited_path is not None and not (
+            edition
+            and any(note.relative_path == inherited_path for note in family_candidates)
+        ):
             return canonical_managed_note_path(
                 path=inherited_path,
                 alexandria_root=self._vault_config_store.current().alexandria_root,
@@ -266,10 +272,6 @@ def _indexed_resolution_matches_disk(
     result: ObsidianCanonicalIdentityResult,
 ) -> bool:
     """Verify O(1) disk presence for an index-derived identity resolution.
-
-    Args:
-        vault_path: Configured Obsidian vault root directory.
-        result: Candidate resolution produced from PostgreSQL metadata rows.
 
     Returns:
         True when on-disk file presence matches the index resolution.
@@ -308,11 +310,6 @@ def _family_matches(
     entity: str,
     aliases: tuple[str, ...],
 ) -> bool:
-    """Execute family matches.
-
-    Returns:
-        Whether family matches.
-    """
     note_project = note.project or _text(note.frontmatter.get("project"))
     note_entity = _text(note.frontmatter.get("entity"))
     report_names = {_normalized(family), *(_normalized(alias) for alias in aliases)}
@@ -362,11 +359,6 @@ def _render_inherited_path(
     source_date: calendar_date,
     target_date: calendar_date,
 ) -> str | None:
-    """Render inherited path.
-
-    Returns:
-        Rendered inherited path.
-    """
     parts = relative_path.split("/")
     if not parts:
         return None
@@ -397,40 +389,20 @@ def _render_inherited_path(
     return "/".join(parts)
 
 
-def _identity_matches(
-    note: _CanonicalNote,
-    project: str,
-    family: str,
-    requested_report: str,
-    date: str,
-    entity: str,
-    edition: str | None,
-    aliases: tuple[str, ...],
-    active_only: bool = False,
+def _edition_matches(
+    note: _CanonicalNote, date: str, edition: str | None, active_only: bool
 ) -> bool:
-    """Execute identity matches.
-
-    Args:
-        active_only: Whether inactive lifecycle records are excluded.
-
-    Returns:
-        Whether identity matches.
-    """
-    note_date = _text(note.frontmatter.get("date"))
-    note_edition = _text(note.frontmatter.get("edition"))
-    status = _normalized(_text(note.frontmatter.get("status")))
+    fields = note.frontmatter
     return (
-        (not active_only or status in {"active", "current"})
-        and _family_matches(
-            note=note,
-            project=project,
-            family=family,
-            requested_report=requested_report,
-            entity=entity,
-            aliases=aliases,
+        (
+            not active_only
+            or _normalized(_text(fields.get("status"))) in {"active", "current"}
         )
-        and note_date == date
-        and (edition is None or _normalized(note_edition) == _normalized(edition))
+        and _text(fields.get("date")) == date
+        and (
+            edition is None
+            or _normalized(_text(fields.get("edition"))) == _normalized(edition)
+        )
     )
 
 

@@ -21,13 +21,14 @@ from tests.config_test_data import (
     vault_config_values,
 )
 
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 from app.platform.config.app_config import AppConfig
 from app.platform.config.database_config import DatabaseConfig
 from app.platform.config.maintenance_config import (
     MaintenanceQueueConfig,
     StatusCacheConfig,
 )
-from app.platform.config.mcp_config import McpApiConfig, McpConfig
+from app.platform.config.mcp_config import McpConfig
 from app.platform.config.memory_config import (
     EmbeddingConfig,
     EmbeddingModelArtifactConfig,

@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-import app.cli.maintenance_command_context as maintenance_command_context
+from app.cli import maintenance_command_context
 from app.cli.commands.notes_maintenance_commands import NotesMaintenanceCommands
 from app.cli.gateways.notes_http_gateway import NotesCrudHttpGateway
 from app.cli.input_payload_reader import InputPayloadReader
@@ -39,17 +39,7 @@ class NotesCrudCommands:
             ),
         ] = False,
     ) -> int:
-        """Read one Alexandria-managed note by id or path, optionally as raw bytes.
-
-        Args:
-            note_id: Stable note identifier.
-            path: Vault-relative Markdown path.
-            raw: Whether to fetch raw source bytes instead of parsed fields.
-
-        Returns:
-            Process-style exit code.
-        """
-
+        """Read one Alexandria-managed note by id or path, optionally as raw bytes."""
         return maintenance_command_context.run_api_command(
             lambda client: NotesCrudHttpGateway(client).read_note(
                 note_id=note_id,
@@ -139,32 +129,11 @@ class NotesCrudCommands:
             ),
         ] = ObsidianFrontmatterMode.MERGE,
     ) -> int:
-        """Create a managed note without echoing body bytes.
-
-        Args:
-            title: Note title.
-            alexandria_type: Managed Alexandria note type.
-            match_by: Exact selector collision mode.
-            body: Optional inline Markdown body.
-            body_file: Optional file path or ``-`` for stdin Markdown body.
-            note_id: Optional explicit note identifier.
-            path: Optional vault-relative path.
-            project: Optional project scope slug.
-            tag: Optional repeatable tags.
-            status: Initial lifecycle status.
-            source: Provenance source label.
-            frontmatter_json: Optional inline frontmatter JSON or ``@path``.
-            frontmatter_file: Optional file path or ``-`` for frontmatter JSON.
-            frontmatter_mode: Frontmatter merge strategy.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Create a managed note without echoing body bytes."""
         resolved_body = InputPayloadReader.read_text(
             body,
             body_file,
             field_name="body",
-            required=True,
         )
         if resolved_body is None:
             raise ValueError("One of --body or --body-file is required")
@@ -314,33 +283,7 @@ class NotesCrudCommands:
             ),
         ] = False,
     ) -> int:
-        """Patch exact body spans or perform a full note update/upsert behind CAS.
-
-        Args:
-            match_by: Selector mode for full note writes.
-            note_id: Optional target note identifier.
-            path: Optional target vault-relative path.
-            expected_content_hash: Optional CAS content hash.
-            old_text: Optional single unique body span to replace.
-            new_text: Optional replacement text for ``old_text``.
-            replacements_json: Optional inline JSON array or ``@path`` of patches.
-            replacements_file: Optional file path or ``-`` for JSON patches.
-            title: Optional updated title for full note writes.
-            body: Optional inline Markdown body for full note writes.
-            body_file: Optional file path or ``-`` for full Markdown body.
-            alexandria_type: Optional note classification for full note writes.
-            project: Optional project scope.
-            tag: Optional repeatable tags.
-            status: Optional lifecycle status.
-            source: Optional source label.
-            frontmatter_json: Optional inline frontmatter JSON or ``@path``.
-            frontmatter_file: Optional file path or ``-`` for frontmatter JSON.
-            frontmatter_mode: Frontmatter merge strategy.
-            upsert: Whether to upsert instead of update-only.
-
-        Returns:
-            Process-style exit code.
-        """
+        """Patch exact body spans or perform a full note update/upsert behind CAS."""
         replacements = InputPayloadReader.read_string_map_list(
             replacements_json,
             replacements_file,
@@ -357,15 +300,49 @@ class NotesCrudCommands:
             field_name="frontmatter",
         )
 
+        if old_text is not None or replacements is not None:
+            conflicting = [
+                name
+                for name, value in (
+                    ("title", title),
+                    ("body", resolved_body),
+                    ("alexandria_type", alexandria_type),
+                    ("frontmatter", frontmatter),
+                    ("tags", tag),
+                    ("status", status),
+                    ("project", project),
+                    ("source", source),
+                )
+                if value is not None
+            ]
+            if conflicting:
+                raise ValueError(
+                    "Anchor body patch cannot be combined with full-note fields: "
+                    f"{', '.join(conflicting)}"
+                )
+            if path is None or expected_content_hash is None:
+                raise ValueError(
+                    "Anchor body patch requires path and expected_content_hash"
+                )
+            return maintenance_command_context.run_api_command(
+                lambda client: NotesCrudHttpGateway(client).patch_note_body(
+                    path=path,
+                    expected_content_hash=expected_content_hash,
+                    old_text=old_text,
+                    new_text=new_text,
+                    replacements=replacements,
+                )
+            )
+        if title is None or resolved_body is None or alexandria_type is None:
+            raise ValueError(
+                "Full note update/upsert requires title, body, and alexandria_type"
+            )
         return maintenance_command_context.run_api_command(
-            lambda client: NotesCrudHttpGateway(client).update_note(
+            lambda client: NotesCrudHttpGateway(client).write_note_update(
                 match_by=match_by,
                 note_id=note_id,
                 path=path,
                 expected_content_hash=expected_content_hash,
-                old_text=old_text,
-                new_text=new_text,
-                replacements=replacements,
                 title=title,
                 body=resolved_body,
                 alexandria_type=alexandria_type,

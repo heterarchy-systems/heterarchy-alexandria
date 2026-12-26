@@ -13,7 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.config_test_data import application_container
 
 from app.main import create_app
-from app.platform.lifecycle.dependency_health_enums import DependencyHealthStatus
+from app.platform.lifecycle.lifecycle_enums import (
+    DatabaseHealthStatus,
+    LifecycleStatus,
+)
+from app.platform.lifecycle.state import LifecycleState
 from app.shared.infrastructure.database import Database
 
 
@@ -74,7 +78,7 @@ def test_configured_database_is_probed_at_startup_and_on_health_requests(
 ) -> None:
     application, probe = database_app
     probe.outcome = outcome
-    with TestClient(application) as client:
+    with TestClient(application, base_url="http://localhost") as client:
         assert (
             application.state.lifecycle.snapshot().database_status.value == expected_db
         )
@@ -92,7 +96,7 @@ def test_readiness_recovers_after_database_returns(
     database_app: tuple[FastAPI, _DatabaseProbe],
 ) -> None:
     application, probe = database_app
-    with TestClient(application) as client:
+    with TestClient(application, base_url="http://localhost") as client:
         probe.outcome = False
         assert client.get("/health/ready").status_code == 503
         probe.outcome = True
@@ -103,7 +107,7 @@ def test_readiness_recovers_after_database_returns(
         assert client.get("/health/ready").status_code == 503
         assert (
             application.state.lifecycle.snapshot().database_status
-            is DependencyHealthStatus.DRAINING
+            is DatabaseHealthStatus.DRAINING
         )
 
 
@@ -125,7 +129,7 @@ def test_reentered_lifespan_refreshes_dependencies_before_yield(
         with TestClient(application):
             snapshot = application.state.lifecycle.snapshot()
             assert snapshot.ready
-            assert snapshot.database_status is DependencyHealthStatus.OK
+            assert snapshot.database_status is DatabaseHealthStatus.OK
 
 
 def test_failed_startup_closes_initialized_resources(
@@ -216,3 +220,17 @@ def test_shutdown_preserves_caller_cancellation_during_recovery_cleanup(
     anyio.run(scenario)
     assert probe.closed
     assert not application.state.lifecycle.snapshot().ready
+
+
+def test_lifecycle_stopping_transition_rejects_healthy_dependency_readiness() -> None:
+    """Healthy dependency reports stay draining while lifecycle is stopping."""
+    lifecycle = LifecycleState()
+    lifecycle.mark_running()
+    lifecycle.mark_stopping()
+
+    lifecycle.report_database(reachable=True)
+
+    snapshot = lifecycle.snapshot()
+    assert snapshot.status is LifecycleStatus.STOPPING
+    assert snapshot.database_status is DatabaseHealthStatus.DRAINING
+    assert snapshot.ready is False

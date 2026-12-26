@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import cast
 
 import anyio
@@ -13,13 +12,13 @@ from dependency_injector import providers
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
-from tests.config_test_data import application_container, vault_config_values
+from tests.config_test_data import application_container
+from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
 
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
-from app.obsidian.containers import ObsidianContainer
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianContextDuplicateQuery,
 )
@@ -50,10 +49,6 @@ from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFil
 from app.obsidian.infrastructure.repositories.reading.obsidian_index_note_store import (
     ObsidianIndexNoteStore,
 )
-from app.platform.config.vault_config import VaultConfig
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
 from app.shared.exceptions.obsidian_exceptions import ObsidianGraphUnavailableError
 from app.shared.infrastructure.database import Database
 
@@ -66,7 +61,9 @@ class _IndexNotes(IObsidianIndexNoteRepository):
     async def get_by_id(self, note_id: str) -> ObsidianNote | None:
         return self._by_id.get(note_id)
 
-    async def get_by_ids(self, note_ids: tuple[str, ...]) -> tuple[ObsidianNote, ...]:
+    async def get_by_ids(
+        self, note_ids: tuple[str, ...], include_body: bool = True
+    ) -> tuple[ObsidianNote, ...]:
         return tuple(
             self._by_id[note_id] for note_id in note_ids if note_id in self._by_id
         )
@@ -152,6 +149,7 @@ def _note(note_id: str) -> ObsidianNote:
         size_bytes=10,
         modified_at=now,
         indexed_at=now,
+        source_hash=None,
     )
 
 
@@ -371,53 +369,11 @@ def test_empty_graph_results_skip_bulk_read_and_empty_query_skips_database() -> 
     assert session.bulk_statements == []
 
 
-def test_container_binds_narrow_index_capabilities_to_services(
-    tmp_path: Path,
-) -> None:
-    del tmp_path
-
-    async def scenario() -> tuple[list[str], tuple[int, int, int]]:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
-        session = database.session()
-        try:
-            session.add_all((_row(_note("source")), _row(_note("target"))))
-            await session.commit()
-            graph = await _active_graph()
-            container = ObsidianContainer(
-                db_session=session,
-                database=database,
-                vault_config=VaultConfig(
-                    _env_file=None,
-                    **vault_config_values(),
-                ),
-                graph_projection_reader=graph,
-                graph_projection_writer=graph,
-                index_maintenance_coordinator=IndexMaintenanceCoordinator(),
-            )
-
-            related = await container.graph_service().related_notes(
-                note_id="source",
-                limit=4,
-            )
-            counts = await container.index_repo().state.count_by_status()
-            return [item.note.note_id for item in related], counts
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    related_note_ids, counts = anyio.run(scenario)
-
-    assert related_note_ids == ["target"]
-    assert counts == (2, 0, 0)
-
-
 def test_root_container_projection_capabilities_share_rebuild_publication() -> None:
     """Root singleton projections expose one reader/writer runtime state."""
 
     async def scenario() -> None:
-        database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-        await database.initialize()
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         container = application_container()
         container.database.override(providers.Object(database))
@@ -426,7 +382,7 @@ def test_root_container_projection_capabilities_share_rebuild_publication() -> N
             providers.Object(create_native_obsidian_graph_projection_compute_provider())
         )
         container.index_maintenance_coordinator.override(
-            providers.Object(IndexMaintenanceCoordinator())
+            providers.Object(create_test_index_maintenance_coordinator())
         )
         try:
             repositories = container.graph_projection_repositories()

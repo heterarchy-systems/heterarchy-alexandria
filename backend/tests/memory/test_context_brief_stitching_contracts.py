@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,15 +14,23 @@ import anyio
 import pytest
 from sqlalchemy import delete, select, update
 from tests.memory.context_embedding_test_providers import (
-    TEST_EMBEDDING_DIMENSIONS,
     unit_vector,
 )
-from tests.memory.context_retrieval_kernel_test_provider import (
-    TestContextRetrievalKernelProvider,
+from tests.memory.context_services import create_context_services, temporary_database
+from tests.memory.noop_collaborators import (
+    NoopContextEmbeddingBatchTransaction,
+    NoopGraphCandidateExpansionProvider,
+    NoopGraphSignalProvider,
+    NoopSiblingChunkReader,
+    StubContextSearchSource,
+    make_context_match,
+    noop_session_rollback,
 )
-from tests.memory.context_services import create_context_services
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
+)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
@@ -34,41 +40,30 @@ from app.memory.application.contexts.records.context_search_executor import (
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
-from app.memory.application.retrieval.context_brief import build_context_brief
+from app.memory.application.retrieval.context_brief import (
+    MAX_CONTEXT_BRIEF_BYTES,
+    MAX_CONTEXTS_PER_BRIEF,
+    build_context_brief,
+)
 from app.memory.application.retrieval.context_brief_markdown import BudgetedMarkdown
-from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.domain.contracts.context_recall_contracts import (
     ContextFtsRecall,
     ContextRecallFilter,
-    ContextVectorRecall,
     ScopeIdentity,
     validated_scope_identity,
 )
-from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextEmbeddingSourceStatus,
-    ContextRecord,
-    ContextSearchMatch,
-)
+from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import (
     ContextBriefDeliveryStatus,
     ContextBriefOmissionReason,
-    ContextContentFormat,
-    ContextImportance,
-    ContextKind,
     ContextRecallLifecycleStatus,
     ContextScope,
-    ContextSourceType,
-    ContextStorageStatus,
     RagHealthState,
     RagStrategy,
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextStitchCandidateInput,
     ContextStitchCandidatePlan,
-)
-from app.memory.domain.repositories.contexts.context_search_source import (
-    IContextSearchSource,
 )
 from app.memory.domain.repositories.contexts.context_sibling_chunk_reader import (
     ContextChunkNeighbors,
@@ -82,7 +77,10 @@ from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider
     ContextGraphEnrichmentResult,
     IContextGraphSignalProvider,
 )
-from app.memory.domain.types.context_payload_types import ContextMetadataPayload
+from app.memory.domain.types.context_payload_types import (
+    ContextBriefPayload,
+    ContextMetadataPayload,
+)
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
 )
@@ -128,9 +126,42 @@ from app.shared.infrastructure.database import Database
 from app.shared.infrastructure.postgres_fts_relevance import (
     postgres_fts_rank_to_score,
 )
-from app.shared.types.extra_types import JSONObject
 
 NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+
+
+async def _brief(
+    retrieval: ContextSearchService,
+    *,
+    query: str,
+    strategy: RagStrategy,
+    limit: int,
+    project: str,
+    include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
+    byte_budget: int = MAX_CONTEXT_BRIEF_BYTES,
+    record_budget: int = MAX_CONTEXTS_PER_BRIEF,
+    previously_delivered: Sequence[tuple[str, str]] = (),
+) -> ContextBriefPayload:
+    """Request a brief with every filter this module does not exercise switched off."""
+    return await retrieval.context_brief(
+        query=query,
+        strategy=strategy,
+        limit=limit,
+        project=project,
+        kind=None,
+        include_scopes=None,
+        workspace_id=None,
+        agent_id=None,
+        user_id=None,
+        session_id=None,
+        include_lifecycle_statuses=include_lifecycle_statuses,
+        prefer_memory_functions=None,
+        created_after=None,
+        created_before=None,
+        byte_budget=byte_budget,
+        record_budget=record_budget,
+        previously_delivered=previously_delivered,
+    )
 
 
 def _project_scope(project: str) -> ScopeIdentity:
@@ -144,16 +175,6 @@ def _project_scope(project: str) -> ScopeIdentity:
     )
 
 
-@asynccontextmanager
-async def _database() -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
-    try:
-        yield database
-    finally:
-        await database.shutdown()
-
-
 def _brief_match(
     context_id: str,
     *,
@@ -163,115 +184,20 @@ def _brief_match(
     content_hash: str | None = None,
     metadata: ContextMetadataPayload | None = None,
 ) -> ContextSearchMatch:
-    context_metadata = ContextMetadataPayload(canonical_context_id=context_id)
-    if metadata is not None:
-        context_metadata.update(metadata)
-    context = ContextRecord(
-        id=context_id,
-        kind=ContextKind.HANDOFF,
-        title=title or f"Title {context_id}",
-        summary="contract summary",
+    return make_context_match(
+        context_id,
+        title=title,
         content=content,
-        content_format=ContextContentFormat.MARKDOWN,
-        project="alexandria",
-        scope=ContextScope.PROJECT,
-        workspace_id=None,
-        agent_id=None,
-        user_id=None,
-        session_id=None,
-        visibility=ContextScope.PROJECT,
-        source_agent="test",
-        source_type=ContextSourceType.AGENT,
-        importance=ContextImportance.HIGH,
-        tags=(),
-        status=ContextStorageStatus.SAVED,
-        quality_score=100,
-        warnings=(),
-        restore_prompt=None,
-        context_metadata=context_metadata,
-        created_at=NOW,
-        updated_at=NOW,
-        last_accessed_at=None,
-        expires_at=None,
-        archived_at=None,
-        access_count=0,
-        is_archived=False,
-    )
-    chunk = ContextChunkRecord(
-        id=f"chunk-{context_id}-0",
-        context_id=context_id,
-        chunk_index=0,
-        heading="Goal",
-        content=content,
-        token_count=max(1, len(content.split())),
-        content_hash=content_hash or f"hash-{context_id}-0",
-        chunk_metadata=ContextMetadataPayload(),
-        created_at=NOW,
-    )
-    return ContextSearchMatch(
-        context=context,
-        chunk=chunk,
         score=score,
-        fts_score=score,
-        vector_score=None,
-        why_retrieved="test evidence",
+        content_hash=content_hash,
+        metadata=metadata,
+        always_suffix_chunk=True,
+        timestamp=NOW,
     )
 
 
-class _StubSearchSource(IContextSearchSource):
-    def __init__(self, matches: Sequence[ContextSearchMatch]) -> None:
-        self._matches = list(matches)
-        self.fts_limits: list[int] = []
-
-    async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        self.fts_limits.append(recall.recall_filter.limit)
-        return self._matches[: recall.recall_filter.limit]
-
-    async def search_vector(
-        self, recall: ContextVectorRecall
-    ) -> list[ContextSearchMatch]:
-        del recall
-        return []
-
-    async def chunks_missing_embeddings(
-        self,
-        *,
-        model_name: str,
-        dimensions: int,
-        fingerprint_key: str,
-        limit: int,
-        force: bool = False,
-        note_ids: Sequence[str] | None = None,
-    ) -> list[ContextChunkRecord]:
-        del model_name, dimensions, fingerprint_key, limit, force, note_ids
-        return []
-
-    async def update_chunk_embeddings(
-        self, updates: Sequence[ContextChunkEmbeddingUpdate]
-    ) -> int:
-        del updates
-        return 0
-
-    async def embedding_index_status(
-        self,
-        *,
-        model_name: str,
-        dimensions: int,
-        fingerprint_key: str,
-    ) -> RagHealthState:
-        del model_name, dimensions, fingerprint_key
-        return RagHealthState.HEALTHY
-
-    async def embedding_source_status(
-        self,
-        *,
-        model_name: str,
-        dimensions: int,
-        fingerprint_key: str,
-        current_fingerprint: JSONObject,
-    ) -> ContextEmbeddingSourceStatus:
-        del model_name, dimensions, fingerprint_key, current_fingerprint
-        raise AssertionError("unused")
+_StubSearchSource = StubContextSearchSource
+_database = temporary_database
 
 
 def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_entries() -> (
@@ -313,9 +239,15 @@ def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_e
             query=query,
             matches=[first],
             byte_budget=header_only_budget,
+            suppression_hashes_by_context_id=None,
         )
 
-    full_first = build_context_brief(query=query, matches=[first], byte_budget=10_000)
+    full_first = build_context_brief(
+        query=query,
+        matches=[first],
+        byte_budget=10_000,
+        suppression_hashes_by_context_id=None,
+    )
     second_header_lines = (
         "### 2. Second",
         "- context_id: ctx-2",
@@ -333,6 +265,7 @@ def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_e
         query=query,
         matches=[first, second],
         byte_budget=two_entry_tight_budget,
+        suppression_hashes_by_context_id=None,
     )
     entries_section = payload["context_brief"].split("## Omitted", maxsplit=1)[0]
     assert [entry["context_id"] for entry in payload["entries"]] == ["ctx-1"]
@@ -349,7 +282,12 @@ def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_e
 
     empty_body = _brief_match("ctx-empty", content="   \n  ")
     with pytest.raises(MemoryContextBriefBudgetError):
-        build_context_brief(query=query, matches=[empty_body], byte_budget=2_000)
+        build_context_brief(
+            query=query,
+            matches=[empty_body],
+            byte_budget=2_000,
+            suppression_hashes_by_context_id=None,
+        )
 
 
 def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
@@ -364,6 +302,7 @@ def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
         query="partial check",
         matches=[match],
         byte_budget=420,
+        suppression_hashes_by_context_id=None,
     )
     assert len(partial_brief["entries"]) == 1
     partial_entry = partial_brief["entries"][0]
@@ -379,6 +318,7 @@ def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
         matches=[match],
         byte_budget=4_000,
         previously_delivered=[("ctx-partial", partial_hash)],
+        suppression_hashes_by_context_id=None,
     )
     assert full_after_partial["already_delivered"] == []
     assert len(full_after_partial["entries"]) == 1
@@ -396,6 +336,7 @@ def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
             ("ctx-partial", "h1-full-hash"),
             ("ctx-partial", "h2-edited-hash"),
         ],
+        suppression_hashes_by_context_id=None,
     )
     assert reverted["already_delivered"] == []
     assert len(reverted["entries"]) == 1
@@ -450,27 +391,35 @@ def test_d3_context_brief_filters_superseded_expired_future_valid_from_and_overf
     source = _StubSearchSource(
         [superseded, expired, future_valid_from, current_1, current_2]
     )
-    kernel = TestContextRetrievalKernelProvider()
+    kernel = create_native_context_retrieval_kernel_provider()
     embedding = ContextEmbeddingService(
         provider=None,
         vector_retrieval_enabled=False,
         search_sources=[source],
         retrieval_kernel_provider=kernel,
+        batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        health_cache=RecallHealthTtlCache(),
     )
     service = ContextSearchService(
         search_sources=[source],
         embedding_service=embedding,
         retrieval_kernel_provider=kernel,
+        graph_signal_provider=NoopGraphSignalProvider(),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
     )
 
     async def scenario() -> tuple[list[str], list[str]]:
-        default_brief = await service.context_brief(
+        default_brief = await _brief(
+            service,
             query="temporal brief",
             strategy=RagStrategy.FTS_ONLY,
             limit=2,
             project="alexandria",
         )
-        explicit_brief = await service.context_brief(
+        explicit_brief = await _brief(
+            service,
             query="temporal brief",
             strategy=RagStrategy.FTS_ONLY,
             limit=5,
@@ -540,12 +489,14 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
 
         seed_match = _brief_match("ctx-seed")
         source = _StubSearchSource([seed_match])
-        kernel = TestContextRetrievalKernelProvider()
+        kernel = create_native_context_retrieval_kernel_provider()
         embedding = ContextEmbeddingService(
             provider=None,
             vector_retrieval_enabled=False,
             search_sources=[source],
             retrieval_kernel_provider=kernel,
+            batch_transaction=NoopContextEmbeddingBatchTransaction(),
+            health_cache=RecallHealthTtlCache(),
         )
         executor_db = ContextSearchExecutor(
             search_sources=[source],
@@ -570,6 +521,9 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
             session_id=None,
             include_lifecycle_statuses=None,
             prefer_memory_functions=None,
+            created_after=None,
+            created_before=None,
+            include_daily_compacts=False,
         )
         assert [match.context.id for match in exec_pack.matches] == ["ctx-seed"]
         assert any("GRAPH_EXPANSION_UNAVAILABLE" in w for w in exec_pack.warnings)
@@ -580,6 +534,7 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
             search_sources=[source],
             embedding_service=embedding,
             retrieval_kernel_provider=kernel,
+            graph_signal_provider=NoopGraphSignalProvider(),
             graph_candidate_expansion_provider=_RaisingGraphExpansion(
                 asyncio.CancelledError()
             ),
@@ -599,12 +554,16 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
                 session_id=None,
                 include_lifecycle_statuses=None,
                 prefer_memory_functions=None,
+                created_after=None,
+                created_before=None,
+                include_daily_compacts=False,
             )
         executor_cancel_enrich = ContextSearchExecutor(
             search_sources=[source],
             embedding_service=embedding,
             retrieval_kernel_provider=kernel,
             graph_signal_provider=_RaisingGraphSignals(asyncio.CancelledError()),
+            graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
             session_rollback=rollback,
         )
         with pytest.raises(asyncio.CancelledError):
@@ -621,6 +580,9 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
                 session_id=None,
                 include_lifecycle_statuses=None,
                 prefer_memory_functions=None,
+                created_after=None,
+                created_before=None,
+                include_daily_compacts=False,
             )
         assert rollbacks == 2
 
@@ -628,10 +590,13 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
             search_sources=[source],
             embedding_service=embedding,
             retrieval_kernel_provider=kernel,
+            graph_signal_provider=NoopGraphSignalProvider(),
+            graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
             sibling_chunk_reader=_RaisingSiblingReader(RuntimeError("sibling db err")),
             session_rollback=rollback,
         )
-        brief_payload = await brief_service_db.context_brief(
+        brief_payload = await _brief(
+            brief_service_db,
             query="seed check",
             strategy=RagStrategy.FTS_ONLY,
             limit=2,
@@ -646,11 +611,14 @@ def test_c6_search_and_brief_session_rollback_on_recoverable_failures() -> None:
             search_sources=[source],
             embedding_service=embedding,
             retrieval_kernel_provider=kernel,
+            graph_signal_provider=NoopGraphSignalProvider(),
+            graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
             sibling_chunk_reader=_RaisingSiblingReader(asyncio.CancelledError()),
             session_rollback=rollback,
         )
         with pytest.raises(asyncio.CancelledError):
-            await brief_service_cancel.context_brief(
+            await _brief(
+                brief_service_cancel,
                 query="seed check",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=2,
@@ -696,6 +664,9 @@ def test_d5_real_postgres_original_query_exact_boost_and_alias_reason(
                 kind=None,
                 scope_identity=_project_scope("d5-proj"),
                 lifecycle_statuses=None,
+                created_after=None,
+                created_before=None,
+                include_daily_compacts=False,
             )
             store = ObsidianContextQueryStore(session=session)
 
@@ -703,6 +674,13 @@ def test_d5_real_postgres_original_query_exact_boost_and_alias_reason(
                 "alpha beta",
                 limit=5,
                 original_query_text="alpha beta epsilon zeta",
+                alexandria_type=None,
+                excluded_alexandria_types=None,
+                included_statuses=None,
+                excluded_path_prefixes=None,
+                project=None,
+                tags=None,
+                extra_file_predicate=None,
             )
             assert fts_sql is not None
             assert fts_sql.parameters["exact_title"] == "alpha beta epsilon zeta"
@@ -884,7 +862,8 @@ def test_phase1c_real_postgres_fenced_sibling_stitching_and_concurrent_reindex(
                 retrieval_kernel_provider=native_kernel,
             )
 
-            full_brief = await services.retrieval.context_brief(
+            full_brief = await _brief(
+                services.retrieval,
                 query="stitchmatchunique",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -909,7 +888,8 @@ def test_phase1c_real_postgres_fenced_sibling_stitching_and_concurrent_reindex(
             ).hexdigest()
             assert alpha_entry["content_hash"] == expected_composite_hash
 
-            budgeted_brief = await services.retrieval.context_brief(
+            budgeted_brief = await _brief(
+                services.retrieval,
                 query="stitchmatchunique",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -934,7 +914,8 @@ def test_phase1c_real_postgres_fenced_sibling_stitching_and_concurrent_reindex(
             assert "BETA_PREV_TOKEN" not in budgeted_beta_text
             assert "BETA_NEXT_TOKEN" not in budgeted_beta_text
 
-            suppressed_brief = await services.retrieval.context_brief(
+            suppressed_brief = await _brief(
+                services.retrieval,
                 query="stitchmatchunique",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -963,7 +944,8 @@ def test_phase1c_real_postgres_fenced_sibling_stitching_and_concurrent_reindex(
             )
             await session.commit()
 
-            changed_brief = await services.retrieval.context_brief(
+            changed_brief = await _brief(
+                services.retrieval,
                 query="stitchmatchunique",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
@@ -992,12 +974,25 @@ def test_phase1c_real_postgres_fenced_sibling_stitching_and_concurrent_reindex(
                 kind=None,
                 scope_identity=_project_scope("stitch-proj"),
                 lifecycle_statuses=None,
+                created_after=None,
+                created_before=None,
+                include_daily_compacts=False,
             )
             pack = await services.retrieval.search(
                 query="stitchmatchunique",
                 strategy=RagStrategy.FTS_ONLY,
                 limit=5,
                 project="stitch-proj",
+                kind=None,
+                include_scopes=None,
+                workspace_id=None,
+                agent_id=None,
+                user_id=None,
+                session_id=None,
+                include_lifecycle_statuses=None,
+                prefer_memory_functions=None,
+                created_after=None,
+                created_before=None,
             )
             alpha_seed = next(m for m in pack.matches if m.context.id == alpha_ctx_id)
 
@@ -1046,8 +1041,6 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
 ) -> None:
     async def scenario() -> None:
         vault = tmp_path / "vault"
-        target_model = "model-mid"
-        target_dims = TEST_EMBEDDING_DIMENSIONS
         target_fp = "fp-mid"
         valid_vec = unit_vector(0)
 
@@ -1109,8 +1102,6 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
             store = ObsidianContextEmbeddingStore(session=session)
             assert (
                 await store.embedding_index_status(
-                    model_name=target_model,
-                    dimensions=target_dims,
                     fingerprint_key=target_fp,
                 )
                 is RagHealthState.HEALTHY
@@ -1137,8 +1128,6 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 )
                 await session.commit()
                 status = await store.embedding_index_status(
-                    model_name=target_model,
-                    dimensions=target_dims,
                     fingerprint_key=target_fp,
                 )
                 assert status is RagHealthState.REINDEX_REQUIRED, (
@@ -1170,15 +1159,11 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
             await session.commit()
             assert (
                 await store.embedding_index_status(
-                    model_name=target_model,
-                    dimensions=target_dims,
                     fingerprint_key=target_fp,
                 )
                 is RagHealthState.HEALTHY
             )
             source_status = await store.embedding_source_status(
-                model_name=target_model,
-                dimensions=target_dims,
                 fingerprint_key=target_fp,
                 current_fingerprint={"fingerprint_key": target_fp},
             )
@@ -1197,15 +1182,11 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 await session.commit()
                 assert (
                     await store.embedding_index_status(
-                        model_name=target_model,
-                        dimensions=target_dims,
                         fingerprint_key=target_fp,
                     )
                     is RagHealthState.REINDEX_REQUIRED
                 )
                 mismatch_source_status = await store.embedding_source_status(
-                    model_name=target_model,
-                    dimensions=target_dims,
                     fingerprint_key=target_fp,
                     current_fingerprint={"fingerprint_key": target_fp},
                 )

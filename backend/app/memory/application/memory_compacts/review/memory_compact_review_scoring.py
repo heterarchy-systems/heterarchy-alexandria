@@ -54,15 +54,7 @@ def score_rubric_item(
     """Evaluate one rubric criterion against the compact and extracted sections.
 
     Args:
-        spec: Rubric criterion specification to evaluate.
-        compact: Memory Compact under review.
-        sections: Normalized heading-to-body section mapping.
         missing_refs: Missing or incomplete source reference reasons.
-        stale_reasons: Stale or unavailable source observation reasons.
-        contradictions: Blocking contradiction codes detected in the body.
-
-    Returns:
-        Scored rubric item with explanation reason codes.
     """
     if spec.code == "evidence_completeness":
         score, reasons = _RubricItemScorer.score_evidence_completeness(
@@ -103,10 +95,6 @@ class _RubricItemScorer:
     ) -> tuple[int, tuple[str, ...]]:
         """Score presence and minimum depth of a required Markdown section.
 
-        Args:
-            code: Canonical section key to inspect.
-            sections: Normalized heading-to-body section mapping.
-
         Returns:
             Tuple of numeric score (0-2) and any deficiency reason codes.
         """
@@ -123,10 +111,6 @@ class _RubricItemScorer:
         sections: dict[str, str],
     ) -> tuple[int, tuple[str, ...]]:
         """Score whether project-scoped compacts explicitly match their project.
-
-        Args:
-            compact: Memory Compact under review.
-            sections: Normalized heading-to-body section mapping.
 
         Returns:
             Tuple of numeric score (0-2) and any scope mismatch reason codes.
@@ -151,9 +135,6 @@ class _RubricItemScorer:
     def score_concision(markdown_body: str) -> tuple[int, tuple[str, ...]]:
         """Score whether the Markdown body stays within bounded length thresholds.
 
-        Args:
-            markdown_body: Full Markdown body of the compact.
-
         Returns:
             Tuple of numeric score (0-2) and any verbosity reason codes.
         """
@@ -166,9 +147,6 @@ class _RubricItemScorer:
     @staticmethod
     def score_actionability(sections: dict[str, str]) -> tuple[int, tuple[str, ...]]:
         """Score whether the Next Actions section contains concrete content.
-
-        Args:
-            sections: Normalized heading-to-body section mapping.
 
         Returns:
             Tuple of numeric score (0-2) and any actionability reason codes.
@@ -189,8 +167,6 @@ class _RubricItemScorer:
         """Score whether all declared source references are valid and linked.
 
         Args:
-            sections: Normalized heading-to-body section mapping.
-            source_refs: Declared source references on the compact.
             missing_refs: Precomputed missing or broken reference reasons.
 
         Returns:
@@ -206,14 +182,7 @@ class _RubricItemScorer:
 
 
 def markdown_sections(markdown_body: str) -> dict[str, str]:
-    """Collect section bodies through descendants until a peer or ancestor heading.
-
-    Args:
-        markdown_body: Full Markdown body of the compact.
-
-    Returns:
-        Mapping from normalized section key to collected section text.
-    """
+    """Collect section bodies through descendants until a peer or ancestor heading."""
     sections: dict[str, list[str]] = {}
     active_sections: list[tuple[int, str]] = []
     for line in markdown_body.splitlines():
@@ -233,14 +202,7 @@ def markdown_sections(markdown_body: str) -> dict[str, str]:
 
 
 def _section_key(heading: str) -> str:
-    """Normalize a Markdown heading into a canonical rubric section key.
-
-    Args:
-        heading: Raw Markdown heading text without leading hash marks.
-
-    Returns:
-        Canonical snake_case section key.
-    """
+    """Normalize a Markdown heading into a canonical rubric section key."""
     normalized = re.sub(r"[^a-z0-9]+", " ", heading.lower()).strip()
     if normalized == "durable decisions":
         return "durable_decisions"
@@ -256,12 +218,5 @@ def _section_key(heading: str) -> str:
 
 
 def _words(value: str) -> list[str]:
-    """Tokenize word-like alphanumeric and Hangul segments from text.
-
-    Args:
-        value: Input text to tokenize.
-
-    Returns:
-        List of extracted word tokens.
-    """
+    """Tokenize word-like alphanumeric and Hangul segments from text."""
     return re.findall(r"[\w가-힣]+", value)

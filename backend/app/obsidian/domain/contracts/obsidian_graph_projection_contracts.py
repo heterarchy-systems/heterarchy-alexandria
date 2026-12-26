@@ -73,9 +73,9 @@ class ObsidianGraphProjectionIssue:
 
     code: ObsidianGraphProjectionIssueCode
     relative_path: str
-    note_id: str | None = None
-    edge_id: str | None = None
-    detail: str | None = None
+    note_id: str | None
+    edge_id: str | None
+    detail: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -120,8 +120,8 @@ class ObsidianGraphProjectionState:
     """Active projection plus safe application-owned run metadata."""
 
     initialized: bool
-    run_id: str | None = None
-    projection_version: int | None = None
+    run_id: str | None
+    projection_version: int | None
     projection: ObsidianGraphProjection = field(default_factory=ObsidianGraphProjection)
     issue_total: int = 0
     issue_counts: tuple[ObsidianGraphProjectionIssueCount, ...] = field(

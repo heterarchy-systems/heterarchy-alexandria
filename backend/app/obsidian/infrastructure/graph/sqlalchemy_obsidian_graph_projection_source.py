@@ -22,11 +22,7 @@ class SqlAlchemyObsidianGraphProjectionSource(IObsidianGraphProjectionSourceRepo
     """Read graph projection source rows without modifying PostgreSQL or Markdown."""
 
     def __init__(self, session: AsyncSession) -> None:
-        """Create the read-only projection source adapter.
-
-        Args:
-            session: Active async database session.
-        """
+        """Create the read-only projection source adapter."""
         self._session = session
 
     async def list_projection_notes(
@@ -78,11 +74,7 @@ class SqlAlchemyObsidianGraphProjectionSource(IObsidianGraphProjectionSourceRepo
     async def list_projection_edges(
         self,
     ) -> tuple[ObsidianGraphProjectionSourceEdge, ...]:
-        """Return wire-ready source edges ordered by stable edge identity.
-
-        Returns:
-            Lightweight edge rows from the Obsidian graph cache.
-        """
+        """Return wire-ready source edges ordered by stable edge identity."""
         rows = await self._session.execute(
             select(
                 ObsidianEdgeORM.edge_id,

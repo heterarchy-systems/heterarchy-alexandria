@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from app.obsidian.application.notes.verified_upsert.checkpoints import (
     _CHECKPOINT_PREFIX,
@@ -14,7 +15,6 @@ from app.obsidian.application.notes.verified_upsert.mapping import (
     build_write_command,
 )
 from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_policy import (
-    is_active_status,
     normalize_verified_upsert_request,
     verified_request_matches_note,
     verified_upsert_request_hash,
@@ -31,7 +31,11 @@ from app.obsidian.application.service.notes.obsidian_canonical_identity_service 
 from app.obsidian.application.service.notes.obsidian_note_service import (
     ObsidianNoteService,
 )
+from app.obsidian.application.service.notes.obsidian_write_target_resolver import (
+    replaces_context_with_other_type,
+)
 from app.obsidian.domain.contracts.obsidian_verified_upsert import (
+    ObsidianLogicalIdentity,
     ObsidianVerifiedCheckpointState,
     ObsidianVerifiedProjectionStatus,
     ObsidianVerifiedUpsertCheckpoint,
@@ -41,8 +45,15 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertSelector,
     ObsidianVerifiedUpsertVerification,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianNote
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianCanonicalIdentityResult,
+    ObsidianNote,
+    ObsidianNoteWriteResult,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIdentityResolution
+from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
+    ObsidianCheckpointRunStore,
+)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -54,6 +65,7 @@ from app.shared.exceptions.obsidian_exceptions import (
     ObsidianDomainError,
     ObsidianIdempotencyConflictError,
     ObsidianIdentityConflictError,
+    ObsidianNotFoundError,
     ObsidianValidationError,
     ObsidianWriteConflictError,
 )
@@ -71,7 +83,6 @@ class ObsidianVerifiedUpsertService:
         commit_projection: Callable[[], Awaitable[None]],
         rollback_projection: Callable[[], Awaitable[None]],
     ) -> None:
-        """Initialize the verified upsert application boundary."""
         mapper = EvidenceMapper()
         self._note_service = note_service
         self._canonical_identity_service = canonical_identity_service
@@ -137,81 +148,22 @@ class ObsidianVerifiedUpsertService:
             if recovered is not None:
                 return recovered
 
-        resolution = await self._canonical_identity_service.resolve_logical_identity(
-            normalized.identity
-        )
-        if resolution.resolution == ObsidianIdentityResolution.AMBIGUOUS:
-            raise ObsidianIdentityConflictError(
-                operation="verified_upsert",
-                requested_note_id=None,
-                requested_path=resolution.canonical_path,
-                id_target_path=None,
-                path_target_id=None,
-                recommended_operation="resolve_identity",
-            )
-        existing = await self._readback.read_existing_for_resolution(resolution)
-        if existing is not None and resolution.existing_note_id is None:
-            raise ObsidianIdentityConflictError(
-                operation="verified_upsert",
-                requested_note_id=None,
-                requested_path=resolution.canonical_path,
-                id_target_path=existing.relative_path,
-                path_target_id=existing.note_id,
-                recommended_operation="resolve_identity",
-            )
-        if resolution.existing_note_id is not None:
-            if existing is None or existing.note_id != resolution.existing_note_id:
-                existing = await self._note_service.reader.read_note(
-                    note_id=resolution.existing_note_id
-                )
-            if not is_active_status(existing.status):
-                raise ObsidianIdentityConflictError(
-                    operation="verified_upsert",
-                    requested_note_id=existing.note_id,
-                    requested_path=existing.relative_path,
-                    id_target_path=existing.relative_path,
-                    path_target_id=existing.note_id,
-                    recommended_operation="resolve_identity",
-                )
-
+        resolution, existing = await self._resolve_active_note(normalized.identity)
         if existing is not None:
-            if verified_request_matches_note(request=normalized, note=existing):
-                existing = await self._readback.verify_replay_candidate(
-                    resolution=resolution,
-                    existing=existing,
-                )
-                if existing is None:
-                    raise ObsidianWriteConflictError(
-                        "OBSIDIAN_WRITE_CONFLICT: canonical replay source disappeared "
-                        "after identity resolution"
-                    )
-                if verified_request_matches_note(normalized, existing):
-                    result = self._mapper.from_note(
-                        request=normalized,
-                        note=existing,
-                        operation=ObsidianVerifiedUpsertOperation.IDEMPOTENT_REPLAY,
-                        warnings=("logical_identity_replay",),
-                    )
-                    await self._checkpoints.save_completed(
-                        store=store,
-                        checkpoint_key=checkpoint_key,
-                        request=normalized,
-                        request_hash=request_hash,
-                        note=existing,
-                        warnings=result.warnings,
-                    )
-                    return result
-            if normalized.expected_content_hash is None:
-                raise ObsidianWriteConflictError(
-                    "OBSIDIAN_WRITE_CONFLICT: logical identity already has "
-                    "different active content; expected_content_hash is required"
-                )
-            if existing.content_hash != normalized.expected_content_hash:
-                raise ObsidianWriteConflictError(
-                    "OBSIDIAN_WRITE_CONFLICT: expected content hash does not "
-                    "match the active logical note"
-                )
+            checked = await self._replay_or_require_hash(
+                request=normalized,
+                request_hash=request_hash,
+                resolution=resolution,
+                existing=existing,
+                store=store,
+                checkpoint_key=checkpoint_key,
+            )
+            if isinstance(checked, ObsidianVerifiedUpsertResult):
+                return checked
+            existing = checked
 
+        if normalized.supersedes_context_id is not None:
+            await self._verify_predecessor(normalized, normalized.supersedes_context_id)
         intent = ObsidianVerifiedUpsertCheckpoint(
             state=ObsidianVerifiedCheckpointState.INTENT_RECORDED,
             request_hash=request_hash,
@@ -262,51 +214,14 @@ class ObsidianVerifiedUpsertService:
         try:
             await self._commit_projection()
         except Exception as exc:
-            await self._recovery.rollback_projection_safely()
-            source_readback: ObsidianNote | None = None
-            try:
-                candidate = await self._readback.read_path_if_present(
-                    write_result.note.relative_path
-                )
-                if candidate is not None and verified_request_matches_note(
-                    request=normalized,
-                    note=candidate,
-                ):
-                    source_readback = candidate
-            except OSError, ObsidianDomainError:
-                source_readback = None
-            evidence_note = (
-                write_result.note if source_readback is None else source_readback
-            )
-            unknown = replace(
-                intent,
-                state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
-                note_id=evidence_note.note_id,
-                target_note_id=intent.target_note_id,
-                content_hash=evidence_note.content_hash,
-                version=self._mapper.note_version(evidence_note),
-                warnings=("projection_commit_failed",),
-            )
-            await self._checkpoints.save(
+            return await self._projection_commit_failed(
+                request=normalized,
+                write_result=write_result,
+                intent=intent,
                 store=store,
                 checkpoint_key=checkpoint_key,
-                checkpoint=unknown,
+                error=exc,
             )
-            degraded = self._mapper.from_note(
-                request=normalized,
-                note=evidence_note,
-                operation=self._mapper.operation_from_write_result(
-                    write_result.operation
-                ),
-                warnings=("projection_commit_failed", str(exc)),
-                readback_verified=source_readback is not None,
-                metadata_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                fts_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                graph_edge_index_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                graph_projection_status=ObsidianVerifiedProjectionStatus.UNKNOWN,
-                error_code="PROJECTION_COMMIT_FAILED",
-            )
-            return degraded
 
         readback = await self._readback.verified_post_commit_readback(write_result)
         if readback is None or readback.note_id != write_result.note.note_id:
@@ -314,7 +229,6 @@ class ObsidianVerifiedUpsertService:
                 intent,
                 state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
                 note_id=write_result.note.note_id,
-                target_note_id=intent.target_note_id,
                 warnings=("source_readback_unavailable",),
             )
             await self._checkpoints.save(
@@ -327,36 +241,34 @@ class ObsidianVerifiedUpsertService:
                 "confirm the canonical note"
             )
         if not verified_request_matches_note(request=normalized, note=readback):
-            unknown = replace(
-                intent,
-                state=ObsidianVerifiedCheckpointState.UNKNOWN_OUTCOME,
-                note_id=readback.note_id,
-                target_note_id=intent.target_note_id,
-                content_hash=readback.content_hash,
-                version=self._mapper.note_version(readback),
-                warnings=("source_readback_drift",),
-            )
-            await self._checkpoints.save(
+            await self._checkpoints.save_unknown(
                 store=store,
                 checkpoint_key=checkpoint_key,
-                checkpoint=unknown,
+                intent=intent,
+                note=readback,
+                warning="source_readback_drift",
             )
             raise ObsidianWriteConflictError(
                 "OBSIDIAN_WRITE_CONFLICT: canonical source changed before "
-                "verified readback"
+                "verified readback",
+                current_content_hash=None,
             )
 
-        operation = self._mapper.operation_from_write_result(write_result.operation)
-        result = self._mapper.from_note(
-            request=normalized,
-            note=readback,
-            operation=operation,
-            warnings=tuple(write_result.warnings),
-            write_result_statuses=(
-                write_result.metadata_status,
-                write_result.fts_status,
-                write_result.graph_edge_index_status,
-                write_result.graph_projection_status,
+        result = replace(
+            self._mapper.from_note(
+                request=normalized,
+                note=readback,
+                operation=self._mapper.operation_from_write_result(
+                    write_result.operation
+                ),
+                warnings=tuple(write_result.warnings),
+            ),
+            fts_status=self._mapper.projection_status(write_result.fts_status),
+            graph_edge_index_status=self._mapper.projection_status(
+                write_result.graph_edge_index_status
+            ),
+            graph_projection_status=self._mapper.projection_status(
+                write_result.graph_projection_status
             ),
         )
         await self._checkpoints.save_completed(
@@ -368,3 +280,194 @@ class ObsidianVerifiedUpsertService:
             warnings=result.warnings,
         )
         return result
+
+    async def _verify_predecessor(
+        self, request: ObsidianVerifiedUpsertRequest, prior_id: str
+    ) -> None:
+        """Bind a new edition to an authorized, unchanged report in the same family."""
+        try:
+            prior = await self._note_service.reader.read_note(note_id=prior_id)
+        except ObsidianNotFoundError, ObsidianValidationError:
+            prior = None
+        now = datetime.now(UTC)
+        if (
+            prior is None
+            or not prior.is_shared_source(request.identity.project)
+            or not prior.retains_history()
+            or request.available_at is None
+            or request.available_at > now
+            or request.valid_from is None
+            or request.valid_from > now
+            or not self._canonical_identity_service.matches_edition(
+                note=prior, identity=replace(request.identity, edition=None)
+            )
+            or f"obsidian:{prior_id}#sha256:{prior.source_hash}"
+            not in request.provenance["evidence_refs"]
+        ):
+            raise ObsidianWriteConflictError(
+                "OBSIDIAN_WRITE_CONFLICT: missing or changed source edition",
+                current_content_hash=None,
+            )
+
+    async def _resolve_active_note(
+        self, identity: ObsidianLogicalIdentity
+    ) -> tuple[ObsidianCanonicalIdentityResult, ObsidianNote | None]:
+        """Resolve one identity to at most one active note, or reject the conflict."""
+        resolution = await self._canonical_identity_service.resolve_logical_identity(
+            identity
+        )
+        if resolution.resolution == ObsidianIdentityResolution.AMBIGUOUS:
+            raise ObsidianIdentityConflictError(
+                operation="verified_upsert",
+                requested_note_id=None,
+                requested_path=resolution.canonical_path,
+                id_target_path=None,
+                path_target_id=None,
+                recommended_operation="resolve_identity",
+            )
+        existing = await self._readback.read_existing_for_resolution(resolution)
+        if existing is not None and resolution.existing_note_id is None:
+            raise ObsidianIdentityConflictError(
+                operation="verified_upsert",
+                requested_note_id=None,
+                requested_path=resolution.canonical_path,
+                id_target_path=existing.relative_path,
+                path_target_id=existing.note_id,
+                recommended_operation="resolve_identity",
+            )
+        existing_note_id = resolution.existing_note_id
+        if existing_note_id is None:
+            return resolution, existing
+        if existing is None or existing.note_id != existing_note_id:
+            active_note = await self._note_service.reader.read_note(
+                note_id=existing_note_id
+            )
+        else:
+            active_note = existing
+        if not active_note.is_shared_source(identity.project):
+            raise ObsidianIdentityConflictError(
+                operation="verified_upsert",
+                requested_note_id=None,
+                requested_path=resolution.canonical_path,
+                id_target_path=None,
+                path_target_id=None,
+                recommended_operation="resolve_identity",
+            )
+        return resolution, active_note
+
+    async def _replay_or_require_hash(
+        self,
+        request: ObsidianVerifiedUpsertRequest,
+        request_hash: str,
+        resolution: ObsidianCanonicalIdentityResult,
+        existing: ObsidianNote,
+        store: ObsidianCheckpointRunStore,
+        checkpoint_key: str,
+    ) -> ObsidianVerifiedUpsertResult | ObsidianNote:
+        """Return the replay result, or the current note the caller may overwrite."""
+        if replaces_context_with_other_type(
+            existing=existing, requested_type=request.alexandria_type
+        ):
+            raise ObsidianIdentityConflictError(
+                operation="verified_upsert",
+                requested_note_id=existing.note_id,
+                requested_path=existing.relative_path,
+                id_target_path=existing.relative_path,
+                path_target_id=existing.note_id,
+                recommended_operation="resolve_identity",
+            )
+        if verified_request_matches_note(request=request, note=existing):
+            refreshed = await self._readback.verify_replay_candidate(
+                resolution=resolution,
+                existing=existing,
+            )
+            if refreshed is None:
+                raise ObsidianWriteConflictError(
+                    "OBSIDIAN_WRITE_CONFLICT: canonical replay source disappeared "
+                    "after identity resolution",
+                    current_content_hash=None,
+                )
+            existing = refreshed
+            if verified_request_matches_note(request, existing):
+                result = self._mapper.from_note(
+                    request=request,
+                    note=existing,
+                    operation=ObsidianVerifiedUpsertOperation.IDEMPOTENT_REPLAY,
+                    warnings=("logical_identity_replay",),
+                )
+                await self._checkpoints.save_completed(
+                    store=store,
+                    checkpoint_key=checkpoint_key,
+                    request=request,
+                    request_hash=request_hash,
+                    note=existing,
+                    warnings=result.warnings,
+                )
+                return result
+        if (
+            request.available_at is not None
+            or existing.frontmatter.get("available_at") is not None
+        ):
+            raise ObsidianWriteConflictError(
+                "OBSIDIAN_WRITE_CONFLICT: dated source editions are immutable; "
+                "use a distinct identity or edition",
+                current_content_hash=None,
+            )
+        if request.expected_content_hash is None:
+            raise ObsidianWriteConflictError(
+                "OBSIDIAN_WRITE_CONFLICT: logical identity already has "
+                "different active content; expected_content_hash is required",
+                current_content_hash=None,
+            )
+        if existing.content_hash != request.expected_content_hash:
+            raise ObsidianWriteConflictError(
+                "OBSIDIAN_WRITE_CONFLICT: expected content hash does not "
+                "match the active logical note",
+                current_content_hash=None,
+            )
+        return existing
+
+    async def _projection_commit_failed(
+        self,
+        request: ObsidianVerifiedUpsertRequest,
+        write_result: ObsidianNoteWriteResult,
+        intent: ObsidianVerifiedUpsertCheckpoint,
+        store: ObsidianCheckpointRunStore,
+        checkpoint_key: str,
+        error: Exception,
+    ) -> ObsidianVerifiedUpsertResult:
+        """Record an unknown outcome: the file may be written, its projection is not."""
+        await self._recovery.rollback_projection_safely()
+        source_readback: ObsidianNote | None = None
+        try:
+            candidate = await self._readback.read_path_if_present(
+                write_result.note.relative_path
+            )
+            if candidate is not None and verified_request_matches_note(
+                request=request,
+                note=candidate,
+            ):
+                source_readback = candidate
+        except OSError, ObsidianDomainError:
+            source_readback = None
+        evidence_note = source_readback or write_result.note
+        await self._checkpoints.save_unknown(
+            store=store,
+            checkpoint_key=checkpoint_key,
+            intent=intent,
+            note=evidence_note,
+            warning="projection_commit_failed",
+        )
+        return self._mapper.projection_failed(
+            self._mapper.from_note(
+                request=request,
+                note=evidence_note,
+                operation=self._mapper.operation_from_write_result(
+                    write_result.operation
+                ),
+                warnings=("projection_commit_failed", str(error)),
+            ),
+            error_code="PROJECTION_COMMIT_FAILED",
+            storage_status=ObsidianVerifiedProjectionStatus.VERIFIED,
+            readback_verified=source_readback is not None,
+        )

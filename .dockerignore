@@ -5,6 +5,13 @@
 .codegraph
 .omx
 .chatgpt2codex
+.heterarchy-forge
+backups
+dist
+reports
+research_notes
+docs/plans
+module_setting_envs
 .DS_Store
 .env
 .env.*

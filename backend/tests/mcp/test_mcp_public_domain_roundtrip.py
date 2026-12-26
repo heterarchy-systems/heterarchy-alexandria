@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -22,11 +24,12 @@ from app.cli.gateways.ops_http_gateway import OpsMaintenanceHttpGateway
 from app.main import app
 from app.mcp_server.backend_api_client import AlexandriaApiClient
 from app.mcp_server.server_runtime import build_mcp_server
+from app.mcp_server.tools.mcp_backend_gateway import HttpMcpBackendGateway
+from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
+from app.memory.domain.event_enum.context_enums import ContextKind
 from app.platform.composition.in_process_mcp_backend_gateway import (
     InProcessMcpBackendGateway,
 )
-from app.memory.domain.event_enum.context_enums import ContextKind
-from app.platform.config.mcp_config import McpApiConfig
 from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.shared.infrastructure.database import Database
 
@@ -34,8 +37,7 @@ from app.shared.infrastructure.database import Database
 @asynccontextmanager
 async def _database_session() -> AsyncIterator[AsyncSession]:
     """Open one real PostgreSQL session inside the active test loop."""
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
-    await database.initialize()
+    database = Database(database_url=os.environ["DATABASE_URL"])
     try:
         async with database.session() as session:
             yield session
@@ -46,7 +48,7 @@ async def _database_session() -> AsyncIterator[AsyncSession]:
 def _client() -> AlexandriaApiClient:
     """Build the native MCP HTTP client over the real FastAPI app."""
     return AlexandriaApiClient(
-        McpApiConfig(base_url="http://testserver", timeout=30.0),
+        McpApiConfig(base_url="http://localhost", timeout=30.0),
         transport=httpx.ASGITransport(app=app),
     )
 
@@ -75,7 +77,9 @@ def _payload(result: Any) -> dict[str, Any]:
 
 def _server() -> Any:
     """Compose registered production tools against the real local API app."""
-    return build_mcp_server(client=_client())
+    return build_mcp_server(
+        gateway=HttpMcpBackendGateway(_client()), local_oauth_runtime=None
+    )
 
 
 def _upsert_request(
@@ -294,8 +298,6 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real source/body journey; only independent RAG health admission is controlled."""
-    from datetime import UTC, datetime
-
     from tests.memory.interface.test_memory_compact_router import _FakeContextService
     from tests.memory.test_memory_compact_service import _compact_body
 
@@ -338,7 +340,9 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
         draft_gateway = CompactDraftHttpGateway(_client())
         refreshed = await compact_gateway.refresh_current(
             project="wp15-public-roundtrip",
+            max_compact_age_days=30,
             apply=True,
+            force=False,
             draft_only=True,
             covered_to="2026-05-10T00:00:00Z",
             source_refs=[
@@ -351,6 +355,7 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
                 }
             ],
             final_markdown=body,
+            semantic_template=None,
         )
         assert isinstance(refreshed, dict)
         assert refreshed["status"] == "draft_created", refreshed
@@ -396,10 +401,98 @@ def test_registered_draft_edit_review_apply_binds_final_body_and_source(
         assert applied["reviewed_body_hash"] == applied["current_body_hash"]
         assert applied["review_receipt_hash"] == review["review_hash"]
         assert applied["review_attestation_status"] == "VERIFIED"
-        current = await compact_gateway.get_compact(project="wp15-public-roundtrip")
+        current = await compact_gateway.get_compact(
+            project="wp15-public-roundtrip",
+            compact_id=None,
+            list_artifacts=False,
+            status=None,
+            limit=20,
+            offset=0,
+        )
         assert isinstance(current, dict)
         assert current["id"] == draft["id"]
         assert "Project-specific final decision." in str(current["markdown_body"])
+        assert "current_memory_compact_stale" not in current["warnings"]
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.obsidian.infrastructure.repositories.reading.obsidian_index_note_store import (
+            ObsidianIndexNoteStore,
+        )
+
+        async def unavailable(*_args, **_kwargs):
+            raise SQLAlchemyError("batch read unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ObsidianIndexNoteStore, "get_by_ids", unavailable)
+            unavailable_review = await compact_gateway.readiness(
+                project="wp15-public-roundtrip", max_compact_age_days=30
+            )
+            assert (
+                "source_unavailable"
+                in unavailable_review["current_memory_compact_review"]["stale_reasons"]
+            )
+            assert source["note_id"] not in str(unavailable_review)
+
+        # The next CURRENT can cite the previous revision after it is superseded.
+        follow_up = await compact_gateway.refresh_current(
+            project="wp15-public-roundtrip",
+            max_compact_age_days=30,
+            apply=True,
+            force=True,
+            draft_only=False,
+            covered_to=applied["updated_at"],
+            source_refs=[
+                {
+                    "source_type": "memory_compact",
+                    "source_id": draft["id"],
+                    "title": "Project decision evidence",
+                    "detail_path": f"/memory/compacts/{draft['id']}",
+                    "source_hash": applied["current_body_hash"],
+                }
+            ],
+            final_markdown=body,
+            semantic_template=None,
+        )
+        assert follow_up["post_refresh_readiness"]["ready"] is True
+        successor = follow_up["created"]["id"]
+        later = _upsert_request(
+            key="wp15:uncovered", body="# A later, independent decision"
+        )
+        later["request"]["identity"].update(report="policy", entity="new-rule")
+        later["request"]["context_kind"] = "DECISION"
+        _payload(await _run_tool(server, "alexandria_verified_upsert", later))
+        stale = await compact_gateway.get_compact(
+            project="wp15-public-roundtrip",
+            compact_id=None,
+            list_artifacts=False,
+            status=None,
+            limit=20,
+            offset=0,
+        )
+        assert stale["id"] == successor
+        assert "current_memory_compact_stale" in stale["warnings"]
+
+        # The successor cannot re-publish its predecessor's withdrawn source.
+        (
+            Path(os.environ["SERVICE_OBSIDIAN_VAULT_PATH"]) / source["canonical_path"]
+        ).unlink()
+        blocked = await compact_gateway.readiness(
+            project="wp15-public-roundtrip", max_compact_age_days=30
+        )
+        assert (
+            "source_unavailable"
+            in blocked["current_memory_compact_review"]["stale_reasons"]
+        )
+        assert draft["id"] not in str(blocked)
+        with pytest.raises(Exception, match="400"):
+            await compact_gateway.get_compact(
+                project="wp15-public-roundtrip",
+                compact_id=None,
+                list_artifacts=False,
+                status=None,
+                limit=20,
+                offset=0,
+            )
 
     anyio.run(_with_lifespan, scenario)
 
@@ -429,6 +522,104 @@ def test_registered_direct_vault_recovery_rebuilds_index_and_graph() -> None:
     anyio.run(_with_lifespan, scenario)
 
 
+def test_project_read_endpoint_applies_the_server_grant_to_every_mcp_surface() -> None:
+    async def scenario() -> None:
+        owner = _server()
+        suffix = uuid4().hex
+        own = _upsert_request(
+            key=f"scope:own:{suffix}", body="shared boundary phrase here"
+        )
+        own["request"]["identity"]["entity"] = suffix
+        own["request"]["available_at"] = "2026-09-30T00:00:00Z"
+        foreign = _upsert_request(
+            key=f"scope:other:{suffix}", body="shared boundary phrase PRIVATE"
+        )
+        foreign["request"]["identity"]["project"] = "foreign"
+        foreign["request"]["identity"]["entity"] = suffix
+        a = _payload(await _run_tool(owner, "alexandria_verified_upsert", own))
+        b = _payload(await _run_tool(owner, "alexandria_verified_upsert", foreign))
+        project = own["request"]["identity"]["project"]
+        server = build_mcp_server(
+            gateway=InProcessMcpBackendGateway(
+                container=app.state.container,
+                database=await resolve_provider(app.state.container.database),
+                read_project=project,
+            ),
+            local_oauth_runtime=None,
+        )
+        common = {
+            "project": project,
+            "query": "shared boundary phrase",
+            "strategy": "FTS_ONLY",
+        }
+        brief = _payload(await _run_tool(server, "alexandria_context_brief", common))
+        assert [e["context_id"] for e in brief["entries"]] == [
+            "obsidian:" + a["note_id"]
+        ]
+        parsed = _payload(
+            await _run_tool(server, "alexandria_read_note", {"note_id": a["note_id"]})
+        )
+        assert parsed["id"] == a["note_id"]
+        missed = _payload(
+            await _run_tool(
+                server,
+                "alexandria_recall",
+                {
+                    "request": {
+                        **common,
+                        "exact_selector": {"note_id": b["note_id"]},
+                        "exact_only": True,
+                    }
+                },
+            )
+        )
+        assert missed["matches"] == []
+        assert missed["trace"]["search_call_count"] == 0
+        assert "PRIVATE" not in str(missed)
+        for name, args in (
+            ("alexandria_read_note", {"note_id": b["note_id"]}),
+            ("alexandria_read_note", {"path": b["canonical_path"]}),
+            ("alexandria_read_note", {"note_id": a["note_id"], "raw": True}),
+            ("alexandria_context_brief", {**common, "project": "foreign"}),
+            (
+                "alexandria_recall",
+                {"request": {**common, "related_projects": ["foreign"]}},
+            ),
+            ("alexandria_verified_upsert", own),
+            (
+                "alexandria_relate",
+                {
+                    "request": {
+                        "source_note_id": a["note_id"],
+                        "target_note_id": b["note_id"],
+                        "relation": "related",
+                        "idempotency_key": "blocked",
+                    }
+                },
+            ),
+        ):
+            with pytest.raises(Exception, match=r"HTTP (403|404)") as err:
+                await _run_tool(server, name, args)
+            assert b["note_id"] not in str(err.value)
+            assert b["canonical_path"] not in str(err.value)
+
+        cutoff = datetime.now(UTC).isoformat()
+        history = {"request": {**common, "as_of": cutoff, "known_at": cutoff}}
+        witnessed = _payload(await _run_tool(owner, "alexandria_recall", history))
+        assert len(witnessed["matches"]) == 1
+
+        # A moved/deleted source must not survive in briefs, even with matching indexed metadata.
+        removed = Path(os.environ["SERVICE_OBSIDIAN_VAULT_PATH"]) / a["canonical_path"]
+        removed.unlink()
+        unverified = _payload(await _run_tool(owner, "alexandria_recall", history))
+        assert unverified["matches"] == []
+        assert unverified["warnings"]
+        with pytest.raises(Exception, match="HTTP 404"):
+            await _run_tool(server, "alexandria_context_brief", common)
+
+    anyio.run(_with_lifespan, scenario)
+
+
 def test_in_process_mcp_gateway_roundtrips_core_tools_with_http_error_parity() -> None:
     """InProcessMcpBackendGateway executes Core-5 tools directly with identical error mapping."""
 
@@ -438,7 +629,9 @@ def test_in_process_mcp_gateway_roundtrips_core_tools_with_http_error_parity() -
             gateway=InProcessMcpBackendGateway(
                 container=app.state.container,
                 database=database,
-            )
+                read_project=None,
+            ),
+            local_oauth_runtime=None,
         )
         suffix = uuid4().hex[:8]
         first_req = _upsert_request(

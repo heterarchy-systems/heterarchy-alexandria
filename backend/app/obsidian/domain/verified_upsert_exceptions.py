@@ -15,7 +15,8 @@ class ObsidianVerifiedUpsertRecoveryRequiredError(ObsidianWriteConflictError):
         self.canonical_path = canonical_path
         super().__init__(
             "VERIFIED_UPSERT_RECOVERY_REQUIRED: admitted mutation has no "
-            "provable canonical source; mutation was not retried"
+            "provable canonical source; mutation was not retried",
+            current_content_hash=None,
         )
 
     def route_detail(self) -> JSONObject:

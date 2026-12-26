@@ -323,19 +323,84 @@ pub enum BulkEmbeddingErrorCode {
     NumericOverflow,
 }
 
+/// Typed scope distinguishing request-, batch-, and item-level embedding errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BulkEmbeddingErrorScope {
+    /// Failure applies to the entire embedding request.
+    Request,
+    /// Failure applies to one inference batch.
+    Batch {
+        /// Inference batch index.
+        batch_index: usize,
+    },
+    /// Failure applies to one prepared item inside a batch.
+    BatchItem {
+        /// Inference batch index.
+        batch_index: usize,
+        /// Original caller input index.
+        input_index: usize,
+        /// Caller-owned item identity.
+        item_id: String,
+    },
+    /// Failure applies to one flattened record after batch merging.
+    Item {
+        /// Original caller input index.
+        input_index: usize,
+        /// Caller-owned item identity.
+        item_id: String,
+    },
+}
+
 /// Structured fail-fast error matching the current Python batch policy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkEmbeddingError {
     /// Stable failure category.
     pub code: BulkEmbeddingErrorCode,
     /// Non-secret diagnostic message.
     pub message: String,
-    /// Optional inference batch index.
-    pub batch_index: Option<usize>,
-    /// Optional original input index.
-    pub input_index: Option<usize>,
-    /// Optional caller-owned item identity.
-    pub item_id: Option<String>,
+    /// Typed error location scope.
+    pub scope: BulkEmbeddingErrorScope,
+}
+
+impl Serialize for BulkEmbeddingError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            code: BulkEmbeddingErrorCode,
+            message: &'a str,
+            batch_index: Option<usize>,
+            input_index: Option<usize>,
+            item_id: Option<&'a str>,
+        }
+        let (batch_index, input_index, item_id) = match &self.scope {
+            BulkEmbeddingErrorScope::Request => (None, None, None),
+            BulkEmbeddingErrorScope::Batch { batch_index } => (Some(*batch_index), None, None),
+            BulkEmbeddingErrorScope::BatchItem {
+                batch_index,
+                input_index,
+                item_id,
+            } => (
+                Some(*batch_index),
+                Some(*input_index),
+                Some(item_id.as_str()),
+            ),
+            BulkEmbeddingErrorScope::Item {
+                input_index,
+                item_id,
+            } => (None, Some(*input_index), Some(item_id.as_str())),
+        };
+        Wire {
+            code: self.code,
+            message: &self.message,
+            batch_index,
+            input_index,
+            item_id,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl BulkEmbeddingError {
@@ -343,9 +408,15 @@ impl BulkEmbeddingError {
         Self {
             code: BulkEmbeddingErrorCode::InvalidInput,
             message: message.into(),
-            batch_index: None,
-            input_index: None,
-            item_id: None,
+            scope: BulkEmbeddingErrorScope::Request,
+        }
+    }
+
+    pub(super) fn request(code: BulkEmbeddingErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            scope: BulkEmbeddingErrorScope::Request,
         }
     }
 
@@ -357,9 +428,7 @@ impl BulkEmbeddingError {
         Self {
             code,
             message: message.into(),
-            batch_index: Some(batch_index),
-            input_index: None,
-            item_id: None,
+            scope: BulkEmbeddingErrorScope::Batch { batch_index },
         }
     }
 
@@ -372,9 +441,27 @@ impl BulkEmbeddingError {
         Self {
             code,
             message: message.into(),
-            batch_index: Some(batch_index),
-            input_index: Some(item.input_index),
-            item_id: Some(item.item_id.clone()),
+            scope: BulkEmbeddingErrorScope::BatchItem {
+                batch_index,
+                input_index: item.input_index,
+                item_id: item.item_id.clone(),
+            },
+        }
+    }
+
+    pub(super) fn flattened_item(
+        code: BulkEmbeddingErrorCode,
+        message: impl Into<String>,
+        input_index: usize,
+        item_id: String,
+    ) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            scope: BulkEmbeddingErrorScope::Item {
+                input_index,
+                item_id,
+            },
         }
     }
 }

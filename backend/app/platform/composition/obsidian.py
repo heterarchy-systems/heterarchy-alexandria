@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.memory.application.retrieval.obsidian_exact_selector_resolver import (
     ObsidianExactSelectorResolver,
+)
+from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_revision_store import (
+    ObsidianRevisionStore,
 )
 from app.obsidian.application.service.notes.obsidian_canonical_identity_service import (
     ObsidianCanonicalIdentityService,
@@ -26,6 +29,9 @@ from app.obsidian.application.service.vault.obsidian_vault_move_service import (
 from app.obsidian.application.vault.vault_lifecycle_service import (
     ObsidianVaultLifecycleService,
 )
+from app.obsidian.application.vault.vault_reindex import (
+    EmbeddingFingerprintPolicy,
+)
 from app.obsidian.domain.entities.obsidian_note import ObsidianReindexResult
 from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     DEFAULT_SOURCE_SCAN_LIMIT,
@@ -39,7 +45,6 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
-from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,39 +60,25 @@ class ObsidianRuntime:
 
 def create_obsidian_runtime(
     repository: ObsidianIndexRepositories,
-    vault_path: str | None = None,
-    alexandria_root: str = "Alexandria",
-    vault_config_store: ObsidianVaultConfigStore | None = None,
-    context_reindex_hook: Callable[[Sequence[str] | None], Awaitable[None]]
-    | None = None,
-    embedding_fingerprint_key: str | None = None,
-    index_maintenance_coordinator: IndexMaintenanceCoordinator | None = None,
-    on_chunks_mutated: Callable[[], Awaitable[None]] | None = None,
+    index_maintenance_coordinator: IndexMaintenanceCoordinator,
+    embedding_fingerprint_policy: EmbeddingFingerprintPolicy,
+    on_chunks_mutated: Callable[[], Awaitable[None]],
+    vault_config_store: ObsidianVaultConfigStore,
+    context_reindex_hook: Callable[[], Awaitable[None]] | None,
 ) -> ObsidianRuntime:
     """Assemble source owners before publishing any cyclic lifecycle callbacks.
 
     Args:
-        repository: Index capabilities in the caller's current session.
-        vault_path: Vault location used when no shared configuration store is given.
-        alexandria_root: Managed folder for a newly composed configuration store.
-        vault_config_store: Mutable location authority shared by all source owners.
-        context_reindex_hook: Optional follow-up Context embedding recovery hook.
-        embedding_fingerprint_key: Active compile embedding identity.
-        index_maintenance_coordinator: Shared task-owned mutation admission lane.
-        on_chunks_mutated: Optional best-effort hook invoked after chunk mutations.
+        index_maintenance_coordinator: Required shared task-owned mutation admission lane.
+        embedding_fingerprint_policy: Explicit active embedding fingerprint or disabled policy.
+        on_chunks_mutated: Required hook invoked after chunk mutations (pass explicit no-op if disabled).
+        vault_config_store: Required mutable location authority shared by all source owners.
+        context_reindex_hook: Explicit follow-up Context embedding recovery hook, or None when disabled.
 
     Returns:
         Fully bound source owners with live configuration and late lifecycle hooks.
     """
-    if vault_config_store is None:
-        if vault_path is None:
-            raise ObsidianValidationError("vault_path is required")
-        vault_config_store = ObsidianVaultConfigStore(
-            default_vault_path=vault_path,
-            default_alexandria_root=alexandria_root,
-            config_path=None,
-        )
-    coordinator = index_maintenance_coordinator or IndexMaintenanceCoordinator()
+    coordinator = index_maintenance_coordinator
     inventory = ObsidianVaultInventoryService(vault_config_store=vault_config_store)
     vault: ObsidianVaultLifecycleService
     context_lifecycle: ObsidianContextLifecycleService
@@ -104,12 +95,7 @@ def create_obsidian_runtime(
         superseded_context_id: str,
         replacement_context_id: str,
     ) -> None:
-        """Resolve the current lifecycle callback when reconciliation is required.
-
-        Args:
-            superseded_context_id: Canonical Context being replaced.
-            replacement_context_id: Canonical replacement Context.
-        """
+        """Resolve the current lifecycle callback when reconciliation is required."""
         await context_lifecycle.mark_superseded(
             superseded_context_id=superseded_context_id,
             replacement_context_id=replacement_context_id,
@@ -136,7 +122,7 @@ def create_obsidian_runtime(
         mark_context_superseded=mark_context_superseded,
         context_reindex_hook=context_reindex_hook,
         index_maintenance_coordinator=coordinator,
-        embedding_fingerprint_key=embedding_fingerprint_key,
+        embedding_fingerprint_policy=embedding_fingerprint_policy,
     )
     return ObsidianRuntime(
         notes=notes,
@@ -161,10 +147,6 @@ def create_obsidian_canonical_identity_service(
 
     Args:
         obsidian_runtime: Graph sharing the canonical repository and source owners.
-        vault_config_store: Live managed-root configuration authority.
-
-    Returns:
-        Identity resolver using the graph's actual reader and inventory.
     """
     return ObsidianCanonicalIdentityService(
         reader=obsidian_runtime.notes.reader,
@@ -176,18 +158,16 @@ def create_obsidian_canonical_identity_service(
 def create_obsidian_exact_selector_resolver(
     obsidian_runtime: ObsidianRuntime,
     canonical_identity_service: ObsidianCanonicalIdentityService,
+    revisions: ObsidianRevisionStore,
 ) -> ObsidianExactSelectorResolver:
     """Bind exact reads and current vault location from one source graph.
 
     Args:
         obsidian_runtime: Fresh graph providing the exact reader and vault owner.
-        canonical_identity_service: Existing logical identity resolver.
-
-    Returns:
-        Exact selector resolver with explicit read and location authorities.
     """
     return ObsidianExactSelectorResolver(
         reader=obsidian_runtime.notes.reader,
         vault=obsidian_runtime.vault,
         canonical_identity_service=canonical_identity_service,
+        revision_at=revisions.at,
     )

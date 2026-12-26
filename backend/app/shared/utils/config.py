@@ -18,9 +18,6 @@ def settings_model_config(
     Args:
         env_prefix: Environment variable prefix such as ``SERVICE_``.
         module_name: Feature settings file name, without the ``_settings.env`` suffix.
-
-    Returns:
-        Settings config with ordered checkout and installed-runtime env candidates.
     """
     filename = f"{module_name}_settings.env"
     env_candidates = (

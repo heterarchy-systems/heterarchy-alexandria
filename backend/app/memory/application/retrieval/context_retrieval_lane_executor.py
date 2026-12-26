@@ -12,9 +12,6 @@ from app.memory.application.contexts.embedding.context_embedding_service import 
 from app.memory.application.retrieval.planning.context_query_planning import (
     context_query_variants,
 )
-from app.memory.application.retrieval.planning.context_retrieval_plan_resolution import (
-    bounded_hybrid_budgets,
-)
 from app.memory.application.retrieval.recall.recall_request_cache import (
     current_recall_request_cache,
 )
@@ -41,36 +38,42 @@ class ContextRetrievalLaneExecutor:
         embedding_service: ContextEmbeddingService,
         retrieval_kernel_provider: IContextRetrievalKernelProvider,
     ) -> None:
-        """Create one retrieval lane executor.
-
-        Args:
-            search_sources: Configured FTS sources.
-            embedding_service: Vector retrieval collaborator.
-            retrieval_kernel_provider: Rust-authoritative ranking/fusion provider.
-        """
         self._search_sources = search_sources
         self._embedding_service = embedding_service
         self._retrieval_kernel_provider = retrieval_kernel_provider
+
+    async def title_matches(
+        self,
+        query: str,
+        recall_filter: ContextRecallFilter,
+    ) -> list[ContextSearchMatch]:
+        """Resolve title equality without probing the embedding service or expanding aliases."""
+        title = query.strip()
+        if len(title) > 255:
+            return []
+        recall = ContextFtsRecall(
+            query=title,
+            recall_filter=recall_filter,
+            original_query=title,
+            title_only=True,
+        )
+        matches: list[ContextSearchMatch] = []
+        for source in self._search_sources:
+            matches.extend(
+                match for match in await source.search_fts(recall) if match.title_match
+            )
+        return matches
 
     async def retrieve(
         self,
         query: str,
         effective: RagStrategy,
-        limit: int,
         recall_filter: ContextRecallFilter,
-        hybrid_lane_budget: int | None,
     ) -> list[ContextSearchMatch]:
         """Run one resolved fixed retrieval lane.
 
         Args:
-            query: Search query text.
             effective: Fixed retrieval strategy selected after planning/health checks.
-            limit: Maximum final match count.
-            recall_filter: Validated Context recall filters.
-            hybrid_lane_budget: AUTO per-lane candidate budget, if any.
-
-        Returns:
-            Ranked Context matches from the effective retrieval strategy.
 
         Raises:
             ValueError: If RagStrategy.AUTO was not resolved prior to execution.
@@ -79,47 +82,27 @@ class ContextRetrievalLaneExecutor:
             raise ValueError("AUTO must be resolved before retrieval lane execution")
         if effective is RagStrategy.FTS_ONLY:
             return await self._search_fts_sources(
-                ContextFtsRecall(query=query, recall_filter=recall_filter),
+                query=query, recall_filter=recall_filter
             )
         if effective is RagStrategy.VECTOR_ONLY:
             return await self._embedding_service.search_vector(
                 query=query,
                 recall_filter=recall_filter,
+                query_embedding=None,
             )
-        return await self._retrieve_hybrid(
-            query,
-            limit,
-            recall_filter,
-            hybrid_lane_budget,
-        )
+        return await self._retrieve_hybrid(query=query, recall_filter=recall_filter)
 
     async def _retrieve_hybrid(
         self,
         query: str,
-        limit: int,
         recall_filter: ContextRecallFilter,
-        hybrid_lane_budget: int | None,
     ) -> list[ContextSearchMatch]:
-        """Run bounded lexical/vector recall followed by Rust Hybrid fusion.
-
-        Args:
-            query: Search query text.
-            limit: Maximum final match count.
-            recall_filter: Validated Context recall filters.
-            hybrid_lane_budget: AUTO per-lane candidate budget, if any.
-
-        Returns:
-            Deterministically fused Hybrid matches.
-        """
-        native_limit = self._retrieval_kernel_provider.hybrid_candidate_limit(limit)
-        fts_limit, vector_limit = bounded_hybrid_budgets(
-            hybrid_lane_budget,
-            native_limit,
-            limit,
+        """Share the Rust kernel's bounded candidate budget across both lanes."""
+        limit = recall_filter.limit
+        candidates = replace(
+            recall_filter,
+            limit=self._retrieval_kernel_provider.hybrid_candidate_limit(limit),
         )
-        fts_filter = replace(recall_filter, limit=fts_limit)
-        vector_filter = replace(recall_filter, limit=vector_limit)
-        fts_recall = ContextFtsRecall(query=query, recall_filter=fts_filter)
         vector_recall = self._embedding_service.vector_recall
         query_embedding: tuple[float, ...] | None = None
         if (
@@ -128,7 +111,9 @@ class ContextRetrievalLaneExecutor:
         ):
             embed_task = asyncio.create_task(vector_recall.embed_query(query))
             try:
-                fts_matches = await self._search_fts_sources(fts_recall)
+                fts_matches = await self._search_fts_sources(
+                    query=query, recall_filter=candidates
+                )
             except BaseException:
                 embed_task.cancel()
                 with suppress(BaseException):
@@ -136,10 +121,12 @@ class ContextRetrievalLaneExecutor:
                 raise
             query_embedding = await embed_task
         else:
-            fts_matches = await self._search_fts_sources(fts_recall)
+            fts_matches = await self._search_fts_sources(
+                query=query, recall_filter=candidates
+            )
         vector_matches = await self._embedding_service.search_vector(
             query=query,
-            recall_filter=vector_filter,
+            recall_filter=candidates,
             query_embedding=query_embedding,
         )
         return self._retrieval_kernel_provider.merge(
@@ -150,41 +137,25 @@ class ContextRetrievalLaneExecutor:
 
     async def _search_fts_sources(
         self,
-        recall: ContextFtsRecall,
+        query: str,
+        recall_filter: ContextRecallFilter,
     ) -> list[ContextSearchMatch]:
-        """Search FTS sources using deterministic query variants in one batch per source.
-
-        Args:
-            recall: Validated FTS recall request.
-
-        Returns:
-            First non-empty variant ranked to the requested Context limit.
-        """
-        original_query = recall.original_query or recall.query
-        if recall.queries:
-            variants = recall.queries
-        else:
-            cache = current_recall_request_cache()
+        """Search all lexical variants in a single batch per source."""
+        cache = current_recall_request_cache()
+        variants = cache.query_variants.get(query) if cache is not None else None
+        if variants is None:
+            variants = context_query_variants(query)
             if cache is not None:
-                cached_variants = cache.query_variants.get(recall.query)
-                if cached_variants is None:
-                    cached_variants = context_query_variants(recall.query)
-                    cache.query_variants[recall.query] = cached_variants
-                variants = cached_variants
-            else:
-                variants = context_query_variants(recall.query)
+                cache.query_variants[query] = variants
         if not variants:
             return []
-        batched_recall = ContextFtsRecall(
+        recall = ContextFtsRecall(
             query=variants[0],
             queries=variants,
-            recall_filter=recall.recall_filter,
-            original_query=original_query,
+            recall_filter=recall_filter,
+            original_query=query,
         )
         matches: list[ContextSearchMatch] = []
         for source in self._search_sources:
-            matches.extend(await source.search_fts(batched_recall))
-        return self._retrieval_kernel_provider.rank_best(
-            matches,
-            recall.recall_filter.limit,
-        )
+            matches.extend(await source.search_fts(recall))
+        return self._retrieval_kernel_provider.rank_best(matches, recall_filter.limit)

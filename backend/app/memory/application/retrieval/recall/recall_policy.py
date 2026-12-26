@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from heapq import nlargest
 
+from app.memory.application.retrieval.context_retrieval_metadata import (
+    provenance_metadata,
+)
 from app.memory.application.retrieval.recall.recall_request_cache import (
     cached_scope_identity,
 )
@@ -11,10 +16,15 @@ from app.memory.domain.contracts.context_recall_contracts import (
     ScopeIdentity,
     project_less_scope_boundary,
 )
-from app.memory.domain.contracts.recall_contracts import RecallRequest
+from app.memory.domain.contracts.recall_contracts import (
+    RecallNoteIdSelector,
+    RecallPathSelector,
+    RecallRequest,
+)
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
-from app.memory.domain.entities.recall import RecallMatch, RecallStageTrace
+from app.memory.domain.entities.recall import RecallMatch
 from app.memory.domain.event_enum.context_enums import (
+    ContextKind,
     ContextRecallLifecycleStatus,
     ContextScope,
     RagStrategy,
@@ -28,9 +38,10 @@ from app.shared.exceptions.memory_context_exceptions import MemoryContextValidat
 from app.shared.types.extra_types import JSONValue
 
 MAX_RELATED_PROJECTS = 4
-CONFIDENCE_THRESHOLD = 0.5
 FTS_GATE_THRESHOLD = 0.14
 VECTOR_GATE_THRESHOLD = 0.9490
+# shortcut: 0.002 is an initial ambiguity gap, calibrate from labeled retrieval outcomes.
+VECTOR_AMBIGUITY_GAP = 0.002
 
 
 _AFFINITY_ORDER = {
@@ -39,7 +50,7 @@ _AFFINITY_ORDER = {
     RecallProjectAffinity.GLOBAL: 2,
 }
 
-_FALLBACK_ROUTES = frozenset(
+FALLBACK_ROUTES = frozenset(
     {
         RecallRoute.RELATED_PROJECT_FTS,
         RecallRoute.RELATED_PROJECT_SEMANTIC,
@@ -49,14 +60,33 @@ _FALLBACK_ROUTES = frozenset(
 )
 
 
-def _is_gate_confident(item: RecallMatch) -> bool:
-    """Return whether one recall match clears the calibrated confidence gate."""
+def _is_exact_match(item: RecallMatch) -> bool:
+    """Return whether the match came from an explicit source selector."""
     provenance = item.provenance
-    if (
-        provenance.route is RecallRoute.EXACT_SELECTOR
-        or provenance.exact_contribution is not None
-    ):
+    return provenance.route is RecallRoute.EXACT_SELECTOR or (
+        provenance.exact_contribution is not None
+    )
+
+
+def _is_summary_match(item: RecallMatch) -> bool:
+    """Return whether only a derived or compact representation was retrieved."""
+    metadata = item.match.context.context_metadata
+    return (
+        item.match.context.kind is ContextKind.COMPACT
+        or item.provenance.authority == "DERIVED"
+        or metadata.get("compact_granularity") is not None
+    )
+
+
+def _is_gate_confident(item: RecallMatch) -> bool:
+    """Return whether one original-source match clears the calibrated gate."""
+    provenance = item.provenance
+    if _is_exact_match(item):
         return True
+    if _is_summary_match(item):
+        return False
+    if item.match.title_match:
+        return item.match.score == 1.0
     if provenance.fts_score is not None and provenance.fts_score >= FTS_GATE_THRESHOLD:
         return True
     return (
@@ -65,10 +95,59 @@ def _is_gate_confident(item: RecallMatch) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RecallConfidence:
+    """Whether returned evidence clears the gate, with a safe reason to abstain."""
+
+    matched: bool
+    warning: str | None = None
+
+
+def _ambiguity(originals: Sequence[RecallMatch]) -> str | None:
+    """Keep distinct editions visible even when both cite the same source."""
+    publications: dict[tuple[str, str, str, str, str], set[tuple[str | None, str]]] = {}
+    vector_scores: dict[tuple[str, ...], float] = {}
+    lexical = False
+    seen: set[tuple[str, str]] = set()
+    for item in originals:
+        match = item.match
+        provenance = item.provenance
+        text = RecallMatchPolicy.metadata_text
+        family, entity = text(match, "report_family"), text(match, "entity")
+        day, week = text(match, "date"), text(match, "week")
+        digest = text(match, "content_hash") or provenance.source_revision
+        if provenance.project and family and entity and (day or week) and digest:
+            key = (provenance.project, family, entity, day or "", week or "")
+            versions = publications.setdefault(key, set())
+            edition = text(match, "edition")
+            if any(e != edition and d != digest for e, d in versions):
+                return "Multiple source editions contain differing content. Specify the original edition."
+            versions.add((edition, digest))
+        if match.fts_score is not None and match.fts_score >= FTS_GATE_THRESHOLD:
+            lexical = True
+        if lexical or match.vector_score is None:
+            continue
+        identity = (
+            ("body", digest) if digest else ("note", provenance.canonical_context_id)
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        refs = provenance_metadata(match.context).evidence_refs
+        source = ("refs", *sorted(set(refs))) if refs else identity
+        vector_scores[source] = max(match.vector_score, vector_scores.get(source, 0.0))
+
+    if not lexical and len(vector_scores) > 1:
+        first, second = nlargest(2, vector_scores.values())
+        if first >= VECTOR_GATE_THRESHOLD and first - second < VECTOR_AMBIGUITY_GAP:
+            return "Close-scoring semantic candidates require an explicit source identifier."
+    return None
+
+
 def _is_fallback_match(item: RecallMatch) -> bool:
     """Return whether one recall match came from a non-primary fallback stage."""
     provenance = item.provenance
-    return provenance.route in _FALLBACK_ROUTES or (
+    return provenance.route in FALLBACK_ROUTES or (
         provenance.route is RecallRoute.TEMPORAL_HISTORICAL
         and provenance.project_affinity is not RecallProjectAffinity.PRIMARY
     )
@@ -77,15 +156,9 @@ def _is_fallback_match(item: RecallMatch) -> bool:
 class RecallScopePolicy:
     """Validate recall requests and derive scope routing identities."""
 
-    @classmethod
-    def validated_request(cls, request: RecallRequest) -> RecallRequest:
+    @staticmethod
+    def validated_request(request: RecallRequest) -> RecallRequest:
         """Validate internal limits and normalize identity strings once.
-
-        Args:
-            request: Raw recall request contract.
-
-        Returns:
-            Normalized and validated recall request.
 
         Raises:
             MemoryContextValidationError: If query, limit, or related project bounds are invalid.
@@ -104,27 +177,39 @@ class RecallScopePolicy:
             raise MemoryContextValidationError(
                 "related_projects must contain at most 4 projects"
             )
-        identities = {
-            "project": _normalize_identity(request.project),
-            "workspace_id": _normalize_identity(request.workspace_id),
-            "agent_id": _normalize_identity(request.agent_id),
-            "session_id": _normalize_identity(request.session_id),
-            "user_id": _normalize_identity(request.user_id),
-        }
-        return RecallRequest(
+        if request.exact_only and request.selector is None:
+            raise MemoryContextValidationError("exact_only requires exact_selector")
+        if request.known_at is not None:
+            if request.kind in (ContextKind.COMPACT, ContextKind.USAGE):
+                raise MemoryContextValidationError(
+                    "known_at requires dated Context evidence, not compacts or skills"
+                )
+            if request.as_of is None or request.known_at.utcoffset() is None:
+                raise MemoryContextValidationError(
+                    "known_at requires as_of and a timezone"
+                )
+            if request.selector is not None and not request.exact_only:
+                raise MemoryContextValidationError(
+                    "Historical selectors require exact_only with known_at"
+                )
+        elif request.exact_only and request.as_of is not None:
+            raise MemoryContextValidationError(
+                "Historical exact lookup requires known_at"
+            )
+        if request.as_of is not None and request.strategy is RagStrategy.AUTO:
+            raise MemoryContextValidationError(
+                "Graph expansion cannot verify historical evidence"
+            )
+        return replace(
+            request,
             query=query,
-            limit=request.limit,
-            scope_mode=request.scope_mode,
             include_scopes=tuple(dict.fromkeys(request.include_scopes)),
-            project=identities["project"],
-            workspace_id=identities["workspace_id"],
-            agent_id=identities["agent_id"],
-            session_id=identities["session_id"],
-            user_id=identities["user_id"],
+            project=_normalize_identity(request.project),
+            workspace_id=_normalize_identity(request.workspace_id),
+            agent_id=_normalize_identity(request.agent_id),
+            session_id=_normalize_identity(request.session_id),
+            user_id=_normalize_identity(request.user_id),
             related_projects=related,
-            selector=request.selector,
-            as_of=request.as_of,
-            kind=request.kind,
             include_lifecycle_statuses=tuple(
                 dict.fromkeys(request.include_lifecycle_statuses)
             ),
@@ -135,12 +220,6 @@ class RecallScopePolicy:
         request: RecallRequest,
     ) -> tuple[ScopeIdentity, tuple[ContextScope, ...], tuple[str, ...]]:
         """Resolve AUTO lanes or validate STRICT lanes through existing authority.
-
-        Args:
-            request: Validated recall request contract.
-
-        Returns:
-            Tuple of validated scope identity, active recall scopes, and skipped scope markers.
 
         Raises:
             MemoryContextValidationError: If required scope identity fields are missing in STRICT mode.
@@ -185,7 +264,9 @@ class RecallScopePolicy:
                 continue
             skipped.append(f"{scope.value}:identity_unavailable")
         if not available:
-            available.append(ContextScope.GLOBAL)
+            raise MemoryContextValidationError(
+                ", ".join(f"MISSING_{scope.value}_ID" for scope in requested)
+            )
         try:
             identity = project_less_scope_boundary(
                 available,
@@ -206,47 +287,10 @@ class RecallScopePolicy:
         return identity, tuple(available), tuple(skipped)
 
     @staticmethod
-    def route_scopes(
-        request: RecallRequest,
-        resolved_scopes: tuple[ContextScope, ...],
-        *,
-        project: str | None,
-    ) -> tuple[ContextScope, ...]:
-        """Preserve STRICT lanes while deriving AUTO lanes per project route.
-
-        Args:
-            request: Validated recall request contract.
-            resolved_scopes: Resolved scope tuple for the request.
-            project: Project identifier for the current route stage.
-
-        Returns:
-            Tuple of scopes to include in the current stage query.
-        """
-        if request.scope_mode is RecallScopeMode.STRICT:
-            return resolved_scopes
-        scopes = [ContextScope.PROJECT]  # project-less PROJECT means every project
-        for scope, identity in (
-            (ContextScope.AGENT, request.agent_id),
-            (ContextScope.SESSION, request.session_id),
-            (ContextScope.USER, request.user_id),
-        ):
-            if identity is not None:
-                scopes.append(scope)
-        scopes.append(ContextScope.GLOBAL)
-        return tuple(dict.fromkeys(scopes))
-
-    @staticmethod
     def historical_lifecycle_statuses(
         request: RecallRequest,
     ) -> tuple[ContextRecallLifecycleStatus, ...]:
-        """Include stored lifecycle rows needed for as-of temporal filtering.
-
-        Args:
-            request: Validated recall request contract.
-
-        Returns:
-            Tuple of lifecycle statuses to include during historical recall.
-        """
+        """Include stored lifecycle rows needed for as-of temporal filtering."""
         if request.include_lifecycle_statuses:
             return request.include_lifecycle_statuses
         return (
@@ -261,28 +305,8 @@ class RecallScopePolicy:
         )
 
     @staticmethod
-    def canonical_lane_key(
-        project: str | None,
-        scopes: tuple[ContextScope, ...],
-    ) -> tuple[str | None, tuple[ContextScope, ...]]:
-        """Return a canonical stage lane key dropping unused project identity.
-
-        Args:
-            project: Optional stage project identifier.
-            scopes: Scope tuple executed by the stage.
-
-        Returns:
-            Tuple of effective project (None unless PROJECT scope is present) and scopes.
-        """
-        effective_project = project if ContextScope.PROJECT in scopes else None
-        return (effective_project, scopes)
-
-    @staticmethod
     def selector_kind(request: RecallRequest) -> str | None:
         """Return the exact selector kind represented by one request.
-
-        Args:
-            request: Validated recall request contract.
 
         Returns:
             Selector kind label (`note_id`, `path`, `logical_identity`), or None.
@@ -290,9 +314,9 @@ class RecallScopePolicy:
         selector = request.selector
         if selector is None:
             return None
-        if selector.note_id is not None and selector.note_id.strip():
+        if isinstance(selector, RecallNoteIdSelector):
             return "note_id"
-        if selector.path is not None and selector.path.strip():
+        if isinstance(selector, RecallPathSelector):
             return "path"
         return "logical_identity"
 
@@ -301,43 +325,26 @@ def lane_scope_keys(
     project: str | None,
     scopes: tuple[ContextScope, ...],
 ) -> frozenset[tuple[str | None, ContextScope]]:
-    """Return atomic (effective_project, scope) pairs covered by one stage query.
-
-    Args:
-        project: Optional stage project identifier.
-        scopes: Scope tuple executed by the stage.
-
-    Returns:
-        Frozen set of canonical project-qualified scope pairs.
-    """
+    """Return atomic (effective_project, scope) pairs covered by one stage query."""
     return frozenset(
         (project if scope is ContextScope.PROJECT else None, scope) for scope in scopes
     )
 
 
-def strip_covered_global_scope(
-    scopes: tuple[ContextScope, ...],
-    covered_scopes: set[ContextScope],
+def lane_scopes(
+    resolved: tuple[ContextScope, ...],
+    affinity: RecallProjectAffinity,
 ) -> tuple[ContextScope, ...]:
-    """Remove GLOBAL from fallback stage scopes once an attempted stage covered it.
-
-    Args:
-        scopes: Candidate stage scope tuple.
-        covered_scopes: Scopes already covered by prior attempted stages.
-
-    Returns:
-        Scope tuple with GLOBAL removed if already covered.
-    """
-    if ContextScope.GLOBAL not in covered_scopes:
-        return scopes
-    return tuple(scope for scope in scopes if scope is not ContextScope.GLOBAL)
+    """Only explicit related projects can add a new scope after the primary lane."""
+    if affinity is RecallProjectAffinity.RELATED:
+        return (ContextScope.PROJECT,)
+    if affinity is RecallProjectAffinity.GLOBAL:
+        return (ContextScope.GLOBAL,)
+    return resolved
 
 
 def _normalize_identity(value: str | None) -> str | None:
     """Normalize an optional identity without collapsing unrelated fields.
-
-    Args:
-        value: Optional raw identity string.
 
     Returns:
         Stripped non-empty identity string, or None.
@@ -357,10 +364,6 @@ class RecallMatchPolicy:
         limit: int,
     ) -> list[RecallMatch]:
         """Deduplicate canonical contexts while preserving upstream Rust rank order.
-
-        Args:
-            matches: Candidate recall matches across executed stages.
-            limit: Maximum number of matches to retain.
 
         Returns:
             Ordered, deduplicated recall matches capped at `limit`.
@@ -384,24 +387,30 @@ class RecallMatchPolicy:
         return [item for _, item in ordered[:limit]]
 
     @staticmethod
-    def has_confident(matches: Sequence[RecallMatch]) -> bool:
-        """Return whether one match clears the calibrated lane confidence gate.
-
-        Args:
-            matches: Candidate recall matches accumulated so far.
-
-        Returns:
-            True if at least one match clears the calibrated exact/FTS/vector gate.
-        """
-        return any(_is_gate_confident(item) for item in matches)
+    def assess(
+        matches: Sequence[RecallMatch], returned: Sequence[RecallMatch] | None = None
+    ) -> RecallConfidence:
+        """Use all eligible candidates for ambiguity, but only delivered evidence for success."""
+        visible = matches if returned is None else returned
+        if any(_is_exact_match(item) for item in visible):
+            return RecallConfidence(matched=True)
+        originals = [item for item in matches if not _is_summary_match(item)]
+        if matches and not originals:
+            return RecallConfidence(
+                matched=False,
+                warning="Only derived material matched. Check the original source.",
+            )
+        if len(originals) > 1:
+            warning = _ambiguity(originals)
+            if warning:
+                return RecallConfidence(matched=False, warning=warning)
+        return RecallConfidence(
+            matched=any(_is_gate_confident(item) for item in visible)
+        )
 
     @staticmethod
     def match_confidence(match: ContextSearchMatch, *, exact: bool) -> float:
         """Derive bounded confidence from existing lane evidence without new ranking.
-
-        Args:
-            match: Context search match.
-            exact: Whether the match was resolved via an exact selector.
 
         Returns:
             Bounded confidence score in `[0.0, 1.0]`.
@@ -422,23 +431,12 @@ class RecallMatchPolicy:
 
     @staticmethod
     def lifecycle_eligible(match: ContextSearchMatch) -> bool:
-        """Return whether a match is in the default durable recall lifecycle.
-
-        Args:
-            match: Context search match.
-
-        Returns:
-            True if the match is unarchived.
-        """
+        """Return whether a match is in the default durable recall lifecycle."""
         return not match.context.is_archived
 
     @staticmethod
     def metadata_text(match: ContextSearchMatch, key: str) -> str | None:
         """Read an optional revision string without inventing freshness.
-
-        Args:
-            match: Context search match.
-            key: Metadata key to read from `context_metadata`.
 
         Returns:
             Stripped non-empty string value, or None.
@@ -451,14 +449,7 @@ class RecallMatchPolicy:
 
     @classmethod
     def memory_authority(cls, match: ContextSearchMatch) -> str:
-        """Return declared source authority or explicit UNKNOWN.
-
-        Args:
-            match: Context search match.
-
-        Returns:
-            Normalized authority classification label.
-        """
+        """Return declared source authority or explicit UNKNOWN."""
         declared = cls.metadata_text(match, "authority") or cls.metadata_text(
             match, "source_of_truth"
         )
@@ -481,7 +472,7 @@ class RecallMatchPolicy:
 
 
 class RecallStagePolicy:
-    """Classify stage degradation and record stage trace state."""
+    """Classify stage degradation."""
 
     @staticmethod
     def pack_is_degraded(
@@ -489,16 +480,7 @@ class RecallStagePolicy:
         effective_strategy: RagStrategy,
         requested_strategy: RagStrategy,
     ) -> bool:
-        """Classify observable retrieval degradation from existing pack evidence.
-
-        Args:
-            warnings: Diagnostic warnings emitted during retrieval.
-            effective_strategy: Strategy actually executed by the retrieval lane.
-            requested_strategy: Strategy requested for the retrieval stage.
-
-        Returns:
-            True if the stage degraded from vector/hybrid or emitted degradation warnings.
-        """
+        """Classify observable retrieval degradation from existing pack evidence."""
         if (
             requested_strategy in {RagStrategy.HYBRID, RagStrategy.VECTOR_ONLY}
             and effective_strategy is RagStrategy.FTS_ONLY
@@ -514,27 +496,7 @@ class RecallStagePolicy:
     def exception_name(exc: Exception) -> str:
         """Return a bounded exception class name for trace warnings.
 
-        Args:
-            exc: Caught stage exception.
-
         Returns:
             Exception class name truncated to at most 80 characters.
         """
         return type(exc).__name__[:80]
-
-    @staticmethod
-    def record_stage_state(
-        trace: RecallStageTrace,
-        warnings: list[str],
-        degraded_subsystems: list[str],
-    ) -> None:
-        """Accumulate stage warnings and degradation markers.
-
-        Args:
-            trace: Completed stage execution trace.
-            warnings: Mutable list of accumulated recall warnings.
-            degraded_subsystems: Mutable list of degraded subsystem identifiers.
-        """
-        warnings.extend(trace.warnings)
-        if trace.degraded:
-            degraded_subsystems.append(trace.route.value)

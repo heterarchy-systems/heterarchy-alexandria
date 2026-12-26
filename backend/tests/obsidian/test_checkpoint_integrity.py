@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
+from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
+    AtomicMarkdownCommitUnverifiedError,
+)
 from app.obsidian.infrastructure.obsidian_checkpoint_run_store import (
     ObsidianCheckpointRunStore,
 )
@@ -102,7 +105,11 @@ def test_fsync_failures_preserve_the_atomic_replace_boundary(
     with pytest.raises(OSError) as caught:
         store.save("same", new_record)
 
-    assert caught.value is failure
+    if failure_point == "file":
+        assert caught.value is failure
+    else:
+        assert isinstance(caught.value, AtomicMarkdownCommitUnverifiedError)
+        assert caught.value.__cause__ is failure
     assert tuple(fsync_targets) == (
         ("file",) if failure_point == "file" else ("file", "directory")
     )

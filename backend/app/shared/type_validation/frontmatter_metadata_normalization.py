@@ -20,12 +20,6 @@ __all__ = (
 def normalize_string_collection(value: JSONValue) -> list[str]:
     """Return a canonical ordered collection of unique non-empty strings.
 
-    Args:
-        value: Raw JSON-compatible metadata value.
-
-    Returns:
-        Trimmed, de-duplicated strings in their original order.
-
     Raises:
         ValueError: If the input is not a supported flat string collection.
     """
@@ -45,12 +39,6 @@ def normalize_string_collection(value: JSONValue) -> list[str]:
 def normalize_boolean_metadata(value: JSONValue) -> bool:
     """Validate that metadata is an explicit boolean value.
 
-    Args:
-        value: Raw JSON-compatible metadata value.
-
-    Returns:
-        The boolean value.
-
     Raises:
         ValueError: If the value is not a boolean.
     """
@@ -60,11 +48,7 @@ def normalize_boolean_metadata(value: JSONValue) -> bool:
 
 
 def normalize_known_frontmatter_metadata(frontmatter: dict[str, JSONValue]) -> None:
-    """Normalize known collection and boolean fields in place.
-
-    Args:
-        frontmatter: Mutable save-boundary metadata.
-    """
+    """Normalize known collection and boolean fields in place."""
     for field in StringCollectionField:
         field_name = field.value
         if field_name in frontmatter:
@@ -83,12 +67,6 @@ def _string_collection_input(
     value: JSONValue,
 ) -> list[JSONValue] | tuple[JSONValue, ...]:
     """Coerce a raw frontmatter value into a flat sequence for string validation.
-
-    Args:
-        value: Raw JSON-compatible metadata value.
-
-    Returns:
-        Sequence of candidate items to normalize.
 
     Raises:
         ValueError: If `value` is not a string/sequence/null or is a serialized collection literal.
@@ -119,9 +97,6 @@ def _string_collection_input(
 
 def _looks_like_collection_representation(value: str) -> bool:
     """Return whether a string looks like a serialized Python collection literal.
-
-    Args:
-        value: Trimmed string candidate to inspect.
 
     Returns:
         True when the string is bracketed like a tuple, list, set, or dict repr.

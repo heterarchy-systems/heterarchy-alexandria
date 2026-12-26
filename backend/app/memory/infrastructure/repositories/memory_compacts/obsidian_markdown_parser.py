@@ -41,9 +41,6 @@ type CompactFrontmatter = Mapping[str, FrontmatterValue]
 def read_compact_file(path: Path) -> MemoryCompact | None:
     """Read one Obsidian note when it is a valid Alexandria Memory Compact.
 
-    Args:
-        path: Markdown note path.
-
     Returns:
         Memory Compact entity, or None for unreadable, non-compact, or invalid
         notes.

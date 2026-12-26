@@ -17,4 +17,4 @@ agent가 필요한 배경 기억을 찾고 MCP note-write boundary로 재사용 
 
 - 재사용 가능한 skill/prompt는 Markdown 파일로 저장한다.
 - heterarchy-alexandria backend에는 SQLite skill/prompt CRUD로 등록하지 않는다.
-- 저장한 자산은 `alexandria_read_note`로 read-back하고, 수동 파일 편집이 있었다면 `heterarchy-alexandria ops recover --reindex-vault`를 실행한다.
+- 저장한 자산은 `alexandria_read_note`로 read-back하고, 수동 파일 편집이 있었다면 `heterarchy-alexandria ops recover`를 실행한다.

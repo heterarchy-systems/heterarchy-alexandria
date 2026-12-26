@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.shared.types.configuration_enums import SettingsModule
@@ -36,3 +36,14 @@ class AppConfig(BaseSettings):
         str | None,
         Field(description="Secret encryption key for this app config.", repr=False),
     ]
+
+    @model_validator(mode="after")
+    def validate_secret_encryption_key(self) -> AppConfig:
+        """Fail closed at config load time when non-local envs omit encryption key."""
+        if self.app_env != "local" and (
+            self.secret_encryption_key is None or not self.secret_encryption_key.strip()
+        ):
+            raise ValueError(
+                "SERVICE_SECRET_ENCRYPTION_KEY is required outside local env"
+            )
+        return self

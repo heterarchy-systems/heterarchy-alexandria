@@ -41,6 +41,21 @@ from app.shared.infrastructure.native_compute.native_compile_plan import (
 )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ActiveEmbeddingFingerprint:
+    """Explicit active embedding policy fingerprint key."""
+
+    key: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VectorEmbeddingDisabled:
+    """Explicit disabled-vector mode (distinct from missing DI)."""
+
+
+type EmbeddingFingerprintPolicy = ActiveEmbeddingFingerprint | VectorEmbeddingDisabled
+
+
 @dataclass(slots=True)
 class _ReindexDiagnostics:
     """Mutable accumulator for per-note errors collected during one reindex run."""
@@ -58,19 +73,14 @@ class VaultReindexExecutor:
         vault_config_store: ObsidianVaultConfigStore,
         note_id_from_existing_file: Callable[[Path], str | None],
         mark_context_superseded: ObsidianMarkSupersededHook,
-        context_reindex_hook: Callable[[Sequence[str] | None], Awaitable[None]] | None,
-        embedding_fingerprint_key: str | None,
+        context_reindex_hook: Callable[[], Awaitable[None]] | None,
+        embedding_fingerprint_policy: EmbeddingFingerprintPolicy,
         root_path: Callable[[ObsidianVaultConfig], Path],
     ) -> None:
         """Bind the existing repositories, hooks, and pure compile mapper.
 
         Args:
-            repository: Caller-session Obsidian index capabilities.
-            vault_config_store: Runtime vault location provider.
-            note_id_from_existing_file: Safe frontmatter identifier reader.
-            mark_context_superseded: Context lifecycle reconciliation callback.
-            context_reindex_hook: Optional Context RAG reindex callback.
-            embedding_fingerprint_key: Active native compile embedding identity.
+            embedding_fingerprint_policy: Explicit active fingerprint or disabled-vector policy.
             root_path: Existing managed-root resolver owned by the lifecycle service.
         """
         self._repository = repository
@@ -78,17 +88,13 @@ class VaultReindexExecutor:
         self._note_id_from_existing_file = note_id_from_existing_file
         self._mark_context_superseded = mark_context_superseded
         self._context_reindex_hook = context_reindex_hook
-        self._embedding_fingerprint_key = embedding_fingerprint_key
+        self._embedding_fingerprint_policy = embedding_fingerprint_policy
         self._root_path = root_path
         self._compile_inputs = VaultCompileInputMapper()
         self._index_diagnostics = VaultIndexDiagnostics(repository.errors)
 
     async def run(self) -> ObsidianReindexResult:
-        """Run one vault scan while the shared maintenance lease is held.
-
-        Returns:
-            Reindex summary with counts and warnings.
-        """
+        """Run one vault scan while the shared maintenance lease is held."""
         config = self._vault_config_store.current()
         limiter = anyio.to_thread.current_default_thread_limiter()
         root, root_exists = await anyio.to_thread.run_sync(
@@ -96,31 +102,31 @@ class VaultReindexExecutor:
             limiter=limiter,
         )
         if not root_exists:
-            indexed = await self._repository.compilation.list_indexed_note_identifiers()
+            if any(await self._repository.state.count_by_status()):
+                raise ObsidianValidationError("Alexandria Obsidian root is unavailable")
+            # An empty, not-yet-created vault is valid on the first write.
             return ObsidianReindexResult(
                 files_seen=0,
                 files_indexed=0,
                 files_skipped=0,
-                stale_marked=await self._repository.writes.mark_documents_stale(
-                    tuple(path for _, path in indexed)
-                ),
+                stale_marked=0,
                 errors=("Alexandria Obsidian root does not exist",),
+                plan_fingerprint=None,
+                policy_version=None,
             )
         incremental_states = (
             await self._repository.compilation.list_incremental_document_states()
         )
         previous_by_path = {state.relative_path: state for state in incremental_states}
-        current_embedding_fingerprint_key = (
-            self._embedding_fingerprint_key or "__embedding_disabled__"
-        )
-        previous_embedding_fingerprint_key = (
-            current_embedding_fingerprint_key
-            if self._embedding_fingerprint_key is None
-            else (
+        if isinstance(self._embedding_fingerprint_policy, VectorEmbeddingDisabled):
+            current_embedding_fingerprint_key = "__embedding_disabled__"
+            previous_embedding_fingerprint_key = current_embedding_fingerprint_key
+        else:
+            current_embedding_fingerprint_key = self._embedding_fingerprint_policy.key
+            previous_embedding_fingerprint_key = (
                 await self._repository.compilation.read_compiled_embedding_fingerprint_key()
                 or "__embedding_incomplete__"
             )
-        )
         scanner = VaultReindexScanner(
             note_indexer=note_index_from_path,
             note_id_from_existing_file=self._note_id_from_existing_file,
@@ -135,6 +141,12 @@ class VaultReindexExecutor:
             ),
             limiter=limiter,
         )
+        if not scan.seen_paths and any(
+            state.frontmatter.get("available_at") for state in incremental_states
+        ):
+            raise ObsidianValidationError(
+                "Empty vault root cannot establish deletion of dated evidence"
+            )
         diagnostics = _ReindexDiagnostics()
         for scan_error in scan.errors:
             await self._index_diagnostics.record(
@@ -190,15 +202,55 @@ class VaultReindexExecutor:
                 errors=diagnostics.errors,
                 details=diagnostics.details,
             )
-        payload_by_path = {
-            candidate.payload.relative_path: candidate
-            for candidate in scan.parsed_candidates
+        indexed_candidates, edge_targets_resolved = await self._upsert_planned(
+            plan, scan.parsed_candidates, diagnostics
+        )
+        files_indexed = await self._reconcile_supersedes(
+            indexed_candidates, diagnostics
+        )
+        stale_marked = await self._repository.writes.mark_documents_stale(
+            tuple(
+                removal["relative_path"]
+                for removal in plan["removals"]
+                if removal["relative_path"] not in scan.seen_paths
+            )
+        )
+        embedding_invalidated_documents = sum(
+            1
+            for upsert in plan["upserts"]
+            if upsert["embedding"]["action"] == "REEMBED"
+        )
+        if self._context_reindex_hook is not None:
+            await self._context_reindex_hook()
+        return ObsidianReindexResult(
+            files_seen=scan.files_seen,
+            files_indexed=files_indexed,
+            files_skipped=files_skipped,
+            stale_marked=stale_marked,
+            errors=tuple(diagnostics.errors),
+            error_details=tuple(diagnostics.details),
+            skip_reasons=skip_reasons,
+            edge_targets_resolved=edge_targets_resolved,
+            plan_fingerprint=plan["plan_fingerprint"],
+            policy_version=plan["policy_version"],
+            embedding_invalidated_documents=embedding_invalidated_documents,
+            diagnostic_count=len(plan["diagnostics"]),
+        )
+
+    async def _upsert_planned(
+        self,
+        plan: CompilePlanResult,
+        candidates: Sequence[ContextReindexCandidate],
+        diagnostics: _ReindexDiagnostics,
+    ) -> tuple[list[ContextReindexCandidate], int]:
+        """Index accepted upserts and count the edge targets the plan resolved."""
+        candidate_by_path = {
+            candidate.payload.relative_path: candidate for candidate in candidates
         }
-        resolved_targets: dict[str, dict[str, str]] = {}
-        indexed_candidates: list[ContextReindexCandidate] = []
+        indexed: list[ContextReindexCandidate] = []
+        edge_targets_resolved = 0
         for upsert in plan["upserts"]:
-            relative_path = upsert["relative_path"]
-            candidate = payload_by_path.get(relative_path)
+            candidate = candidate_by_path.get(upsert["relative_path"])
             if (
                 candidate is None
                 or upsert["action"] == "EMBEDDING_ONLY"
@@ -210,7 +262,7 @@ class VaultReindexExecutor:
                 for edge in upsert["edges"]
                 if edge["resolution"] == "RESOLVED" and edge["target_note_id"]
             }
-            resolved_targets[relative_path] = edge_targets
+            edge_targets_resolved += len(edge_targets)
             payload = replace(
                 candidate.payload,
                 edges=tuple(
@@ -222,76 +274,47 @@ class VaultReindexExecutor:
                     for edge in candidate.payload.edges
                 ),
             )
-            reconciled_candidate = replace(candidate, payload=payload)
             try:
-                await self._repository.writes.upsert_note(reconciled_candidate.payload)
-                indexed_candidates.append(reconciled_candidate)
+                await self._repository.writes.upsert_note(payload)
             except ObsidianIndexWriteError as exc:
-                await self._index_diagnostics.record(
-                    relative_path=relative_path,
-                    context_id=candidate.payload.note_id,
-                    error=exc,
-                    errors=diagnostics.errors,
-                    details=diagnostics.details,
-                )
-        successfully_reconciled: list[ContextReindexCandidate] = []
-        for candidate in indexed_candidates:
+                await self._record_candidate_error(candidate, exc, diagnostics)
+            else:
+                indexed.append(replace(candidate, payload=payload))
+        return indexed, edge_targets_resolved
+
+    async def _reconcile_supersedes(
+        self,
+        indexed: Sequence[ContextReindexCandidate],
+        diagnostics: _ReindexDiagnostics,
+    ) -> int:
+        """Mark superseded Contexts and count the fully reconciled notes."""
+        reconciled = 0
+        for candidate in indexed:
             superseded_context_id = supersedes_context_id(candidate.payload)
-            if superseded_context_id is None:
-                successfully_reconciled.append(candidate)
-                continue
-            try:
-                await self._mark_context_superseded(
-                    superseded_context_id=superseded_context_id,
-                    replacement_context_id=candidate.payload.note_id,
-                )
-                successfully_reconciled.append(candidate)
-            except (OSError, ObsidianValidationError) as exc:
-                await self._index_diagnostics.record(
-                    relative_path=candidate.payload.relative_path,
-                    context_id=candidate.payload.note_id,
-                    error=exc,
-                    errors=diagnostics.errors,
-                    details=diagnostics.details,
-                )
-        stale_marked = await self._repository.writes.mark_documents_stale(
-            tuple(
-                removal["relative_path"]
-                for removal in plan["removals"]
-                if removal["relative_path"] not in scan.seen_paths
-            )
-        )
-        edge_targets_resolved = sum(
-            len(targets) for targets in resolved_targets.values()
-        )
-        embedding_invalidated_documents = sum(
-            1
-            for upsert in plan["upserts"]
-            if upsert["embedding"]["action"] == "REEMBED"
-        )
-        plan_fingerprint = plan["plan_fingerprint"]
-        policy_version = plan["policy_version"]
-        diagnostic_count = len(plan["diagnostics"])
-        if self._context_reindex_hook is not None:
-            invalidated_note_ids = tuple(
-                upsert["note_id"]
-                for upsert in plan["upserts"]
-                if upsert["embedding"]["action"] == "REEMBED"
-            )
-            await self._context_reindex_hook(invalidated_note_ids or None)
-        return ObsidianReindexResult(
-            files_seen=scan.files_seen,
-            files_indexed=len(successfully_reconciled),
-            files_skipped=files_skipped,
-            stale_marked=stale_marked,
-            errors=tuple(diagnostics.errors),
-            error_details=tuple(diagnostics.details),
-            skip_reasons=skip_reasons,
-            edge_targets_resolved=edge_targets_resolved,
-            plan_fingerprint=plan_fingerprint,
-            policy_version=policy_version,
-            embedding_invalidated_documents=embedding_invalidated_documents,
-            diagnostic_count=diagnostic_count,
+            if superseded_context_id is not None:
+                try:
+                    await self._mark_context_superseded(
+                        superseded_context_id=superseded_context_id,
+                        replacement_context_id=candidate.payload.note_id,
+                    )
+                except (OSError, ObsidianValidationError) as exc:
+                    await self._record_candidate_error(candidate, exc, diagnostics)
+                    continue
+            reconciled += 1
+        return reconciled
+
+    async def _record_candidate_error(
+        self,
+        candidate: ContextReindexCandidate,
+        error: OSError | ObsidianIndexWriteError | ObsidianValidationError,
+        diagnostics: _ReindexDiagnostics,
+    ) -> None:
+        await self._index_diagnostics.record(
+            relative_path=candidate.payload.relative_path,
+            context_id=candidate.payload.note_id,
+            error=error,
+            errors=diagnostics.errors,
+            details=diagnostics.details,
         )
 
 
@@ -299,14 +322,6 @@ def _resolve_existing_root(
     root_path: Callable[[ObsidianVaultConfig], Path],
     config: ObsidianVaultConfig,
 ) -> tuple[Path, bool]:
-    """Resolve the managed root path and check existence off the event loop.
-
-    Args:
-        root_path: Managed-root resolver bound by the lifecycle service.
-        config: Current Obsidian vault configuration.
-
-    Returns:
-        Tuple of resolved root path and whether it exists on disk.
-    """
+    """An unavailable mount provides no evidence of source deletion."""
     root = root_path(config)
     return root, root.exists()

@@ -151,29 +151,20 @@ def _isolate_postgres_test_state(
 
 
 @pytest.fixture(autouse=True)
-def _override_retrieval_kernel_for_host_tests() -> Iterator[None]:
-    """Use the deterministic tests-only retrieval provider outside native E2E gates."""
+def _reset_provider_async_modes() -> Iterator[None]:
+    """Undo async modes that one test's application startup left on the providers."""
+    yield
     from dependency_injector import providers
-    from tests.memory.context_retrieval_kernel_test_provider import (
-        create_test_context_retrieval_kernel_provider,
-    )
 
     from app.main import app
 
-    provider = app.state.container.memory.retrieval_kernel_provider
-    try:
-        with provider.override(
-            providers.Object(create_test_context_retrieval_kernel_provider())
+    for candidate in app.state.container.traverse():
+        if (
+            isinstance(candidate, providers.Provider)
+            and not candidate.is_async_mode_enabled()
+            and not candidate.is_async_mode_undefined()
         ):
-            yield
-    finally:
-        for candidate in app.state.container.traverse():
-            if (
-                isinstance(candidate, providers.Provider)
-                and not candidate.is_async_mode_enabled()
-                and not candidate.is_async_mode_undefined()
-            ):
-                candidate.reset_async_mode()
+            candidate.reset_async_mode()
 
 
 @pytest.fixture

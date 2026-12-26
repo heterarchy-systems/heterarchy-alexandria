@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 from tests.config_test_data import (
-    config_environment_values,
     maintenance_queue_config_values,
     set_config_environment,
 )

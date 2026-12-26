@@ -19,6 +19,19 @@ AGENT/USER/SESSION/WORKSPACE-private observations cannot be exposed through
 public project CURRENT. Never invent IDs or echo a requested hash as observed
 source evidence.
 
+Check coverage separately from the review score. A new project decision outside
+the source list, a corrected source, missing evidence or an unavailable coverage
+check calls for inspecting the affected originals. Compare the report period
+with the actual receipt time. Do not count a source, its wiki and its weekly
+summary as independent evidence. Do not copy a private, revoked or inaccessible
+reference into a public draft. On failure keep the previous approved version
+only if it remains authorized.
+
+Previous CURRENTs can be cited after supersession while their sources
+remain available. Include the original evidence for the decision. Treat a
+cycle, an unverified reference or a chain exceeding 32 compacts or 128
+references per compact as blocked. Resolve the source gap before promotion.
+
 ## Draft, edit, review, apply
 
 Preview `heterarchy-alexandria compact refresh` without `--apply` and with

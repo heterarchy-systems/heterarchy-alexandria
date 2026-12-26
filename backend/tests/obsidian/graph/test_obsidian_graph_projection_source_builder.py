@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
-import pytest
 from sqlalchemy import func, select
 
 from app.obsidian.application.graph.projection.obsidian_graph_projection_source_builder import (
@@ -101,11 +100,9 @@ def test_builder_runs_native_compute_off_loop_after_source_reads() -> None:
             self,
             notes: tuple[ObsidianGraphProjectionSourceNote, ...],
             edges: tuple[ObsidianGraphProjectionSourceEdge, ...],
-            batch_size: int,
         ) -> ObsidianGraphProjectionSourceSnapshot:
             assert notes == ()
             assert edges == ()
-            assert batch_size == 500
             self.thread_id = threading.get_ident()
             self.started.set()
             if self.thread_id == threading.main_thread().ident:
@@ -216,9 +213,7 @@ def test_builder_returns_deterministic_typed_batches_from_postgresql_index(
     async def scenario():
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         try:
             session.add_all(
@@ -258,7 +253,6 @@ def test_builder_returns_deterministic_typed_batches_from_postgresql_index(
             builder = ObsidianGraphProjectionSourceBuilder(
                 compute_provider=create_native_obsidian_graph_projection_compute_provider(),
                 source=SqlAlchemyObsidianGraphProjectionSource(session=session),
-                batch_size=1,
             )
             first = await builder.build()
             second = await builder.build()
@@ -363,16 +357,6 @@ def test_builder_resolves_unique_obsidian_filename_targets() -> None:
     assert snapshot.issues == ()
 
 
-def test_builder_rejects_non_positive_batch_size() -> None:
-    """A batch size must be positive before the source is queried."""
-    with pytest.raises(ValueError, match="batch_size must be greater than zero"):
-        ObsidianGraphProjectionSourceBuilder(
-            compute_provider=create_native_obsidian_graph_projection_compute_provider(),
-            source=_EmptyProjectionSource(),
-            batch_size=0,
-        )
-
-
 def test_sqlalchemy_source_projects_lightweight_wire_ready_rows() -> None:
     """Projection source SQL streams wire-ready note and edge dicts without ORM hydration."""
 
@@ -382,9 +366,7 @@ def test_sqlalchemy_source_projects_lightweight_wire_ready_rows() -> None:
     ]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
-            create_schema=True,
         )
-        await database.initialize()
         session = database.session()
         try:
             aliased = _note("note-aliased")

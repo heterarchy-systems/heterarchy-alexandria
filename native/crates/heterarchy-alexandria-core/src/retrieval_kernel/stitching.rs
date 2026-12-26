@@ -35,18 +35,13 @@ struct SiblingOption {
     bytes: usize,
 }
 
-/// Plan deterministic two-pass sibling chunk stitching under byte and record budgets.
-///
-/// Pass 1 reserves a diversity floor of seed chunks across ranked candidates up to
-/// `record_budget` and `byte_budget` (always retaining the first candidate's seed when
-/// `byte_budget > 0` so the caller can truncate it). Pass 2 spends any residual byte
-/// budget on immediate siblings (`-1`/`+1`), bounded by `max_chunks_per_context` and
-/// `max_context_byte_share_pct`, prioritizing same-heading siblings and breaking ties in
-/// favor of forward (`+1`) continuation.
+/// Plan two-pass sibling stitching: Pass 1 reserves seed diversity up to
+/// `record_budget`/`byte_budget`; Pass 2 adds `-1`/`+1` siblings within
+/// `max_chunks_per_context` and `max_context_byte_share_pct` (same-heading, then `+1`).
 ///
 /// # Errors
 ///
-/// Returns a typed [`RetrievalKernelError`] when `max_chunks_per_context < 1` or
+/// Returns [`RetrievalKernelError`] if `max_chunks_per_context < 1` or
 /// `max_context_byte_share_pct` is outside `1..=100`.
 pub fn plan_stitched_chunks(
     candidates: &[StitchCandidateInput],

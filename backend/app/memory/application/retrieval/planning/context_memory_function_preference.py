@@ -14,9 +14,6 @@ def validated_memory_functions(
 ) -> list[MemoryFunction] | None:
     """Normalize optional functional-memory preference values at the planning boundary.
 
-    Args:
-        preferred: Optional caller-provided functional-memory preference order.
-
     Returns:
         Validated ordered preferences, or None when no preference is requested.
     """
@@ -37,13 +34,6 @@ def prefer_memory_function_matches(
     This policy does not mutate retrieval scores and never removes a match. Each
     preferred role forms one stable bucket in caller-provided priority order;
     unclassified and non-preferred memories retain their original relative order.
-
-    Args:
-        matches: Primary retrieval results in deterministic score order.
-        preferred: Explicit functional-role preference ordered by priority.
-
-    Returns:
-        Reordered matches preserving membership and score values.
     """
     if not matches or not preferred:
         return list(matches)

@@ -5,6 +5,7 @@ import os
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import cast
 
 import anyio
@@ -125,7 +126,7 @@ def _repositories() -> ObsidianGraphProjectionRepositories:
 
 def _postgres_repositories() -> tuple[Database, ObsidianGraphProjectionRepositories]:
     compute_provider = create_native_obsidian_graph_projection_compute_provider()
-    database = Database(database_url=os.environ["DATABASE_URL"], create_schema=True)
+    database = Database(database_url=os.environ["DATABASE_URL"])
     repositories = create_postgresql_obsidian_graph_projection_repositories(
         database=database,
         compute_provider=compute_provider,
@@ -215,7 +216,6 @@ def test_cold_load_is_singleflight_and_cannot_overwrite_rebuild_or_leak_session(
         first_load: asyncio.Task[ObsidianGraphProjectionState] | None = None
         second_load: asyncio.Task[ObsidianGraphProjectionState] | None = None
         try:
-            await database.initialize()
             real_session_factory = database.session_factory()
             session_entered = asyncio.Event()
             session_open_count = 0
@@ -299,7 +299,6 @@ def test_native_graph_reads_capture_published_state_and_drain_cancellation(
         release_native = threading.Event()
         operation: asyncio.Task[tuple[object, ...]] | None = None
         try:
-            await database.initialize()
             await repositories.reader.state()
             await repositories.writer.publish_rebuild(
                 run_id="captured-run",
@@ -398,7 +397,6 @@ def test_publish_rebuild_validates_inputs_caches_issues_and_extracts_neighborhoo
 
     async def scenario() -> None:
         database, repositories = _postgres_repositories()
-        await database.initialize()
         try:
             await repositories.reader.state()
             with pytest.raises(ValueError, match="run_id"):
@@ -413,32 +411,33 @@ def test_publish_rebuild_validates_inputs_caches_issues_and_extracts_neighborhoo
                     projection_version=0,
                     projection=_projection(),
                 )
+            issue = ObsidianGraphIssueDetail(
+                issue_id="issue-1",
+                code="missing_target_note",
+                edge_id="e-broken",
+                source_note_id="a",
+                source_path="Contexts/A.md",
+                source_title="A",
+                target_path="Contexts/Missing.md",
+                relation="related",
+                detail="missing",
+                projection_run_id=None,
+            )
             await repositories.writer.publish_rebuild(
                 run_id="valid-run",
                 projection_version=1,
                 projection=_projection(),
-                issue_details=(
-                    ObsidianGraphIssueDetail(
-                        issue_id="issue-1",
-                        code="missing_target_note",
-                        edge_id="e-broken",
-                        source_note_id="a",
-                        source_path="Contexts/A.md",
-                        source_title="A",
-                        target_path="Contexts/Missing.md",
-                        relation="related",
-                        detail="missing",
-                        projection_run_id=None,
-                    ),
-                ),
+                issue_details=(issue, replace(issue, edge_id="e-absent")),
             )
             active = await repositories.reader.state()
             assert active.run_id == "valid-run"
 
             run_id, details = await repositories.reader.issue_details()
             assert run_id == "valid-run"
-            assert len(details) == 1
-            assert details[0].projection_run_id == "valid-run"
+            assert [(item.edge_id, item.projection_run_id) for item in details] == [
+                ("e-absent", "valid-run"),
+                ("e-broken", "valid-run"),
+            ]
 
             one_hop = await repositories.reader.neighborhood_snapshot(
                 ("b",), max_depth=1

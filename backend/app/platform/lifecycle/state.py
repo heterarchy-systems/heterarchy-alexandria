@@ -1,84 +1,59 @@
-"""In-memory process-local lifecycle state management.
-
-This state is shared only within a single Python process. In uvicorn/gunicorn
-multi-worker mode, each worker has its own lifecycle state.
-"""
+"""Process-local lifecycle state; every transition runs on the event loop."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from threading import Lock
+from dataclasses import dataclass
 
-from app.platform.lifecycle.dependency_health_enums import (
-    DependencyHealthStatus as DependencyHealthStatus,
+from app.platform.lifecycle.lifecycle_enums import (
+    DatabaseHealthStatus,
+    LifecycleStatus,
 )
-from app.platform.lifecycle.dependency_lifecycle_controller import (
-    DependencyLifecycleController,
-)
-from app.platform.lifecycle.dependency_status_store import DependencyStatusStore
-from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
-from app.platform.lifecycle.snapshot import (
-    LifecycleSnapshot,
-    lifecycle_accepts_traffic,
-)
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleSnapshot:
+    """Read-only lifecycle state."""
+
+    status: LifecycleStatus
+    database_status: DatabaseHealthStatus
+
+    @property
+    def ready(self) -> bool:
+        """Whether the service may receive new traffic."""
+        return (
+            self.status is LifecycleStatus.RUNNING
+            and self.database_status is DatabaseHealthStatus.OK
+        )
 
 
 class LifecycleState:
-    """Track process lifecycle and expose focused dependency transitions."""
+    """Track process lifecycle and database health."""
 
-    def __init__(self, started_at: datetime | None = None) -> None:
-        """Initialize lifecycle state.
-
-        Args:
-            started_at: Process start timestamp, defaults to current UTC time.
-        """
-        self._lock = Lock()
-        self._started_at = started_at or datetime.now(UTC)
+    def __init__(self) -> None:
         self._status = LifecycleStatus.STARTING
-        self._dependencies = DependencyStatusStore()
-        self._dependency_controller = DependencyLifecycleController(
-            store=self._dependencies,
-            lock=self._lock,
-            lifecycle_accepts_traffic=self._lifecycle_accepts_traffic,
-        )
-
-    @property
-    def dependencies(self) -> DependencyLifecycleController:
-        """Return lifecycle-aware dependency transitions.
-
-        Returns:
-            Dependency transition controller bound to this state and lock.
-        """
-        return self._dependency_controller
+        self._database_status = DatabaseHealthStatus.STARTING
 
     def mark_running(self) -> None:
-        """Transition state to ``running``."""
-        with self._lock:
-            self._status = LifecycleStatus.RUNNING
+        """Transition to ``running``."""
+        self._status = LifecycleStatus.RUNNING
 
     def mark_stopping(self) -> None:
-        """Transition state to ``stopping`` and drain healthy dependencies."""
-        with self._lock:
-            self._dependencies.mark_all_draining()
-            self._status = LifecycleStatus.STOPPING
+        """Transition to ``stopping`` and drain a healthy database."""
+        self._status = LifecycleStatus.STOPPING
+        if self._database_status is DatabaseHealthStatus.OK:
+            self._database_status = DatabaseHealthStatus.DRAINING
+
+    def report_database(self, reachable: bool) -> None:
+        """Record one database probe; a healthy report stays draining once stopping."""
+        if not reachable:
+            self._database_status = DatabaseHealthStatus.UNAVAILABLE
+        elif self._status is LifecycleStatus.STOPPING:
+            self._database_status = DatabaseHealthStatus.DRAINING
+        else:
+            self._database_status = DatabaseHealthStatus.OK
 
     def snapshot(self) -> LifecycleSnapshot:
-        """Return a read-only snapshot of current lifecycle state.
-
-        Returns:
-            Current lifecycle snapshot.
-        """
-        with self._lock:
-            return LifecycleSnapshot(
-                status=self._status,
-                database_status=self._dependencies.database_status,
-                started_at=self._started_at,
-            )
-
-    def _lifecycle_accepts_traffic(self) -> bool:
-        """Return whether lifecycle accepts traffic.
-
-        Returns:
-            Whether lifecycle accepts traffic.
-        """
-        return lifecycle_accepts_traffic(self._status)
+        """Return the current state."""
+        return LifecycleSnapshot(
+            status=self._status, database_status=self._database_status
+        )

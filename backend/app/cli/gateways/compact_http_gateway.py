@@ -17,28 +17,16 @@ class CompactHttpGateway:
     """Call backend Memory Steward readiness, refresh, and read endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize CompactHttpGateway with a shared backend API client.
-
-        Args:
-            client: Backend HTTP API client.
-        """
+        """Initialize CompactHttpGateway with a shared backend API client."""
         self._client = client
 
     async def readiness(
         self,
         *,
-        project: str | None = None,
-        max_compact_age_days: int = 30,
+        project: str | None,
+        max_compact_age_days: int,
     ) -> JSONValue:
-        """Read Memory Steward compact readiness.
-
-        Args:
-            project: Optional project scope filter.
-            max_compact_age_days: Maximum acceptable age for CURRENT compact freshness.
-
-        Returns:
-            Backend JSON compact readiness response payload.
-        """
+        """Read Memory Steward compact readiness."""
         params: JSONObject = {"max_compact_age_days": max_compact_age_days}
         if project is not None:
             params["project"] = project
@@ -50,31 +38,23 @@ class CompactHttpGateway:
     async def refresh_current(
         self,
         *,
-        project: str | None = None,
-        max_compact_age_days: int = 30,
-        apply: bool = False,
-        force: bool = False,
-        covered_to: str | None = None,
-        draft_only: bool = False,
-        source_refs: Sequence[Mapping[str, JSONValue]] | None = None,
-        semantic_template: Mapping[str, str] | str | None = None,
-        final_markdown: str | None = None,
+        project: str | None,
+        max_compact_age_days: int,
+        apply: bool,
+        force: bool,
+        covered_to: str | None,
+        draft_only: bool,
+        source_refs: Sequence[Mapping[str, JSONValue]] | None,
+        semantic_template: Mapping[str, str] | str | None,
+        final_markdown: str | None,
     ) -> JSONValue:
         """Plan or apply a CURRENT or DRAFT Memory Compact refresh.
 
         Args:
-            project: Optional project scope filter for the compact.
-            max_compact_age_days: Maximum acceptable age in days for the CURRENT compact.
             apply: Persist the replacement compact when refresh is required or forced.
             force: Refresh even when readiness is already fresh.
             covered_to: Optional deterministic ISO-8601 coverage end timestamp.
             draft_only: Create a DRAFT artifact for semantic editing instead of CURRENT.
-            source_refs: Optional explicit source reference mappings.
-            semantic_template: Optional project-specific section map or Markdown template.
-            final_markdown: Optional final agent-edited Markdown body.
-
-        Returns:
-            Backend JSON refresh plan, creation receipt, and post-refresh readiness.
         """
         payload: JSONObject = {
             "max_compact_age_days": max_compact_age_days,
@@ -93,9 +73,7 @@ class CompactHttpGateway:
             if isinstance(semantic_template, str):
                 payload["semantic_template"] = semantic_template
             else:
-                template_map: JSONObject = {
-                    str(key): value for key, value in semantic_template.items()
-                }
+                template_map: JSONObject = dict(semantic_template)
                 payload["semantic_template"] = template_map
         if final_markdown is not None:
             payload["final_markdown"] = final_markdown
@@ -107,25 +85,21 @@ class CompactHttpGateway:
     async def get_compact(
         self,
         *,
-        project: str | None = None,
-        compact_id: str | None = None,
-        list_artifacts: bool = False,
-        status: MemoryCompactStatus | None = None,
-        limit: int = 20,
-        offset: int = 0,
+        project: str | None,
+        compact_id: str | None,
+        list_artifacts: bool,
+        status: MemoryCompactStatus | None,
+        limit: int,
+        offset: int,
     ) -> JSONValue:
         """Read the CURRENT compact, read one compact by id, or list paginated compacts.
 
         Args:
-            project: Optional project scope filter.
             compact_id: Exact Memory Compact identifier when reading one artifact.
             list_artifacts: List paginated artifacts instead of reading one compact.
             status: Optional lifecycle filter when ``list_artifacts`` is True.
             limit: Maximum number of rows to return when listing artifacts.
             offset: Pagination offset when listing artifacts.
-
-        Returns:
-            Backend JSON compact or paginated compact list payload.
         """
         if list_artifacts:
             query: JSONObject = {
@@ -150,11 +124,7 @@ class CompactDraftHttpGateway:
     """Call backend Memory Compact draft edit, quality review, and promotion endpoints."""
 
     def __init__(self, client: AlexandriaApiClient) -> None:
-        """Initialize CompactDraftHttpGateway with a shared backend API client.
-
-        Args:
-            client: Backend HTTP API client.
-        """
+        """Initialize CompactDraftHttpGateway with a shared backend API client."""
         self._client = client
 
     async def edit_draft(
@@ -167,12 +137,7 @@ class CompactDraftHttpGateway:
         """Replace a DRAFT compact body behind its exact snapshot hash fence.
 
         Args:
-            compact_id: Canonical Memory Compact draft identifier.
-            markdown_body: Final semantic Markdown body to persist.
             expected_draft_hash: Observed draft snapshot digest for CAS validation.
-
-        Returns:
-            Backend JSON updated draft payload requiring fresh review.
         """
         encoded_id = encode_path_segment(compact_id)
         return await self._client.post(
@@ -186,9 +151,6 @@ class CompactDraftHttpGateway:
     async def review_draft(self, *, compact_id: str) -> JSONValue:
         """Run the backend 20/20 quality rubric against one Memory Compact draft.
 
-        Args:
-            compact_id: Memory Compact identifier to review.
-
         Returns:
             Backend JSON review receipt including ``review_hash`` fence.
         """
@@ -201,15 +163,7 @@ class CompactDraftHttpGateway:
         compact_id: str,
         expected_review_hash: str,
     ) -> JSONValue:
-        """Promote one reviewed Memory Compact draft to CURRENT behind its review hash.
-
-        Args:
-            compact_id: Memory Compact identifier to promote.
-            expected_review_hash: Review receipt hash admitted by a prior review call.
-
-        Returns:
-            Backend JSON promoted CURRENT Memory Compact payload.
-        """
+        """Promote one reviewed Memory Compact draft to CURRENT behind its review hash."""
         encoded_id = encode_path_segment(compact_id)
         return await self._client.post(
             f"/memory/compacts/{encoded_id}/mark-current",

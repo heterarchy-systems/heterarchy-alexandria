@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 
 import anyio
 import httpx
+import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from starlette.requests import Request
 from tests.config_test_data import mcp_config_values
 
-from app.mcp_server.http_auth_gate import McpHttpAuthGate
+from app.mcp_server.http_auth_gate import BearerJwtMcpHttpAuthGate
 from app.mcp_server.oauth_bearer_verifier import (
+    OAuthBearerTokenError,
     OAuthBearerTokenVerifier,
     OAuthBearerVerifierConfig,
 )
 from app.mcp_server.protected_resource_metadata import protected_resource_metadata
-from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
 from app.platform.config.mcp_config import McpConfig
 from app.shared.serialization.orjson_codec import dumps_json
 
@@ -98,6 +100,116 @@ def test_oauth_bearer_verifier_accepts_jwks_signed_rs256_token() -> None:
     assert anyio.run(verify_token) == "https://auth.example.com"
 
 
+def test_oauth_bearer_verifier_refetches_rotated_keys_once_per_interval() -> None:
+    """A rotated key is accepted, and unknown key ids cannot flood the issuer."""
+    old_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    new_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = 0.0
+    fetches = 0
+    responses = {
+        1: httpx.Response(200, json=_jwks(old_key, "old")),
+        2: httpx.Response(503),
+        3: httpx.Response(200, json=_jwks(new_key, "new")),
+    }
+
+    async def jwks_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal fetches
+        fetches += 1
+        return responses[fetches]
+
+    claims: dict[str, object] = {
+        "iss": "https://auth.example.com",
+        "aud": "https://mcp.example.com/mcp",
+        "exp": int((datetime.now(UTC) + timedelta(minutes=5)).timestamp()),
+        "scope": "alexandria:mcp",
+    }
+    old_token = _signed_jwt(old_key, claims, "old")
+    new_token = _signed_jwt(new_key, claims, "new")
+    verifier = OAuthBearerTokenVerifier(
+        OAuthBearerVerifierConfig(
+            issuer="https://auth.example.com",
+            audience="https://mcp.example.com/mcp",
+            jwks_url="https://auth.example.com/.well-known/jwks.json",
+            required_scopes=("alexandria:mcp",),
+        ),
+        transport=httpx.MockTransport(jwks_transport),
+        clock=lambda: now,
+    )
+
+    async def scenario() -> None:
+        nonlocal now
+        await verifier.verify(old_token)
+        with pytest.raises(OAuthBearerTokenError):
+            await verifier.verify(new_token)
+        assert fetches == 1
+
+        now = 60.0
+        with pytest.raises(OAuthBearerTokenError):
+            await verifier.verify(new_token)
+        await verifier.verify(old_token)
+        assert fetches == 2
+
+        now = 120.0
+        async with asyncio.TaskGroup() as group:
+            group.create_task(verifier.verify(new_token))
+            group.create_task(verifier.verify(new_token))
+        assert fetches == 3
+
+    anyio.run(scenario)
+
+
+def test_oauth_first_key_load_is_shared_and_its_failure_is_not_a_lockout() -> None:
+    """An issuer that is down denies waiting requests once, then recovers at once."""
+    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    fetches = 0
+    release_first_fetch = asyncio.Event()
+
+    async def jwks_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal fetches
+        fetches += 1
+        if fetches == 1:
+            await release_first_fetch.wait()
+            raise httpx.ConnectError("issuer is down", request=request)
+        return httpx.Response(200, json=_jwks(signing_key, "key-1"))
+
+    token = _signed_jwt(
+        signing_key,
+        {
+            "iss": "https://auth.example.com",
+            "aud": "https://mcp.example.com/mcp",
+            "exp": int((datetime.now(UTC) + timedelta(minutes=5)).timestamp()),
+            "scope": "alexandria:mcp",
+        },
+        "key-1",
+    )
+    verifier = OAuthBearerTokenVerifier(
+        OAuthBearerVerifierConfig(
+            issuer="https://auth.example.com",
+            audience="https://mcp.example.com/mcp",
+            jwks_url="https://auth.example.com/.well-known/jwks.json",
+            required_scopes=("alexandria:mcp",),
+        ),
+        transport=httpx.MockTransport(jwks_transport),
+        clock=lambda: 0.0,
+    )
+
+    async def scenario() -> None:
+        waiting = [asyncio.create_task(verifier.verify(token)) for _ in range(3)]
+        while fetches == 0:
+            await asyncio.sleep(0)
+        release_first_fetch.set()
+        denied = await asyncio.gather(*waiting, return_exceptions=True)
+        assert [type(result) for result in denied] == [OAuthBearerTokenError] * 3
+        assert fetches == 1
+
+        async with asyncio.TaskGroup() as group:
+            for _ in range(3):
+                group.create_task(verifier.verify(token))
+        assert fetches == 2
+
+    anyio.run(scenario)
+
+
 def test_mcp_oauth_mode_challenges_missing_bearer_token() -> None:
     """OAuth MCP mode should use standard Bearer challenge, not custom headers."""
     scope = {
@@ -105,7 +217,15 @@ def test_mcp_oauth_mode_challenges_missing_bearer_token() -> None:
         "scheme": "https",
         "headers": [(b"host", b"mcp.example.com")],
     }
-    gate = McpHttpAuthGate(McpAuthMode.OAUTH2)
+    verifier = OAuthBearerTokenVerifier(
+        OAuthBearerVerifierConfig(
+            issuer="https://auth.example.com",
+            audience="https://mcp.example.com/mcp",
+            jwks_url="https://auth.example.com/.well-known/jwks.json",
+            required_scopes=("alexandria:mcp",),
+        )
+    )
+    gate = BearerJwtMcpHttpAuthGate(verifier)
 
     result = anyio.run(gate.authorize, scope)
 
@@ -117,6 +237,33 @@ def test_mcp_oauth_mode_challenges_missing_bearer_token() -> None:
         'resource_metadata="https://mcp.example.com/.well-known'
         in result.headers["WWW-Authenticate"]
     )
+
+
+def test_mcp_oauth_mode_rejects_non_ascii_bearer_token() -> None:
+    """A token that is not ASCII is an invalid credential, not a server error."""
+    scope = {
+        "type": "http",
+        "scheme": "https",
+        "headers": [
+            (b"host", b"mcp.example.com"),
+            (b"authorization", "Bearer é.é.é".encode()),
+        ],
+    }
+    gate = BearerJwtMcpHttpAuthGate(
+        OAuthBearerTokenVerifier(
+            OAuthBearerVerifierConfig(
+                issuer="https://auth.example.com",
+                audience="https://mcp.example.com/mcp",
+                jwks_url="https://auth.example.com/.well-known/jwks.json",
+                required_scopes=("alexandria:mcp",),
+            )
+        )
+    )
+
+    result = anyio.run(gate.authorize, scope)
+
+    assert result.allowed is False
+    assert result.status_code == 401
 
 
 def test_mcp_protected_resource_metadata_uses_injected_oauth_config() -> None:

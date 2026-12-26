@@ -50,22 +50,46 @@ class IndexErrorLogExtra(TypedDict):
     index_error_code: str
 
 
-def persist_and_index(
+def persist_new_and_index(
+    absolute: Path,
+    document: str,
+    safe_path: str,
+    alexandria_root: str,
+) -> ObsidianNoteIndex | None:
+    """Persist a brand-new note and parse its native index payload in one worker.
+
+    Args:
+        safe_path: Validated Vault-relative path.
+
+    Returns:
+        Parsed index payload, or None for unmanaged Markdown.
+    """
+    if absolute.exists():
+        raise ObsidianWriteConflictError(
+            f"OBSIDIAN_WRITE_CONFLICT: note already exists before create write: {safe_path}",
+            current_content_hash=None,
+        )
+    atomic_write_markdown(path=absolute, content=document)
+    return note_index_from_path(
+        path=absolute,
+        relative_path=safe_path,
+        alexandria_root=alexandria_root,
+    )
+
+
+def persist_existing_cas_and_index(
     absolute: Path,
     document: str,
     safe_path: str,
     alexandria_root: str,
     *,
-    expected_source_hash: str | None = None,
+    expected_source_hash: str,
 ) -> ObsidianNoteIndex | None:
-    """Persist source and parse its native index payload in one worker.
+    """Persist an existing note behind raw-source SHA-256 CAS and re-index it.
 
     Args:
-        absolute: Resolved canonical Markdown path.
-        document: Complete Markdown content to persist.
         safe_path: Validated Vault-relative path.
-        alexandria_root: Managed note root in the Vault.
-        expected_source_hash: Optional source CAS value.
+        expected_source_hash: Required raw-source SHA-256 hash prior to replacement.
 
     Returns:
         Parsed index payload, or None for unmanaged Markdown.
@@ -73,13 +97,19 @@ def persist_and_index(
     Raises:
         ObsidianWriteConflictError: The source no longer matches the CAS value.
     """
-    if expected_source_hash is not None:
-        current_hash = hash_text(read_source_text(path=absolute, max_source_bytes=None))
-        if current_hash != expected_source_hash:
-            raise ObsidianWriteConflictError(
-                "OBSIDIAN_WRITE_CONFLICT: source changed before repair persistence",
-                current_content_hash=current_hash,
-            )
+    try:
+        current_text = read_source_text(path=absolute, max_source_bytes=None)
+    except (OSError, UnicodeError) as exc:
+        raise ObsidianWriteConflictError(
+            f"OBSIDIAN_WRITE_CONFLICT: source cannot be verified before persistence: {safe_path}",
+            current_content_hash=None,
+        ) from exc
+    current_hash = hash_text(current_text)
+    if current_hash != expected_source_hash:
+        raise ObsidianWriteConflictError(
+            "OBSIDIAN_WRITE_CONFLICT: source changed before persistence",
+            current_content_hash=current_hash,
+        )
     atomic_write_markdown(path=absolute, content=document)
     return note_index_from_path(
         path=absolute,
@@ -93,10 +123,6 @@ async def record_index_error_best_effort(
     repository: IObsidianIndexErrorRepository,
 ) -> None:
     """Persist diagnostics without replacing the canonical write failure.
-
-    Args:
-        index_error: Source/index failure to record.
-        repository: Existing PostgreSQL error-record writer.
 
     Returns:
         None. Repository errors remain best-effort, as on the original service.
@@ -127,16 +153,33 @@ async def validate_expected_source_state(
     Context ``content_hash`` covers its logical body rather than raw source.
 
     Args:
-        payload: Validated write request with its optional compare-and-swap hash.
-        indexed_note: Current rebuildable PostgreSQL index row for this path.
         safe_path: Validated Vault-relative Markdown path.
-        vault_path: Vault root captured at the operation boundary.
-        alexandria_root: Managed root captured with the same Vault configuration.
 
     Raises:
         ObsidianWriteConflictError: The canonical source cannot be proven current.
     """
-    if payload.expected_content_hash is None or indexed_note is None:
+    if payload.expected_content_hash is None:
+        return
+    if indexed_note is None:
+        absolute = vault_path / safe_path
+        try:
+            current_text = await anyio.to_thread.run_sync(
+                func=partial(read_source_text, path=absolute, max_source_bytes=None),
+                limiter=anyio.to_thread.current_default_thread_limiter(),
+            )
+        except (OSError, UnicodeError) as exc:
+            raise ObsidianWriteConflictError(
+                "OBSIDIAN_WRITE_CONFLICT: unindexed Markdown cannot be verified "
+                f"before compare-and-swap: {safe_path}",
+                current_content_hash=None,
+            ) from exc
+        current_hash = hash_text(current_text)
+        if current_hash != payload.expected_content_hash:
+            raise ObsidianWriteConflictError(
+                "OBSIDIAN_WRITE_CONFLICT: expected content hash does not match "
+                f"unindexed source on disk: {safe_path}",
+                current_content_hash=current_hash,
+            )
         return
     if indexed_note.source_hash is not None and await anyio.to_thread.run_sync(
         func=partial(
@@ -157,16 +200,19 @@ async def validate_expected_source_state(
             alexandria_root=alexandria_root,
             indexed=indexed_note,
             expected_note_id=indexed_note.note_id,
+            index_error=None,
         )
     except (OSError, ValueError, ObsidianNotFoundError, ObsidianValidationError) as exc:
         raise ObsidianWriteConflictError(
             "OBSIDIAN_WRITE_CONFLICT: canonical Markdown cannot be verified "
-            f"before compare-and-swap: {safe_path}"
+            f"before compare-and-swap: {safe_path}",
+            current_content_hash=None,
         ) from exc
     if current.index_status is ObsidianIndexStatus.STALE:
         raise ObsidianWriteConflictError(
             "OBSIDIAN_WRITE_CONFLICT: canonical Markdown changed since the "
-            f"indexed compare-and-swap token was observed: {safe_path}"
+            f"indexed compare-and-swap token was observed: {safe_path}",
+            current_content_hash=None,
         )
 
 
@@ -178,8 +224,6 @@ def restore_source_if_owned(
     """Restore a failed repair only when its candidate still owns the current bytes.
 
     Args:
-        absolute: Canonical Markdown path guarded by the mutation coordinator.
-        expected_document: Candidate source published by this repair.
         previous_document: Original source captured before the repair.
 
     Raises:
@@ -189,7 +233,8 @@ def restore_source_if_owned(
         current = read_source_text(absolute, max_source_bytes=None)
     except (OSError, UnicodeError) as exc:
         raise ObsidianWriteConflictError(
-            "OBSIDIAN_WRITE_CONFLICT: source cannot be verified before repair rollback"
+            "OBSIDIAN_WRITE_CONFLICT: source cannot be verified before repair rollback",
+            current_content_hash=None,
         ) from exc
     if current == previous_document:
         return

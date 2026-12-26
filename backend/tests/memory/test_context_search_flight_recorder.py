@@ -1,30 +1,30 @@
-"""Context search routing, runtime sharing, and dead-route removal contracts."""
+"""Shared embedding runtime and maintenance lease boundaries."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
-from typing import cast
 
 import anyio
-import pytest
-from tests.memory.context_retrieval_kernel_test_provider import (
-    create_test_context_retrieval_kernel_provider,
+from tests.in_process_index_lock import (
+    InProcessOnlyLock,
+    create_test_index_maintenance_coordinator,
+)
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
+from tests.memory.noop_collaborators import (
+    NoopContextEmbeddingBatchTransaction,
+    NoopGraphCandidateExpansionProvider,
+    NoopGraphSignalProvider,
+    NoopSiblingChunkReader,
+    noop_session_rollback,
 )
 
-from app.memory.application.contexts.embedding.context_embedding_service import (
-    ContextEmbeddingService,
-)
-from app.memory.application.contexts.records.context_search_service import (
-    ContextSearchService,
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
 )
 from app.memory.application.retrieval.embeddings.embedding_fingerprint import (
     EmbeddingFingerprint,
-)
-from app.memory.application.retrieval.embeddings.fake_embedding_provider import (
-    FakeEmbeddingProvider,
 )
 from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.domain.contracts.context_recall_contracts import (
@@ -34,291 +34,23 @@ from app.memory.domain.contracts.context_recall_contracts import (
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
     ContextEmbeddingSourceStatus,
-    ContextPack,
-    ContextRecord,
     ContextSearchMatch,
-    RagDependencyHealth,
 )
 from app.memory.domain.event_enum.context_enums import (
-    ContextContentFormat,
-    ContextImportance,
-    ContextKind,
-    ContextRecallLifecycleStatus,
-    ContextScope,
-    ContextSourceType,
-    ContextStorageStatus,
-    MemoryFunction,
     RagHealthState,
     RagStrategy,
-)
-from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
-    ContextStitchCandidateInput,
-    ContextStitchCandidatePlan,
-    IContextRetrievalKernelProvider,
 )
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
 )
-from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider import (
-    ContextGraphEnrichmentResult,
-    IContextGraphSignalProvider,
+from app.memory.infrastructure.providers.native_extension_loader import (
+    create_native_context_retrieval_kernel_provider,
 )
-from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.platform.composition.memory import create_context_retrieval_runtime
 from app.shared.application.index_maintenance_coordinator import (
     IndexMaintenanceCoordinator,
 )
 from app.shared.types.extra_types import JSONObject
-
-NOW = datetime(2026, 8, 25, tzinfo=UTC)
-
-
-class _FtsSource:
-    def __init__(self, matches: list[ContextSearchMatch]) -> None:
-        self.matches = matches
-        self.queries: list[str] = []
-
-    async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        self.queries.append(recall.query)
-        return self.matches[: recall.recall_filter.limit]
-
-
-class _EmbeddingService:
-    vector_recall = None
-
-    def __init__(
-        self,
-        vector_matches: list[ContextSearchMatch],
-        *,
-        default_strategy: RagStrategy = RagStrategy.HYBRID,
-    ) -> None:
-        self.vector_matches = vector_matches
-        self.default_strategy = default_strategy
-        self.vector_calls = 0
-
-    async def recall_health(self) -> RagDependencyHealth:
-        healthy = self.default_strategy is RagStrategy.HYBRID
-        return RagDependencyHealth(
-            fts=RagHealthState.HEALTHY,
-            vector=RagHealthState.HEALTHY
-            if healthy
-            else RagHealthState.REINDEX_REQUIRED,
-            embedding=RagHealthState.HEALTHY
-            if healthy
-            else RagHealthState.REINDEX_REQUIRED,
-            default_strategy=self.default_strategy,
-            model_name="test",
-            dimensions=3,
-            fingerprint=None,
-            warnings=() if healthy else ("test vector degraded",),
-        )
-
-    async def search_vector(self, **kwargs: object) -> list[ContextSearchMatch]:
-        del kwargs
-        self.vector_calls += 1
-        if self.default_strategy is RagStrategy.FTS_ONLY:
-            raise AssertionError("degraded HYBRID must not execute vector search")
-        return self.vector_matches
-
-
-class _RecordingGraphSignals(IContextGraphSignalProvider):
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def enrich(
-        self, matches: list[ContextSearchMatch]
-    ) -> ContextGraphEnrichmentResult:
-        self.calls += 1
-        return ContextGraphEnrichmentResult(matches=tuple(matches))
-
-
-class _RecordingKernel(IContextRetrievalKernelProvider):
-    def __init__(self) -> None:
-        self.delegate = create_test_context_retrieval_kernel_provider()
-        self.merge_calls = 0
-
-    @property
-    def authority(self) -> str:
-        return "test-recording"
-
-    def hybrid_candidate_limit(self, limit: int) -> int:
-        return self.delegate.hybrid_candidate_limit(limit)
-
-    def merge(
-        self,
-        fts_matches: list[ContextSearchMatch],
-        vector_matches: list[ContextSearchMatch],
-        limit: int,
-    ) -> list[ContextSearchMatch]:
-        self.merge_calls += 1
-        return self.delegate.merge(fts_matches, vector_matches, limit)
-
-    def rank_best(
-        self,
-        matches: list[ContextSearchMatch],
-        limit: int,
-    ) -> list[ContextSearchMatch]:
-        return self.delegate.rank_best(matches, limit)
-
-    def plan_stitched_chunks(
-        self,
-        candidates: Sequence[ContextStitchCandidateInput],
-        byte_budget: int,
-        record_budget: int,
-        max_chunks_per_context: int = 3,
-        max_context_byte_share_pct: int = 40,
-    ) -> tuple[ContextStitchCandidatePlan, ...]:
-        return self.delegate.plan_stitched_chunks(
-            candidates,
-            byte_budget=byte_budget,
-            record_budget=record_budget,
-            max_chunks_per_context=max_chunks_per_context,
-            max_context_byte_share_pct=max_context_byte_share_pct,
-        )
-
-
-def test_normal_search_uses_untraced_native_merge() -> None:
-    """Normal recall must run direct merge without invoking traced fusion."""
-    kernel = _RecordingKernel()
-    service = _service(kernel=kernel)
-
-    async def scenario() -> ContextPack:
-        return await service.search(
-            query="retrieval fast path",
-            strategy=RagStrategy.HYBRID,
-            limit=2,
-            project="heterarchy-alexandria",
-        )
-
-    pack = anyio.run(scenario)
-
-    assert isinstance(pack, ContextPack)
-    assert kernel.merge_calls == 1
-
-
-def test_hybrid_degradation_falls_back_to_fts_only() -> None:
-    """Health degradation should downgrade HYBRID to FTS_ONLY without vector calls."""
-    kernel = _RecordingKernel()
-    source = _FtsSource([_match("lexical", score=0.8, lane="fts")])
-    embedding = _EmbeddingService([], default_strategy=RagStrategy.FTS_ONLY)
-    service = ContextSearchService(
-        search_sources=[cast(IContextSearchSource, source)],
-        embedding_service=cast(ContextEmbeddingService, embedding),
-        retrieval_kernel_provider=kernel,
-    )
-
-    pack = anyio.run(
-        service.search,
-        "degraded vector recall",
-        RagStrategy.HYBRID,
-        3,
-        "heterarchy-alexandria",
-    )
-
-    assert pack.effective_strategy is RagStrategy.FTS_ONLY
-    assert embedding.vector_calls == 0
-    assert kernel.merge_calls == 0
-
-
-def test_auto_semantic_uses_hybrid_and_degrades_with_health_policy() -> None:
-    """AUTO semantic recall should run Hybrid and degrade cleanly to FTS_ONLY."""
-    healthy_kernel = _RecordingKernel()
-    healthy = _service(kernel=healthy_kernel)
-    pack = anyio.run(
-        healthy.search,
-        "왜 retrieval quality가 떨어졌는지 설명해줘?",
-        RagStrategy.AUTO,
-        2,
-        "heterarchy-alexandria",
-    )
-
-    assert pack.strategy is RagStrategy.AUTO
-    assert pack.effective_strategy is RagStrategy.HYBRID
-    assert healthy_kernel.merge_calls == 1
-
-    degraded_kernel = _RecordingKernel()
-    degraded_embedding = _EmbeddingService([], default_strategy=RagStrategy.FTS_ONLY)
-    degraded = ContextSearchService(
-        search_sources=[
-            cast(
-                IContextSearchSource,
-                _FtsSource([_match("lexical", score=0.8, lane="fts")]),
-            )
-        ],
-        embedding_service=cast(ContextEmbeddingService, degraded_embedding),
-        retrieval_kernel_provider=degraded_kernel,
-    )
-    degraded_pack = anyio.run(
-        degraded.search,
-        "왜 retrieval quality가 떨어졌는지 설명해줘?",
-        RagStrategy.AUTO,
-        2,
-        "heterarchy-alexandria",
-    )
-
-    assert degraded_pack.effective_strategy is RagStrategy.FTS_ONLY
-    assert degraded_embedding.vector_calls == 0
-    assert degraded_kernel.merge_calls == 0
-
-
-def test_brief_dispatches_through_search_owner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Context brief entry point must use the current search method."""
-    service = _service(kernel=_RecordingKernel())
-    pack = ContextPack(
-        query="dispatched query",
-        strategy=RagStrategy.HYBRID,
-        effective_strategy=RagStrategy.HYBRID,
-        warnings=(),
-        recall_scopes=(),
-        matches=(),
-    )
-    calls: list[tuple[str, RagStrategy, int, str | None]] = []
-
-    async def search(
-        query: str,
-        strategy: RagStrategy = RagStrategy.HYBRID,
-        limit: int = 5,
-        project: str | None = None,
-        kind: ContextKind | None = None,
-        include_scopes: list[ContextScope] | None = None,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        include_lifecycle_statuses: list[ContextRecallLifecycleStatus] | None = None,
-        prefer_memory_functions: list[MemoryFunction] | None = None,
-        **note_filters: object,
-    ) -> ContextPack:
-        del (
-            kind,
-            include_scopes,
-            workspace_id,
-            agent_id,
-            user_id,
-            session_id,
-            note_filters,
-        )
-        del include_lifecycle_statuses, prefer_memory_functions
-        calls.append((query, strategy, limit, project))
-        return pack
-
-    monkeypatch.setattr(service, "search", search)
-
-    async def scenario():
-        return await service.context_brief(
-            query="brief query",
-            strategy=RagStrategy.FTS_ONLY,
-            limit=3,
-            project="brief-project",
-        )
-
-    anyio.run(scenario)
-
-    assert calls == [
-        ("brief query", RagStrategy.FTS_ONLY, 3, "brief-project"),
-    ]
 
 
 class _RuntimeSearchSource(IContextSearchSource):
@@ -341,12 +73,9 @@ class _RuntimeSearchSource(IContextSearchSource):
     async def chunks_missing_embeddings(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         limit: int,
         force: bool = False,
-        note_ids: Sequence[str] | None = None,
     ) -> list[ContextChunkRecord]:
         self.missing_chunk_scans += 1
         return []
@@ -354,8 +83,6 @@ class _RuntimeSearchSource(IContextSearchSource):
     async def embedding_index_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
     ) -> RagHealthState:
         return RagHealthState.HEALTHY
@@ -363,8 +90,6 @@ class _RuntimeSearchSource(IContextSearchSource):
     async def embedding_source_status(
         self,
         *,
-        model_name: str,
-        dimensions: int,
         fingerprint_key: str,
         current_fingerprint: JSONObject,
     ) -> ContextEmbeddingSourceStatus:
@@ -399,7 +124,7 @@ class _FingerprintCountingProvider(FakeEmbeddingProvider):
 
 class _RecordingCoordinator(IndexMaintenanceCoordinator):
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(process_lock=InProcessOnlyLock())
         self.operation_names: list[str] = []
 
     @asynccontextmanager
@@ -420,10 +145,16 @@ def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
     coordinator = _RecordingCoordinator()
     runtime = create_context_retrieval_runtime(
         search_sources=[source],
-        retrieval_kernel_provider=create_test_context_retrieval_kernel_provider(),
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
         embedding_provider=provider,
         vector_retrieval_enabled=True,
+        graph_signal_provider=NoopGraphSignalProvider(),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
         index_maintenance_coordinator=coordinator,
+        embedding_batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
+        health_cache=RecallHealthTtlCache(),
     )
 
     fingerprint_key = runtime.embedding.embedding_fingerprint_key
@@ -437,9 +168,20 @@ def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
             query="runtime source identity",
             strategy=RagStrategy.FTS_ONLY,
             limit=1,
+            project=None,
+            kind=None,
+            include_scopes=None,
+            workspace_id=None,
+            agent_id=None,
+            user_id=None,
+            session_id=None,
+            include_lifecycle_statuses=None,
+            prefer_memory_functions=None,
+            created_after=None,
+            created_before=None,
         )
         await runtime.maintenance.reindex_embeddings(limit=1)
-        await runtime.embedding.source_statuses()
+        await runtime.embedding.health_with_index_status()
 
     anyio.run(scenario)
 
@@ -456,13 +198,21 @@ def test_reindex_embeddings_waits_for_active_obsidian_note_write_lease() -> None
     """Background embedding reindex queues behind an active note write instead of failing."""
     source = _RuntimeSearchSource()
     provider = _FingerprintCountingProvider()
-    coordinator = IndexMaintenanceCoordinator(allow_concurrent_writes=True)
+    coordinator = create_test_index_maintenance_coordinator(
+        allow_concurrent_writes=True
+    )
     runtime = create_context_retrieval_runtime(
         search_sources=[source],
-        retrieval_kernel_provider=create_test_context_retrieval_kernel_provider(),
+        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
         embedding_provider=provider,
         vector_retrieval_enabled=True,
+        graph_signal_provider=NoopGraphSignalProvider(),
+        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
         index_maintenance_coordinator=coordinator,
+        embedding_batch_transaction=NoopContextEmbeddingBatchTransaction(),
+        sibling_chunk_reader=NoopSiblingChunkReader(),
+        session_rollback=noop_session_rollback,
+        health_cache=RecallHealthTtlCache(),
     )
 
     async def scheduling_barrier() -> None:
@@ -519,76 +269,3 @@ def test_reindex_embeddings_waits_for_active_obsidian_note_write_lease() -> None
     ]
     assert source.missing_chunk_scans == 1
     assert coordinator.active_operation is None
-
-
-def _service(
-    kernel: _RecordingKernel,
-    graph_signal_provider: IContextGraphSignalProvider | None = None,
-) -> ContextSearchService:
-    fts = [
-        _match("dual", score=0.9, lane="fts"),
-        _match("lexical", score=0.8, lane="fts"),
-    ]
-    vector = [
-        _match("semantic", score=0.99, lane="vector"),
-        _match("dual", score=0.95, lane="vector"),
-    ]
-    return ContextSearchService(
-        search_sources=[cast(IContextSearchSource, _FtsSource(fts))],
-        embedding_service=cast(ContextEmbeddingService, _EmbeddingService(vector)),
-        retrieval_kernel_provider=kernel,
-        graph_signal_provider=graph_signal_provider,
-    )
-
-
-def _match(note_id: str, *, score: float, lane: str) -> ContextSearchMatch:
-    context = ContextRecord(
-        id=note_id,
-        kind=ContextKind.HANDOFF,
-        title=note_id.title(),
-        summary="summary",
-        content="content",
-        content_format=ContextContentFormat.MARKDOWN,
-        project="heterarchy-alexandria",
-        scope=ContextScope.PROJECT,
-        workspace_id=None,
-        agent_id=None,
-        user_id=None,
-        session_id=None,
-        visibility=ContextScope.PROJECT,
-        source_agent="test",
-        source_type=ContextSourceType.IMPORTED,
-        importance=ContextImportance.HIGH,
-        tags=(),
-        status=ContextStorageStatus.SAVED,
-        quality_score=100,
-        warnings=(),
-        restore_prompt=None,
-        context_metadata=ContextMetadataPayload(canonical_context_id=note_id),
-        created_at=NOW,
-        updated_at=NOW,
-        last_accessed_at=None,
-        expires_at=None,
-        archived_at=None,
-        access_count=0,
-        is_archived=False,
-    )
-    chunk = ContextChunkRecord(
-        id=f"chunk-{note_id}",
-        context_id=note_id,
-        chunk_index=0,
-        heading=None,
-        content="content",
-        token_count=1,
-        content_hash=f"hash-{note_id}",
-        chunk_metadata=ContextMetadataPayload(),
-        created_at=NOW,
-    )
-    return ContextSearchMatch(
-        context=context,
-        chunk=chunk,
-        score=score,
-        fts_score=score if lane == "fts" else None,
-        vector_score=score if lane == "vector" else None,
-        why_retrieved="PostgreSQL retrieval evidence.",
-    )

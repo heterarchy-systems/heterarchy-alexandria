@@ -15,7 +15,7 @@ class ObsidianRelateRequest:
     target_note_id: str
     relation: ObsidianRelationType
     idempotency_key: str
-    expected_source_hash: str | None = None
+    expected_source_hash: str | None
 
     def __post_init__(self) -> None:
         """Reject blank identity and idempotency values before orchestration."""

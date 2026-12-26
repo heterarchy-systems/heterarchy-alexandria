@@ -34,12 +34,11 @@ class ObsidianWriteConflictError(ObsidianDomainError):
         self,
         message: str,
         *,
-        current_content_hash: str | None = None,
+        current_content_hash: str | None,
     ) -> None:
         """Create the conflict error with the current CAS evidence.
 
         Args:
-            message: Operator-safe conflict description.
             current_content_hash: Content hash the conflicting note carries
                 now, when the note exists; callers retry CAS against it.
         """
@@ -93,12 +92,7 @@ class ObsidianIdentityConflictError(ObsidianDomainError):
         """Create a machine-readable identity conflict.
 
         Args:
-            operation: Attempted write operation name.
-            requested_note_id: Requested note identifier selector, if provided.
             requested_path: Requested relative path selector, if provided.
-            id_target_path: Existing path bound to the requested note_id, if any.
-            path_target_id: Existing note_id bound to the requested path, if any.
-            recommended_operation: Safe next operation for the caller.
         """
         super().__init__("IDENTITY_CONFLICT")
         self._detail: JSONObject = {
@@ -113,11 +107,7 @@ class ObsidianIdentityConflictError(ObsidianDomainError):
         }
 
     def route_detail(self) -> JSONObject:
-        """Return the stable HTTP error detail.
-
-        Returns:
-            Machine-readable identity conflict detail payload.
-        """
+        """Return the stable HTTP error detail."""
         return dict(self._detail)
 
 
@@ -132,7 +122,6 @@ class ObsidianWriteTargetNotFoundError(ObsidianDomainError):
         """Create a machine-readable missing-target error.
 
         Args:
-            requested_note_id: Requested note identifier selector, if provided.
             requested_path: Requested relative path selector, if provided.
         """
         super().__init__("WRITE_TARGET_NOT_FOUND")
@@ -178,20 +167,12 @@ class ObsidianCheckpointRecoveryRequiredError(ObsidianValidationError):
     """Refuse new mutation when a durable operation record cannot be trusted."""
 
     def __init__(self, checkpoint_id: str) -> None:
-        """Retain a non-secret record identity for safe durable investigation.
-
-        Args:
-            checkpoint_id: Identifier of the unreadable or invalid checkpoint.
-        """
+        """Retain a non-secret record identity for safe durable investigation."""
         super().__init__("CHECKPOINT_RECOVERY_REQUIRED")
         self.checkpoint_id = checkpoint_id
 
     def route_detail(self) -> JSONObject:
-        """Return actionable failure without treating corruption as absence.
-
-        Returns:
-            Machine-readable checkpoint recovery guidance payload.
-        """
+        """Return actionable failure without treating corruption as absence."""
         return {
             "error_code": "CHECKPOINT_RECOVERY_REQUIRED",
             "cause": "The existing durable operation checkpoint is invalid or unreadable.",

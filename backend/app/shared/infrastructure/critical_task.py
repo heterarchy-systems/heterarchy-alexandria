@@ -23,12 +23,6 @@ async def run_critical_sync[ResultT](operation: Callable[[], ResultT]) -> Result
     propagating that cancellation. A worker failure during the drain is chained
     from the caller's cancellation so neither outcome is hidden.
 
-    Args:
-        operation: Synchronous operation to run on AnyIO's worker thread lane.
-
-    Returns:
-        The operation result when the caller is not cancelled.
-
     Raises:
         asyncio.CancelledError: After the worker completes when caller
             cancellation occurs.

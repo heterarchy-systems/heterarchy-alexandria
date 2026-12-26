@@ -27,17 +27,10 @@ class NativeRetrievalKernelModule(Protocol):
     """Minimal native-extension surface required by the retrieval kernel adapter."""
 
     def compute_contract_version(self) -> int:
-        """Return the coarse Python/Rust compute contract version.
-
-        Returns:
-            Native compute contract version.
-        """
+        """Return the coarse Python/Rust compute contract version."""
 
     def retrieval_hybrid_candidate_limit(self, limit: int) -> int:
         """Return the native Hybrid lane candidate bound.
-
-        Args:
-            limit: Requested final result count.
 
         Returns:
             Bounded per-lane candidate count.
@@ -49,31 +42,14 @@ class NativeRetrievalKernelModule(Protocol):
         vector_context_ids: list[str],
         limit: int,
     ) -> list[NativeFusionRow]:
-        """Return compact Rust fusion rows for ordered candidate lanes.
-
-        Args:
-            fts_context_ids: Ordered FTS Context identities.
-            vector_context_ids: Ordered vector Context identities.
-            limit: Maximum final result count.
-
-        Returns:
-            Compact native fusion rows referencing source lane indices.
-        """
+        """Return compact Rust fusion rows for ordered candidate lanes."""
 
     def retrieval_rank_best_indices(
         self,
         candidates: list[tuple[str, float]],
         limit: int,
     ) -> list[NativeBestRow]:
-        """Return compact best-per-Context rows.
-
-        Args:
-            candidates: Ordered Context identity and score pairs.
-            limit: Maximum returned Context count.
-
-        Returns:
-            Candidate index and score rows in native ranking order.
-        """
+        """Return compact best-per-Context rows."""
 
     def retrieval_plan_stitched_chunks(
         self,
@@ -88,8 +64,6 @@ class NativeRetrievalKernelModule(Protocol):
         Args:
             candidates: Per-candidate seed/neighbor sizes and heading continuity flags.
             byte_budget: Total UTF-8 brief byte budget.
-            record_budget: Maximum delivered context count.
-            max_chunks_per_context: Maximum chunks stitched per context.
             max_context_byte_share_pct: Maximum share of byte_budget per context.
 
         Returns:
@@ -109,18 +83,11 @@ class NativeContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
 
     @property
     def authority(self) -> str:
-        """Return the active retrieval compute authority.
-
-        Returns:
-            ``rust`` for the native retrieval kernel adapter.
-        """
+        """Return the active retrieval compute authority."""
         return "rust"
 
     def hybrid_candidate_limit(self, limit: int) -> int:
         """Return the native per-lane candidate bound.
-
-        Args:
-            limit: Requested final result count.
 
         Returns:
             Bounded candidate count used before Hybrid fusion.
@@ -144,10 +111,6 @@ class NativeContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
         Args:
             fts_matches: Already-filtered FTS lane in source rank order.
             vector_matches: Already-filtered vector lane in source rank order.
-            limit: Maximum final result count.
-
-        Returns:
-            Hybrid-ranked Context matches.
 
         Raises:
             ValueError: If native output violates the compact boundary contract.
@@ -172,13 +135,6 @@ class NativeContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
         limit: int,
     ) -> list[ContextSearchMatch]:
         """Return native best-per-Context ranking without crossing heavyweight DTOs.
-
-        Args:
-            matches: Ordered candidate matches.
-            limit: Maximum returned Context count.
-
-        Returns:
-            Best match per Context in native ranking order.
 
         Raises:
             ValueError: If native output references an invalid candidate or score.
@@ -214,10 +170,7 @@ class NativeContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
         """Return deterministic native stitching decisions for candidate contexts.
 
         Args:
-            candidates: Ordered candidate seed/neighbor byte measurements.
             byte_budget: Total UTF-8 brief byte budget.
-            record_budget: Maximum number of delivered contexts.
-            max_chunks_per_context: Maximum chunks stitched per context.
             max_context_byte_share_pct: Maximum share of byte_budget per context.
 
         Returns:
@@ -250,9 +203,9 @@ class NativeContextRetrievalKernelProvider(IContextRetrievalKernelProvider):
             )
         return tuple(
             ContextStitchCandidatePlan(
-                include_prev=bool(include_prev),
-                include_seed=bool(include_seed),
-                include_next=bool(include_next),
+                include_prev=include_prev,
+                include_seed=include_seed,
+                include_next=include_next,
             )
             for include_prev, include_seed, include_next in rows
         )
@@ -282,6 +235,7 @@ def _materialize_fusion_row(
         fts_score=fts_score,
         vector_score=vector_score,
         why_retrieved=why_retrieved,
+        graph_score=None,
     )
 
 

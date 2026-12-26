@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.contract_builder import build
 
 from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_mapper import (
     context_content_hash,
@@ -133,7 +134,8 @@ def test_frontmatter_render_parse_preserves_collection_and_scalar_types() -> Non
 
 
 def test_frontmatter_for_save_normalizes_known_metadata_fields() -> None:
-    payload = ObsidianSaveNote(
+    payload = build(
+        ObsidianSaveNote,
         title="Metadata Integrity",
         body="# Metadata Integrity",
         alexandria_type=AlexandriaNoteType.CONTEXT,

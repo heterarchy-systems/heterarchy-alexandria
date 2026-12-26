@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 
 from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest import (
     ContextReindexCandidate,
-    manifest_frontmatter_text,
 )
+from app.obsidian.domain.contracts.obsidian_contracts import context_publication
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.domain.repositories.index import (
     ObsidianIncrementalDocumentState,
@@ -16,10 +17,9 @@ from app.obsidian.infrastructure.markdown.paths import canonical_relative_path
 from app.shared.infrastructure.native_compute.native_compile_plan import (
     CompileContextIdentityWire,
     CompileDocumentWire,
+    CompileEdgeWire,
     CompileManifestCandidateWire,
     CompilePolicyWire,
-    CompileProvidedChunkWire,
-    CompileProvidedEdgeWire,
     PreviousCompilationSnapshotWire,
     PreviousDocumentStateWire,
 )
@@ -35,14 +35,7 @@ class VaultCompileInputMapper:
 
     @staticmethod
     def aliases(frontmatter: JSONObject) -> tuple[str, ...]:
-        """Decode the alias list consumed by graph link-name resolution.
-
-        Args:
-            frontmatter: Note frontmatter mapping.
-
-        Returns:
-            Decoded non-blank alias tuple.
-        """
+        """Decode the alias list consumed by graph link-name resolution."""
         aliases = frontmatter.get("aliases")
         if isinstance(aliases, str):
             return (aliases,) if aliases.strip() else ()
@@ -54,14 +47,7 @@ class VaultCompileInputMapper:
 
     @classmethod
     def document(cls, candidate: ContextReindexCandidate) -> CompileDocumentWire:
-        """Build one strict compile input from a parsed note payload.
-
-        Args:
-            candidate: Parsed managed-note candidate from the vault scan.
-
-        Returns:
-            JSON-serializable compile document input with provided chunks and edges.
-        """
+        """Build one strict compile input from a parsed note payload."""
         payload = candidate.payload
         return CompileDocumentWire(
             relative_path=payload.relative_path,
@@ -70,51 +56,21 @@ class VaultCompileInputMapper:
             alexandria_type=payload.alexandria_type.value,
             status=payload.status,
             aliases=list(cls.aliases(payload.frontmatter)),
-            text=None,
             source_hash=payload.source_hash or "",
-            body=payload.body,
-            frontmatter=payload.frontmatter,
-            edge_seeds=[],
-            provided_chunks=[
-                CompileProvidedChunkWire(
-                    chunk_index=chunk.chunk_index,
-                    content_hash=chunk.content_hash,
-                )
-                for chunk in payload.chunks
-            ],
-            provided_edges=[
-                CompileProvidedEdgeWire(
+            chunk_hashes=[chunk.content_hash for chunk in payload.chunks],
+            edges=[
+                CompileEdgeWire(
                     edge_id=edge.edge_id,
-                    source_note_id=edge.source_note_id,
-                    source_path=edge.source_path,
                     target_note_id=edge.target_note_id,
                     target_path=edge.target_path,
-                    relation=edge.relation.value,
-                    confidence=edge.confidence,
-                    source_kind=edge.source_kind.value,
                 )
                 for edge in payload.edges
             ],
-            manifest_candidate=CompileManifestCandidateWire(
+            manifest_candidate=_manifest_candidate(
                 note_id=payload.note_id,
                 relative_path=payload.relative_path,
-                canonical_relative_path=canonical_relative_path(payload.relative_path),
                 is_context=payload.alexandria_type is AlexandriaNoteType.CONTEXT,
-                identity=CompileContextIdentityWire(
-                    scope=manifest_frontmatter_text(payload, "scope"),
-                    project=manifest_frontmatter_text(payload, "project"),
-                    workspace_id=manifest_frontmatter_text(payload, "workspace_id"),
-                    agent_id=manifest_frontmatter_text(payload, "agent_id"),
-                    user_id=manifest_frontmatter_text(payload, "user_id"),
-                    session_id=manifest_frontmatter_text(payload, "session_id"),
-                    content_hash=manifest_frontmatter_text(payload, "content_hash"),
-                ),
-                supersedes_context_id=manifest_frontmatter_text(
-                    payload, "supersedes_context_id"
-                ),
-                superseded_by_context_id=manifest_frontmatter_text(
-                    payload, "superseded_by_context_id"
-                ),
+                frontmatter=payload.frontmatter,
             ),
         )
 
@@ -125,46 +81,8 @@ class VaultCompileInputMapper:
         *,
         include_details: bool,
     ) -> CompileDocumentWire:
-        """Build one compile input from persisted metadata for an unchanged note.
-
-        Args:
-            state: Persisted incremental document metadata from PostgreSQL.
-            include_details: Whether to populate stored chunk and edge records
-                for embedding-policy re-evaluation.
-
-        Returns:
-            Compile document wire preserving graph target resolution and Context
-            manifest validation without re-reading or re-chunking the note.
-        """
+        """Build one compile input from persisted metadata for an unchanged note."""
         frontmatter = state.frontmatter
-        provided_chunks = (
-            [
-                CompileProvidedChunkWire(
-                    chunk_index=index,
-                    content_hash=chunk_hash,
-                )
-                for index, chunk_hash in enumerate(state.chunk_hashes)
-            ]
-            if include_details
-            else []
-        )
-        provided_edges = (
-            [
-                CompileProvidedEdgeWire(
-                    edge_id=edge.edge_id,
-                    source_note_id=edge.source_note_id,
-                    source_path=state.relative_path,
-                    target_note_id=edge.target_note_id,
-                    target_path=edge.target_path,
-                    relation=edge.relation,
-                    confidence=edge.confidence,
-                    source_kind=edge.source_kind,
-                )
-                for edge in state.edges
-            ]
-            if include_details
-            else []
-        )
         return CompileDocumentWire(
             relative_path=state.relative_path,
             note_id=state.note_id,
@@ -172,33 +90,21 @@ class VaultCompileInputMapper:
             alexandria_type=state.alexandria_type,
             status=state.status,
             aliases=list(cls.aliases(frontmatter)),
-            text=None,
             source_hash=state.source_hash,
-            body="",
-            frontmatter={},
-            edge_seeds=[],
-            provided_chunks=provided_chunks,
-            provided_edges=provided_edges,
-            manifest_candidate=CompileManifestCandidateWire(
+            chunk_hashes=list(state.chunk_hashes) if include_details else [],
+            edges=[
+                CompileEdgeWire(
+                    edge_id=edge.edge_id,
+                    target_note_id=edge.target_note_id,
+                    target_path=edge.target_path,
+                )
+                for edge in (state.edges if include_details else ())
+            ],
+            manifest_candidate=_manifest_candidate(
                 note_id=state.note_id,
                 relative_path=state.relative_path,
-                canonical_relative_path=canonical_relative_path(state.relative_path),
                 is_context=state.alexandria_type == AlexandriaNoteType.CONTEXT.value,
-                identity=CompileContextIdentityWire(
-                    scope=_frontmatter_text(frontmatter, "scope"),
-                    project=_frontmatter_text(frontmatter, "project"),
-                    workspace_id=_frontmatter_text(frontmatter, "workspace_id"),
-                    agent_id=_frontmatter_text(frontmatter, "agent_id"),
-                    user_id=_frontmatter_text(frontmatter, "user_id"),
-                    session_id=_frontmatter_text(frontmatter, "session_id"),
-                    content_hash=_frontmatter_text(frontmatter, "content_hash"),
-                ),
-                supersedes_context_id=_frontmatter_text(
-                    frontmatter, "supersedes_context_id"
-                ),
-                superseded_by_context_id=_frontmatter_text(
-                    frontmatter, "superseded_by_context_id"
-                ),
+                frontmatter=frontmatter,
             ),
         )
 
@@ -208,9 +114,6 @@ class VaultCompileInputMapper:
 
         Args:
             embedding_fingerprint_key: Active embedding identity or disabled marker.
-
-        Returns:
-            Canonical typed compile policy.
         """
         return CompilePolicyWire(
             chunk_max_chars=DEFAULT_SEARCH_CHUNK_MAX_CHARS,
@@ -223,15 +126,7 @@ class VaultCompileInputMapper:
         states: Sequence[ObsidianIncrementalDocumentState],
         embedding_fingerprint_key: str,
     ) -> PreviousCompilationSnapshotWire:
-        """Construct the previous-state snapshot for native compilation.
-
-        Args:
-            states: Previously compiled PostgreSQL document states.
-            embedding_fingerprint_key: Previous embedding identity or incomplete marker.
-
-        Returns:
-            Canonical typed previous compilation snapshot.
-        """
+        """Construct the previous-state snapshot for native compilation."""
         return PreviousCompilationSnapshotWire(
             embedding_fingerprint_key=embedding_fingerprint_key,
             documents=[
@@ -247,12 +142,37 @@ class VaultCompileInputMapper:
         )
 
 
+def _manifest_candidate(
+    note_id: str,
+    relative_path: str,
+    is_context: bool,
+    frontmatter: JSONObject,
+) -> CompileManifestCandidateWire:
+    """Build the identity and supersession facts used for manifest acceptance."""
+    text = partial(_frontmatter_text, frontmatter)
+    return CompileManifestCandidateWire(
+        note_id=note_id,
+        relative_path=relative_path,
+        canonical_relative_path=canonical_relative_path(relative_path),
+        is_context=is_context,
+        identity=CompileContextIdentityWire(
+            scope=text("scope"),
+            project=text("project"),
+            workspace_id=text("workspace_id"),
+            agent_id=text("agent_id"),
+            user_id=text("user_id"),
+            session_id=text("session_id"),
+            content_hash=text("content_hash"),
+            visibility=text("visibility") or text("scope"),
+            publication=context_publication(frontmatter),
+        ),
+        supersedes_context_id=text("supersedes_context_id"),
+        superseded_by_context_id=text("superseded_by_context_id"),
+    )
+
+
 def _frontmatter_text(frontmatter: JSONObject, key: str) -> str | None:
     """Return one string-only frontmatter value for manifest reconstruction.
-
-    Args:
-        frontmatter: Persisted frontmatter JSON object.
-        key: Field name to read.
 
     Returns:
         String field value when present with string type, otherwise None.

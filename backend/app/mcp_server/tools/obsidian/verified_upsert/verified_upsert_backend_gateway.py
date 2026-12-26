@@ -15,15 +15,7 @@ async def alexandria_verified_upsert(
     client: AlexandriaApiClient,
     request: ObsidianVerifiedUpsertRequestSchema,
 ) -> ObsidianVerifiedUpsertResponse:
-    """Resolve and persist one logical note through the verified write API.
-
-    Args:
-        client: Backend HTTP API client.
-        request: Validated logical verified-upsert request contract.
-
-    Returns:
-        Validated verified-upsert response payload.
-    """
+    """Resolve and persist one logical note through the verified write API."""
     response = await client.post(
         "/obsidian/verified-upsert",
         schema_payload(request, exclude_none=True),

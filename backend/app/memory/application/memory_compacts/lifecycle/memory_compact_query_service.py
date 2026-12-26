@@ -17,21 +17,10 @@ class MemoryCompactQueryService:
     """Read and page durable Memory Compact artifacts."""
 
     def __init__(self, repository: IMemoryCompactQueryRepository) -> None:
-        """Create the Memory Compact query service.
-
-        Args:
-            repository: Persistence port for Memory Compact artifacts.
-        """
         self._repository = repository
 
     async def get(self, compact_id: str) -> MemoryCompact:
         """Read one Memory Compact by id.
-
-        Args:
-            compact_id: Memory Compact identifier.
-
-        Returns:
-            Matching Memory Compact entity.
 
         Raises:
             MemoryCompactNotFoundError: If no compact exists for `compact_id`.
@@ -43,26 +32,14 @@ class MemoryCompactQueryService:
 
     async def list_compacts(
         self,
-        project: str | None = None,
-        status: MemoryCompactStatus | None = None,
-        covered_after: datetime | None = None,
-        covered_before: datetime | None = None,
+        project: str | None,
+        status: MemoryCompactStatus | None,
+        covered_after: datetime | None,
+        covered_before: datetime | None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[MemoryCompact], int]:
-        """List Memory Compacts with bounded pagination.
-
-        Args:
-            project: Project filter.
-            status: Lifecycle status filter.
-            covered_after: Coverage-overlap lower bound.
-            covered_before: Coverage-overlap upper bound.
-            limit: Maximum number of rows to return.
-            offset: Number of rows to skip.
-
-        Returns:
-            Page of Memory Compacts and the total matching count.
-        """
+        """List Memory Compacts with bounded pagination."""
         if status is not None:
             status = enum_value(status, MemoryCompactStatus, "status")
         return await self._repository.list_compacts(
@@ -74,14 +51,11 @@ class MemoryCompactQueryService:
             offset=max(offset, 0),
         )
 
-    async def current(self, project: str | None = None) -> MemoryCompact:
+    async def current(self, project: str | None) -> MemoryCompact:
         """Read the current compact for a project.
 
         Args:
             project: Optional project filter; None addresses the default project.
-
-        Returns:
-            Current Memory Compact entity.
 
         Raises:
             MemoryCompactNotFoundError: If no CURRENT compact exists for `project`.
