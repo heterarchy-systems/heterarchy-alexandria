@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from itertools import batched
+from collections.abc import Iterable, Iterator, Sequence
+from itertools import batched, islice
 from typing import cast
 
 from pgvector.sqlalchemy import Vector
@@ -194,7 +194,7 @@ class ObsidianContextQueryStore:
                 rel_variant_order = batch_rows[0][3]
                 matched_query = remaining_queries[rel_variant_order]
                 ranked = [(row[0], row[1], row[2]) for row in batch_rows]
-            matches = await self._hydrate_matches(
+            matches = await self._hydrate_fts_matches(
                 ranked=ranked,
                 recall_filter=recall_filter,
                 provenance_query=recall.original_query or recall.query,
@@ -213,14 +213,13 @@ class ObsidianContextQueryStore:
         """Search indexed Obsidian note chunks through pgvector."""
         recall_filter = recall.recall_filter
         scope_filter = recall_filter.scope_identity
-        query_embedding = list(recall.query_embedding)
         distance = cast(
             ColumnElement[float],
             ObsidianChunkORM.embedding.op("<=>", return_type=Float)(
                 bindparam("query_embedding", type_=Vector(recall.dimensions))
             ).label("distance"),
         )
-        statement = (
+        ranked = (
             select(
                 ObsidianChunkORM.id,
                 ObsidianChunkORM.note_id,
@@ -233,42 +232,48 @@ class ObsidianContextQueryStore:
                 == bindparam("fingerprint_key"),
                 *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
                 recall_note_clause(recall_filter),
+                obsidian_scope_recall_clause(scope_filter),
             )
             .order_by(distance.asc())
             .limit(bindparam("limit"))
+            .cte("nearest_chunks")
+            .prefix_with("MATERIALIZED")
         )
-        parameters: dict[str, list[float] | str | int] = {
-            "query_embedding": query_embedding,
+        parameters: dict[str, str | int | list[float]] = {
+            **scope_filter.sql_parameters(),
+            "query_embedding": list(recall.query_embedding),
             "fingerprint_key": recall.fingerprint_key,
-            # The lane limit is already Rust-widened; over-fetch only for the
-            # Python-side kind filter, since HNSW cost grows with LIMIT.
-            "limit": (
-                recall_filter.limit
-                if recall_filter.kind is None
-                else _candidate_limit(recall_filter.limit)
-            ),
+            # The Rust lane budget already accounts for vector over-fetch except for kind.
+            "limit": recall_filter.limit
+            if recall_filter.kind is None
+            else _candidate_limit(recall_filter.limit),
         }
-        statement = statement.where(obsidian_scope_recall_clause(scope_filter))
-        parameters.update(scope_filter.sql_parameters())
-        rows = await self._session.execute(statement, parameters)
-        ranked = [
-            (row[0], row[1], row[2])
-            for row in rows
-            if recall_filter.include_vector_candidates
-            or row[2] <= MAX_VECTOR_EVIDENCE_DISTANCE
-        ]
-        # Re-sort candidates so pgvector relaxed_order scans hydrate strictly closest first.
-        ranked.sort(key=lambda item: item[2])
-        return await self._hydrate_matches(
-            ranked=ranked, recall_filter=recall_filter, provenance_query=None
+        # Apply the floor after HNSW's bounded scan. Load only accepted note/chunk pairs.
+        statement = (
+            select(ObsidianFileORM, ObsidianChunkORM, ranked.c.distance)
+            .select_from(ranked)
+            .join(ObsidianChunkORM, ObsidianChunkORM.id == ranked.c.id)
+            .join(ObsidianFileORM, ObsidianFileORM.note_id == ranked.c.note_id)
+            .options(
+                obsidian_file_metadata_load_only(), obsidian_chunk_metadata_load_only()
+            )
+            # PostgreSQL 17 otherwise trusts relaxed HNSW order across the CTE.
+            .order_by(ranked.c.distance + 0)
         )
+        if not recall_filter.include_vector_candidates:
+            statement = statement.where(
+                ranked.c.distance <= MAX_VECTOR_EVIDENCE_DISTANCE
+            )
+        rows = await self._session.execute(statement, parameters)
+        matches = _matches(rows=rows, recall_filter=recall_filter, contexts={})
+        return list(islice(matches, recall_filter.limit))
 
-    async def _hydrate_matches(
+    async def _hydrate_fts_matches(
         self,
         ranked: Sequence[RankedObsidianCandidate],
         recall_filter: ContextRecallFilter,
-        provenance_query: str | None,
-        partial_fts: bool = False,
+        provenance_query: str,
+        partial_fts: bool,
     ) -> list[ContextSearchMatch]:
         """Fetch each bounded batch in one snapshot, retaining its original lane order."""
         matches: list[ContextSearchMatch] = []
@@ -294,51 +299,69 @@ class ObsidianContextQueryStore:
             )
             rows = await self._session.execute(statement, scope.sql_parameters())
             by_chunk = {chunk.id: (note, chunk) for note, chunk in rows}
-            for chunk_id, note_id, raw_score in batch:
-                pair = by_chunk.get(chunk_id)
-                if pair is None:
-                    continue
-                note, chunk = pair
-                if note.note_id != note_id or not chunk.text.strip():
-                    continue
-                context = contexts.get(note_id)
-                if context is None:
-                    context = context_record_from_obsidian_row(
-                        note, fallback_summary=chunk.text
-                    )
-                    contexts[note_id] = context
-                if not matches_context_filters(note, context, recall_filter):
-                    continue
-                partial = False
-                if provenance_query is None:
-                    score = cosine_distance_to_score(raw_score)
-                    reason = "Matched Obsidian vault note chunk with pgvector semantic embedding distance."
-                else:
-                    score = postgres_fts_rank_to_score(raw_score)
-                    if _matches_alias(note.frontmatter_json, provenance_query):
-                        reason = "Matched declared Obsidian alias with PostgreSQL full-text search."
-                    elif partial_fts:
-                        reason = (
-                            "Matched only a shorter full-text query. Verify the source."
-                        )
-                        partial = True
-                    else:
-                        reason = "Matched Obsidian vault note chunk with PostgreSQL full-text search."
-                matches.append(
-                    ContextSearchMatch(
-                        chunk=chunk_record_from_obsidian_row(chunk, title=note.title),
-                        graph_score=None,
-                        partial_fts=partial,
-                        context=context,
-                        score=score,
-                        fts_score=score if provenance_query is not None else None,
-                        vector_score=score if provenance_query is None else None,
-                        why_retrieved=reason,
-                    )
-                )
-                if len(matches) >= recall_filter.limit:
-                    return matches
+            ordered = (
+                (pair[0], pair[1], raw_score)
+                for chunk_id, note_id, raw_score in batch
+                if (pair := by_chunk.get(chunk_id)) is not None
+                and pair[0].note_id == note_id
+            )
+            hydrated = _matches(
+                rows=ordered,
+                recall_filter=recall_filter,
+                contexts=contexts,
+                provenance_query=provenance_query,
+                partial_fts=partial_fts,
+            )
+            matches.extend(islice(hydrated, recall_filter.limit - len(matches)))
+            if len(matches) == recall_filter.limit:
+                break
         return matches
+
+
+def _matches(
+    rows: Iterable[tuple[ObsidianFileORM, ObsidianChunkORM, float]],
+    recall_filter: ContextRecallFilter,
+    contexts: dict[str, ContextRecord],
+    provenance_query: str | None = None,
+    partial_fts: bool = False,
+) -> Iterator[ContextSearchMatch]:
+    """Apply domain checks to bounded rows in rank order, sharing each mapped note."""
+    for note, chunk, raw_score in rows:
+        if not chunk.text.strip():
+            continue
+        context = contexts.get(note.note_id)
+        if context is None:
+            context = context_record_from_obsidian_row(
+                note, fallback_summary=chunk.text
+            )
+            contexts[note.note_id] = context
+        if not matches_context_filters(note, context, recall_filter):
+            continue
+        partial = False
+        if provenance_query is None:
+            score = cosine_distance_to_score(raw_score)
+            reason = "Matched Obsidian vault note chunk with pgvector semantic embedding distance."
+        else:
+            score = postgres_fts_rank_to_score(raw_score)
+            if _matches_alias(note.frontmatter_json, provenance_query):
+                reason = (
+                    "Matched declared Obsidian alias with PostgreSQL full-text search."
+                )
+            elif partial_fts:
+                reason = "Matched only a shorter full-text query. Verify the source."
+                partial = True
+            else:
+                reason = "Matched Obsidian vault note chunk with PostgreSQL full-text search."
+        yield ContextSearchMatch(
+            chunk=chunk_record_from_obsidian_row(chunk, title=note.title),
+            graph_score=None,
+            partial_fts=partial,
+            context=context,
+            score=score,
+            fts_score=score if provenance_query is not None else None,
+            vector_score=score if provenance_query is None else None,
+            why_retrieved=reason,
+        )
 
 
 def _matches_alias(frontmatter: JSONObject, query: str) -> bool:

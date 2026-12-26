@@ -72,10 +72,9 @@ def obsidian_scope_recall_clause(
         *(and_(file.recall_scope == key, match) for key, match in allowed.items()),
     )
     # A narrower visibility must match independently before the candidate limit.
-    visibility = func.upper(func.btrim(file.frontmatter_json["visibility"].as_string()))
     visible = case(
         {**allowed, ContextScope.GLOBAL.value: true()},
-        value=func.coalesce(visibility, ContextScope.GLOBAL.value),
+        value=file.recall_visibility,
         else_=false(),
     )
     return and_(
@@ -129,20 +128,10 @@ def recall_note_clause(recall_filter: ContextRecallFilter) -> ColumnElement[bool
         )
         conditions.append(frontmatter[key].as_string() == recall_filter.report_period)
     if not recall_filter.include_daily_compacts:
-        conditions.append(
-            frontmatter["compact_granularity"].as_string().is_distinct_from("daily")
-        )
-        conditions.append(
-            frontmatter["document_type"]
-            .as_string()
-            .is_distinct_from("daily-temporal-compact")
-        )
+        conditions.append(ObsidianFileORM.recall_is_daily.is_(False))
     # Keep the same fallback as ContextRecord when a dated file is only touched.
     created_at = func.coalesce(
-        cast(
-            func.nullif(frontmatter["created_at"].as_string(), ""),
-            DateTime(timezone=True),
-        ),
+        cast(ObsidianFileORM.recall_created_at, DateTime(timezone=True)),
         ObsidianFileORM.revision_seen_at,
         ObsidianFileORM.modified_at,
     )

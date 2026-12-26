@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy import (
     DDL,
     JSON,
+    Boolean,
     CheckConstraint,
     Computed,
     Float,
@@ -147,6 +148,33 @@ class ObsidianFileORM(Base):
         mapped_column(
             Text,
             Computed(OBSIDIAN_FILE_RECALL_STATUS_SQL, persisted=True),
+            nullable=False,
+        )
+    )
+    recall_created_at: Mapped[str | None] = deferred(
+        mapped_column(
+            Text,
+            Computed("nullif(frontmatter_json ->> 'created_at', '')", persisted=True),
+        )
+    )
+    recall_visibility: Mapped[str] = deferred(
+        mapped_column(
+            Text,
+            Computed(
+                "coalesce(upper(btrim(frontmatter_json ->> 'visibility')), 'GLOBAL')",
+                persisted=True,
+            ),
+            nullable=False,
+        )
+    )
+    recall_is_daily: Mapped[bool] = deferred(
+        mapped_column(
+            Boolean,
+            Computed(
+                "(frontmatter_json ->> 'compact_granularity') IS NOT DISTINCT FROM 'daily' "
+                "OR (frontmatter_json ->> 'document_type') IS NOT DISTINCT FROM 'daily-temporal-compact'",
+                persisted=True,
+            ),
             nullable=False,
         )
     )

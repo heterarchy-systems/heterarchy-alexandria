@@ -111,6 +111,10 @@ project cannot fill a gap. Never drop a required cutoff.
 #### Retention and upgrades
 
 The migration `202612261200_editions` follows `202612141700_ops_fp_idx`.
+The next migration, `202612270100_recall_fields`, derives visibility,
+daily status and the creation timestamp text from indexed frontmatter.
+It rewrites the file table once under an exclusive lock. Apply it when
+writes are quiet. It does not change Markdown or re-embed chunks.
 Deploy the matching Python package and native compile-plan contract v3
 together. Run the standard Alembic upgrade before starting the new backend.
 A mixed-version compiler must reject the wire payload. The identity used

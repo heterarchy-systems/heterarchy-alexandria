@@ -307,4 +307,61 @@ mod tests {
             GraphProjectionIssueCode::AmbiguousTargetNote
         );
     }
+
+    #[test]
+    fn resolves_exact_project_scoped_legacy_link_without_alias_fallback() {
+        let source_id = "00000000-0000-0000-0000-000000000001";
+        let other_source_id = "00000000-0000-0000-0000-000000000003";
+        let target_id = "00000000-0000-0000-0000-000000000002";
+        let legacy_target = format!(
+            "{{'id': '{target_id}', 'path': 'Contexts/target.md', 'relation': 'related'}}.md"
+        );
+        let mut source = note(source_id, "Contexts/source.md", GraphIndexStatus::Indexed);
+        source.project = Some("project-a".to_owned());
+        let mut other_source = note(
+            other_source_id,
+            "Contexts/other-source.md",
+            GraphIndexStatus::Indexed,
+        );
+        other_source.project = Some("project-b".to_owned());
+        let mut target = note(target_id, "Contexts/target.md", GraphIndexStatus::Indexed);
+        target.project = Some("project-a".to_owned());
+        target.aliases.extend([
+            "target.md', 'relation': 'related'}.md".to_owned(),
+            "target.md', 'relation': 'related'}".to_owned(),
+        ]);
+        let malformed_edge = unresolved_edge(
+            "malformed-legacy",
+            source_id,
+            &format!("{legacy_target}.fake"),
+            "related",
+        );
+        let mut mismatched_id_edge =
+            unresolved_edge("mismatched-id", source_id, &legacy_target, "related");
+        mismatched_id_edge.target_note_id = Some(other_source_id.to_owned());
+        let result = compute_graph(
+            match GraphComputeRequest::new(
+                vec![source, other_source, target],
+                vec![
+                    unresolved_edge("legacy", source_id, &legacy_target, "related"),
+                    unresolved_edge(
+                        "wrong-path",
+                        source_id,
+                        &legacy_target.replace("target.md", "absent.md"),
+                        "related",
+                    ),
+                    malformed_edge,
+                    mismatched_id_edge,
+                    unresolved_edge("cross-project", other_source_id, &legacy_target, "related"),
+                ],
+            ) {
+                Ok(value) => value,
+                Err(error) => unreachable!("valid graph request rejected: {error}"),
+            },
+        );
+
+        assert_eq!(result.projection.edges.len(), 1);
+        assert_eq!(result.projection.edges[0].target_note_id, target_id);
+        assert_eq!(result.issues.len(), 4);
+    }
 }

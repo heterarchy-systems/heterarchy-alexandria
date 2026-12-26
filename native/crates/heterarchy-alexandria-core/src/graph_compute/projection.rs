@@ -23,11 +23,17 @@ pub fn compute_graph(request: GraphComputeRequest) -> GraphComputeResult {
     let mut issues = index_error_issues(&source_notes);
     let mut notes = canonical_notes(source_notes);
     notes.retain(|note| note.index_status == GraphIndexStatus::Indexed);
-    let links = LinkIndex::new(notes.iter().map(|note| LinkTarget {
-        note_id: note.note_id.as_str(),
-        relative_path: note.relative_path.as_str(),
-        title: &note.title,
-        aliases: &note.aliases,
+    let links = LinkIndex::new(notes.iter().map(|note| {
+        LinkTarget {
+            note_id: note.note_id.as_str(),
+            relative_path: note.relative_path.as_str(),
+            title: &note.title,
+            aliases: &note.aliases,
+            project: note
+                .project
+                .as_deref()
+                .filter(|_| note.alexandria_type == "context"),
+        }
     }));
     let edges = projection_edges(canonical_edges(source_edges), &links, &mut issues);
     issues.sort_by(issue_sort_key);
@@ -105,6 +111,7 @@ pub(crate) struct LinkTarget<'note> {
     pub(crate) relative_path: &'note str,
     pub(crate) title: &'note str,
     pub(crate) aliases: &'note [String],
+    pub(crate) project: Option<&'note str>,
 }
 
 /// Outcome of resolving one raw edge target.
@@ -146,12 +153,37 @@ impl<'note> LinkIndex<'note> {
         index
     }
 
-    /// Resolve one raw edge target by identity, then exact path, then link name.
+    /// Resolve legacy related wrappers strictly, then normal targets by ID, path, or link name.
     pub(crate) fn resolve(
         &self,
+        source_note_id: &str,
         target_note_id: Option<&str>,
         target_path: &str,
     ) -> TargetResolution<'note> {
+        // Keep malformed legacy-looking wrappers out of the permissive alias fallback.
+        if target_path.starts_with("{'id'") {
+            let Some((id, path)) = parse_legacy_related_target(target_path) else {
+                return TargetResolution::Missing;
+            };
+            if source_note_id == id || target_note_id.is_some_and(|given| given != id) {
+                return TargetResolution::Missing;
+            }
+            let project = self
+                .notes
+                .get(source_note_id)
+                .and_then(|source| source.project);
+            return match self.paths.get(&canonical_path_key(path)) {
+                Some(TargetResolution::Resolved(note))
+                    if note.note_id == id
+                        && project.is_some_and(|p| !p.trim().is_empty())
+                        && project == note.project =>
+                {
+                    TargetResolution::Resolved(*note)
+                }
+                Some(TargetResolution::Ambiguous) => TargetResolution::Ambiguous,
+                _ => TargetResolution::Missing,
+            };
+        }
         if let Some(note) = target_note_id.and_then(|note_id| self.notes.get(note_id)) {
             return TargetResolution::Resolved(*note);
         }
@@ -161,6 +193,24 @@ impl<'note> LinkIndex<'note> {
             .copied()
             .unwrap_or(TargetResolution::Missing)
     }
+}
+
+fn parse_legacy_related_target(target_path: &str) -> Option<(&str, &str)> {
+    let value = target_path.strip_prefix("{'id': '")?;
+    let (note_id, value) = value.split_once("', 'path': '")?;
+    let path = value.strip_suffix("', 'relation': 'related'}.md")?;
+    let uuid = note_id.len() == 36
+        && note_id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    (uuid
+        && path
+            .strip_suffix(".md")
+            .is_some_and(|stem| !stem.is_empty())
+        && !path.contains(['\'', '\\'])
+        && !path.split('/').any(|p| matches!(p, "" | "." | "..")))
+    .then_some((note_id, path))
 }
 
 /// Record a note under a key, marking a key shared by several notes ambiguous.
@@ -227,7 +277,11 @@ fn projection_edges(
         let Some(source) = links.notes.get(edge.source_note_id.as_str()) else {
             continue;
         };
-        match links.resolve(edge.target_note_id.as_deref(), &edge.target_path) {
+        match links.resolve(
+            &edge.source_note_id,
+            edge.target_note_id.as_deref(),
+            &edge.target_path,
+        ) {
             TargetResolution::Resolved(target) => projected.push(GraphProjectionEdge {
                 edge_id: edge.edge_id,
                 source_note_id: edge.source_note_id,

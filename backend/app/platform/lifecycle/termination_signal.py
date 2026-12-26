@@ -1,11 +1,11 @@
-"""Stop maintenance intake as soon as the process is told to terminate."""
+"""Start application drain before the HTTP server waits for open connections."""
 
 from __future__ import annotations
 
 import asyncio
 import signal
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from types import FrameType
 
@@ -13,13 +13,11 @@ _TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 @contextmanager
-def stop_on_termination_signal(stop_event: asyncio.Event) -> Generator[None]:
-    """Set `stop_event` on SIGINT/SIGTERM while still running the prior handler.
+def stop_on_termination_signal(begin_drain: Callable[[], None]) -> Generator[None]:
+    """Begin draining on SIGINT/SIGTERM while still running the prior handler.
 
-    ASGI lifespan shutdown only starts after the server has drained its HTTP
-    connections, so a worker that waits for it keeps consuming during the whole
-    drain. The server's own handler is chained rather than replaced, so its
-    shutdown sequence is unchanged.
+    ASGI shutdown begins only after the server drains its connections.
+    Chain the server handler and release long-lived subscriptions first.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
@@ -28,7 +26,7 @@ def stop_on_termination_signal(stop_event: asyncio.Event) -> Generator[None]:
     previous = {sig: signal.getsignal(sig) for sig in _TERMINATION_SIGNALS}
 
     def handler(signum: int, frame: FrameType | None) -> None:
-        loop.call_soon_threadsafe(stop_event.set)
+        loop.call_soon_threadsafe(begin_drain)
         chained = previous[signal.Signals(signum)]
         if callable(chained):
             chained(signum, frame)

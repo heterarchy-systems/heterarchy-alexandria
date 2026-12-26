@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cache
 
 from sqlalchemy.orm import load_only
 from sqlalchemy.orm.interfaces import ORMOption
@@ -74,6 +75,7 @@ def is_recall_visible(
     return "/_Ops/" not in note.relative_path
 
 
+@cache
 def obsidian_file_metadata_load_only() -> ORMOption:
     """Return a SQLAlchemy ``load_only`` option excluding ``body`` and TOAST vectors.
 
@@ -101,6 +103,7 @@ def obsidian_file_metadata_load_only() -> ORMOption:
     )
 
 
+@cache
 def obsidian_chunk_metadata_load_only() -> ORMOption:
     """Return a SQLAlchemy ``load_only`` option excluding ``embedding`` and tsvector.
 

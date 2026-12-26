@@ -32,7 +32,6 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
     PostgresMaintenanceJobWorkerStore,
 )
-from app.operations.workers.termination_signal import stop_on_termination_signal
 from app.platform.composition.operations import (
     DisabledMaintenanceQueue,
     MaintenanceQueueState,
@@ -54,12 +53,14 @@ async def maintenance_worker_lifespan(
     database: Database,
     container: ApplicationContainer,
     queue_state: MaintenanceQueueState,
+    stop_event: asyncio.Event,
 ) -> AsyncGenerator[None]:
     """Run PostgreSQL maintenance workers within the backend lifespan.
 
     Args:
         database: Backend-owned PostgreSQL coordinator.
         queue_state: Explicit enabled queue with shared wakeup event or disabled state.
+        stop_event: Application-owned signal to stop workers.
 
     Yields:
         Control while workers are running or when the queue is disabled.
@@ -68,7 +69,6 @@ async def maintenance_worker_lifespan(
         yield
         return
 
-    stop_event = asyncio.Event()
     wakeup_event = queue_state.queue.wakeup_event
     worker_store = PostgresMaintenanceJobWorkerStore(database=database, config=config)
 
@@ -96,18 +96,17 @@ async def maintenance_worker_lifespan(
             else:
                 return
 
-    with stop_on_termination_signal(stop_event):
-        async with asyncio.TaskGroup() as task_group:
-            for worker_index in range(config.worker_concurrency):
-                task_group.create_task(
-                    supervise_worker(worker_index),
-                    name=f"postgres-maintenance-worker-{worker_index}",
-                )
-            try:
-                yield
-            finally:
-                stop_event.set()
-                wakeup_event.set()
+    async with asyncio.TaskGroup() as task_group:
+        for worker_index in range(config.worker_concurrency):
+            task_group.create_task(
+                supervise_worker(worker_index),
+                name=f"postgres-maintenance-worker-{worker_index}",
+            )
+        try:
+            yield
+        finally:
+            stop_event.set()
+            wakeup_event.set()
 
 
 async def _worker_loop(
@@ -138,8 +137,6 @@ async def _worker_loop(
                 stop_event, min(config.poll_interval_seconds, 2.0)
             )
             continue
-        if stop_event.is_set():
-            return
         if claimed is not None:
             try:
                 await _process_claimed_job(
@@ -157,6 +154,8 @@ async def _worker_loop(
             finally:
                 last_job_end = monotonic()
             continue
+        if stop_event.is_set():
+            return
         if (
             last_job_end is not None
             and monotonic() - last_job_end >= _MODEL_IDLE_SECONDS

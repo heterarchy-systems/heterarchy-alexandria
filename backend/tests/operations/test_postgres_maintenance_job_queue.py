@@ -21,6 +21,7 @@ from app.operations.application.maintenance_job_queue import (
     MaintenanceSubmissionRateLimitError,
 )
 from app.operations.domain.entities.maintenance_job import (
+    ClaimedMaintenanceJob,
     EmbeddingReindexJobResult,
     MaintenanceJobRequest,
 )
@@ -35,7 +36,7 @@ from app.operations.infrastructure.postgres_maintenance_job_queue import (
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
     PostgresMaintenanceJobWorkerStore,
 )
-from app.operations.workers.postgres_maintenance_worker import _process_claimed_job
+from app.operations.workers.postgres_maintenance_worker import _worker_loop
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
 from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.shared.application.index_maintenance_coordinator import (
@@ -317,7 +318,7 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
 def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
     tmp_path: Path,
 ) -> None:
-    """Claimed embedding_reindex jobs wait for active note writes instead of failing attempts."""
+    """An admitted job waits for the current write and finishes once even at shutdown."""
 
     async def scenario() -> None:
         config = _queue_config(max_attempts=3, lease_seconds=10.0)
@@ -339,18 +340,19 @@ def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
                 container.index_maintenance_coordinator
             )
             queue = PostgresMaintenanceJobQueue(database=database, config=config)
-            worker_store = PostgresMaintenanceJobWorkerStore(
-                database=database, config=config
-            )
             enqueued = await queue.enqueue(_request(source_id="concurrent-note-write"))
-            claimed = await worker_store.claim_next("worker-wait")
-            assert claimed is not None
-            assert claimed.attempt == 1
-
             write_entered = asyncio.Event()
             release_write = asyncio.Event()
-            worker_started = asyncio.Event()
-            worker_done = asyncio.Event()
+            stop_event = asyncio.Event()
+
+            class StopAfterClaim(PostgresMaintenanceJobWorkerStore):
+                async def claim_next(
+                    self, lease_owner: str
+                ) -> ClaimedMaintenanceJob | None:
+                    assert not stop_event.is_set(), "claimed another job after shutdown"
+                    claimed = await super().claim_next(lease_owner)
+                    stop_event.set()
+                    return claimed
 
             async def active_note_write() -> None:
                 async with coordinator.operation(
@@ -360,36 +362,26 @@ def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
                     write_entered.set()
                     await release_write.wait()
 
-            async def run_claimed_worker_job() -> None:
-                await write_entered.wait()
-                worker_started.set()
-                await _process_claimed_job(
-                    claimed=claimed,
-                    config=config,
-                    worker_store=worker_store,
-                    database=database,
-                    container=container,
-                )
-                worker_done.set()
-
-            async def scheduling_barrier() -> None:
-                loop = asyncio.get_running_loop()
-                barrier: asyncio.Future[None] = loop.create_future()
-                loop.call_soon(barrier.set_result, None)
-                await barrier
-
             async with asyncio.TaskGroup() as group:
                 group.create_task(active_note_write())
                 await write_entered.wait()
-                group.create_task(run_claimed_worker_job())
-                await worker_started.wait()
-                await scheduling_barrier()
-                await scheduling_barrier()
-                assert not worker_done.is_set()
+                worker = group.create_task(
+                    _worker_loop(
+                        worker_index=0,
+                        stop_event=stop_event,
+                        wakeup_event=queue.wakeup_event,
+                        config=config,
+                        worker_store=StopAfterClaim(database=database, config=config),
+                        database=database,
+                        container=container,
+                    )
+                )
+                await stop_event.wait()
                 while_blocked = await queue.get(enqueued.job_id)
                 assert while_blocked is not None
                 assert while_blocked.status is MaintenanceJobStatus.RUNNING
                 assert while_blocked.attempts == 1
+                assert not worker.done()
                 release_write.set()
 
             completed = await queue.get(enqueued.job_id)

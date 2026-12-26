@@ -18,7 +18,7 @@ pub use types::{
     EmbeddingDocumentDelta, EmbeddingReason, PreviousCompilationSnapshot, PreviousDocumentState,
 };
 
-use crate::context_reindex_manifest::ContextReindexManifestIssue;
+use crate::context_reindex_manifest::{ContextReindexManifestIssue, ManifestCandidateKind};
 use crate::document_analysis::validate_identity;
 use crate::graph_compute::projection::{LinkIndex, LinkTarget};
 use crate::hash_fingerprint::sha256_text;
@@ -123,6 +123,17 @@ fn build_link_index(documents: &[CompileDocumentInput]) -> Result<LinkIndex<'_>,
             relative_path: &document.relative_path,
             title: &document.title,
             aliases: &document.aliases,
+            project: document.manifest_candidate.as_ref().and_then(|candidate| {
+                if candidate.note_id.as_str() != document.note_id
+                    || candidate.relative_path.as_str() != document.relative_path
+                {
+                    return None;
+                }
+                match &candidate.kind {
+                    ManifestCandidateKind::Context { identity, .. } => identity.project.as_deref(),
+                    ManifestCandidateKind::NonContext => None,
+                }
+            }),
         }
     })))
 }
