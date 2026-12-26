@@ -7,6 +7,7 @@ from array import array
 from collections.abc import Sequence
 from functools import lru_cache
 from threading import Lock
+from time import monotonic
 from typing import Literal, Protocol, TypedDict, cast
 
 from app.memory.application.retrieval.embeddings.embedding_contract import (
@@ -170,6 +171,8 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         self._artifact_config = artifact_config
         self._bootstrap_lock = Lock()
         self._session: NativeFastEmbedSession | None = None
+        self._active_batches = 0
+        self._last_batch_end: float | None = None
 
     @property
     def provider_name(self) -> str:
@@ -203,9 +206,29 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed already-composed document text through one coarse native request."""
-        prepared_texts = list(texts)
-        if not prepared_texts:
+        if not texts:
             return []
+        with self._bootstrap_lock:
+            self._active_batches += 1
+        try:
+            return self._embed_batch(texts)
+        finally:
+            with self._bootstrap_lock:
+                self._active_batches -= 1
+                self._last_batch_end = monotonic()
+
+    def release_idle_session(self, cutoff: float) -> None:
+        """Ignore a stale worker idle check if another batch started or finished."""
+        with self._bootstrap_lock:
+            if (
+                self._active_batches == 0
+                and self._last_batch_end is not None
+                and self._last_batch_end <= cutoff
+            ):
+                self._session = None
+                self._last_batch_end = None
+
+    def _embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
         session = self._runtime_session()
         request = _EnvelopeWire(
             contract_version=_NATIVE_COMPUTE_CONTRACT_VERSION,
@@ -221,7 +244,7 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
                         title=None,
                         heading=None,
                     )
-                    for index, text in enumerate(prepared_texts)
+                    for index, text in enumerate(texts)
                 ],
             ),
         )
@@ -230,7 +253,7 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         )
         return _decode_document_vectors(
             loads_json(encoded),
-            expected_count=len(prepared_texts),
+            expected_count=len(texts),
             expected_dimensions=self._dimensions,
         )
 

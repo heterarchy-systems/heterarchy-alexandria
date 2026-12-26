@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
+from time import monotonic
 from typing import cast
 
 import pytest
@@ -17,6 +18,8 @@ from app.memory.infrastructure.providers.native_fastembed_embedding_provider imp
     NativeFastEmbedEmbeddingProvider,
 )
 from app.platform.config.memory_config import EmbeddingModelArtifactConfig
+from app.shared.serialization.orjson_codec import dumps_json, loads_json
+from app.shared.types.extra_types import JSONObject, JSONValue
 
 
 def _artifact_config() -> EmbeddingModelArtifactConfig:
@@ -29,9 +32,6 @@ def _artifact_config() -> EmbeddingModelArtifactConfig:
         token_path=Path("/run/secrets/huggingface-token"),
     )
 
-
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
-from app.shared.types.extra_types import JSONObject, JSONValue
 
 _ASSETS = (
     ("onnx/model.onnx", b"model"),
@@ -373,7 +373,9 @@ def test_bootstrap_failure_is_not_published_and_next_call_retries(
     assert all(builder.close_calls == 1 for builder in native_module.builders)
 
 
-def test_provider_sessions_are_independent_per_provider(artifact_reads) -> None:
+def test_idle_worker_releases_only_its_model_and_rejects_stale_eviction(
+    artifact_reads,
+) -> None:
     native_module = _FakeNativeFastEmbedModule()
     first = NativeFastEmbedEmbeddingProvider(
         artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
@@ -382,16 +384,20 @@ def test_provider_sessions_are_independent_per_provider(artifact_reads) -> None:
         artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
     )
 
-    first.embed_query("first provider")
-    second.embed_query("second provider")
-
-    assert len(native_module.sessions) == 2
-    assert native_module.sessions[0] is not native_module.sessions[1]
+    first.embed_query("online")
+    cutoff = monotonic()
+    second.embed_documents(["maintenance"])
+    second.release_idle_session(cutoff)
+    second.embed_documents(["still active"])
+    second.release_idle_session(monotonic())
+    first.embed_query("online again")
+    second.embed_documents(["new job"])
+    assert native_module.document_session_ids == [1, 1, 2]
     assert native_module.query_calls == [
-        (0, "query: first provider"),
-        (1, "query: second provider"),
+        (0, "query: online"),
+        (0, "query: online again"),
     ]
-    assert len(artifact_reads) == 2
+    assert len(artifact_reads) == 3
     assert all(builder.close_calls == 1 for builder in native_module.builders)
 
 
