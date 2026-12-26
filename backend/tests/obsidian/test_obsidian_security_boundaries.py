@@ -85,10 +85,10 @@ def test_false_secret_recording_audit_marker_is_not_treated_as_a_credential() ->
     assert warnings == ["potential secret-like frontmatter field was redacted"]
 
 
-def test_scan_validator_rejects_symlinked_note_in_already_validated_directory(
+def test_scan_validator_rejects_unsafe_notes_in_already_validated_directory(
     tmp_path: Path,
 ) -> None:
-    """Reusing one directory check must not skip the per-file symlink check."""
+    """A cached parent cannot authorize a symlink or a blocking pipe."""
     managed = tmp_path / "vault" / "Alexandria"
     managed.mkdir(parents=True)
     safe = managed / "Safe.md"
@@ -96,11 +96,13 @@ def test_scan_validator_rejects_symlinked_note_in_already_validated_directory(
     outside = tmp_path / "outside.md"
     outside.write_text("external-secret-marker", encoding="utf-8")
     (managed / "Linked.md").symlink_to(outside)
+    os.mkfifo(managed / "Pipe.md")
     validator = DiscoveredNotePathValidator(tmp_path / "vault", "Alexandria")
 
     assert validator.validate(safe) == safe.resolve()
-    with pytest.raises(ObsidianValidationError, match="PATH_SECURITY_VIOLATION"):
-        validator.validate(managed / "Linked.md")
+    for filename in ("Linked.md", "Pipe.md"):
+        with pytest.raises(ObsidianValidationError, match="PATH_SECURITY_VIOLATION"):
+            validator.validate(managed / filename)
 
 
 def test_reindex_rejects_symlinked_markdown_without_reading_external_content(

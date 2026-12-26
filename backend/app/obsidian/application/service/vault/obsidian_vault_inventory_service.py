@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 
 import anyio
-import anyio.to_thread
+from anyio.lowlevel import RunVar
 
 from app.obsidian.application.notes.obsidian_note_indexer import (
     note_snapshot_payload_from_path,
@@ -34,6 +34,7 @@ from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
+from app.shared.infrastructure.critical_task import run_critical_sync
 
 # Re-parsing the whole vault cost ~3.5 s on every id-lookup miss (4,515 notes,
 # 2026-12-19), so unchanged files replay their last payload. Payloads are stored
@@ -41,10 +42,20 @@ from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 # inode and ctime so an atomic replace or an in-place rewrite always invalidates.
 type _StatSignature = tuple[int, int, int, int]
 type _CachedSource = tuple[_StatSignature, str | None, bytes | None]
-_payload_cache: dict[tuple[Path, Path], _CachedSource] = {}
 # A file written within timestamp granularity of its stat can be rewritten again
 # without changing the signature, so only files that have been quiet are cached.
 _RACY_WRITE_MARGIN_NS = 2_000_000_000
+
+
+class _ScanState:
+    """Share parsed files per event loop, rechecking disk for each admitted scan."""
+
+    def __init__(self) -> None:
+        self.lock = anyio.Lock()
+        self.payloads: dict[tuple[Path, Path], _CachedSource] = {}
+
+
+_scan_state = RunVar[_ScanState]("obsidian_scan_state")
 
 
 class ObsidianVaultInventoryService:
@@ -70,38 +81,35 @@ class ObsidianVaultInventoryService:
         incomplete: callers must not infer uniqueness or absence from it.
         """
         if (
-            min(
-                max_notes,
-                max_entries,
-                max_total_bytes,
-                max_file_bytes,
-                max_errors,
-            )
+            min(max_notes, max_entries, max_total_bytes, max_file_bytes, max_errors)
             <= 0
         ):
             raise ObsidianValidationError(
                 "source snapshot limits must be greater than zero"
             )
-        config = self._vault_config_store.current()
-        return await anyio.to_thread.run_sync(
-            func=partial(
-                _source_snapshot_sync,
-                vault_path=config.vault_path,
-                alexandria_root=config.alexandria_root,
-                max_notes=max_notes,
-                note_id=note_id,
-                max_entries=max_entries,
-                max_total_bytes=max_total_bytes,
-                max_file_bytes=max_file_bytes,
-                max_errors=max_errors,
-            ),
-            limiter=anyio.to_thread.current_default_thread_limiter(),
-        )
+        state = _scan_state.get(None)
+        if state is None:
+            state = _ScanState()
+            _scan_state.set(state)
+        async with state.lock:
+            return await run_critical_sync(
+                partial(
+                    _source_snapshot_sync,
+                    state=state,
+                    config_store=self._vault_config_store,
+                    max_notes=max_notes,
+                    note_id=note_id,
+                    max_entries=max_entries,
+                    max_total_bytes=max_total_bytes,
+                    max_file_bytes=max_file_bytes,
+                    max_errors=max_errors,
+                )
+            )
 
 
 def _source_snapshot_sync(
-    vault_path: Path,
-    alexandria_root: str,
+    state: _ScanState,
+    config_store: ObsidianVaultConfigStore,
     max_notes: int,
     max_entries: int,
     max_total_bytes: int,
@@ -110,7 +118,11 @@ def _source_snapshot_sync(
     note_id: str | None = None,
 ) -> ObsidianVaultSourceSnapshot:
     """Discover and parse one bounded source snapshot in one worker."""
-    root = resolve_note_path(vault_path=vault_path, relative_path=alexandria_root)
+    config = config_store.current()
+    vault_path = config.vault_path
+    root = resolve_note_path(
+        vault_path=vault_path, relative_path=config.alexandria_root
+    )
     if not root.exists():
         return ObsidianVaultSourceSnapshot(
             notes=(),
@@ -127,11 +139,9 @@ def _source_snapshot_sync(
     errors = list(scan.errors)
     bounded_paths = scan.paths
     notes: list[ObsidianNoteIndex] = []
-    global _payload_cache
-    previous = _payload_cache
     current: dict[tuple[Path, Path], _CachedSource] = {}
     total_bytes = 0
-    validator = DiscoveredNotePathValidator(vault_path, alexandria_root)
+    validator = DiscoveredNotePathValidator(vault_path, config.alexandria_root)
     for discovered in bounded_paths:
         try:
             path, stat = validator.validate_with_stat(discovered)
@@ -144,7 +154,7 @@ def _source_snapshot_sync(
             total_bytes += stat.st_size
             key = (vault_path, path)
             signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-            cached = previous.get(key)
+            cached = state.payloads.get(key)
             if cached is not None and cached[0] == signature:
                 current[key] = cached
                 if cached[1] is None or (note_id is not None and cached[1] != note_id):
@@ -189,7 +199,7 @@ def _source_snapshot_sync(
             continue
         if selected and payload is not None:
             notes.append(payload)
-    _payload_cache = current
+    state.payloads = current
     return ObsidianVaultSourceSnapshot(
         notes=tuple(notes),
         complete=scan.complete and not errors,

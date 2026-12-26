@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
+import anyio
 import pytest
 
 from app.obsidian.application.notes.lifecycle.obsidian_authoritative_read import (
@@ -18,6 +21,9 @@ from app.obsidian.application.notes.obsidian_note_indexer import (
 )
 from app.obsidian.application.service.vault import obsidian_vault_inventory_service
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
+from app.obsidian.infrastructure.obsidian_vault_config_store import (
+    ObsidianVaultConfigStore,
+)
 
 
 def _write_source(
@@ -186,31 +192,72 @@ def test_source_snapshot_cache_never_outlives_a_rewrite_or_leaks_caller_mutation
         counting_parse,
     )
 
-    def snapshot(note_id: str | None = None, max_bytes: int = 10_000):
-        return obsidian_vault_inventory_service._source_snapshot_sync(
-            note_id=note_id,
-            vault_path=tmp_path,
-            alexandria_root="Alexandria",
-            max_notes=10,
-            max_entries=100,
-            max_total_bytes=max_bytes,
-            max_file_bytes=10_000,
-            max_errors=5,
-        )
+    async def scenario() -> None:
+        store = ObsidianVaultConfigStore(str(tmp_path), "Alexandria", None)
+        snapshot = obsidian_vault_inventory_service.ObsidianVaultInventoryService(
+            store
+        ).source_snapshot
+        missing = await snapshot(10, "not-here")
+        assert missing.complete and not missing.notes and missing.scanned_paths == 1
+        first = await snapshot(10, "job-cache")
+        first.notes[0].frontmatter["id"] = "mutated-by-caller"
+        replayed = await snapshot(10)
+        assert not (await snapshot(10, "not-here", max_total_bytes=1)).complete
+        path.write_text(f"---\n{frontmatter}---\n\nother\n", encoding="utf-8")
+        rewritten = await snapshot(10)
+        fresh_again = await snapshot(10)
 
-    missing = snapshot("not-here")
-    assert missing.complete and not missing.notes and missing.scanned_paths == 1
-    first = snapshot("job-cache")
-    first.notes[0].frontmatter["id"] = "mutated-by-caller"
-    replayed = snapshot()
-    assert not snapshot("not-here", max_bytes=1).complete
-    path.write_text(f"---\n{frontmatter}---\n\nother\n", encoding="utf-8")
-    rewritten = snapshot()
-    fresh_again = snapshot()
+        assert replayed.notes[0].frontmatter["id"] == "job-cache"
+        assert "first" in replayed.notes[0].body
+        assert "other" in rewritten.notes[0].body
+        # One ID scan and a fresh payload for the requested ID. The full replay is cached.
+        assert len(parses) == 4
+        assert fresh_again.complete is True
 
-    assert replayed.notes[0].frontmatter["id"] == "job-cache"
-    assert "first" in replayed.notes[0].body
-    assert "other" in rewritten.notes[0].body
-    # One ID scan and a fresh payload for the requested ID. The full replay is cached.
-    assert len(parses) == 4
-    assert fresh_again.complete is True
+    anyio.run(scenario)
+
+
+def test_overlapping_id_scans_reuse_parsing_but_rediscover_new_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled cold reader owns its scan until the next reader can recheck disk."""
+    store = ObsidianVaultConfigStore(str(tmp_path), "Alexandria", None)
+    first = obsidian_vault_inventory_service.ObsidianVaultInventoryService(store)
+    other = obsidian_vault_inventory_service.ObsidianVaultInventoryService(store)
+    fmt = "id: {}\nalexandria_type: job_plan\n"
+    old = _write_source(tmp_path, "Alexandria/A.md", fmt.format("old"), "body")
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    started, release = Event(), Event()
+    parses: list[Path] = []
+
+    def blocked_parse(path: Path, relative_path: str, max_source_bytes: int):
+        parses.append(path)
+        if path == old:
+            started.set()
+            assert release.wait(timeout=5)
+        return note_snapshot_payload_from_path(path, relative_path, max_source_bytes)
+
+    monkeypatch.setattr(
+        obsidian_vault_inventory_service,
+        "note_snapshot_payload_from_path",
+        blocked_parse,
+    )
+
+    async def scenario() -> None:
+        async with asyncio.TaskGroup() as group:
+            cold = group.create_task(first.source_snapshot(10, "new"))
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                new = _write_source(
+                    tmp_path, "Alexandria/B.md", fmt.format("new"), "new"
+                )
+                cold.cancel()
+                queued = group.create_task(other.source_snapshot(10, "new"))
+                await anyio.wait_all_tasks_blocked()
+            finally:
+                release.set()
+        assert cold.cancelled()
+        assert [note.note_id for note in queued.result().notes] == ["new"]
+        assert parses == [old, new]
+
+    anyio.run(scenario)

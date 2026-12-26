@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from itertools import islice
-from os import stat_result
+from os import scandir, stat_result
 from pathlib import Path
-from stat import S_ISLNK
+from stat import S_ISREG
 from unicodedata import normalize
 
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
@@ -95,10 +95,15 @@ def scan_managed_markdown_paths(
         current = pending.pop()
         remaining_entries = max_entries - entries_seen
         if current.is_file() or current.is_symlink():
-            entries = [current]
+            entries = [(str(current), current.is_dir())]
         else:
             try:
-                entries = list(islice(current.iterdir(), remaining_entries + 1))
+                # Path.iterdir() materializes the whole directory before slicing.
+                with scandir(current) as children:
+                    entries = [
+                        (entry.path, entry.is_dir())
+                        for entry in islice(children, remaining_entries + 1)
+                    ]
             except OSError:
                 _append_bounded_scan_error(
                     errors, "SOURCE_DISCOVERY_FAILED", max_errors
@@ -107,10 +112,11 @@ def scan_managed_markdown_paths(
         if len(entries) > remaining_entries:
             entries_seen += len(entries)
             return scan_result(limit_exceeded=True)
-        entries.sort(key=str)
-        for candidate in entries:
+        entries.sort()
+        for entry_path, is_directory in entries:
             entries_seen += 1
-            if candidate.info.is_dir():
+            candidate = Path(entry_path)
+            if is_directory:
                 if candidate.name.startswith("."):
                     continue
                 if candidate.is_symlink():
@@ -156,7 +162,7 @@ class DiscoveredNotePathValidator:
         """Return the canonical path of one discovered Markdown file.
 
         Raises:
-            ObsidianValidationError: If the candidate uses a symlink or escapes a root.
+            ObsidianValidationError: If the candidate is not a regular file under the root.
         """
         return self.validate_with_stat(candidate)[0]
 
@@ -171,9 +177,9 @@ class DiscoveredNotePathValidator:
                 "PATH_SECURITY_VIOLATION: managed notes cannot use symlinks"
             )
         stat = candidate.lstat()
-        if S_ISLNK(stat.st_mode):
+        if not S_ISREG(stat.st_mode):
             raise ObsidianValidationError(
-                "PATH_SECURITY_VIOLATION: managed notes cannot use symlinks"
+                "PATH_SECURITY_VIOLATION: managed notes must be regular files"
             )
         return resolved_parent / candidate.name, stat
 
@@ -199,7 +205,7 @@ def validate_discovered_note_path(
     """Reject one symlinked or escaped Markdown file found during a vault scan.
 
     Raises:
-        ObsidianValidationError: If the candidate uses a symlink or escapes a root.
+        ObsidianValidationError: If the candidate is not a regular file under the root.
     """
     return DiscoveredNotePathValidator(vault_path, managed_root).validate(candidate)
 
