@@ -40,7 +40,8 @@ from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
 # pickled so each snapshot hands out fresh objects, and the stat signature covers
 # inode and ctime so an atomic replace or an in-place rewrite always invalidates.
 type _StatSignature = tuple[int, int, int, int]
-_payload_cache: dict[tuple[Path, str], tuple[_StatSignature, bytes]] = {}
+type _CachedSource = tuple[_StatSignature, str | None, bytes | None]
+_payload_cache: dict[tuple[Path, Path], _CachedSource] = {}
 # A file written within timestamp granularity of its stat can be rewritten again
 # without changing the signature, so only files that have been quiet are cached.
 _RACY_WRITE_MARGIN_NS = 2_000_000_000
@@ -55,6 +56,7 @@ class ObsidianVaultInventoryService:
     async def source_snapshot(
         self,
         max_notes: int,
+        note_id: str | None = None,
         *,
         max_entries: int = DEFAULT_SOURCE_SCAN_MAX_ENTRIES,
         max_total_bytes: int = DEFAULT_SOURCE_SCAN_MAX_TOTAL_BYTES,
@@ -63,6 +65,7 @@ class ObsidianVaultInventoryService:
     ) -> ObsidianVaultSourceSnapshot:
         """Read a bounded source snapshot without touching the rebuildable index.
 
+        A note_id limits returned bodies but never skips discovery or error checks.
         A snapshot that exceeds ``max_notes`` or meets any source error is
         incomplete: callers must not infer uniqueness or absence from it.
         """
@@ -86,6 +89,7 @@ class ObsidianVaultInventoryService:
                 vault_path=config.vault_path,
                 alexandria_root=config.alexandria_root,
                 max_notes=max_notes,
+                note_id=note_id,
                 max_entries=max_entries,
                 max_total_bytes=max_total_bytes,
                 max_file_bytes=max_file_bytes,
@@ -103,6 +107,7 @@ def _source_snapshot_sync(
     max_total_bytes: int,
     max_file_bytes: int,
     max_errors: int,
+    note_id: str | None = None,
 ) -> ObsidianVaultSourceSnapshot:
     """Discover and parse one bounded source snapshot in one worker."""
     root = resolve_note_path(vault_path=vault_path, relative_path=alexandria_root)
@@ -117,8 +122,6 @@ def _source_snapshot_sync(
         root=root,
         max_entries=max_entries,
         max_files=max_notes,
-        max_total_bytes=max_total_bytes,
-        max_file_bytes=max_file_bytes,
         max_errors=max_errors,
     )
     errors = list(scan.errors)
@@ -126,30 +129,43 @@ def _source_snapshot_sync(
     notes: list[ObsidianNoteIndex] = []
     global _payload_cache
     previous = _payload_cache
-    current: dict[tuple[Path, str], tuple[_StatSignature, bytes]] = {}
+    current: dict[tuple[Path, Path], _CachedSource] = {}
+    total_bytes = 0
     validator = DiscoveredNotePathValidator(vault_path, alexandria_root)
     for discovered in bounded_paths:
         try:
-            path = validator.validate(discovered)
-            relative_path = str(path.relative_to(vault_path))
-            # Signature is taken before the read: a concurrent write then leaves
-            # a stale signature behind and the next scan re-parses.
-            stat = path.stat()
+            path, stat = validator.validate_with_stat(discovered)
+            if (
+                stat.st_size > max_file_bytes
+                or total_bytes + stat.st_size > max_total_bytes
+            ):
+                _append_source_error(errors, "SOURCE_SCAN_LIMIT_EXCEEDED", max_errors)
+                break
+            total_bytes += stat.st_size
+            key = (vault_path, path)
             signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-            cached = previous.get((path, relative_path))
+            cached = previous.get(key)
             if cached is not None and cached[0] == signature:
-                blob = cached[1]
-            else:
-                blob = pickle.dumps(
-                    note_snapshot_payload_from_path(
-                        path=path,
-                        relative_path=relative_path,
-                        max_source_bytes=max_file_bytes,
-                    )
-                )
+                current[key] = cached
+                if cached[1] is None or (note_id is not None and cached[1] != note_id):
+                    continue
+                if cached[2] is not None:
+                    notes.append(pickle.loads(cached[2]))
+                    continue
+            payload = note_snapshot_payload_from_path(
+                path=path,
+                relative_path=str(path.relative_to(vault_path)),
+                max_source_bytes=max(1, stat.st_size),
+            )
+            identity = payload.note_id if payload is not None else None
+            selected = note_id is None or identity == note_id
             if time.time_ns() - stat.st_mtime_ns > _RACY_WRITE_MARGIN_NS:
-                current[(path, relative_path)] = (signature, blob)
-            payload: ObsidianNoteIndex | None = pickle.loads(blob)
+                # Keep only the validated ID for an unrelated file.
+                current[key] = (
+                    signature,
+                    identity,
+                    pickle.dumps(payload) if selected and payload is not None else None,
+                )
         except ObsidianValidationError as exc:
             _append_source_error(
                 errors=errors,
@@ -171,7 +187,7 @@ def _source_snapshot_sync(
                 max_errors=max_errors,
             )
             continue
-        if payload is not None:
+        if selected and payload is not None:
             notes.append(payload)
     _payload_cache = current
     return ObsidianVaultSourceSnapshot(
@@ -180,7 +196,7 @@ def _source_snapshot_sync(
         scanned_paths=len(bounded_paths),
         errors=tuple(errors),
         entries_seen=scan.entries_seen,
-        total_bytes=scan.total_bytes,
+        total_bytes=total_bytes,
     )
 
 

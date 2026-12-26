@@ -46,6 +46,9 @@ is the body of `POST /memory/recall`. In MCP pass it as `request`.
   degrade to lexical retrieval. `strategy=AUTO` requests link expansion.
   Graph seeds, intermediate links and targets must be current and in scope.
   Check the effective strategy and warnings in `alexandria_recall`.
+- A shorter lexical fallback can find a candidate even when significant words
+  are missing. Its rank alone cannot establish `MATCHED`. Verify the original
+  source or supply a more specific title, alias or ID.
 - For a cross-language question, use `alexandria_recall` with
   `strategy="VECTOR_ONLY"` and the same project and period. If no vector
   reaches the automatic evidence floor, this route can return ranked leads

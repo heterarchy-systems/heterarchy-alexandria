@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from itertools import islice
+from os import stat_result
 from pathlib import Path
 from stat import S_ISLNK
 from unicodedata import normalize
@@ -21,7 +22,6 @@ class ManagedMarkdownScan:
 
     paths: tuple[Path, ...]
     entries_seen: int
-    total_bytes: int
     complete: bool
     errors: tuple[str, ...] = field(default_factory=tuple)
 
@@ -71,30 +71,14 @@ def scan_managed_markdown_paths(
     *,
     max_entries: int,
     max_files: int,
-    max_total_bytes: int,
-    max_file_bytes: int,
     max_errors: int,
 ) -> ManagedMarkdownScan:
-    """Discover managed Markdown with explicit traversal and byte ceilings.
-
-    It does not materialize an unbounded recursive path list and never follows
-    a symlink directory.
-    """
-    if (
-        min(
-            max_entries,
-            max_files,
-            max_total_bytes,
-            max_file_bytes,
-            max_errors,
-        )
-        <= 0
-    ):
+    """Enumerate bounded Markdown paths. The reader checks bytes at validation time."""
+    if min(max_entries, max_files, max_errors) <= 0:
         raise ValueError("bounded Markdown scan limits must be greater than zero")
     paths: list[Path] = []
     errors: list[str] = []
     entries_seen = 0
-    total_bytes = 0
 
     def scan_result(limit_exceeded: bool) -> ManagedMarkdownScan:
         if limit_exceeded:
@@ -102,7 +86,6 @@ def scan_managed_markdown_paths(
         return ManagedMarkdownScan(
             paths=tuple(paths),
             entries_seen=entries_seen,
-            total_bytes=total_bytes,
             complete=not errors,
             errors=tuple(errors),
         )
@@ -127,8 +110,8 @@ def scan_managed_markdown_paths(
         entries.sort(key=str)
         for candidate in entries:
             entries_seen += 1
-            if candidate.is_dir():
-                if not _is_visible_directory(root, candidate):
+            if candidate.info.is_dir():
+                if candidate.name.startswith("."):
                     continue
                 if candidate.is_symlink():
                     _append_bounded_scan_error(
@@ -137,24 +120,11 @@ def scan_managed_markdown_paths(
                 else:
                     pending.append(candidate)
                 continue
-            if candidate.suffix != NOTE_SUFFIX or not _is_visible_managed_path(
-                root,
-                candidate,
-            ):
+            if candidate.suffix != NOTE_SUFFIX:
                 continue
-            try:
-                file_bytes = candidate.stat().st_size
-            except OSError:
-                _append_bounded_scan_error(errors, "SOURCE_READ_FAILED", max_errors)
-                continue
-            if (
-                file_bytes > max_file_bytes
-                or total_bytes + file_bytes > max_total_bytes
-                or len(paths) >= max_files
-            ):
+            if len(paths) >= max_files:
                 return scan_result(limit_exceeded=True)
             paths.append(candidate)
-            total_bytes += file_bytes
     paths.sort(key=str)
     return scan_result(limit_exceeded=False)
 
@@ -167,23 +137,6 @@ def _append_bounded_scan_error(
     """Append one scan code without unbounded diagnostic growth."""
     if len(errors) < max_errors:
         errors.append(error)
-
-
-def _is_visible_managed_path(managed_root: Path, candidate: Path) -> bool:
-    try:
-        relative = candidate.relative_to(managed_root)
-    except ValueError:
-        return False
-    return not any(part.startswith(".") for part in relative.parts[:-1])
-
-
-def _is_visible_directory(managed_root: Path, candidate: Path) -> bool:
-    """Return whether a discovered directory is inside visible managed state."""
-    try:
-        relative = candidate.relative_to(managed_root)
-    except ValueError:
-        return False
-    return not any(part.startswith(".") for part in relative.parts)
 
 
 class DiscoveredNotePathValidator:
@@ -205,26 +158,37 @@ class DiscoveredNotePathValidator:
         Raises:
             ObsidianValidationError: If the candidate uses a symlink or escapes a root.
         """
+        return self.validate_with_stat(candidate)[0]
+
+    def validate_with_stat(self, candidate: Path) -> tuple[Path, stat_result]:
+        """Return the validated path and the same non-following stat used to check it."""
         parent = candidate.parent
         if parent not in self._resolved_parents:
             self._resolved_parents[parent] = self._resolve_parent(parent)
         resolved_parent = self._resolved_parents[parent]
-        if resolved_parent is None or S_ISLNK(candidate.lstat().st_mode):
+        if resolved_parent is None:
             raise ObsidianValidationError(
                 "PATH_SECURITY_VIOLATION: managed notes cannot use symlinks"
             )
-        containing = (resolved_parent, *resolved_parent.parents)
-        if self._vault not in containing or self._root not in containing:
+        stat = candidate.lstat()
+        if S_ISLNK(stat.st_mode):
             raise ObsidianValidationError(
-                "PATH_SECURITY_VIOLATION: managed note escaped the vault root"
+                "PATH_SECURITY_VIOLATION: managed notes cannot use symlinks"
             )
-        return resolved_parent / candidate.name
+        return resolved_parent / candidate.name, stat
 
     def _resolve_parent(self, parent: Path) -> Path | None:
         """Resolve one directory, or return None when a component is a symlink."""
         if _has_symlink_component(self._root, parent):
             return None
-        return parent.resolve(strict=True)
+        resolved = parent.resolve(strict=True)
+        if not resolved.is_relative_to(self._vault) or not resolved.is_relative_to(
+            self._root
+        ):
+            raise ObsidianValidationError(
+                "PATH_SECURITY_VIOLATION: managed note escaped the vault root"
+            )
+        return resolved
 
 
 def validate_discovered_note_path(

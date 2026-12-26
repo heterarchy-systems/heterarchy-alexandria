@@ -12,6 +12,9 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.memory.application.retrieval.planning.context_query_planning import (
+    is_partial_fts_query,
+)
 from app.memory.application.retrieval.ranking.vector_scoring import (
     MAX_VECTOR_EVIDENCE_DISTANCE,
     cosine_distance_to_score,
@@ -32,7 +35,6 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES,
     chunk_record_from_obsidian_row,
     context_record_from_obsidian_row,
-    match_from_obsidian_rows,
     matches_context_filters,
     obsidian_chunk_metadata_load_only,
     obsidian_file_metadata_load_only,
@@ -195,7 +197,10 @@ class ObsidianContextQueryStore:
             matches = await self._hydrate_matches(
                 ranked=ranked,
                 recall_filter=recall_filter,
-                provenance_query=recall.original_query or matched_query,
+                provenance_query=recall.original_query or recall.query,
+                partial_fts=is_partial_fts_query(
+                    recall.original_query or recall.query, matched_query
+                ),
             )
             if matches:
                 return matches
@@ -263,6 +268,7 @@ class ObsidianContextQueryStore:
         ranked: Sequence[RankedObsidianCandidate],
         recall_filter: ContextRecallFilter,
         provenance_query: str | None,
+        partial_fts: bool = False,
     ) -> list[ContextSearchMatch]:
         """Fetch each bounded batch in one snapshot, retaining its original lane order."""
         matches: list[ContextSearchMatch] = []
@@ -303,16 +309,26 @@ class ObsidianContextQueryStore:
                     contexts[note_id] = context
                 if not matches_context_filters(note, context, recall_filter):
                     continue
+                partial = False
                 if provenance_query is None:
                     score = cosine_distance_to_score(raw_score)
                     reason = "Matched Obsidian vault note chunk with pgvector semantic embedding distance."
                 else:
                     score = postgres_fts_rank_to_score(raw_score)
-                    reason = _fts_reason(note.frontmatter_json, provenance_query)
+                    if _matches_alias(note.frontmatter_json, provenance_query):
+                        reason = "Matched declared Obsidian alias with PostgreSQL full-text search."
+                    elif partial_fts:
+                        reason = (
+                            "Matched only a shorter full-text query. Verify the source."
+                        )
+                        partial = True
+                    else:
+                        reason = "Matched Obsidian vault note chunk with PostgreSQL full-text search."
                 matches.append(
-                    match_from_obsidian_rows(
-                        note=note,
-                        chunk=chunk,
+                    ContextSearchMatch(
+                        chunk=chunk_record_from_obsidian_row(chunk, title=note.title),
+                        graph_score=None,
+                        partial_fts=partial,
                         context=context,
                         score=score,
                         fts_score=score if provenance_query is not None else None,
@@ -325,8 +341,8 @@ class ObsidianContextQueryStore:
         return matches
 
 
-def _fts_reason(frontmatter: JSONObject, query: str) -> str:
-    """Return bounded FTS provenance, including declared alias evidence."""
+def _matches_alias(frontmatter: JSONObject, query: str) -> bool:
+    """Check the original query against declared aliases."""
     normalized_query = normalized_alias(query)
     for field_name in ("aliases", "report_aliases"):
         value: JSONValue | None = frontmatter.get(field_name)
@@ -341,5 +357,5 @@ def _fts_reason(frontmatter: JSONObject, query: str) -> str:
             isinstance(item, str) and normalized_alias(item) == normalized_query
             for item in values
         ):
-            return "Matched declared Obsidian alias with PostgreSQL full-text search."
-    return "Matched Obsidian vault note chunk with PostgreSQL full-text search."
+            return True
+    return False

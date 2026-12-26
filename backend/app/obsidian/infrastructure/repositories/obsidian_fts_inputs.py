@@ -11,10 +11,8 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
-from app.shared.utils.text_metrics import extract_word_tokens
+from app.shared.search.retrieval_query_variants import bounded_fts_tokens
 
-MAX_FTS_TOKEN_COUNT = 32
-MAX_FTS_TOKEN_LENGTH = 64
 # Prefix-matching these expands to huge GIN posting lists ("to:*", "and:*") and
 # dominated long natural-language queries (46 of 56 ms measured 2026-12-19), so
 # they match exactly instead.
@@ -31,10 +29,7 @@ type ObsidianFtsParameter = str | int | list[str]
 
 def normalized_tsquery_text(query_text: str) -> str | None:
     """Tokenize one raw query into an AND tsquery, prefix-matching content tokens."""
-    tokens = [
-        token[:MAX_FTS_TOKEN_LENGTH]
-        for token in extract_word_tokens(query_text)[:MAX_FTS_TOKEN_COUNT]
-    ]
+    tokens = bounded_fts_tokens(query_text)
     return (
         " & ".join(
             token if token.lower() in EXACT_MATCH_FTS_TOKENS else f"{token}:*"
