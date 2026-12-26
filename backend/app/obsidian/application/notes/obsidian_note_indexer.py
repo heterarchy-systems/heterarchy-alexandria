@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from stat import S_ISREG
 
 from app.obsidian.application.graph.relations.native_obsidian_graph_edge_builder import (
     create_native_obsidian_graph_edge_builder,
@@ -159,19 +161,24 @@ def _note_payload_from_path(
     )
 
 
+def _open_source(path: str, flags: int) -> int:
+    # The leaf can change after discovery. Never follow a new link or wait on a pipe.
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 def read_source_text(path: Path, max_source_bytes: int | None) -> str:
     """Read complete UTF-8 source text with an optional byte ceiling.
 
     Args:
         max_source_bytes: Optional maximum byte ceiling before failing closed.
     """
-    if max_source_bytes is None:
-        return path.read_bytes().decode("utf-8")
-    if max_source_bytes <= 0:
+    if max_source_bytes is not None and max_source_bytes <= 0:
         raise ValueError("SOURCE_SCAN_LIMIT_EXCEEDED")
-    with path.open("rb") as source:
-        content = source.read(max_source_bytes + 1)
-    if len(content) > max_source_bytes:
+    with open(path, "rb", opener=_open_source) as source:
+        if not S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise OSError("managed notes must be regular files")
+        content = source.read(-1 if max_source_bytes is None else max_source_bytes + 1)
+    if max_source_bytes is not None and len(content) > max_source_bytes:
         raise ValueError("SOURCE_SCAN_LIMIT_EXCEEDED")
     return content.decode("utf-8")
 
