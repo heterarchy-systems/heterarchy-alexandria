@@ -94,21 +94,19 @@ def scan_managed_markdown_paths(
     while pending:
         current = pending.pop()
         remaining_entries = max_entries - entries_seen
-        if current.is_file() or current.is_symlink():
-            entries = [(str(current), current.is_dir())]
-        else:
-            try:
+        try:
+            if current.is_symlink() or (current == root and current.is_file()):
+                entries = [(str(current), current.is_dir())]
+            else:
                 # Path.iterdir() materializes the whole directory before slicing.
                 with scandir(current) as children:
                     entries = [
                         (entry.path, entry.is_dir())
                         for entry in islice(children, remaining_entries + 1)
                     ]
-            except OSError:
-                _append_bounded_scan_error(
-                    errors, "SOURCE_DISCOVERY_FAILED", max_errors
-                )
-                continue
+        except OSError:
+            _append_bounded_scan_error(errors, "SOURCE_DISCOVERY_FAILED", max_errors)
+            continue
         if len(entries) > remaining_entries:
             entries_seen += len(entries)
             return scan_result(limit_exceeded=True)
@@ -154,9 +152,8 @@ class DiscoveredNotePathValidator:
     """
 
     def __init__(self, vault_path: str | Path, managed_root: str | Path) -> None:
-        self._vault = resolve_vault_path(vault_path)
-        self._root = resolve_note_path(self._vault, managed_root)
-        self._resolved_parents: dict[Path, Path | None] = {}
+        self._root = resolve_note_path(vault_path, managed_root)
+        self._checked_parents: set[Path] = set()
 
     def validate(self, candidate: Path) -> Path:
         """Return the canonical path of one discovered Markdown file.
@@ -169,32 +166,22 @@ class DiscoveredNotePathValidator:
     def validate_with_stat(self, candidate: Path) -> tuple[Path, stat_result]:
         """Return the validated path and the same non-following stat used to check it."""
         parent = candidate.parent
-        if parent not in self._resolved_parents:
-            self._resolved_parents[parent] = self._resolve_parent(parent)
-        resolved_parent = self._resolved_parents[parent]
-        if resolved_parent is None:
-            raise ObsidianValidationError(
-                "PATH_SECURITY_VIOLATION: managed notes cannot use symlinks"
-            )
+        if parent not in self._checked_parents:
+            # Resolving the parent once checks every component for symlink aliases.
+            if (
+                not parent.is_relative_to(self._root)
+                or parent.resolve(strict=True) != parent
+            ):
+                raise ObsidianValidationError(
+                    "PATH_SECURITY_VIOLATION: managed notes cannot use symlinks"
+                )
+            self._checked_parents.add(parent)
         stat = candidate.lstat()
         if not S_ISREG(stat.st_mode):
             raise ObsidianValidationError(
                 "PATH_SECURITY_VIOLATION: managed notes must be regular files"
             )
-        return resolved_parent / candidate.name, stat
-
-    def _resolve_parent(self, parent: Path) -> Path | None:
-        """Resolve one directory, or return None when a component is a symlink."""
-        if _has_symlink_component(self._root, parent):
-            return None
-        resolved = parent.resolve(strict=True)
-        if not resolved.is_relative_to(self._vault) or not resolved.is_relative_to(
-            self._root
-        ):
-            raise ObsidianValidationError(
-                "PATH_SECURITY_VIOLATION: managed note escaped the vault root"
-            )
-        return resolved
+        return candidate, stat
 
 
 def validate_discovered_note_path(
@@ -208,20 +195,6 @@ def validate_discovered_note_path(
         ObsidianValidationError: If the candidate is not a regular file under the root.
     """
     return DiscoveredNotePathValidator(vault_path, managed_root).validate(candidate)
-
-
-def _has_symlink_component(root: Path, candidate: Path) -> bool:
-    """Return whether any path component below the root is a symlink."""
-    try:
-        relative = candidate.relative_to(root)
-    except ValueError:
-        return True
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            return True
-    return False
 
 
 def safe_filename(title: str) -> str:

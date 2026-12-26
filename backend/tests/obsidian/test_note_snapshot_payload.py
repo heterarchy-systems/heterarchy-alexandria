@@ -7,6 +7,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 import anyio
 import pytest
@@ -251,13 +252,25 @@ def test_overlapping_id_scans_reuse_parsing_but_rediscover_new_files(
                 new = _write_source(
                     tmp_path, "Alexandria/B.md", fmt.format("new"), "new"
                 )
+                os.utime(new, (1_000_000_000, 1_000_000_000))
                 cold.cancel()
+                missing = group.create_task(first.source_snapshot(10, "absent-a"))
+                also_missing = group.create_task(other.source_snapshot(10, "absent-b"))
                 queued = group.create_task(other.source_snapshot(10, "new"))
                 await anyio.wait_all_tasks_blocked()
             finally:
                 release.set()
         assert cold.cancelled()
+        for check in (missing.result(), also_missing.result()):
+            assert check.complete and check.scanned_paths == 2 and not check.notes
         assert [note.note_id for note in queued.result().notes] == ["new"]
-        assert parses == [old, new]
+        assert parses == [old, new, new]
 
-    anyio.run(scenario)
+    with patch.object(
+        obsidian_vault_inventory_service,
+        "scan_managed_markdown_paths",
+        wraps=obsidian_vault_inventory_service.scan_managed_markdown_paths,
+    ) as scans:
+        anyio.run(scenario)
+    # The cold scan, one complete scan for both waiters, then the matching body.
+    assert scans.call_count == 3

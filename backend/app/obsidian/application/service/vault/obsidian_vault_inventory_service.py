@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pickle
 import time
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from app.obsidian.infrastructure.markdown.paths import (
     scan_managed_markdown_paths,
 )
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
+    ObsidianVaultConfig,
     ObsidianVaultConfigStore,
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianValidationError
@@ -47,11 +49,22 @@ type _CachedSource = tuple[_StatSignature, str | None, bytes | None]
 _RACY_WRITE_MARGIN_NS = 2_000_000_000
 
 
+@dataclass(frozen=True, slots=True)
+class _EmptyScan:
+    """Evidence available only to readers already waiting when discovery began."""
+
+    started_ns: int
+    config: ObsidianVaultConfig
+    limits: tuple[int, int, int, int, int]
+    result: ObsidianVaultSourceSnapshot
+
+
 class _ScanState:
     """Share parsed files per event loop, rechecking disk for each admitted scan."""
 
     def __init__(self) -> None:
         self.lock = anyio.Lock()
+        self.empty: _EmptyScan | None = None
         self.payloads: dict[tuple[Path, Path], _CachedSource] = {}
 
 
@@ -76,6 +89,7 @@ class ObsidianVaultInventoryService:
     ) -> ObsidianVaultSourceSnapshot:
         """Read a bounded source snapshot without touching the rebuildable index.
 
+        Waiting ID lookups may share a complete scan started after they arrived.
         A note_id limits returned bodies but never skips discovery or error checks.
         A snapshot that exceeds ``max_notes`` or meets any source error is
         incomplete: callers must not infer uniqueness or absence from it.
@@ -91,11 +105,13 @@ class ObsidianVaultInventoryService:
         if state is None:
             state = _ScanState()
             _scan_state.set(state)
+        requested_ns = time.monotonic_ns()
         async with state.lock:
             return await run_critical_sync(
                 partial(
                     _source_snapshot_sync,
                     state=state,
+                    requested_ns=requested_ns,
                     config_store=self._vault_config_store,
                     max_notes=max_notes,
                     note_id=note_id,
@@ -109,6 +125,7 @@ class ObsidianVaultInventoryService:
 
 def _source_snapshot_sync(
     state: _ScanState,
+    requested_ns: int,
     config_store: ObsidianVaultConfigStore,
     max_notes: int,
     max_entries: int,
@@ -118,7 +135,20 @@ def _source_snapshot_sync(
     note_id: str | None = None,
 ) -> ObsidianVaultSourceSnapshot:
     """Discover and parse one bounded source snapshot in one worker."""
+    started_ns = time.monotonic_ns()
     config = config_store.current()
+    limits = (max_notes, max_entries, max_total_bytes, max_file_bytes, max_errors)
+    empty = state.empty
+    if (
+        note_id is not None
+        and empty is not None
+        and requested_ns < empty.started_ns
+        and config == empty.config
+        and limits == empty.limits
+        and all(identity != note_id for _, identity, _ in state.payloads.values())
+    ):
+        return empty.result
+    state.empty = None
     vault_path = config.vault_path
     root = resolve_note_path(
         vault_path=vault_path, relative_path=config.alexandria_root
@@ -200,7 +230,7 @@ def _source_snapshot_sync(
         if selected and payload is not None:
             notes.append(payload)
     state.payloads = current
-    return ObsidianVaultSourceSnapshot(
+    result = ObsidianVaultSourceSnapshot(
         notes=tuple(notes),
         complete=scan.complete and not errors,
         scanned_paths=len(bounded_paths),
@@ -208,6 +238,15 @@ def _source_snapshot_sync(
         entries_seen=scan.entries_seen,
         total_bytes=total_bytes,
     )
+    # Recently written files are not cached, so their IDs cannot prove absence.
+    if (
+        note_id is not None
+        and result.complete
+        and not notes
+        and len(current) == result.scanned_paths
+    ):
+        state.empty = _EmptyScan(started_ns, config, limits, result)
+    return result
 
 
 def _source_validation_error_code(error: ObsidianValidationError) -> str:
