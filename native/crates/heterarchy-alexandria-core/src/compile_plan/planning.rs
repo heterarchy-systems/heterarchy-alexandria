@@ -181,15 +181,18 @@ fn build_edge_plans(
         .collect();
     let mut edges = Vec::with_capacity(document.edges.len());
     for edge in &document.edges {
-        let (resolution, target_note_id) =
-            match links.resolve(edge.target_note_id.as_deref(), &edge.target_path) {
-                TargetResolution::Resolved(note) => (
-                    CompileEdgeResolution::Resolved,
-                    Some(note.note_id.to_owned()),
-                ),
-                TargetResolution::Ambiguous => (CompileEdgeResolution::Ambiguous, None),
-                TargetResolution::Missing => (CompileEdgeResolution::Missing, None),
-            };
+        let (resolution, target_note_id) = match links.resolve(
+            &document.note_id,
+            edge.target_note_id.as_deref(),
+            &edge.target_path,
+        ) {
+            TargetResolution::Resolved(note) => (
+                CompileEdgeResolution::Resolved,
+                Some(note.note_id.to_owned()),
+            ),
+            TargetResolution::Ambiguous => (CompileEdgeResolution::Ambiguous, None),
+            TargetResolution::Missing => (CompileEdgeResolution::Missing, None),
+        };
         if resolution != CompileEdgeResolution::Resolved {
             diagnostics.push(CompileDiagnostic {
                 relative_path: document.relative_path.clone(),

@@ -262,12 +262,15 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert version == _expected_head() == "202612261200_editions"
+    assert version == _expected_head() == "202612270100_recall_fields"
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
     }
     assert recall_cols == {
+        "recall_visibility": "ALWAYS",
+        "recall_is_daily": "ALWAYS",
+        "recall_created_at": "ALWAYS",
         "recall_status": "ALWAYS",
         "recall_scope": "ALWAYS",
         "recall_project": "ALWAYS",

@@ -306,7 +306,7 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
 
 
 def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
-    """Vector candidate hydration must use one rank query and two bulk loads."""
+    """Rank and load vector evidence from a single PostgreSQL snapshot."""
 
     async def scenario() -> tuple[int, int]:
         async with _temporary_database(
@@ -392,7 +392,7 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
 
     statement_count, match_count = anyio.run(scenario)
 
-    assert statement_count <= 2
+    assert statement_count == 1
     assert match_count == 5
 
 

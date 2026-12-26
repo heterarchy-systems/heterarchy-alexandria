@@ -5,14 +5,16 @@ from __future__ import annotations
 from collections.abc import Awaitable
 
 import anyio
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from mcp.shared.inbound import CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY
 from mcp_types import Tool
 from tests.config_test_data import application_container
 from tests.mcp.client_helpers import make_mcp_client as _client
 
-from app.main import app as default_app
-from app.main import create_app
+from app.main import app as default_app, create_app
+from app.mcp_server.http_mount import mcp_streamable_http_lifespan
 from app.mcp_server.server_runtime import (
     DEFAULT_MCP_TRANSPORT_HOST,
     build_mcp_server,
@@ -209,6 +211,63 @@ def test_fastapi_app_accepts_tunnel_host_for_streamable_http_mcp() -> None:
 
     assert response.status_code == 200
     assert response.json()["result"]["serverInfo"]["name"] == "heterarchy-alexandria"
+
+
+def test_shutdown_finishes_mcp_listens_and_prevents_late_subscriptions() -> None:
+    """A long-lived HTTP POST must finish before ASGI shutdown can start."""
+
+    async def scenario() -> None:
+        backend, _ = _client()
+        async with mcp_streamable_http_lifespan(
+            gateway=HttpMcpBackendGateway(backend),
+            local_oauth_runtime=None,
+            transport_host=DEFAULT_MCP_TRANSPORT_HOST,
+        ) as (app, drain):
+
+            async def transport(scope, receive, send):
+                async def on_frame(message):
+                    await send(message)
+                    if b"notifications/subscriptions/acknowledged" in message.get(
+                        "body", b""
+                    ):
+                        drain()
+
+                await app(scope, receive, on_frame)
+
+            version = "2026-07-28"
+            method = "subscriptions/listen"
+            headers = {
+                "accept": "application/json, text/event-stream",
+                "mcp-method": method,
+                "mcp-protocol-version": version,
+            }
+            params = {
+                "_meta": {
+                    PROTOCOL_VERSION_META_KEY: version,
+                    CLIENT_CAPABILITIES_META_KEY: {},
+                },
+                "notifications": {"toolsListChanged": True},
+            }
+            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=transport),
+                base_url="http://localhost",
+                headers=headers,
+            ) as client:
+                with anyio.fail_after(5):
+                    first = await client.post("/mcp", json=request)
+                    late = await client.post("/mcp", json=request)
+            assert first.status_code == 200
+            frames = [
+                loads_json(line[6:])
+                for line in first.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert frames[0]["method"] == "notifications/subscriptions/acknowledged"
+            assert "result" in frames[-1]
+            assert "error" in late.json()
+
+    anyio.run(scenario)
 
 
 def test_mcp_v2_transport_security_allows_tunnel_host() -> None:

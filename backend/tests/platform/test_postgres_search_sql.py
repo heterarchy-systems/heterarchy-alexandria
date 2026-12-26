@@ -109,4 +109,5 @@ def test_postgres_recall_filters_use_stored_recall_columns_without_json_parsing(
     assert "obsidian_files.recall_scope" in lowered
     assert "obsidian_files.recall_project" in lowered
     assert "obsidian_files.recall_workspace_id" in lowered
+    assert "obsidian_files.recall_visibility" in lowered
     assert "json_extract_path_text" not in lowered

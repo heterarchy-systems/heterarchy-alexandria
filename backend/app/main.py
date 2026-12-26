@@ -74,6 +74,7 @@ from app.platform.health_router import install_health_routes
 from app.platform.lifecycle.lifecycle_enums import LifecycleStatus
 from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.platform.lifecycle.state import LifecycleState
+from app.platform.lifecycle.termination_signal import stop_on_termination_signal
 from app.platform.logging.formatter.config import configure_logging
 from app.platform.middleware.database_session import install_database_session_middleware
 from app.platform.middleware.public_surface_access import (
@@ -333,25 +334,34 @@ def create_app(container: ApplicationContainer) -> FastAPI:
                 container=container,
                 database=database,
             )
+            stop_event = asyncio.Event()
             async with (
                 mcp_streamable_http_lifespan(
                     gateway=mcp_gateway,
                     transport_host=mcp_config.mcp_transport_host,
                     local_oauth_runtime=local_oauth_runtime,
-                ) as mcp_app,
+                ) as (mcp_app, close_subscriptions),
                 maintenance_worker_lifespan(
+                    stop_event=stop_event,
                     config=container.maintenance_queue_config(),
                     database=database,
                     container=container,
                     queue_state=maintenance_queue_state,
                 ),
             ):
-                mcp_mount.set_app(mcp_app)
-                try:
-                    yield
-                finally:
+
+                def begin_drain() -> None:
                     lifecycle.mark_stopping()
-                    mcp_mount.set_app(None)
+                    stop_event.set()
+                    close_subscriptions()
+
+                with stop_on_termination_signal(begin_drain):
+                    mcp_mount.set_app(mcp_app)
+                    try:
+                        yield
+                    finally:
+                        begin_drain()
+                        mcp_mount.set_app(None)
         finally:
             lifecycle.mark_stopping()
             app.state.local_mcp_oauth_runtime = None

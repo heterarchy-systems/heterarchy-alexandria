@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
+from mcp.server.context import ServerRequestContext
+from mcp.server.subscriptions import ListenHandler
+from mcp_types import INTERNAL_ERROR, ErrorData, SubscriptionsListenRequestParams
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.mcp_server.http_auth_gate import McpHttpAuthGate
@@ -66,7 +69,7 @@ async def mcp_streamable_http_lifespan(
     gateway: McpBackendGateway,
     local_oauth_runtime: LocalMcpOAuthRuntime | None,
     transport_host: str,
-) -> AsyncGenerator[ASGIApp]:
+) -> AsyncGenerator[tuple[ASGIApp, Callable[[], None]]]:
     """Run one restart-safe FastMCP Streamable HTTP app lifespan."""
     server = build_mcp_server(
         gateway=gateway,
@@ -78,8 +81,28 @@ async def mcp_streamable_http_lifespan(
         transport_security=mcp_transport_security(transport_host),
         host=transport_host,
     )
-    async with server.session_manager.run():
-        yield mcp_app
+    manager = server.session_manager
+    entry = manager.app.get_request_handler("subscriptions/listen")
+
+    def close_subscriptions() -> None:
+        # An already accepted request can finish reading its body after SIGTERM.
+        if entry is not None and isinstance(entry.handler, ListenHandler):
+            manager.app.add_request_handler(
+                method="subscriptions/listen",
+                params_type=SubscriptionsListenRequestParams,
+                handler=_decline_subscription,
+            )
+            entry.handler.close()
+
+    async with manager.run():
+        yield mcp_app, close_subscriptions
+
+
+async def _decline_subscription(
+    _ctx: ServerRequestContext, _params: SubscriptionsListenRequestParams
+) -> ErrorData:
+    """Prevent a late subscription from reopening the drain."""
+    return ErrorData(code=INTERNAL_ERROR, message="Server is shutting down")
 
 
 def _is_public_mcp_request(scope: Scope) -> bool:
