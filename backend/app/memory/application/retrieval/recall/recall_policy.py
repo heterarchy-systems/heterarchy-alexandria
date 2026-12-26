@@ -78,6 +78,14 @@ def _is_summary_match(item: RecallMatch) -> bool:
     )
 
 
+def _lexical_evidence(match: ContextSearchMatch) -> bool:
+    return (
+        not match.partial_fts
+        and match.fts_score is not None
+        and match.fts_score >= FTS_GATE_THRESHOLD
+    )
+
+
 def _is_gate_confident(item: RecallMatch) -> bool:
     """Return whether one original-source match clears the calibrated gate."""
     provenance = item.provenance
@@ -87,7 +95,7 @@ def _is_gate_confident(item: RecallMatch) -> bool:
         return False
     if item.match.title_match:
         return item.match.score == 1.0
-    if provenance.fts_score is not None and provenance.fts_score >= FTS_GATE_THRESHOLD:
+    if _lexical_evidence(item.match):
         return True
     return (
         provenance.vector_score is not None
@@ -123,7 +131,7 @@ def _ambiguity(originals: Sequence[RecallMatch]) -> str | None:
             if any(e != edition and d != digest for e, d in versions):
                 return "Multiple source editions contain differing content. Specify the original edition."
             versions.add((edition, digest))
-        if match.fts_score is not None and match.fts_score >= FTS_GATE_THRESHOLD:
+        if _lexical_evidence(match):
             lexical = True
         if lexical or match.vector_score is None:
             continue
@@ -404,9 +412,13 @@ class RecallMatchPolicy:
             warning = _ambiguity(originals)
             if warning:
                 return RecallConfidence(matched=False, warning=warning)
-        return RecallConfidence(
-            matched=any(_is_gate_confident(item) for item in visible)
-        )
+        matched = any(_is_gate_confident(item) for item in visible)
+        if not matched and any(item.match.partial_fts for item in visible):
+            return RecallConfidence(
+                matched=False,
+                warning="Only part of the query matched. Verify the source before relying on it.",
+            )
+        return RecallConfidence(matched=matched)
 
     @staticmethod
     def match_confidence(match: ContextSearchMatch, *, exact: bool) -> float:
@@ -417,6 +429,8 @@ class RecallMatchPolicy:
         """
         if exact:
             return 1.0
+        if match.partial_fts:
+            return min(max(match.vector_score or 0.0, 0.0), 1.0)
         evidence_scores = tuple(
             min(max(value, 0.0), 1.0)
             for value in (

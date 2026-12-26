@@ -15,6 +15,9 @@ from app.memory.application.contexts.records.context_service_ports import (
 from app.memory.application.retrieval.obsidian_exact_selector_resolver import (
     retained_source_match,
 )
+from app.memory.application.retrieval.planning.context_query_planning import (
+    is_partial_fts_query,
+)
 from app.memory.application.retrieval.temporal.memory_temporal_recall_policy import (
     include_temporal_match,
     revision_known_at,
@@ -146,7 +149,7 @@ class MemoryTemporalRecallService:
             if editions:
                 truncated |= len(editions) > search_limit
                 prior = await anyio.to_thread.run_sync(
-                    _revision_matches, editions, titles
+                    _revision_matches, editions, titles, query
                 )
                 historical = await self.apply_view(
                     replace(pack, matches=prior, warnings=()), expanded
@@ -297,12 +300,14 @@ def _rank_editions(
 
 
 def _revision_matches(
-    editions: tuple[tuple[ObsidianNote, float], ...], titles: bool
+    editions: tuple[tuple[ObsidianNote, float], ...], titles: bool, query: str
 ) -> tuple[ContextSearchMatch, ...]:
     """Hydrate retained text off-loop without borrowing the current note's chunk or embedding."""
+    partial = not titles and is_partial_fts_query(query, query)
     return tuple(
         replace(
             retained_source_match(note),
+            partial_fts=partial,
             score=1.0 if titles else score,
             title_match=titles,
             fts_score=None if titles else score,

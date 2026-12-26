@@ -18,7 +18,6 @@ from app.memory.domain.contracts.context_recall_contracts import ContextRecallFi
 from app.memory.domain.entities.context_read_models import (
     ContextChunkRecord,
     ContextRecord,
-    ContextSearchMatch,
 )
 from app.memory.domain.event_enum.context_enums import (
     ContextRecallLifecycleStatus,
@@ -73,28 +72,6 @@ def is_recall_visible(
     if note.relative_path.startswith(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES):
         return False
     return "/_Ops/" not in note.relative_path
-
-
-def match_from_obsidian_rows(
-    note: ObsidianFileORM,
-    chunk: ObsidianChunkORM,
-    context: ContextRecord,
-    score: float,
-    fts_score: float | None,
-    vector_score: float | None,
-    why_retrieved: str,
-) -> ContextSearchMatch:
-    """Build a context match from Obsidian rows."""
-    chunk_record = chunk_record_from_obsidian_row(chunk, title=note.title)
-    return ContextSearchMatch(
-        context=context,
-        chunk=chunk_record,
-        score=score,
-        fts_score=fts_score,
-        vector_score=vector_score,
-        why_retrieved=why_retrieved,
-        graph_score=None,
-    )
 
 
 def obsidian_file_metadata_load_only() -> ORMOption:

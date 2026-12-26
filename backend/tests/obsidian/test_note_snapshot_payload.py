@@ -186,20 +186,24 @@ def test_source_snapshot_cache_never_outlives_a_rewrite_or_leaks_caller_mutation
         counting_parse,
     )
 
-    def snapshot():
+    def snapshot(note_id: str | None = None, max_bytes: int = 10_000):
         return obsidian_vault_inventory_service._source_snapshot_sync(
+            note_id=note_id,
             vault_path=tmp_path,
             alexandria_root="Alexandria",
             max_notes=10,
             max_entries=100,
-            max_total_bytes=10_000,
+            max_total_bytes=max_bytes,
             max_file_bytes=10_000,
             max_errors=5,
         )
 
-    first = snapshot()
+    missing = snapshot("not-here")
+    assert missing.complete and not missing.notes and missing.scanned_paths == 1
+    first = snapshot("job-cache")
     first.notes[0].frontmatter["id"] = "mutated-by-caller"
     replayed = snapshot()
+    assert not snapshot("not-here", max_bytes=1).complete
     path.write_text(f"---\n{frontmatter}---\n\nother\n", encoding="utf-8")
     rewritten = snapshot()
     fresh_again = snapshot()
@@ -207,7 +211,6 @@ def test_source_snapshot_cache_never_outlives_a_rewrite_or_leaks_caller_mutation
     assert replayed.notes[0].frontmatter["id"] == "job-cache"
     assert "first" in replayed.notes[0].body
     assert "other" in rewritten.notes[0].body
-    # One parse for the aged file, none for its replay, then one per scan while
-    # the rewrite is too recent to be trusted.
-    assert len(parses) == 3
+    # One ID scan and a fresh payload for the requested ID. The full replay is cached.
+    assert len(parses) == 4
     assert fresh_again.complete is True

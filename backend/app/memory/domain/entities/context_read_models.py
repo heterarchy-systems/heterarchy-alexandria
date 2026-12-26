@@ -105,6 +105,7 @@ class ContextSearchMatch:
     graph_score: float | None
     graph_evidence: tuple[ContextGraphEvidence, ...] = field(default_factory=tuple)
     title_match: bool = False
+    partial_fts: bool = False
 
     def __post_init__(self) -> None:
         """Normalize graph evidence to an immutable tuple."""

@@ -233,6 +233,7 @@ def _materialize_fusion_row(
         chunk=representative.chunk,
         score=_finite_score(score),
         fts_score=fts_score,
+        partial_fts=fts_index is not None and fts_matches[fts_index].partial_fts,
         vector_score=vector_score,
         why_retrieved=why_retrieved,
         graph_score=None,

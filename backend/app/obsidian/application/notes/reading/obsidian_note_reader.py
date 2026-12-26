@@ -102,7 +102,7 @@ class ObsidianNoteReader(ObsidianReadPort):
         self,
         repository: IObsidianIndexNoteRepository,
         vault_config_store: ObsidianVaultConfigStore,
-        source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
+        source_snapshot: Callable[[int, str], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
     ) -> None:
         """Create a reader with one source-snapshot owner."""
@@ -316,7 +316,7 @@ class ObsidianNoteReader(ObsidianReadPort):
         metadata_unavailable: bool,
     ) -> ObsidianNote:
         """Resolve an exact id from one complete bounded source snapshot."""
-        snapshot = await self._source_snapshot(self._source_scan_limit)
+        snapshot = await self._source_snapshot(self._source_scan_limit, note_id)
         if not snapshot.complete or snapshot.errors:
             raise ObsidianValidationError(
                 "SOURCE_SCAN_INCOMPLETE: cannot prove requested note id is absent or unique"

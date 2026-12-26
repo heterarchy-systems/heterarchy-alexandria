@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import anyio
@@ -73,7 +74,8 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion(
                 vault_path,
                 note_id="recall_primary",
                 title="Current architecture decision",
-                body="# Current architecture\n\nsemantic-target evidence.",
+                body="# Current architecture\n\nsemantic-target evidence. "
+                + "architecture decision " * 6,
                 project="alexandria",
                 scope=ContextScope.PROJECT,
                 kind=ContextKind.RESEARCH,
@@ -111,6 +113,37 @@ def test_real_postgres_semantic_fallback_and_related_project_expansion(
             await session.commit()
 
             service = _recall_service(context_service.retrieval)
+            lexical = build(
+                RecallRequest,
+                query="architecture decision",
+                project="alexandria",
+                strategy=RagStrategy.FTS_ONLY,
+                include_scopes=(ContextScope.PROJECT,),
+                scope_mode=RecallScopeMode.STRICT,
+            )
+            direct = await service.recall(lexical)
+            assert direct.outcome is RecallOutcome.MATCHED
+            # Neither fallback windows nor SQL token limits can certify omitted terms.
+            for probe in (
+                replace(
+                    lexical, query="distractor nebula architecture decision satellite"
+                ),
+                replace(
+                    lexical,
+                    query="distractor nebula architecture decision satellite",
+                    strategy=RagStrategy.HYBRID,
+                ),
+                replace(
+                    lexical, query="architecture decision " * 16 + "nonexistenttarget"
+                ),
+            ):
+                partial = await service.recall(probe)
+                assert [m.match.context.id for m in partial.matches] == [primary]
+                assert (
+                    partial.matches[0].match.fts_score
+                    == direct.matches[0].match.fts_score
+                )
+                assert partial.outcome is RecallOutcome.NO_CONFIDENT_MATCH
             primary_result = await service.recall(
                 build(
                     RecallRequest,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, replace
 from typing import cast
 
 import anyio
@@ -13,6 +12,7 @@ from tests.memory.noop_collaborators import (
     NoopGraphCandidateExpansionProvider,
     NoopGraphSignalProvider,
     NoopSiblingChunkReader,
+    make_context_match,
     noop_session_rollback,
 )
 
@@ -47,27 +47,6 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class _FakeContext:
-    id: str
-
-
-@dataclass(frozen=True, slots=True)
-class _FakeChunk:
-    id: str
-
-
-@dataclass(frozen=True, slots=True)
-class _FakeMatch:
-    context: _FakeContext
-    chunk: _FakeChunk
-    score: float
-    fts_score: float | None = 1.0
-    vector_score: float | None = None
-    graph_score: float | None = None
-    why_retrieved: str = "test"
-
-
 class _RecordingFtsSource:
     def __init__(self, responses: dict[str, list[ContextSearchMatch]]) -> None:
         self.queries: list[str] = []
@@ -90,17 +69,6 @@ class _FailingEmbeddingService:
 
     async def recall_health(self) -> None:
         raise AssertionError("FTS_ONLY must not probe vector dependency health")
-
-
-def _match(context_id: str, score: float = 1.0) -> ContextSearchMatch:
-    return cast(
-        ContextSearchMatch,
-        _FakeMatch(
-            context=_FakeContext(id=context_id),
-            chunk=_FakeChunk(id=f"chunk-{context_id}"),
-            score=score,
-        ),
-    )
 
 
 def _recall(query: str) -> ContextFtsRecall:
@@ -172,7 +140,7 @@ def test_fts_only_search_skips_vector_health_probe() -> None:
 def test_fts_original_match_stops_before_broader_fallbacks() -> None:
     """A non-empty original lexical query should not execute broader variants."""
     query = "검색 품질 개선을 위해서 뭐가 있을까요?"
-    source = _RecordingFtsSource({query: [_match("original")]})
+    source = _RecordingFtsSource({query: [make_context_match("original")]})
 
     matches = anyio.run(
         _lane_executor(source).retrieve,
@@ -190,7 +158,7 @@ def test_fts_empty_original_uses_first_nonempty_focused_fallback() -> None:
     """Focused lexical variants should execute in one batched source call."""
     query = "검색 품질 개선을 위해서 뭐가 있을까요?"
     focused = "검색 품질"
-    source = _RecordingFtsSource({focused: [_match("focused")]})
+    source = _RecordingFtsSource({focused: [make_context_match("focused")]})
 
     matches = anyio.run(
         _lane_executor(source).retrieve,
@@ -239,7 +207,7 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
                     lambda: embed_started.wait(timeout=3.0)
                 )
                 fts_observed_embed.set()
-                return [_match("fts-hit", score=0.9)]
+                return [make_context_match("fts-hit", score=0.9)]
             finally:
                 self.in_sql = False
 
@@ -253,8 +221,8 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
             try:
                 self.vector_calls += 1
                 return [
-                    replace(
-                        _match("vec-hit", score=0.8), fts_score=None, vector_score=0.8
+                    make_context_match(
+                        "vec-hit", score=0.8, set_fts_score=True, vector_score=0.8
                     )
                 ]
             finally:

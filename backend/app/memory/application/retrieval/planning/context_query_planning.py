@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Final
 
-from app.shared.search.retrieval_query_variants import focused_query_variants
+from app.shared.search.retrieval_query_variants import (
+    bounded_fts_tokens,
+    focused_query_variants,
+    focused_tokens,
+)
 
 MAX_CONTEXT_QUERY_VARIANTS: Final[int] = 16
 CONTEXT_QUERY_STOP_TOKENS: Final[frozenset[str]] = frozenset(
@@ -29,6 +33,13 @@ CONTEXT_QUERY_STOP_TOKENS: Final[frozenset[str]] = frozenset(
         "해주세요",
     }
 )
+
+
+def is_partial_fts_query(original: str, matched: str) -> bool:
+    """Ignore punctuation and stop words, but distinguish a narrower topic window."""
+    return not set(focused_tokens(original, CONTEXT_QUERY_STOP_TOKENS)).issubset(
+        bounded_fts_tokens(matched)
+    )
 
 
 def context_query_variants(query: str) -> tuple[str, ...]:

@@ -66,7 +66,7 @@ class ObsidianNoteService(ObsidianSearchPort):
         reindex: Callable[[], Awaitable[ObsidianReindexResult]],
         mark_context_superseded: ObsidianNoteSupersedeHook,
         index_maintenance_coordinator: IndexMaintenanceCoordinator,
-        source_snapshot: Callable[[int], Awaitable[ObsidianVaultSourceSnapshot]],
+        source_snapshot: Callable[[int, str], Awaitable[ObsidianVaultSourceSnapshot]],
         source_scan_limit: int,
         on_chunks_mutated: Callable[[], Awaitable[None]],
     ) -> None:
