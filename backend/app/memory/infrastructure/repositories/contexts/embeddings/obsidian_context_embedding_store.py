@@ -69,22 +69,6 @@ def _missing_embedding_condition() -> ColumnElement[bool]:
     )
 
 
-def _stale_embedding_condition(
-    fingerprint_key: str,
-) -> ColumnElement[bool]:
-    """Return the single stale-embedding predicate for indexed Obsidian chunks.
-
-    Returns:
-        SQL predicate matching chunks missing or mismatched with the active fingerprint.
-    """
-    return or_(
-        _missing_embedding_condition(),
-        # Range comparisons can use the active fingerprint B-tree on either side.
-        ObsidianChunkORM.embedding_fingerprint_key < fingerprint_key,
-        ObsidianChunkORM.embedding_fingerprint_key > fingerprint_key,
-    )
-
-
 def _fingerprint_branch(
     condition: ColumnElement[bool],
 ) -> Select[str]:
@@ -123,7 +107,6 @@ class ObsidianContextEmbeddingStore:
 
         chunk = ObsidianChunkORM
         file = ObsidianFileORM
-        # Rank narrow rows before fetching the text of the selected batch.
         priority = (
             case((_current_embedding_condition(fingerprint_key), 1), else_=0)
             if force
@@ -140,17 +123,30 @@ class ObsidianContextEmbeddingStore:
             .join(file, file.note_id == chunk.note_id)
             .where(*_default_recall_visibility_conditions(), chunk.token_count > 0)
         )
-        if not force:
-            candidates = candidates.where(_stale_embedding_condition(fingerprint_key))
-        ranked = (
-            candidates.order_by(
-                "priority",
-                chunk.embedding_indexed_at.asc().nulls_first(),
-                chunk.created_at,
-            )
-            .limit(limit)
-            .subquery()
+        # Rank by the same total order on both sides of the limit.
+        order = (
+            chunk.embedding_indexed_at.asc().nulls_first(),
+            chunk.created_at,
+            chunk.id,
         )
+        if force:
+            ranked = candidates.order_by("priority", *order).limit(limit).subquery()
+        else:
+            # Separate missing rows from model changes so each can use its own index.
+            missing = candidates.where(_missing_embedding_condition())
+            key = chunk.embedding_fingerprint_key
+            old = candidates.where(
+                chunk.embedding.is_not(None),
+                or_(key < fingerprint_key, key > fingerprint_key),
+            )
+            ranked = (
+                missing.order_by(*order)
+                .limit(limit)
+                .union_all(old.order_by(*order).limit(limit))
+                .order_by(*order)
+                .limit(limit)
+                .subquery()
+            )
         statement = (
             select(chunk, ranked.c.title)
             .join(ranked, ranked.c.id == chunk.id)
@@ -159,6 +155,7 @@ class ObsidianContextEmbeddingStore:
                 ranked.c.priority,
                 ranked.c.embedding_indexed_at.asc().nulls_first(),
                 ranked.c.created_at,
+                ranked.c.id,
             )
         )
         rows = await self._session.execute(statement)

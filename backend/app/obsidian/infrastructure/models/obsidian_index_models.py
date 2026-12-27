@@ -323,7 +323,10 @@ class ObsidianChunkORM(Base):
         ),
         Index(
             "ix_obsidian_chunks_pending",
-            "note_id",
+            embedding_indexed_at.asc().nulls_first(),
+            "created_at",
+            "id",
+            postgresql_include=["note_id"],
             postgresql_where=sql_text(
                 "token_count > 0 AND (embedding IS NULL OR embedding_fingerprint_key IS NULL)"
             ),

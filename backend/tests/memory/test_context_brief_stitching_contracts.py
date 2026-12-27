@@ -1091,4 +1091,17 @@ def test_embedding_health_and_reindex_agree_on_incomplete_or_incompatible_vector
                 extra.embedding_fingerprint_key = other
                 await check(RagHealthState.REINDEX_REQUIRED, 1, 1, 1)
 
+            # A missing vector with an old fingerprint must not take two slots.
+            chunk.embedding_fingerprint_key = "fp-aaa"
+            chunk.created_at = NOW
+            await check(RagHealthState.REINDEX_REQUIRED, 0, 1, 2)
+            expected_ids = [
+                f"obsidian-chunk:{raw}" for raw in sorted((chunk.id, extra.id))
+            ]
+            for force in (False, True):
+                selected = await store.chunks_missing_embeddings(
+                    fp, limit=2, force=force
+                )
+                assert [item.id for item in selected] == expected_ids
+
     anyio.run(scenario)
