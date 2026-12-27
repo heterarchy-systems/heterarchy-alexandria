@@ -69,7 +69,7 @@ class OperationalRagSnapshot:
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class OperationalReadinessSnapshot:
     """Read-only operational readiness snapshot."""
 
@@ -84,9 +84,3 @@ class OperationalReadinessSnapshot:
     blockers: tuple[str, ...]
     next_actions: tuple[str, ...]
     graph: OperationalGraphSnapshot
-
-    def __post_init__(self) -> None:
-        """Normalize readiness findings and actions to immutable values."""
-        self.warnings = tuple(self.warnings)
-        self.blockers = tuple(self.blockers)
-        self.next_actions = tuple(self.next_actions)

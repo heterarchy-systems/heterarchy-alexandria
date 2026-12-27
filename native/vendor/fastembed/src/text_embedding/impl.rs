@@ -170,9 +170,8 @@ impl TextEmbedding {
         }
 
         for initializer in initializers {
-            let (name, value) = initializer.into_registration();
-            session_builder = session_builder
-                .with_external_initializer(name, value)
+            session_builder = initializer
+                .register(session_builder)
                 .map_err(builder_error)?;
         }
 

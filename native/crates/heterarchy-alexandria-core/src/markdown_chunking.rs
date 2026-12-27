@@ -308,31 +308,45 @@ fn chunk_document(
 struct IndexedText<'text> {
     text: &'text str,
     characters: Vec<char>,
-    byte_offsets: Vec<usize>,
+    byte_offsets: Option<Vec<usize>>,
 }
 
 impl<'text> IndexedText<'text> {
     fn new(text: &'text str) -> Self {
-        let mut characters = Vec::with_capacity(text.len());
-        let mut byte_offsets = Vec::with_capacity(text.len().saturating_add(1));
-        for (byte_offset, character) in text.char_indices() {
-            byte_offsets.push(byte_offset);
+        if text.is_ascii() {
+            return Self {
+                text,
+                characters: text.bytes().map(char::from).collect(),
+                byte_offsets: None,
+            };
+        }
+        let count = text.chars().count();
+        let mut characters = Vec::with_capacity(count);
+        let mut offsets = Vec::with_capacity(count.saturating_add(1));
+        for (offset, character) in text.char_indices() {
+            offsets.push(offset);
             characters.push(character);
         }
-        byte_offsets.push(text.len());
+        offsets.push(text.len());
         Self {
             text,
             characters,
-            byte_offsets,
+            byte_offsets: Some(offsets),
         }
     }
 
     fn byte_offset(&self, char_offset: usize) -> usize {
-        self.byte_offsets[char_offset]
+        self.byte_offsets
+            .as_ref()
+            .map_or(char_offset, |byte_offsets| byte_offsets[char_offset])
     }
 
     fn byte_to_char(&self, byte_offset: usize) -> Result<usize, ChunkBatchError> {
-        self.byte_offsets.binary_search(&byte_offset).map_err(|_| {
+        let char_offset = match &self.byte_offsets {
+            Some(byte_offsets) => byte_offsets.binary_search(&byte_offset).ok(),
+            None => (byte_offset <= self.text.len()).then_some(byte_offset),
+        };
+        char_offset.ok_or_else(|| {
             ChunkBatchError::new(format!(
                 "regex returned a non-character-boundary byte offset: {byte_offset}"
             ))
@@ -347,37 +361,30 @@ impl<'text> IndexedText<'text> {
 #[derive(Debug)]
 struct SelectedSource<'text> {
     source_kind: ChunkSourceKind,
-    original: IndexedText<'text>,
-    normalized_char_start: usize,
-    normalized_char_end: usize,
+    normalized: IndexedText<'text>,
+    source_char_start: usize,
+    source_byte_start: usize,
 }
 
 impl<'text> SelectedSource<'text> {
     fn select(title: &'text str, content: &'text str) -> Self {
-        let content_index = IndexedText::new(content);
-        let content_bounds =
-            trimmed_bounds(&content_index.characters, 0, content_index.characters.len());
-        if content_bounds.0 < content_bounds.1 {
-            return Self {
-                source_kind: ChunkSourceKind::Content,
-                original: content_index,
-                normalized_char_start: content_bounds.0,
-                normalized_char_end: content_bounds.1,
-            };
-        }
-        let title_index = IndexedText::new(title);
-        let title_bounds = trimmed_bounds(&title_index.characters, 0, title_index.characters.len());
+        let content_start = content.trim_start_matches(is_python_whitespace);
+        let (source_kind, original, start) = if content_start.is_empty() {
+            (
+                ChunkSourceKind::TitleFallback,
+                title,
+                title.trim_start_matches(is_python_whitespace),
+            )
+        } else {
+            (ChunkSourceKind::Content, content, content_start)
+        };
+        let source_byte_start = original.len() - start.len();
         Self {
-            source_kind: ChunkSourceKind::TitleFallback,
-            original: title_index,
-            normalized_char_start: title_bounds.0,
-            normalized_char_end: title_bounds.1,
+            source_kind,
+            normalized: IndexedText::new(start.trim_end_matches(is_python_whitespace)),
+            source_char_start: original[..source_byte_start].chars().count(),
+            source_byte_start,
         }
-    }
-
-    fn normalized_text(&self) -> &str {
-        self.original
-            .slice(self.normalized_char_start, self.normalized_char_end)
     }
 }
 
@@ -402,18 +409,16 @@ fn split_selected_source(
     policy: ChunkPolicy,
     heading_pattern: &Regex,
 ) -> Result<Vec<ChunkRecord>, ChunkingFailure> {
-    let normalized_text = source.normalized_text();
-    let normalized = IndexedText::new(normalized_text);
-    let sections = sections_for_text(&normalized, title, heading_pattern).map_err(|error| {
-        ChunkingFailure {
+    let normalized = &source.normalized;
+    let sections =
+        sections_for_text(normalized, title, heading_pattern).map_err(|error| ChunkingFailure {
             code: ChunkingErrorCode::CapacityExceeded,
             message: error.to_string(),
             recoverable: false,
-        }
-    })?;
+        })?;
     let mut chunks = Vec::new();
     for section in sections {
-        split_section(source, &normalized, &section, policy, &mut chunks)?;
+        split_section(source, &section, policy, &mut chunks)?;
     }
     Ok(chunks)
 }
@@ -496,7 +501,6 @@ fn fallback_heading_path(title: &str) -> Vec<&str> {
 
 fn split_section(
     source: &SelectedSource<'_>,
-    normalized: &IndexedText<'_>,
     section: &Section<'_>,
     policy: ChunkPolicy,
     chunks: &mut Vec<ChunkRecord>,
@@ -504,6 +508,7 @@ fn split_section(
     if section.char_start >= section.char_end {
         return Ok(());
     }
+    let normalized = &source.normalized;
     let section_characters = &normalized.characters[section.char_start..section.char_end];
     let mut start = 0_usize;
     while start < section_characters.len() {
@@ -533,15 +538,21 @@ fn split_section(
                 .checked_add(trimmed_end)
                 .ok_or_else(chunk_range_failure)?;
             let source_char_start = source
-                .normalized_char_start
+                .source_char_start
                 .checked_add(normalized_char_start)
                 .ok_or_else(chunk_range_failure)?;
             let source_char_end = source
-                .normalized_char_start
+                .source_char_start
                 .checked_add(normalized_char_end)
                 .ok_or_else(chunk_range_failure)?;
-            let source_byte_start = source.original.byte_offset(source_char_start);
-            let source_byte_end = source.original.byte_offset(source_char_end);
+            let source_byte_start = source
+                .source_byte_start
+                .checked_add(normalized.byte_offset(normalized_char_start))
+                .ok_or_else(chunk_range_failure)?;
+            let source_byte_end = source
+                .source_byte_start
+                .checked_add(normalized.byte_offset(normalized_char_end))
+                .ok_or_else(chunk_range_failure)?;
             chunks.push(ChunkRecord {
                 chunk_index: chunks.len(),
                 heading: Some(section.heading.to_owned()),

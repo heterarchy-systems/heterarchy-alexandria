@@ -91,12 +91,7 @@ class OperationalReadinessService:
 
     async def snapshot(self) -> OperationalReadinessSnapshot:
         """Return current read-only operational readiness."""
-        cached = await self._readiness_cache.get()
-        if cached is not None:
-            return cached
-        snapshot = await self._build_snapshot()
-        await self._readiness_cache.set(snapshot)
-        return snapshot
+        return await self._readiness_cache.get_or_build(self._build_snapshot)
 
     async def _build_snapshot(self) -> OperationalReadinessSnapshot:
         """Probe authoritative dependencies and build one fresh snapshot."""

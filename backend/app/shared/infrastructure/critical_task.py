@@ -37,6 +37,13 @@ async def run_critical_sync[ResultT](operation: Callable[[], ResultT]) -> Result
         ),
         name="critical-sync-operation",
     )
+    return await wait_for_critical_task(worker_task)
+
+
+async def wait_for_critical_task[ResultT](
+    worker_task: asyncio.Task[ResultT],
+) -> ResultT:
+    """Drain an owned worker before propagating cancellation to its caller."""
     try:
         return await asyncio.shield(worker_task)
     except asyncio.CancelledError as cancellation:

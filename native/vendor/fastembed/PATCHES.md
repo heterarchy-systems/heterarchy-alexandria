@@ -1,49 +1,37 @@
-# FastEmbed 5.17.4 local model-lifetime patch
+# FastEmbed 5.17.4 local patch
 
-This is the existing, pinned FastEmbed dependency, not a new inference implementation.
-`UPSTREAM.json` records the verified crates.io archive checksum, upstream VCS metadata,
-and file hashes. The upstream license is retained in `LICENSE`.
+`UPSTREAM.json` records the archive checksum, upstream revision and hashes of
+the retained files. The license is in `LICENSE`. This text-only subset is
+selected by `[patch.crates-io]` and uses the workspace lockfile.
 
-Five files differ from the selected upstream files:
+- `Cargo.toml`, `src/init.rs`, `src/lib.rs` and `src/models/` restrict the
+  dependency and model surface to the retained text implementation.
+- `src/common.rs` configures padding and truncation on the owned tokenizer.
+- `src/text_embedding/` separates ONNX preparation from tokenizer loading.
+  The serialized model can be released before the tokenizer is decoded.
+  Inference is exposed only after the staged constructor consumes
+  `finish(tokenizer_files)`. The file-buffer constructor is unchanged.
 
-- `src/text_embedding/impl.rs` separates owned ONNX session preparation from
-  tokenizer initialization. Generic owned input is released after the ORT commit
-  returns. The existing user-defined constructor delegates to the same
-  implementation and preserves its external-initializer path.
-- `src/text_embedding/init.rs` defines the opaque pending session. `src/lib.rs`
-  reexports it. It exposes no inference until consuming `finish(tokenizer_files)`.
-- The same files add a caller-owned CPU FLOAT initializer whose checked,
-  initialized backing satisfies ORT's public registration precondition. The
-  staged constructor accepts these tensor values while preserving the existing
-  file-buffer constructor. `Cargo.toml` reuses the already-locked `zerocopy`
-  package for initialized allocation and safe byte access; no package/version
-  is added to the dependency set.
-- In `src/common.rs`, padding and truncation mutate the already-owned tokenizer
-  in place. The redundant `.clone()` of that configured tokenizer is removed.
-Weights, tokenizer, pooling, normalization and execution options remain unchanged.
-Alexandria's pure core validates original ONNX bytes and creates a transient
-representation for selected FLOAT initializers. Exact tensor registrations are
-validated before committing that representation. This avoids reconstructing the
-large protobuf raw-data payload; ORT still copies caller-backed tensors, and the
-Rust backing guard remains retained by the session. This is not a zero-copy claim.
-The original ONNX input is released before commit/tokenizer transfer. No native
-filesystem or network path is enabled.
+## Initializer lifetime
 
-The original constructor retained roughly 470 MB of serialized ONNX data while
-allocating tokenizer state, and tokenization setup then cloned the entire owned
-tokenizer. These changes remove unnecessary overlap and duplication. Numerical
-parity and same-condition peak-RSS measurements are required before acceptance.
+Alexandria validates the embedded model, projects selected FLOAT tensors and
+checks the names, dimensions and types against their registrations. The
+projected graph uses internal placeholder locations. `with_external_initializer`
+resolves these during graph loading. `with_initializer` lets the CPU session
+use the same checked tensor for inference. Both registrations retain an
+`Arc` to one backing allocation. The pinned ORT binding keeps the handles
+alive for the session. Graph loading can still allocate temporary copies.
 
-To reproduce, use the FastEmbed 5.17.4 crate archive matching `UPSTREAM.json`, retain
-`Cargo.toml`, `Cargo.toml.orig`, `LICENSE`, `README.md`, `.cargo_vcs_info.json`, `src/`
-and `tests/`, then apply the changes recorded in `UPSTREAM.json` under `patches`.
-The remaining upstream development files and Cargo registry bookkeeping
-are not needed by this workspace. `native/Cargo.lock` is the dependency lock authority;
-this crate is excluded from workspace members and is selected by `[patch.crates-io]`.
+Registration failures propagate. The original model policy, data sources,
+weights, tokenizer, pooling, normalization and execution options are unchanged.
+No external model files or network lookups are introduced.
 
-Remove this local patch when an adopted upstream release includes an equivalent
-lifetime fix, after rerunning the same behavior and performance checks. Never patch
-the shared Cargo registry cache.
+## Verification
 
-Canonical native CI runs the focused `owned_initializer_` SDK tests, including
-actual public ORT registration, without loading a cached model.
+Compare the files listed in `patches` against their original archive members.
+The `files` map contains the deployed file hashes. The three
+`owned_initializer_` tests exercise shape validation, tensor contents and
+the two ORT registrations. Before updating the dependency, also compare real
+query and document vectors, repeated latency, peak and resident memory on
+the same model and host. Remove the local lifetime patch when upstream
+provides equivalent behavior.

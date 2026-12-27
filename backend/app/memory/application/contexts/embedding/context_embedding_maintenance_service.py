@@ -52,6 +52,4 @@ class ContextEmbeddingMaintenanceService(ContextRecoveryPort):
             "embedding_reindex",
             wait=True,
         ):
-            result = await self._embedding_service.reindex(limit=limit, force=force)
-            self._embedding_service.health_service.invalidate_cache()
-            return result
+            return await self._embedding_service.reindex(limit=limit, force=force)

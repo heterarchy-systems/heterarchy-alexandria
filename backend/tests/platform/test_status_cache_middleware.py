@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import anyio
 import httpx
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.testclient import TestClient
@@ -209,103 +210,46 @@ def test_steward_readiness_caches_by_query_string_and_invalidates_all_variants()
     async def enqueue_reindex() -> dict[str, str]:
         return {"job_id": "j-1"}
 
+    path = "/operations/memory-steward/readiness"
+    alpha = f"{path}?project=alpha&max_compact_age_days=14"
+    beta = f"{path}?project=beta&max_compact_age_days=14"
+
     with TestClient(app) as client:
-        alpha_first = client.get(
-            "/operations/memory-steward/readiness?project=alpha&max_compact_age_days=14"
-        )
-        alpha_reordered = client.get(
-            "/operations/memory-steward/readiness?max_compact_age_days=14&project=alpha"
-        )
-        beta_first = client.get(
-            "/operations/memory-steward/readiness?project=beta&max_compact_age_days=14"
-        )
-        default_first = client.get("/operations/memory-steward/readiness")
 
-        assert alpha_first.headers["X-Alexandria-Cache"] == "MISS"
-        assert alpha_reordered.headers["X-Alexandria-Cache"] == "HIT"
-        assert alpha_reordered.json() == alpha_first.json()
-        assert beta_first.headers["X-Alexandria-Cache"] == "MISS"
-        assert beta_first.json()["project"] == "beta"
-        assert default_first.headers["X-Alexandria-Cache"] == "MISS"
+        def read(url: str, expected: str) -> dict[str, object]:
+            response = client.get(url)
+            assert response.headers["X-Alexandria-Cache"] == expected
+            return response.json()
+
+        first = read(alpha, "MISS")
+        assert read(f"{path}?max_compact_age_days=14&project=alpha", "HIT") == first
+        assert read(beta, "MISS")["project"] == "beta"
+        read(path, "MISS")
         assert calls["readiness"] == 3
+        for a, b in (("alpha", "beta"), ("beta", "alpha")):
+            assert client.get(f"{path}?project={a}&project={b}").json()["project"] == b
 
-        # Read-only GET under /memory/compacts/ must not evict readiness entries.
         assert client.get("/memory/compacts/current").status_code == 200
-        assert (
-            client.get(
-                "/operations/memory-steward/readiness?project=alpha&max_compact_age_days=14"
-            ).headers["X-Alexandria-Cache"]
-            == "HIT"
-        )
-
-        # Refreshing current compact evicts all cached query-string variants.
+        assert read(alpha, "HIT") == first
         assert (
             client.post(
                 "/operations/memory-steward/refresh-current-compact"
             ).status_code
             == 200
         )
-        assert (
-            client.get(
-                "/operations/memory-steward/readiness?project=alpha&max_compact_age_days=14"
-            ).headers["X-Alexandria-Cache"]
-            == "MISS"
-        )
-        assert (
-            client.get(
-                "/operations/memory-steward/readiness?project=beta&max_compact_age_days=14"
-            ).headers["X-Alexandria-Cache"]
-            == "MISS"
-        )
-        assert (
-            client.get("/operations/memory-steward/readiness").headers[
-                "X-Alexandria-Cache"
-            ]
-            == "MISS"
-        )
+        for url in (alpha, beta, path):
+            read(url, "MISS")
+        for mutation in (
+            "/memory/compacts/c-42/mark-current",
+            "/obsidian/index/rebuild",
+            "/operations/maintenance/embedding-reindex/jobs",
+        ):
+            read(path, "HIT")
+            assert client.post(mutation).status_code == 200
+            read(path, "MISS")
 
-        # Any POST starting with /memory/compacts/ evicts readiness.
-        assert client.post("/memory/compacts/c-42/mark-current").status_code == 200
-        assert (
-            client.get("/operations/memory-steward/readiness").headers[
-                "X-Alexandria-Cache"
-            ]
-            == "MISS"
-        )
-
-        # Index rebuild and maintenance embedding reindex POSTs also evict readiness.
-        assert (
-            client.get("/operations/memory-steward/readiness").headers[
-                "X-Alexandria-Cache"
-            ]
-            == "HIT"
-        )
-        assert client.post("/obsidian/index/rebuild").status_code == 200
-        assert (
-            client.get("/operations/memory-steward/readiness").headers[
-                "X-Alexandria-Cache"
-            ]
-            == "MISS"
-        )
-        assert (
-            client.post("/operations/maintenance/embedding-reindex/jobs").status_code
-            == 200
-        )
-        assert (
-            client.get("/operations/memory-steward/readiness").headers[
-                "X-Alexandria-Cache"
-            ]
-            == "MISS"
-        )
-
-        # TTL expiration evicts after operational_readiness_ttl_seconds.
         now = 55.0
-        assert (
-            client.get("/operations/memory-steward/readiness").headers[
-                "X-Alexandria-Cache"
-            ]
-            == "MISS"
-        )
+        read(path, "MISS")
 
 
 def test_write_during_a_status_read_prevents_storing_the_older_state() -> None:
@@ -343,10 +287,19 @@ def test_write_during_a_status_read_prevents_storing_the_older_state() -> None:
                 client.get("/obsidian/graph/projection/status")
             )
             await read_done.wait()
+            peer = asyncio.create_task(client.get("/obsidian/graph/projection/status"))
+            await anyio.wait_all_tasks_blocked()
             await client.post("/obsidian/graph/projection/rebuild")
-            release_read.set()
+            try:
+                async with asyncio.timeout(3):
+                    fresh = await peer
+            finally:
+                release_read.set()
             stale = (await slow_read).json()
-            return stale, await client.get("/obsidian/graph/projection/status")
+            latest = await client.get("/obsidian/graph/projection/status")
+            assert latest.headers["X-Alexandria-Cache"] == "HIT"
+            assert latest.json() == fresh.json()
+            return stale, fresh
 
     stale, fresh = asyncio.run(scenario())
 
@@ -408,26 +361,33 @@ def _scope(method: str, action: str) -> Scope:
     }
 
 
-def test_expired_query_variants_are_dropped_when_a_new_response_is_stored() -> None:
-    """Arbitrary query strings must not grow the cache beyond live entries."""
-    now = 0.0
+def test_live_query_variants_cannot_crowd_out_frequently_read_status() -> None:
+    """Allow uncached large responses, evict cold variants and retain recent ones."""
     app = FastAPI()
+    path = "/operations/memory-steward/readiness"
 
-    @app.get("/obsidian/graph/projection/status")
-    async def graph_status() -> dict[str, bool]:
-        return {"ok": True}
+    @app.get(path)
+    async def readiness(project: str) -> dict[str, str]:
+        return {
+            "project": project,
+            "data": "x" * (100_000 if project == "large" else 1),
+        }
 
     middleware = InMemoryStatusCacheMiddleware(
         app,
-        config=StatusCacheConfig(
-            _env_file=None, cache_enabled=True, graph_status_ttl_seconds=5
-        ),
-        clock=lambda: now,
+        config=StatusCacheConfig(_env_file=None, cache_enabled=True),
+        clock=lambda: 1.0,
     )
     with TestClient(middleware) as client:
-        for index in range(20):
-            client.get(f"/obsidian/graph/projection/status?probe={index}")
-        now = 6.0
-        client.get("/obsidian/graph/projection/status?probe=last")
 
-    assert len(middleware._entries) == 1
+        def fetch(project: str) -> str:
+            response = client.get(path, params={"project": project})
+            assert response.json()["project"] == project
+            return response.headers["X-Alexandria-Cache"]
+
+        assert fetch("favored") == "MISS"
+        for index in range(100):
+            fetch(str(index))
+            assert fetch("favored") == "HIT"
+        assert fetch("0") == "MISS"
+        assert fetch("large") == fetch("large") == "MISS"

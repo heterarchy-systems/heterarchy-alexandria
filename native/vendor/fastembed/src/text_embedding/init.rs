@@ -10,7 +10,10 @@ use crate::{
 use anyhow::{Result, anyhow};
 use ort::{
     execution_providers::ExecutionProviderDispatch,
-    session::Session,
+    session::{
+        Session,
+        builder::{BuilderResult, SessionBuilder},
+    },
     value::{DynValue, Tensor},
 };
 use std::sync::Arc;
@@ -184,8 +187,11 @@ impl OwnedFloatTensorInitializer {
         1
     }
 
-    pub(crate) fn into_registration(self) -> (String, Arc<DynValue>) {
-        (self.name, self.value)
+    pub(crate) fn register(self, builder: SessionBuilder) -> BuilderResult {
+        // Resolve the projected graph, then let the session reuse that same tensor.
+        builder
+            .with_external_initializer(&self.name, Arc::clone(&self.value))?
+            .with_initializer(self.name, self.value)
     }
 }
 
@@ -276,23 +282,21 @@ mod tests {
         assert_eq!(initializer.dimensions(), [2]);
         assert_eq!(initializer.data_type(), 1);
 
-        let (_, value) = initializer.into_registration();
-        let (_, elements) = value.try_extract_tensor::<f32>()?;
+        let (_, elements) = initializer.value.try_extract_tensor::<f32>()?;
         assert_eq!(elements[0].to_bits(), 0x8000_0000);
         assert_eq!(elements[1].to_bits(), 0x7fc0_0001);
         Ok(())
     }
 
     #[test]
-    fn caller_owned_initializer_is_accepted_by_ort_external_registration() -> anyhow::Result<()> {
+    fn owned_initializer_registers_for_graph_loading_and_session_use() -> anyhow::Result<()> {
         let initializer =
             OwnedFloatTensorInitializer::from_raw_data("word_embeddings", &[2], &[0; 8])?;
-        let (name, value) = initializer.into_registration();
         let builder = ort::session::Session::builder()?;
 
         assert!(
-            builder.with_external_initializer(name, value).is_ok(),
-            "ORT external initializer registration requires caller-owned tensor data"
+            initializer.register(builder).is_ok(),
+            "ORT rejected the caller-owned initializer"
         );
         Ok(())
     }

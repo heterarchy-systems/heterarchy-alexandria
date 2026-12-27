@@ -84,7 +84,6 @@ class ContextSearchService(ContextTemporalSearchPort):
             sibling_chunk_reader: Required fenced ±1 sibling chunk reader for brief stitching.
             session_rollback: Required async rollback callback for failed optional DB stages.
         """
-        self._embedding_service = embedding_service
         self._retrieval_kernel_provider = retrieval_kernel_provider
         self._sibling_chunk_reader = sibling_chunk_reader
         self._session_rollback = session_rollback
@@ -101,11 +100,6 @@ class ContextSearchService(ContextTemporalSearchPort):
     def retrieval_kernel_authority(self) -> str:
         """Return the retrieval-kernel runtime authority."""
         return self._retrieval_kernel_provider.authority
-
-    @property
-    def embedding_fingerprint_key(self) -> str | None:
-        """Return the active embedding pipeline fingerprint, when configured."""
-        return self._embedding_service.embedding_fingerprint_key
 
     async def search(
         self,

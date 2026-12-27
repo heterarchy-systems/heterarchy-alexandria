@@ -32,6 +32,7 @@ fn run() -> TaskResult<()> {
     }
 
     let repository_root = repository_root()?;
+    println!("xtask workspace: {}", repository_root.display());
     match command.as_str() {
         "rules" => verify_rules(&repository_root),
         "fmt" => run_fmt(&repository_root),
@@ -47,14 +48,16 @@ fn run() -> TaskResult<()> {
 }
 
 fn repository_root() -> TaskResult<PathBuf> {
-    let xtask_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let native_root = xtask_root
-        .parent()
-        .ok_or_else(|| "xtask manifest has no native parent".to_owned())?;
-    let repository_root = native_root
-        .parent()
-        .ok_or_else(|| "native workspace has no repository parent".to_owned())?;
-    Ok(repository_root.to_path_buf())
+    // A shared Cargo target can reuse an xtask built in a different worktree.
+    let start = match env::var_os("CARGO_MANIFEST_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => env::current_dir().map_err(|error| error.to_string())?,
+    };
+    start
+        .ancestors()
+        .find(|dir| dir.join("native/xtask/Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "cannot locate the Alexandria workspace for xtask".to_owned())
 }
 
 fn run_fmt(repository_root: &Path) -> TaskResult<()> {

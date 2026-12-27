@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -15,6 +14,7 @@ from app.memory.domain.contracts.context_recall_contracts import (
 from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import ContextScope
 
+type QueryVectorKey = tuple[int, str, str]
 type ScopeIdentityCacheKey = tuple[
     tuple[ContextScope, ...],
     str | None,
@@ -29,12 +29,7 @@ type ScopeIdentityCacheKey = tuple[
 class RecallRequestCache:
     """Mutable per-request cache scoped to one RecallService cascade."""
 
-    query_vectors: dict[tuple[str, str], tuple[float, ...]] = field(
-        default_factory=dict
-    )
-    inflight_query_vectors: dict[tuple[str, str], asyncio.Future[tuple[float, ...]]] = (
-        field(default_factory=dict)
-    )
+    query_vectors: dict[QueryVectorKey, tuple[float, ...]] = field(default_factory=dict)
     recall_health: RagDependencyHealth | None = None
     scope_identities: dict[ScopeIdentityCacheKey, ScopeIdentity] = field(
         default_factory=dict

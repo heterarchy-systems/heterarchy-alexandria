@@ -16,10 +16,8 @@ from app.memory.application.contexts.embedding.context_vector_recall_service imp
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
-from app.memory.domain.contracts.context_recall_contracts import ContextRecallFilter
 from app.memory.domain.entities.context_read_models import (
     ContextReindexResult,
-    ContextSearchMatch,
     RagDependencyHealth,
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
@@ -75,18 +73,9 @@ class ContextEmbeddingService:
         return self._embedding_fingerprint_key
 
     @property
-    def health_service(self) -> ContextEmbeddingHealthService:
-        """Return the underlying embedding dependency health service."""
-        return self._health_service
-
-    @property
     def vector_recall(self) -> ContextVectorRecallService:
         """Return the underlying vector recall service."""
         return self._vector_recall_service
-
-    def health(self) -> RagDependencyHealth:
-        """Return current embedding and vector dependency health."""
-        return self._health_service.health()
 
     async def recall_health(self) -> RagDependencyHealth:
         """Return lightweight embedding health for one search request."""
@@ -103,16 +92,3 @@ class ContextEmbeddingService:
     ) -> ContextReindexResult:
         """Backfill or rebuild embeddings for stored context chunks."""
         return await self._reindex_service.reindex(limit=limit, force=force)
-
-    async def search_vector(
-        self,
-        query: str,
-        recall_filter: ContextRecallFilter,
-        query_embedding: tuple[float, ...] | None,
-    ) -> list[ContextSearchMatch]:
-        """Search configured sources with one query embedding."""
-        return await self._vector_recall_service.search(
-            query=query,
-            recall_filter=recall_filter,
-            query_embedding=query_embedding,
-        )

@@ -21,7 +21,7 @@ def _expected_head() -> str:
 
 
 def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None:
-    """Head 202612071400_search_perf exposes stored FTS/recall cols, stats, and HNSW."""
+    """Verify production retrieval columns and indexes on a migrated database."""
 
     async def scenario() -> tuple[
         str | None,
@@ -121,7 +121,7 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         ext_stats,
     ) = anyio.run(scenario)
 
-    assert version == _expected_head() == "202612270100_recall_fields"
+    assert version == _expected_head()
     assert search_docs == {
         "obsidian_files": ("tsvector", "ALWAYS"),
         "obsidian_chunks": ("tsvector", "ALWAYS"),
@@ -163,6 +163,12 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
     assert (
         "where (token_count > 0)"
         in chunk_indexes["ix_obsidian_chunks_active_fp_key"].lower()
+    )
+    pending = chunk_indexes["ix_obsidian_chunks_pending"].lower()
+    assert "token_count > 0" in pending
+    assert (
+        "embedding is null" in pending
+        and "embedding_fingerprint_key is null" in pending
     )
     assert ext_stats == {
         "st_obsidian_files_recall_meta",

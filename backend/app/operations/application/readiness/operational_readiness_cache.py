@@ -1,55 +1,49 @@
-"""In-memory cache boundary for operational readiness snapshots."""
+"""Short-lived process-local cache for operational readiness snapshots."""
 
 from __future__ import annotations
 
+import asyncio
 import time
-from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from app.operations.domain.entities.operational_readiness import (
     OperationalReadinessSnapshot,
 )
 
 
-class OperationalReadinessCache(ABC):
-    """Fail-open cache contract for short-lived readiness snapshots."""
-
-    @abstractmethod
-    async def get(self) -> OperationalReadinessSnapshot | None:
-        """Return the cached snapshot.
-
-        Returns:
-            Cached snapshot, or None on a miss or expiration.
-        """
-
-    @abstractmethod
-    async def set(self, snapshot: OperationalReadinessSnapshot) -> None:
-        """Store one snapshot for a bounded TTL."""
-
-
-class InMemoryOperationalReadinessCache(OperationalReadinessCache):
-    """Monotonic-clock TTL cache for process-local operational readiness snapshots."""
+class OperationalReadinessCache:
+    """Build and reuse readiness snapshots within a monotonic TTL."""
 
     def __init__(
         self,
         ttl_seconds: float,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Initialize the bounded in-memory readiness cache.
-
-        Args:
-            clock: Monotonic clock function returning elapsed seconds.
-        """
         self._ttl_seconds = float(ttl_seconds)
         self._clock = clock
         self._entry: tuple[float, OperationalReadinessSnapshot] | None = None
+        self._lock = asyncio.Lock()
 
-    async def get(self) -> OperationalReadinessSnapshot | None:
-        """Return the cached snapshot while within its monotonic TTL window.
+    async def get_or_build(
+        self,
+        builder: Callable[[], Awaitable[OperationalReadinessSnapshot]],
+    ) -> OperationalReadinessSnapshot:
+        if self._ttl_seconds <= 0.0:
+            return await builder()
 
-        Returns:
-            Cached readiness snapshot, or None when absent or expired.
-        """
+        cached = self._cached()
+        if cached is not None:
+            return cached
+
+        async with self._lock:
+            cached = self._cached()
+            if cached is not None:
+                return cached
+            snapshot = await builder()
+            self._entry = (self._clock() + self._ttl_seconds, snapshot)
+            return snapshot
+
+    def _cached(self) -> OperationalReadinessSnapshot | None:
         entry = self._entry
         if entry is None:
             return None
@@ -58,30 +52,3 @@ class InMemoryOperationalReadinessCache(OperationalReadinessCache):
             self._entry = None
             return None
         return snapshot
-
-    async def set(self, snapshot: OperationalReadinessSnapshot) -> None:
-        """Store a fresh readiness snapshot with a monotonic expiration deadline."""
-        if self._ttl_seconds <= 0.0:
-            self._entry = None
-            return
-        self._entry = (self._clock() + self._ttl_seconds, snapshot)
-
-
-class NoopOperationalReadinessCache(OperationalReadinessCache):
-    """Disabled cache implementation that preserves uncached behavior."""
-
-    async def get(self) -> None:
-        """Always report a cache miss.
-
-        Returns:
-            None on every call.
-        """
-        return None
-
-    async def set(self, snapshot: OperationalReadinessSnapshot) -> None:
-        """Discard the snapshot while preserving the cache contract.
-
-        Args:
-            snapshot: Snapshot intentionally ignored by the disabled cache.
-        """
-        del snapshot

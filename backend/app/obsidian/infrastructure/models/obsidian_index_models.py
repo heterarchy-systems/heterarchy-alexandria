@@ -322,6 +322,13 @@ class ObsidianChunkORM(Base):
             postgresql_where=sql_text("token_count > 0"),
         ),
         Index(
+            "ix_obsidian_chunks_pending",
+            "note_id",
+            postgresql_where=sql_text(
+                "token_count > 0 AND (embedding IS NULL OR embedding_fingerprint_key IS NULL)"
+            ),
+        ),
+        Index(
             "ix_obsidian_chunks_search_document",
             "search_document",
             postgresql_using="gin",

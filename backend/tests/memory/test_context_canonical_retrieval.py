@@ -145,7 +145,7 @@ def test_hybrid_retrieval_degrades_to_fts_only_when_vector_provider_is_unavailab
                 ),
             )
 
-            health = service.embedding.health()
+            health = await service.embedding.health_with_index_status()
             pack = await _search(
                 service.retrieval,
                 query="vectors degrade",
