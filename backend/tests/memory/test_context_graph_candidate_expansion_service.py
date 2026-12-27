@@ -50,8 +50,6 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphSelectedCandidate,
     ObsidianGraphTitleRelevance,
     ObsidianGraphTraversalRequest,
-    ObsidianGraphTraversalResult,
-    ObsidianGraphTraversalVisit,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.domain.event_enum.obsidian_graph_enums import (
@@ -145,31 +143,9 @@ class _RecordingSelector(IObsidianGraphCandidateSelectionComputeProvider):
             )
         )
         return ObsidianGraphCandidateSelectionResult(
-            traversals=(
-                ObsidianGraphTraversalResult(
-                    request_id=requests[0].request_id,
-                    start_note_id="primary-a",
-                    start_found=True,
-                    visits=(
-                        ObsidianGraphTraversalVisit(note_id="primary-a", depth=0),
-                        ObsidianGraphTraversalVisit(note_id="graph-bridge", depth=1),
-                        ObsidianGraphTraversalVisit(note_id="graph-target", depth=2),
-                    ),
-                    truncated=False,
-                ),
-                ObsidianGraphTraversalResult(
-                    request_id=requests[1].request_id,
-                    start_note_id="primary-b",
-                    start_found=True,
-                    visits=(ObsidianGraphTraversalVisit(note_id="primary-b", depth=0),),
-                    truncated=False,
-                ),
-            ),
             candidates=(
                 ObsidianGraphSelectedCandidate(
                     note_id="graph-target",
-                    min_depth=2,
-                    seed_support=1,
                     shared_title_trigrams=8,
                     title_trigram_union=10,
                     path_hops=(
@@ -241,19 +217,6 @@ class _RecordingHydrator(IContextGraphCandidateHydrator):
         return frozenset(nid for nid in requested if nid in self._visible_ids)
 
 
-class _FailIfCalledSelector(_RecordingSelector):
-    def select_candidates(
-        self,
-        projection: ObsidianGraphProjection,
-        requests: tuple[ObsidianGraphTraversalRequest, ...],
-        primary_note_ids: tuple[str, ...],
-        query: str,
-        max_candidates: int,
-        min_shared_trigrams: int,
-    ) -> ObsidianGraphCandidateSelectionResult:
-        raise AssertionError("selector must not run for mixed-source primary recall")
-
-
 def test_expansion_uses_measured_profile_and_reranks_bounded_union() -> None:
     projection_source = _ProjectionSource(_projection())
     selector = _RecordingSelector()
@@ -311,43 +274,6 @@ def test_expansion_uses_measured_profile_and_reranks_bounded_union() -> None:
         item.evidence_ref.startswith("graph:path:primary-a:graph-target:")
         for item in graph_match.graph_evidence
     )
-    assert result.discovered_candidate_count == 2
-    assert result.selected_candidate_count == 1
-    assert result.hydrated_candidate_count == 1
-    assert result.filtered_candidate_count == 0
-    assert result.appended_candidate_count == 1
-
-
-def test_expansion_preserves_mixed_source_primary_without_native_or_hydration_calls() -> (
-    None
-):
-    projection_source = _ProjectionSource(_projection())
-    selector = _FailIfCalledSelector()
-    hydrator = _RecordingHydrator()
-    service = ContextGraphCandidateExpansionService(
-        projection_reader=projection_source,
-        selector=selector,
-        hydrator=hydrator,
-    )
-    obsidian = _match("primary-a", 0.9)
-    foreign = _match("foreign", 0.8, obsidian_note_id=None)
-
-    result = anyio.run(
-        service.expand,
-        "graph relation",
-        [obsidian, foreign],
-        _recall_filter(),
-        5,
-        2,
-    )
-
-    assert [match.context.id for match in result.matches] == ["primary-a", "foreign"]
-    assert result.selected_candidate_count == 0
-    assert result.warnings == (
-        "Graph multi-hop expansion skipped because primary recall contains non-Obsidian sources.",
-    )
-    assert projection_source.calls == 0
-    assert hydrator.calls == []
 
 
 def _recall_filter() -> ContextRecallFilter:
@@ -460,24 +386,9 @@ class _TwoHopSelector(IObsidianGraphCandidateSelectionComputeProvider):
     ) -> ObsidianGraphCandidateSelectionResult:
         del projection, primary_note_ids, query, max_candidates, min_shared_trigrams
         return ObsidianGraphCandidateSelectionResult(
-            traversals=(
-                ObsidianGraphTraversalResult(
-                    request_id=requests[0].request_id,
-                    start_note_id="primary-a",
-                    start_found=True,
-                    visits=(
-                        ObsidianGraphTraversalVisit(note_id="primary-a", depth=0),
-                        ObsidianGraphTraversalVisit(note_id=self._bridge_id, depth=1),
-                        ObsidianGraphTraversalVisit(note_id=self._target_id, depth=2),
-                    ),
-                    truncated=False,
-                ),
-            ),
             candidates=(
                 ObsidianGraphSelectedCandidate(
                     note_id=self._target_id,
-                    min_depth=2,
-                    seed_support=1,
                     shared_title_trigrams=8,
                     title_trigram_union=10,
                     path_hops=(
@@ -596,10 +507,6 @@ def test_d4_auto_two_hop_hidden_bridge_drops_target_with_zero_leak() -> None:
     pack_text = repr(result.matches)
 
     assert [match.context.id for match in result.matches] == ["primary-a"]
-    assert result.selected_candidate_count == 1
-    assert result.hydrated_candidate_count == 1
-    assert result.filtered_candidate_count == 1
-    assert result.appended_candidate_count == 0
     assert hydrator.visible_calls == [((hidden_bridge_id,), recall_filter)]
     for match in result.matches:
         assert hidden_bridge_id not in match.context.id
@@ -620,7 +527,7 @@ def test_d4_auto_two_hop_hidden_bridge_drops_target_with_zero_leak() -> None:
 def test_d4_real_postgres_hydrator_blocks_cross_project_hidden_bridge(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> tuple[frozenset[str], list[str], int]:
+    async def scenario() -> tuple[frozenset[str], list[str]]:
         vault = tmp_path / "vault"
         async with _database() as database, database.session() as session:
             await seed_obsidian_context(
@@ -730,13 +637,8 @@ def test_d4_real_postgres_hydrator_blocks_cross_project_hidden_bridge(
                 5,
                 2,
             )
-            return (
-                visible_ids,
-                [match.context.id for match in result.matches],
-                result.filtered_candidate_count,
-            )
+            return visible_ids, [match.context.id for match in result.matches]
 
-    visible_ids, match_ids, filtered_count = anyio.run(scenario)
+    visible_ids, match_ids = anyio.run(scenario)
     assert visible_ids == frozenset({"visible-target"})
     assert match_ids == ["obsidian:primary-a"]
-    assert filtered_count == 1

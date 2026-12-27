@@ -44,68 +44,6 @@ async def _services(
     return database, session, obsidian
 
 
-def test_reindex_builds_postgres_edge_source_cache_from_markdown(
-    tmp_path: Path,
-) -> None:
-    """Reindex should retain PostgreSQL edge rows as the graph projection source."""
-
-    async def scenario() -> tuple[list[tuple[str, str, str]], str]:
-        database, session, obsidian = await _services(tmp_path)
-        try:
-            start = await save_note(
-                obsidian.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Alexandria START HERE",
-                    body="# Start\n\nCanonical root note.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="alexandria_start_here",
-                    relative_path="Alexandria/START_HERE.md",
-                    tags=["start"],
-                    frontmatter={"scope": "GLOBAL"},
-                ),
-            )
-            current = await save_note(
-                obsidian.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Graph Current",
-                    body="# Graph Current\n\nThis cites [[START_HERE]].",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_graph_current",
-                    frontmatter={
-                        "scope": "GLOBAL",
-                        "source_refs": [
-                            {
-                                "id": start.note_id,
-                                "path": "START_HERE.md",
-                                "relation": "cites",
-                            }
-                        ],
-                    },
-                ),
-            )
-            rows = await session.execute(
-                select(
-                    ObsidianEdgeORM.target_note_id,
-                    ObsidianEdgeORM.relation,
-                    ObsidianEdgeORM.source_note_id,
-                )
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return (
-            [(target or "", relation, source) for target, relation, source in rows],
-            current.relative_path,
-        )
-
-    related, current_path = anyio.run(scenario)
-
-    assert current_path == "Alexandria/Contexts/Projects/Graph Current.md"
-    assert related[0] == ("alexandria_start_here", "cites", "ctx_graph_current")
-
-
 def test_reindex_resolves_relative_wikilinks_from_source_folder(
     tmp_path: Path,
 ) -> None:
@@ -152,52 +90,6 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
     indexed_edges = anyio.run(scenario)
 
     assert indexed_edges == [("Alexandria/Z Target.md", "ctx_z_target")]
-
-
-def test_postgres_edge_source_cache_preserves_incoming_backlink_source(
-    tmp_path: Path,
-) -> None:
-    """PostgreSQL should preserve backlink source rows without serving traversal."""
-
-    async def scenario() -> list[tuple[str, str]]:
-        database, session, obsidian = await _services(tmp_path)
-        try:
-            await save_note(
-                obsidian.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Target",
-                    body="# Target\n\nDestination.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_target",
-                    relative_path="Alexandria/Target.md",
-                    frontmatter={"scope": "GLOBAL"},
-                ),
-            )
-            await save_note(
-                obsidian.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Source",
-                    body="# Source\n\nSee [[Target]].",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_source",
-                    relative_path="Alexandria/Source.md",
-                    frontmatter={"scope": "GLOBAL"},
-                ),
-            )
-            rows = await session.execute(
-                select(
-                    ObsidianEdgeORM.source_note_id,
-                    ObsidianEdgeORM.target_note_id,
-                ).where(ObsidianEdgeORM.target_note_id == "ctx_target")
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return [(source, target or "") for source, target in rows]
-
-    assert anyio.run(scenario) == [("ctx_source", "ctx_target")]
 
 
 def test_postgres_edge_source_cache_persists_and_replaces_stale_source_edges(

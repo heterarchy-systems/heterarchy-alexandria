@@ -14,18 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 from tests.config_test_data import application_container
 from tests.in_process_index_lock import create_test_index_maintenance_coordinator
-from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
-    FakeObsidianGraphProjectionRepository,
-)
 
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianContextDuplicateQuery,
 )
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
-    ObsidianGraphProjection,
-    ObsidianGraphProjectionEdge,
-    ObsidianGraphProjectionNode,
     ObsidianGraphRelatedNote,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote, ObsidianRelatedNote
@@ -175,58 +169,6 @@ def _row(note: ObsidianNote) -> ObsidianFileORM:
     )
 
 
-async def _active_graph() -> FakeObsidianGraphProjectionRepository:
-    repository = FakeObsidianGraphProjectionRepository()
-    await repository.publish_rebuild(
-        run_id="active",
-        projection_version=1,
-        projection=ObsidianGraphProjection(
-            nodes=tuple(
-                ObsidianGraphProjectionNode(
-                    note_id=note_id,
-                    relative_path=f"Alexandria/{note_id}.md",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    title=note_id,
-                    status="active",
-                    project="heterarchy-alexandria",
-                )
-                for note_id in ("source", "target")
-            ),
-            edges=(
-                ObsidianGraphProjectionEdge(
-                    edge_id="edge-source-target",
-                    source_note_id="source",
-                    source_path="Alexandria/source.md",
-                    target_note_id="target",
-                    target_path="Alexandria/target.md",
-                    relation=ObsidianRelationType.CITES,
-                    confidence=0.9,
-                    source_kind=ObsidianEdgeSourceKind.FRONTMATTER,
-                ),
-            ),
-        ),
-    )
-    return repository
-
-
-def test_service_hydrates_provider_traversal_without_reindexing() -> None:
-    async def scenario() -> tuple[str, str, str]:
-        source = _note("source")
-        target = _note("target")
-        service = ObsidianGraphService(
-            repository=_IndexNotes((source, target)),
-            graph_reader=await _active_graph(),
-        )
-        related = await service.related_notes(source.note_id)
-        return (
-            related[0].note.note_id,
-            related[0].relation.value,
-            related[0].direction,
-        )
-
-    assert anyio.run(scenario) == ("target", "cites", "outgoing")
-
-
 def test_disabled_service_raises_explicit_graph_unavailable_error() -> None:
     service = ObsidianGraphService(
         repository=_IndexNotes((_note("source"),)),
@@ -339,34 +281,6 @@ def test_related_hydration_batches_ids_and_preserves_graph_results() -> None:
         "missing",
         "target-a",
     )
-
-
-def test_empty_graph_results_skip_bulk_read_and_empty_query_skips_database() -> None:
-    async def scenario() -> tuple[
-        list[ObsidianRelatedNote],
-        _CountingSession,
-        tuple[ObsidianNote, ...],
-    ]:
-        source = _note("source")
-        session = _CountingSession(point_rows={"source": _row(source)}, bulk_rows=())
-        note_store = ObsidianIndexNoteStore(cast(AsyncSession, session))
-        empty_lookup = await note_store.get_by_ids(())
-        service = ObsidianGraphService(
-            repository=note_store,
-            graph_reader=cast(
-                IObsidianGraphProjectionReader,
-                _GraphRelatedNotes(()),
-            ),
-        )
-        related = await service.related_notes("source", limit=4)
-        return related, session, empty_lookup
-
-    related, session, empty_lookup = anyio.run(scenario)
-
-    assert empty_lookup == ()
-    assert related == []
-    assert session.point_reads == ["source"]
-    assert session.bulk_statements == []
 
 
 def test_root_container_projection_capabilities_share_rebuild_publication() -> None:

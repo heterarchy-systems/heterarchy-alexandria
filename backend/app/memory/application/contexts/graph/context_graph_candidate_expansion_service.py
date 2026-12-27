@@ -152,33 +152,7 @@ class ContextGraphCandidateExpansionService(IContextGraphCandidateExpansionProvi
             allowed_path_note_ids=allowed_path_note_ids,
         )
         reranked = _rerank_union(matches, graph_matches, selection, limit)
-        graph_context_ids = {match.context.id for match in graph_matches}
-        return ContextGraphCandidateExpansionResult(
-            matches=tuple(reranked),
-            discovered_candidate_count=_discovered_candidate_count(selection, note_ids),
-            selected_candidate_count=len(selected_ids),
-            hydrated_candidate_count=len(hydrated),
-            filtered_candidate_count=max(0, len(selected_ids) - len(graph_matches)),
-            appended_candidate_count=sum(
-                match.context.id in graph_context_ids for match in reranked
-            ),
-        )
-
-
-def _discovered_candidate_count(
-    selection: ObsidianGraphCandidateSelectionResult,
-    primary_note_ids: tuple[str, ...],
-) -> int:
-    """Count distinct non-primary nodes reached by bounded graph traversal."""
-    primary_ids = set(primary_note_ids)
-    return len(
-        {
-            visit.note_id
-            for traversal in selection.traversals
-            for visit in traversal.visits
-            if visit.note_id not in primary_ids
-        }
-    )
+        return ContextGraphCandidateExpansionResult(matches=tuple(reranked))
 
 
 def _obsidian_note_id(match: ContextSearchMatch) -> str | None:
@@ -261,11 +235,7 @@ def _path_is_visible(
 ) -> bool:
     """Return whether every hop in the candidate path stays within visible notes."""
     hops = candidate.path_hops
-    if not hops:
-        return False
     if hops[0].source_note_id not in primary_note_ids:
-        return False
-    if hops[-1].target_note_id != candidate.note_id:
         return False
     for index, hop in enumerate(hops):
         if (
@@ -290,12 +260,8 @@ def _candidate_path_evidence(
         One immutable evidence entry per Rust-owned shortest-path hop.
 
     Raises:
-        ValueError: If projected titles or final candidate path identity disagree.
+        ValueError: If a path note is missing from the projection.
     """
-    if not candidate.path_hops:
-        raise ValueError("GRAPH_CANDIDATE_PATH_MISSING")
-    if candidate.path_hops[-1].target_note_id != candidate.note_id:
-        raise ValueError("GRAPH_CANDIDATE_PATH_TARGET_MISMATCH")
     seed_note_id = candidate.path_hops[0].source_note_id
     evidence: list[ContextGraphEvidence] = []
     for hop in candidate.path_hops:

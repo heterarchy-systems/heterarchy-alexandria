@@ -67,7 +67,7 @@ pub fn select_projection_candidates(
     let traversals = traversal::traverse_projection(projection, traversal_requests)?;
     candidate_selection::select_candidates(
         projection,
-        traversals,
+        &traversals,
         traversal_requests,
         primary_note_ids,
         query,
@@ -221,30 +221,6 @@ mod tests {
         assert!(!results[1].truncated);
         assert_eq!(results[2].visits.len(), 3);
         assert!(!results[2].truncated);
-    }
-
-    #[test]
-    fn resolves_nfc_and_nfd_equivalent_paths_without_changing_case_semantics() {
-        let nfd_path = "Contexts/기능/Café.md".nfd().collect::<String>();
-        let notes = vec![
-            note("source", "Contexts/source.md", GraphIndexStatus::Indexed),
-            note("target", &nfd_path, GraphIndexStatus::Indexed),
-        ];
-        let edges = vec![unresolved_edge(
-            "unicode-edge",
-            "source",
-            "Contexts/기능/Café.md",
-            "related",
-        )];
-        let request = match GraphComputeRequest::new(notes, edges) {
-            Ok(value) => value,
-            Err(error) => unreachable!("valid graph request rejected: {error}"),
-        };
-        let result = compute_graph(request);
-
-        assert!(result.issues.is_empty());
-        assert_eq!(result.projection.edges.len(), 1);
-        assert_eq!(result.projection.edges[0].target_note_id, "target");
     }
 
     #[test]

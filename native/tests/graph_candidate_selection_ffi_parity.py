@@ -38,9 +38,6 @@ def main() -> int:
             raise AssertionError("graph selector contract version mismatch")
         if response.get("graph_compute_version") != 2:
             raise AssertionError("graph selector compute version mismatch")
-        traversals = response.get("traversals")
-        if not isinstance(traversals, list) or len(traversals) != 1:
-            raise AssertionError("graph selector traversal count mismatch")
         candidates = response.get("candidates")
         if not isinstance(candidates, list) or len(candidates) != 1:
             raise AssertionError("graph selector candidate count mismatch")

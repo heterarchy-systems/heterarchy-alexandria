@@ -28,7 +28,7 @@ struct RankedCandidate<'note> {
 
 pub(super) fn select_candidates(
     projection: &GraphProjection,
-    traversals: Vec<GraphTraversalResult>,
+    traversals: &[GraphTraversalResult],
     traversal_requests: &[GraphTraversalRequest],
     primary_note_ids: &[String],
     query: &str,
@@ -38,7 +38,6 @@ pub(super) fn select_candidates(
     let query_trigrams = normalized_trigrams(query);
     if query_trigrams.is_empty() {
         return Ok(GraphCandidateSelection {
-            traversals,
             candidates: Vec::new(),
             primary_title_relevance: Vec::new(),
         });
@@ -54,7 +53,7 @@ pub(super) fn select_candidates(
         .collect::<BTreeSet<_>>();
     let mut accumulators = BTreeMap::<&str, CandidateAccumulator>::new();
     let mut first_seen = 0_usize;
-    for traversal in &traversals {
+    for traversal in traversals {
         for visit in &traversal.visits {
             if seeds.contains(visit.note_id.as_str()) {
                 continue;
@@ -106,7 +105,7 @@ pub(super) fn select_candidates(
         .map(|candidate| {
             let path_hops = candidate_path_hops(
                 projection,
-                &traversals,
+                traversals,
                 traversal_requests,
                 candidate.note_id,
                 candidate.min_depth,
@@ -122,7 +121,6 @@ pub(super) fn select_candidates(
         })
         .collect::<Result<Vec<_>, GraphComputeError>>()?;
     Ok(GraphCandidateSelection {
-        traversals,
         candidates,
         primary_title_relevance,
     })

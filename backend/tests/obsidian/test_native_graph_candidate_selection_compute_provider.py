@@ -28,25 +28,10 @@ class _FakeNativeModule:
         return 1
 
     def select_graph_projection_candidates_json(self, payload: bytes) -> bytes:
-        request = orjson.loads(payload)
-        traversal = request["traversal_requests"][0]
         return orjson.dumps(
             {
                 "contract_version": 1,
                 "graph_compute_version": 2,
-                "traversals": [
-                    {
-                        "request_id": traversal["request_id"],
-                        "start_note_id": traversal["start_note_id"],
-                        "start_found": True,
-                        "visits": [
-                            {"note_id": traversal["start_note_id"], "depth": 0},
-                            {"note_id": "middle", "depth": 1},
-                            {"note_id": "target", "depth": 2},
-                        ],
-                        "truncated": False,
-                    }
-                ],
                 "candidates": [
                     {
                         "note_id": "target",
@@ -155,40 +140,6 @@ def _request() -> ObsidianGraphTraversalRequest:
         max_depth=2,
         max_results=50,
     )
-
-
-def test_native_graph_candidate_selector_preserves_bounded_rust_evidence() -> None:
-    provider = NativeObsidianGraphCandidateSelectionComputeProvider(_FakeNativeModule())
-
-    result = provider.select_candidates(
-        _projection(),
-        (_request(),),
-        primary_note_ids=("seed",),
-        query="runtime seal status",
-        max_candidates=3,
-        min_shared_trigrams=3,
-    )
-
-    assert len(result.traversals) == 1
-    assert result.traversals[0].request_id == "case-1"
-    assert [(visit.note_id, visit.depth) for visit in result.traversals[0].visits] == [
-        ("seed", 0),
-        ("middle", 1),
-        ("target", 2),
-    ]
-    assert len(result.candidates) == 1
-    assert result.candidates[0].note_id == "target"
-    assert result.candidates[0].min_depth == 2
-    assert result.candidates[0].shared_title_trigrams == 5
-    assert result.candidates[0].title_trigram_union == 10
-    assert [
-        (hop.edge_id, hop.source_note_id, hop.target_note_id, hop.depth)
-        for hop in result.candidates[0].path_hops
-    ] == [
-        ("edge-1", "seed", "middle", 1),
-        ("edge-2", "middle", "target", 2),
-    ]
-    assert result.primary_title_relevance[0].note_id == "seed"
 
 
 def test_native_graph_candidate_selector_fails_closed_on_external_candidate() -> None:

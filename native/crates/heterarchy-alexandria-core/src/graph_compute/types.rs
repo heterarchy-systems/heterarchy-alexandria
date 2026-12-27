@@ -471,11 +471,9 @@ pub struct GraphTitleRelevance {
     pub title_trigram_union: usize,
 }
 
-/// Traversal trace plus bounded relevance-selected graph candidates.
+/// Bounded relevance-selected graph candidates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GraphCandidateSelection {
-    /// Underlying deterministic traversal results used for candidate discovery.
-    pub traversals: Vec<GraphTraversalResult>,
     /// Selected candidates ordered by title relevance, graph distance, and support.
     pub candidates: Vec<GraphSelectedCandidate>,
     /// Title-relevance evidence for caller-supplied primary note identities.

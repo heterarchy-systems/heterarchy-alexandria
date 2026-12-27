@@ -4,8 +4,8 @@ use heterarchy_alexandria_core::ComputeContractVersion;
 use heterarchy_alexandria_core::graph_compute::{
     GRAPH_COMPUTE_VERSION, GraphContextEvidence, GraphProjection, GraphProjectionEdge,
     GraphProjectionNode, GraphProjectionReadResult, GraphRelatedNote, GraphSelectedCandidate,
-    GraphTitleRelevance, GraphTraversalRequest, GraphTraversalResult, TraversalDirection,
-    read_projection, select_projection_candidates,
+    GraphTitleRelevance, GraphTraversalRequest, TraversalDirection, read_projection,
+    select_projection_candidates,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,7 +79,6 @@ struct GraphTraversalRequestWire {
 struct GraphCandidateSelectionBatchResult {
     contract_version: u16,
     graph_compute_version: u16,
-    traversals: Vec<GraphTraversalResult>,
     candidates: Vec<GraphSelectedCandidate>,
     primary_title_relevance: Vec<GraphTitleRelevance>,
 }
@@ -129,7 +128,6 @@ pub(crate) fn compute_graph_candidate_selection_payload(payload: &[u8]) -> Resul
     serde_json::to_vec(&GraphCandidateSelectionBatchResult {
         contract_version: ComputeContractVersion::CURRENT.value(),
         graph_compute_version: GRAPH_COMPUTE_VERSION,
-        traversals: selection.traversals,
         candidates: selection.candidates,
         primary_title_relevance: selection.primary_title_relevance,
     })

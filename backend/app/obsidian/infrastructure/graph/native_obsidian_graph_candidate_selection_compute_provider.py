@@ -14,8 +14,6 @@ from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphSelectedCandidate,
     ObsidianGraphTitleRelevance,
     ObsidianGraphTraversalRequest,
-    ObsidianGraphTraversalResult,
-    ObsidianGraphTraversalVisit,
 )
 from app.obsidian.domain.event_enum.obsidian_graph_enums import (
     ObsidianGraphTraversalDirection,
@@ -219,7 +217,6 @@ def _decode_selection(
         raise ValueError(f"{_ERROR}: contract version mismatch")
     if _integer(root, "graph_compute_version") != _NATIVE_GRAPH_COMPUTE_VERSION:
         raise ValueError(f"{_ERROR}: graph version mismatch")
-    traversals = _decode_traversals(root.get("traversals"), requests)
     raw_candidates = _array(root.get("candidates"), "candidates")
     if len(raw_candidates) > max_candidates:
         raise ValueError(f"{_ERROR}: candidate count exceeds requested bound")
@@ -234,60 +231,8 @@ def _decode_selection(
     if tuple(item.note_id for item in primary_title_relevance) != primary_note_ids:
         raise ValueError(f"{_ERROR}: primary title relevance identity mismatch")
     return ObsidianGraphCandidateSelectionResult(
-        traversals=traversals,
         candidates=candidates,
         primary_title_relevance=primary_title_relevance,
-    )
-
-
-def _decode_traversals(
-    value: JSONValue,
-    requests: tuple[ObsidianGraphTraversalRequest, ...],
-) -> tuple[ObsidianGraphTraversalResult, ...]:
-    """Decode traversal results and preserve caller request identities.
-
-    Raises:
-        ValueError: If count or request identities differ from the input.
-    """
-    raw_results = _array(value, "traversals")
-    if len(raw_results) != len(requests):
-        raise ValueError(f"{_ERROR}: traversal result count mismatch")
-    results = tuple(_traversal(item) for item in raw_results)
-    for request, result in zip(requests, results, strict=True):
-        if (
-            result.request_id != request.request_id
-            or result.start_note_id != request.start_note_id
-        ):
-            raise ValueError(f"{_ERROR}: traversal result identity mismatch")
-    return results
-
-
-def _traversal(value: JSONValue) -> ObsidianGraphTraversalResult:
-    """Decode one strict graph traversal result.
-
-    Raises:
-        ValueError: If any required traversal field has an invalid type.
-    """
-    raw = _object(value, "traversal")
-    return ObsidianGraphTraversalResult(
-        request_id=_text(raw, "request_id"),
-        start_note_id=_text(raw, "start_note_id"),
-        start_found=_boolean(raw, "start_found"),
-        visits=tuple(_visit(item) for item in _array(raw.get("visits"), "visits")),
-        truncated=_boolean(raw, "truncated"),
-    )
-
-
-def _visit(value: JSONValue) -> ObsidianGraphTraversalVisit:
-    """Decode one strict traversal visit.
-
-    Raises:
-        ValueError: If note identity or depth is invalid.
-    """
-    raw = _object(value, "visit")
-    return ObsidianGraphTraversalVisit(
-        note_id=_text(raw, "note_id"),
-        depth=_integer(raw, "depth"),
     )
 
 
@@ -302,20 +247,16 @@ def _candidate(value: JSONValue) -> ObsidianGraphSelectedCandidate:
     shared = _integer(raw, "shared_title_trigrams")
     if union == 0 or shared == 0 or shared > union:
         raise ValueError(f"{_ERROR}: invalid trigram evidence")
-    seed_support = _integer(raw, "seed_support")
-    if seed_support == 0:
+    if _integer(raw, "seed_support") == 0:
         raise ValueError(f"{_ERROR}: seed support must be positive")
     note_id = _text(raw, "note_id")
-    min_depth = _integer(raw, "min_depth")
     path_hops = tuple(
         _candidate_path_hop(item)
         for item in _array(raw.get("path_hops"), "candidate path_hops")
     )
-    _validate_candidate_path(note_id, min_depth, path_hops)
+    _validate_candidate_path(note_id, _integer(raw, "min_depth"), path_hops)
     return ObsidianGraphSelectedCandidate(
         note_id=note_id,
-        min_depth=min_depth,
-        seed_support=seed_support,
         shared_title_trigrams=shared,
         title_trigram_union=union,
         path_hops=path_hops,
@@ -432,15 +373,3 @@ def _text(value: dict[str, JSONValue], key: str) -> str:
 def _integer(value: dict[str, JSONValue], key: str) -> int:
     """Read one required non-negative integer field from the decoded wire object."""
     return wire_integer(value, key, _ERROR)
-
-
-def _boolean(value: dict[str, JSONValue], name: str) -> bool:
-    """Read one required boolean field.
-
-    Raises:
-        ValueError: If the field is missing or not boolean.
-    """
-    item = value.get(name)
-    if not isinstance(item, bool):
-        raise ValueError(f"{_ERROR}: invalid {name}")
-    return item

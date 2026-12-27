@@ -158,25 +158,6 @@ class ObsidianGraphTraversalRequest:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianGraphTraversalVisit:
-    """One graph node discovered at a minimum stable hop distance."""
-
-    note_id: str
-    depth: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianGraphTraversalResult:
-    """Bounded deterministic traversal result for one requested seed note."""
-
-    request_id: str
-    start_note_id: str
-    start_found: bool
-    visits: tuple[ObsidianGraphTraversalVisit, ...]
-    truncated: bool
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianGraphCandidatePathHop:
     """One Rust-owned shortest-path edge supporting a selected graph candidate."""
 
@@ -193,8 +174,6 @@ class ObsidianGraphSelectedCandidate:
     """One relevance-bounded note selected from graph traversal evidence."""
 
     note_id: str
-    min_depth: int
-    seed_support: int
     shared_title_trigrams: int
     title_trigram_union: int
     path_hops: tuple[ObsidianGraphCandidatePathHop, ...]
@@ -211,9 +190,8 @@ class ObsidianGraphTitleRelevance:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianGraphCandidateSelectionResult:
-    """Deterministic traversal trace plus bounded selected graph candidates."""
+    """Bounded selected graph candidates plus primary title relevance."""
 
-    traversals: tuple[ObsidianGraphTraversalResult, ...]
     candidates: tuple[ObsidianGraphSelectedCandidate, ...]
     primary_title_relevance: tuple[ObsidianGraphTitleRelevance, ...]
 
