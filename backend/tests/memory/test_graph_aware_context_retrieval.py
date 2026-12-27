@@ -3,59 +3,47 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
-from typing import cast
 
 import anyio
 import pytest
+from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
 from tests.memory.noop_collaborators import (
+    NoopContextEmbeddingBatchTransaction,
     NoopGraphCandidateExpansionProvider,
     NoopGraphSignalProvider,
     NoopSiblingChunkReader,
+    StubContextSearchSource,
+    make_context_match,
     noop_session_rollback,
 )
 from tests.obsidian.graph.fakes.fake_obsidian_graph_projection_repository import (
     FakeObsidianGraphProjectionRepository,
 )
 
+from app.memory.application.contexts.embedding.context_embedding_health_service import (
+    RecallHealthTtlCache,
+)
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
 )
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
-from app.memory.domain.contracts.context_contracts import ContextChunkEmbeddingUpdate
 from app.memory.domain.contracts.context_recall_contracts import (
-    ContextFtsRecall,
     ContextVectorRecall,
 )
 from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextEmbeddingSourceStatus,
     ContextPack,
-    ContextRecord,
     ContextSearchMatch,
-    RagDependencyHealth,
 )
 from app.memory.domain.event_enum.context_enums import (
-    ContextContentFormat,
     ContextGraphDirection,
-    ContextImportance,
-    ContextKind,
-    ContextScope,
-    ContextSourceType,
-    ContextStorageStatus,
-    RagHealthState,
     RagStrategy,
-)
-from app.memory.domain.repositories.contexts.context_search_source import (
-    IContextSearchSource,
 )
 from app.memory.domain.repositories.contexts.graph.context_graph_signal_provider import (
     ContextGraphEnrichmentResult,
     IContextGraphSignalProvider,
 )
-from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
 )
@@ -73,74 +61,13 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianEdgeSourceKind,
     ObsidianRelationType,
 )
-from app.shared.types.extra_types import JSONObject
-
-NOW = datetime(2026, 8, 3, tzinfo=UTC)
 
 
-class _HybridSearchSource(IContextSearchSource):
-    def __init__(self, fts_matches: list[ContextSearchMatch]) -> None:
-        self._fts_matches = fts_matches
-
-    async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        return self._fts_matches[: recall.recall_filter.limit]
-
+class _HybridSearchSource(StubContextSearchSource):
     async def search_vector(
         self, recall: ContextVectorRecall
     ) -> list[ContextSearchMatch]:
-        raise AssertionError("vector search is supplied by the embedding collaborator")
-
-    async def chunks_missing_embeddings(
-        self,
-        *,
-        fingerprint_key: str,
-        limit: int,
-        force: bool = False,
-    ) -> list[ContextChunkRecord]:
-        return []
-
-    async def embedding_index_status(
-        self,
-        *,
-        fingerprint_key: str,
-    ) -> RagHealthState:
-        return RagHealthState.HEALTHY
-
-    async def embedding_source_status(
-        self,
-        *,
-        fingerprint_key: str,
-        current_fingerprint: JSONObject,
-    ) -> ContextEmbeddingSourceStatus:
-        raise AssertionError("not used")
-
-    async def update_chunk_embeddings(
-        self,
-        updates: list[ContextChunkEmbeddingUpdate],
-    ) -> int:
-        return 0
-
-
-class _HybridEmbeddingService:
-    vector_recall = None
-
-    def __init__(self, vector_matches: list[ContextSearchMatch]) -> None:
-        self._vector_matches = vector_matches
-
-    async def recall_health(self) -> RagDependencyHealth:
-        return RagDependencyHealth(
-            fts=RagHealthState.HEALTHY,
-            vector=RagHealthState.HEALTHY,
-            embedding=RagHealthState.HEALTHY,
-            default_strategy=RagStrategy.HYBRID,
-            model_name="test",
-            dimensions=3,
-            fingerprint=None,
-            warnings=(),
-        )
-
-    async def search_vector(self, **kwargs: object) -> list[ContextSearchMatch]:
-        return self._vector_matches
+        return [_match("skill", score=0.95), _match("decision", score=0.7)]
 
 
 class _UnavailableGraphSignals(IContextGraphSignalProvider):
@@ -162,19 +89,12 @@ class _ChangedGraphScoreSignals(IContextGraphSignalProvider):
 
 
 def test_hybrid_scores_and_order_survive_unavailable_graph_lane() -> None:
-    fts_matches = [_match("decision", score=0.9), _match("skill", score=0.8)]
-    vector_matches = [_match("skill", score=0.95), _match("decision", score=0.7)]
-
     baseline = anyio.run(
         _search,
-        fts_matches,
-        vector_matches,
         NoopGraphSignalProvider(),
     )
     degraded = anyio.run(
         _search,
-        fts_matches,
-        vector_matches,
         _UnavailableGraphSignals(),
     )
 
@@ -200,15 +120,10 @@ def test_available_graph_lane_explains_lineage_and_curation_evidence() -> None:
     repository = FakeObsidianGraphProjectionRepository()
     anyio.run(_replace_projection, repository, _projection())
     provider = ObsidianGraphContextSignalService(reader=repository)
-    fts_matches = [_match("decision", score=0.9), _match("skill", score=0.8)]
-    vector_matches = [_match("skill", score=0.95), _match("decision", score=0.7)]
-
-    baseline = anyio.run(_search, fts_matches, vector_matches, None)
+    baseline = anyio.run(_search, NoopGraphSignalProvider())
 
     pack = anyio.run(
         _search,
-        fts_matches,
-        vector_matches,
         provider,
     )
 
@@ -230,19 +145,12 @@ def test_available_graph_lane_explains_lineage_and_curation_evidence() -> None:
 
 
 def test_graph_lane_cannot_change_component_scores_or_primary_strategy() -> None:
-    fts_matches = [_match("decision", score=0.9), _match("skill", score=0.8)]
-    vector_matches = [_match("skill", score=0.95), _match("decision", score=0.7)]
-
     baseline = anyio.run(
         _search,
-        fts_matches,
-        vector_matches,
         NoopGraphSignalProvider(),
     )
     pack = anyio.run(
         _search,
-        fts_matches,
-        vector_matches,
         _ChangedGraphScoreSignals(),
     )
 
@@ -342,21 +250,23 @@ def test_directional_curation_relations_preserve_both_endpoint_semantics(
     assert "direction=incoming" in result.matches[1].why_retrieved
 
 
-async def _search(
-    fts_matches: list[ContextSearchMatch],
-    vector_matches: list[ContextSearchMatch],
-    graph_signals: IContextGraphSignalProvider | None,
-) -> ContextPack:
+async def _search(graph_signals: IContextGraphSignalProvider) -> ContextPack:
+    source = _HybridSearchSource(
+        [_match("decision", score=0.9), _match("skill", score=0.8)]
+    )
+    kernel = create_native_context_retrieval_kernel_provider()
     service = ContextSearchService(
-        search_sources=[_HybridSearchSource(fts_matches)],
-        embedding_service=cast(
-            ContextEmbeddingService,
-            _HybridEmbeddingService(vector_matches),
+        search_sources=[source],
+        embedding_service=ContextEmbeddingService(
+            provider=FakeEmbeddingProvider(),
+            vector_retrieval_enabled=True,
+            search_sources=[source],
+            retrieval_kernel_provider=kernel,
+            batch_transaction=NoopContextEmbeddingBatchTransaction(),
+            health_cache=RecallHealthTtlCache(),
         ),
-        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-        graph_signal_provider=(
-            NoopGraphSignalProvider() if graph_signals is None else graph_signals
-        ),
+        retrieval_kernel_provider=kernel,
+        graph_signal_provider=graph_signals,
         graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
         sibling_chunk_reader=NoopSiblingChunkReader(),
         session_rollback=noop_session_rollback,
@@ -390,63 +300,12 @@ async def _replace_projection(
     )
 
 
-def _match(
-    note_id: str,
-    *,
-    score: float,
-    project: str = "heterarchy-alexandria",
-) -> ContextSearchMatch:
-    context = ContextRecord(
-        id=note_id,
-        kind=ContextKind.HANDOFF,
-        title=note_id.title(),
-        summary="summary",
-        content="content",
-        content_format=ContextContentFormat.MARKDOWN,
-        project=project,
-        scope=ContextScope.PROJECT,
-        workspace_id=None,
-        agent_id=None,
-        user_id=None,
-        session_id=None,
-        visibility=ContextScope.PROJECT,
-        source_agent="test",
-        source_type=ContextSourceType.IMPORTED,
-        importance=ContextImportance.HIGH,
-        tags=(),
-        status=ContextStorageStatus.SAVED,
-        quality_score=100,
-        warnings=(),
-        restore_prompt=None,
-        context_metadata=ContextMetadataPayload(canonical_context_id=note_id),
-        created_at=NOW,
-        updated_at=NOW,
-        last_accessed_at=None,
-        expires_at=None,
-        archived_at=None,
-        access_count=0,
-        is_archived=False,
-        memory_function=None,
-    )
-    chunk = ContextChunkRecord(
-        id=f"chunk-{note_id}",
-        context_id=note_id,
-        chunk_index=0,
-        heading=None,
-        content="content",
-        token_count=1,
-        content_hash=f"hash-{note_id}",
-        chunk_metadata=ContextMetadataPayload(),
-        created_at=NOW,
-    )
-    return ContextSearchMatch(
-        context=context,
-        chunk=chunk,
-        score=score,
-        fts_score=score,
-        vector_score=score,
+def _match(note_id: str, *, score: float) -> ContextSearchMatch:
+    return replace(
+        make_context_match(
+            note_id, score=score, vector_score=score, project="heterarchy-alexandria"
+        ),
         why_retrieved="PostgreSQL retrieval evidence.",
-        graph_score=None,
     )
 
 

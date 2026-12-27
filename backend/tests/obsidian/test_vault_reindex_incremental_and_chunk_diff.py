@@ -565,8 +565,19 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
             assert len(rows) == 2
             vec_first = tuple(1.0 if i == 5 else 0.0 for i in range(384))
             vec_second = tuple(1.0 if i == 6 else 0.0 for i in range(384))
-            vec_override = tuple(1.0 if i == 7 else 0.0 for i in range(384))
-            now = datetime.now(UTC)
+            vec_override = tuple((i - 192) / 256 for i in range(384))
+            first = ContextChunkEmbeddingUpdate(
+                chunk_id=f"obsidian-chunk:{rows[0].id}",
+                embedding=vec_first,
+                embedding_fingerprint_key="fp-old",
+                embedding_indexed_at=datetime.now(UTC),
+            )
+            latest = replace(
+                first, embedding=vec_override, embedding_fingerprint_key="fp-new"
+            )
+            second = replace(
+                latest, chunk_id=f"obsidian-chunk:{rows[1].id}", embedding=vec_second
+            )
 
             store = ObsidianContextEmbeddingStore(session=session)
             event.listen(
@@ -575,32 +586,21 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
                 record_statement,
             )
             try:
+                for invalid, reason in (
+                    ((0.0,), "dimensions"),
+                    ((float("nan"),) * 384, "non-finite"),
+                ):
+                    with pytest.raises(ValueError, match=reason):
+                        await store.update_chunk_embeddings(
+                            [replace(first, embedding=invalid)]
+                        )
+                assert not statements
                 updated = await store.update_chunk_embeddings(
                     [
-                        ContextChunkEmbeddingUpdate(
-                            chunk_id=f"obsidian-chunk:{rows[0].id}",
-                            embedding=vec_first,
-                            embedding_fingerprint_key="fp-old",
-                            embedding_indexed_at=now,
-                        ),
-                        ContextChunkEmbeddingUpdate(
-                            chunk_id=f"obsidian-chunk:{rows[0].id}",
-                            embedding=vec_override,
-                            embedding_fingerprint_key="fp-new",
-                            embedding_indexed_at=now,
-                        ),
-                        ContextChunkEmbeddingUpdate(
-                            chunk_id=f"obsidian-chunk:{rows[1].id}",
-                            embedding=vec_second,
-                            embedding_fingerprint_key="fp-new",
-                            embedding_indexed_at=now,
-                        ),
-                        ContextChunkEmbeddingUpdate(
-                            chunk_id="obsidian-chunk:nonexistent-chunk-id",
-                            embedding=vec_second,
-                            embedding_fingerprint_key="fp-new",
-                            embedding_indexed_at=now,
-                        ),
+                        first,
+                        latest,
+                        second,
+                        replace(second, chunk_id="obsidian-chunk:nonexistent-chunk-id"),
                     ]
                 )
             finally:
@@ -634,6 +634,7 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
                     )
                 ).all()
             )
+            assert refreshed[0].embedding_indexed_at == first.embedding_indexed_at
             assert refreshed[0].embedding == vec_override
             assert refreshed[0].embedding_fingerprint_key == "fp-new"
             assert refreshed[1].embedding == vec_second

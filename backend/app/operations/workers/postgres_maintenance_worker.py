@@ -173,62 +173,6 @@ async def _worker_loop(
         )
 
 
-@asynccontextmanager
-async def _hold_lease(
-    claimed: ClaimedMaintenanceJob,
-    config: MaintenanceQueueConfig,
-    worker_store: PostgresMaintenanceJobWorkerStore,
-) -> AsyncGenerator[None]:
-    """Renew a claimed job's lease via short independent sessions while executing.
-
-    Args:
-        config: Maintenance queue lease configuration.
-        worker_store: PostgreSQL worker store owning fenced lease renewals.
-
-    Yields:
-        Control while periodic lease renewal is active.
-    """
-    renew_stop = asyncio.Event()
-    interval = max(0.05, min(config.lease_seconds / 3.0, 30.0))
-
-    async def renew_loop() -> None:
-        while not renew_stop.is_set():
-            await _interruptible_sleep(renew_stop, interval)
-            if renew_stop.is_set():
-                return
-            try:
-                still_owned = await worker_store.renew_lease(
-                    job_id=claimed.job.job_id,
-                    attempt=claimed.attempt,
-                    lease_owner=claimed.lease_owner,
-                )
-                if not still_owned:
-                    logger.warning(
-                        "maintenance job lease was lost during execution",
-                        extra={
-                            "job_id": claimed.job.job_id,
-                            "attempt": claimed.attempt,
-                        },
-                    )
-                    return
-            except MaintenanceQueueUnavailableError:
-                logger.warning(
-                    "maintenance job lease renewal encountered transient DB error",
-                    extra={"job_id": claimed.job.job_id, "attempt": claimed.attempt},
-                )
-
-    renew_task = asyncio.create_task(
-        renew_loop(),
-        name=f"postgres-maint-lease-{claimed.job.job_id}",
-    )
-    try:
-        yield
-    finally:
-        renew_stop.set()
-        renew_task.cancel()
-        await asyncio.gather(renew_task, return_exceptions=True)
-
-
 async def _process_claimed_job(
     *,
     claimed: ClaimedMaintenanceJob,
@@ -237,14 +181,51 @@ async def _process_claimed_job(
     database: Database,
     container: ApplicationContainer,
 ) -> None:
-    """Execute one claimed job with periodic lease renewal and fenced completion.
+    """Own job execution until completion, lease loss, or worker cancellation.
 
     Args:
         worker_store: Short-transaction completion and lease store.
     """
+    execution_task = asyncio.create_task(
+        _execute_job(claimed, database, container),
+        name=f"postgres-maint-exec-{claimed.job.job_id}",
+    )
+    interval = min(config.lease_seconds / 3.0, 30.0)
     try:
-        async with _hold_lease(claimed, config, worker_store):
-            result = await _execute_job(claimed, database, container)
+        while True:
+            done, _ = await asyncio.wait({execution_task}, timeout=interval)
+            if done:
+                break
+            try:
+                still_owned = await worker_store.renew_lease(
+                    job_id=claimed.job.job_id,
+                    attempt=claimed.attempt,
+                    lease_owner=claimed.lease_owner,
+                )
+            except MaintenanceQueueUnavailableError:
+                logger.warning(
+                    "maintenance job lease renewal encountered transient DB error",
+                    extra={"job_id": claimed.job.job_id, "attempt": claimed.attempt},
+                )
+                continue
+            if not still_owned:
+                logger.warning(
+                    "maintenance job lease was lost during execution",
+                    extra={
+                        "job_id": claimed.job.job_id,
+                        "attempt": claimed.attempt,
+                    },
+                )
+                execution_task.cancel()
+                await asyncio.gather(execution_task, return_exceptions=True)
+                return
+    except BaseException:
+        execution_task.cancel()
+        await asyncio.gather(execution_task, return_exceptions=True)
+        raise
+
+    try:
+        result = execution_task.result()
     except asyncio.CancelledError:
         raise
     except Exception as exc:

@@ -36,7 +36,10 @@ from app.operations.infrastructure.postgres_maintenance_job_queue import (
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
     PostgresMaintenanceJobWorkerStore,
 )
-from app.operations.workers.postgres_maintenance_worker import _worker_loop
+from app.operations.workers.postgres_maintenance_worker import (
+    _process_claimed_job,
+    _worker_loop,
+)
 from app.platform.config.maintenance_config import MaintenanceQueueConfig
 from app.platform.lifecycle.provider_resolution import resolve_provider
 from app.shared.application.index_maintenance_coordinator import (
@@ -266,13 +269,42 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
             assert claim_a is not None
             assert claim_a.attempt == 1
 
-            # Simulate worker-a hanging past lease_expires_at.
-            await asyncio.sleep(0.08)
+            async def expire() -> None:
+                async with database.session_factory().begin() as session:
+                    row = await session.get(MaintenanceJobORM, enqueued.job_id)
+                    assert row is not None
+                    row.lease_expires_at = row.created_at
 
+            await expire()
             claim_b = await worker_store.claim_next("worker-b")
             assert claim_b is not None
             assert claim_b.job.job_id == enqueued.job_id
             assert claim_b.attempt == 2
+
+            # Simulate the original worker resuming after the lease was reclaimed.
+            pending: asyncio.Future[ContextReindexResult] = (
+                asyncio.get_running_loop().create_future()
+            )
+
+            class SuspendedIndex:
+                async def reindex_embeddings(
+                    self, limit: int, force: bool
+                ) -> ContextReindexResult:
+                    return await pending
+
+            container = application_container(queue_enabled=True)
+            container.maintenance_memory.context_maintenance_service.override(
+                providers.Object(SuspendedIndex())
+            )
+            async with asyncio.timeout(3):
+                await _process_claimed_job(
+                    claimed=claim_a,
+                    config=config,
+                    worker_store=worker_store,
+                    database=database,
+                    container=container,
+                )
+            assert pending.cancelled()
 
             # A stale attempt is fenced out even with the current owner: a worker keeps
             # its owner name when it reclaims its own expired job.
@@ -300,8 +332,7 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
             assert still_running.status is MaintenanceJobStatus.RUNNING
             assert still_running.attempts == 2
 
-            # Simulate worker-b also crashing past lease expiry at attempt == max_attempts (2).
-            await asyncio.sleep(0.08)
+            await expire()
             assert await worker_store.claim_next("worker-c") is None
 
             dead_lettered = await queue.get(enqueued.job_id)

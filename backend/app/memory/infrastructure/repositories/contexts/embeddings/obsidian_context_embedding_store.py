@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from itertools import batched
+
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import (
+    ARRAY,
+    REAL,
     Select,
     String,
     and_,
@@ -11,6 +15,7 @@ from sqlalchemy import (
     cast as sql_cast,
     column,
     func,
+    literal,
     or_,
     select,
     update,
@@ -29,6 +34,7 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_mapping import (
     chunk_record_from_obsidian_row,
+    obsidian_chunk_metadata_load_only,
     raw_obsidian_chunk_id,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
@@ -39,19 +45,27 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
 )
 from app.shared.serialization.orjson_codec import loads_json
+from app.shared.types.embedding_types import (
+    EMBEDDING_VECTOR_DIMENSIONS,
+    normalize_embedding_vector,
+)
 from app.shared.types.extra_types import JSONObject
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JSONObject)
 _EMBEDDING_UPDATE_BATCH_SIZE = 200
 
 
-def _current_embedding_condition(
-    fingerprint_key: str,
-) -> ColumnElement[bool]:
-    """Return the single current-embedding predicate for indexed Obsidian chunks."""
+def _current_embedding_condition(fingerprint_key: str) -> ColumnElement[bool]:
     return and_(
         ObsidianChunkORM.embedding.is_not(None),
         ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key,
+    )
+
+
+def _missing_embedding_condition() -> ColumnElement[bool]:
+    return or_(
+        ObsidianChunkORM.embedding.is_(None),
+        ObsidianChunkORM.embedding_fingerprint_key.is_(None),
     )
 
 
@@ -64,9 +78,10 @@ def _stale_embedding_condition(
         SQL predicate matching chunks missing or mismatched with the active fingerprint.
     """
     return or_(
-        ObsidianChunkORM.embedding.is_(None),
-        ObsidianChunkORM.embedding_fingerprint_key.is_(None),
-        ObsidianChunkORM.embedding_fingerprint_key != fingerprint_key,
+        _missing_embedding_condition(),
+        # Range comparisons can use the active fingerprint B-tree on either side.
+        ObsidianChunkORM.embedding_fingerprint_key < fingerprint_key,
+        ObsidianChunkORM.embedding_fingerprint_key > fingerprint_key,
     )
 
 
@@ -106,27 +121,49 @@ class ObsidianContextEmbeddingStore:
     ) -> list[ContextChunkRecord]:
         """Return indexed Obsidian chunks missing current embedding metadata."""
 
-        statement = (
-            select(ObsidianChunkORM, ObsidianFileORM.title)
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(*_default_recall_visibility_conditions())
-            .where(ObsidianChunkORM.token_count > 0)
-            .limit(limit)
+        chunk = ObsidianChunkORM
+        file = ObsidianFileORM
+        # Rank narrow rows before fetching the text of the selected batch.
+        priority = (
+            case((_current_embedding_condition(fingerprint_key), 1), else_=0)
+            if force
+            else literal(0)
+        )
+        candidates = (
+            select(
+                chunk.id,
+                file.title,
+                chunk.embedding_indexed_at,
+                chunk.created_at,
+                priority.label("priority"),
+            )
+            .join(file, file.note_id == chunk.note_id)
+            .where(*_default_recall_visibility_conditions(), chunk.token_count > 0)
         )
         if not force:
-            statement = statement.where(_stale_embedding_condition(fingerprint_key))
-        statement = statement.order_by(
-            case(
-                (_current_embedding_condition(fingerprint_key), 1),
-                else_=0,
-            ).asc(),
-            ObsidianChunkORM.embedding_indexed_at.asc().nulls_first(),
-            ObsidianChunkORM.created_at.asc(),
+            candidates = candidates.where(_stale_embedding_condition(fingerprint_key))
+        ranked = (
+            candidates.order_by(
+                "priority",
+                chunk.embedding_indexed_at.asc().nulls_first(),
+                chunk.created_at,
+            )
+            .limit(limit)
+            .subquery()
+        )
+        statement = (
+            select(chunk, ranked.c.title)
+            .join(ranked, ranked.c.id == chunk.id)
+            .options(obsidian_chunk_metadata_load_only())
+            .order_by(
+                ranked.c.priority,
+                ranked.c.embedding_indexed_at.asc().nulls_first(),
+                ranked.c.created_at,
+            )
         )
         rows = await self._session.execute(statement)
         return [
-            chunk_record_from_obsidian_row(chunk, title=title)
-            for chunk, title in rows.all()
+            chunk_record_from_obsidian_row(chunk, title=title) for chunk, title in rows
         ]
 
     async def embedding_index_status(
@@ -138,7 +175,7 @@ class ObsidianContextEmbeddingStore:
         Vector recall requires ``REINDEX_REQUIRED`` when any visible non-empty chunk
         carries an incompatible non-null fingerprint, or when visible chunks exist
         with zero chunks matching ``fingerprint_key``. Newly written pending chunks
-        (``embedding_fingerprint_key IS NULL``) alongside existing matching chunks
+        (missing vectors or fingerprints) alongside existing matching chunks
         keep the active vector index ``HEALTHY`` while background embedding runs.
         """
 
@@ -151,11 +188,9 @@ class ObsidianContextEmbeddingStore:
             ).exists(),
         )
         has_current = _fingerprint_branch(
-            ObsidianChunkORM.embedding_fingerprint_key == fingerprint_key
+            _current_embedding_condition(fingerprint_key)
         ).exists()
-        has_missing = _fingerprint_branch(
-            ObsidianChunkORM.embedding_fingerprint_key.is_(None)
-        ).exists()
+        has_missing = _fingerprint_branch(_missing_embedding_condition()).exists()
         status_value = await self._session.scalar(
             select(
                 case(
@@ -181,7 +216,8 @@ class ObsidianContextEmbeddingStore:
             await self._session.execute(
                 select(
                     ObsidianChunkORM.embedding_fingerprint_key,
-                    func.count(ObsidianChunkORM.id),
+                    func.count(),
+                    func.count().filter(ObsidianChunkORM.embedding.is_not(None)),
                 )
                 .join(
                     ObsidianFileORM,
@@ -199,16 +235,17 @@ class ObsidianContextEmbeddingStore:
         missing = 0
         incompatible = 0
         raw_keys: list[str] = []
-        for raw_key, count in grouped_rows:
+        for raw_key, count, populated in grouped_rows:
             total += count
             if raw_key is None:
                 missing += count
+                continue
+            missing += count - populated
+            raw_keys.append(raw_key)
+            if raw_key == fingerprint_key:
+                current += populated
             else:
-                raw_keys.append(raw_key)
-                if raw_key == fingerprint_key:
-                    current += count
-                else:
-                    incompatible += count
+                incompatible += count
         raw_keys.sort()
         stored_fingerprints = tuple(
             _decode_fingerprint_key(raw_key) or {"fingerprint_key": raw_key}
@@ -242,18 +279,18 @@ class ObsidianContextEmbeddingStore:
         """
         if not updates:
             return 0
-        deduped_updates: dict[str, ContextChunkEmbeddingUpdate] = {}
-        for item in updates:
-            deduped_updates[raw_obsidian_chunk_id(item.chunk_id)] = item
-        ordered_items = tuple(deduped_updates.items())
+        deduped = {raw_obsidian_chunk_id(item.chunk_id): item for item in updates}
         updated = 0
         identity_map = self._session.sync_session.identity_map
-        for offset in range(0, len(ordered_items), _EMBEDDING_UPDATE_BATCH_SIZE):
-            batch = ordered_items[offset : offset + _EMBEDDING_UPDATE_BATCH_SIZE]
+        for batch in batched(
+            deduped.items(), _EMBEDDING_UPDATE_BATCH_SIZE, strict=False
+        ):
             batch_rows = [
                 (
                     raw_id,
-                    item.embedding,
+                    normalize_embedding_vector(
+                        item.embedding, EMBEDDING_VECTOR_DIMENSIONS
+                    ),
                     item.embedding_fingerprint_key,
                     item.embedding_indexed_at,
                 )
@@ -261,7 +298,8 @@ class ObsidianContextEmbeddingStore:
             ]
             payload_values = values(
                 column("chunk_id", String(255)),
-                column("embedding", ObsidianChunkORM.embedding.type),
+                # asyncpg sends real[] in binary, avoiding 384 text conversions per row.
+                column("embedding", ARRAY(REAL, dimensions=1)),
                 column("embedding_fingerprint_key", String(1024)),
                 column(
                     "embedding_indexed_at",
@@ -287,6 +325,8 @@ class ObsidianContextEmbeddingStore:
             )
             updated_ids = (await self._session.scalars(statement)).all()
             updated += len(updated_ids)
+            if not identity_map:
+                continue
             for chunk_id in updated_ids:
                 loaded = identity_map.get((ObsidianChunkORM, (chunk_id,), None))
                 if loaded is not None:

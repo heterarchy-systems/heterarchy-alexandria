@@ -136,7 +136,7 @@ class MaintenanceMemoryContainer(containers.DeclarativeContainer):
         SqlAlchemyContextEmbeddingBatchTransaction,
         session=db_session,
     )
-    recall_health_cache = providers.Singleton(RecallHealthTtlCache)
+    recall_health_cache = providers.Dependency(instance_of=RecallHealthTtlCache)
     maintenance_runtime = providers.Factory(
         create_maintenance_embedding_runtime,
         search_sources=providers.List(obsidian_context_search_source),

@@ -1,122 +1,92 @@
-"""Operational readiness cache integration contracts."""
+"""Operational readiness cache contracts."""
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
+import asyncio
+from datetime import UTC, datetime
 
 import anyio
-from tests.operations.operational_readiness_fakes import HealthyGraphProjectionService
 
-from app.memory.domain.entities.context_read_models import RagDependencyHealth
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianVaultLocation,
-    ObsidianVaultStatus,
-)
 from app.operations.application.readiness.operational_readiness_cache import (
-    InMemoryOperationalReadinessCache,
-    NoopOperationalReadinessCache,
-)
-from app.operations.application.readiness.operational_readiness_service import (
-    OperationalReadinessService,
+    OperationalReadinessCache,
 )
 from app.operations.domain.entities.operational_readiness import (
+    OperationalDatabaseSnapshot,
+    OperationalGraphSnapshot,
+    OperationalRagSnapshot,
     OperationalReadinessSnapshot,
+    OperationalVaultSnapshot,
 )
-from app.shared.infrastructure.database import Database
+from app.operations.domain.event_enum.operational_readiness_enums import (
+    OperationalReadinessStatus,
+)
 
 
-class _CountingContextService:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def rag_health_with_index_status(self) -> RagDependencyHealth:
-        self.calls += 1
-        return RagDependencyHealth(
-            fts=RagHealthState.HEALTHY,
-            vector=RagHealthState.HEALTHY,
-            embedding=RagHealthState.HEALTHY,
-            default_strategy=RagStrategy.HYBRID,
-            model_name="test-model",
-            dimensions=3,
-            fingerprint={"provider": "test"},
-            warnings=(),
-        )
-
-
-class _CountingObsidianService:
-    def __init__(self, tmp_path: Path) -> None:
-        self.calls = 0
-        vault = tmp_path / "vault"
-        root = vault / "Alexandria"
-        root.mkdir(parents=True, exist_ok=True)
-        self._location = ObsidianVaultLocation(
-            vault_path=str(vault),
-            alexandria_root="Alexandria",
-        )
-        self._status = ObsidianVaultStatus(
-            vault_path=str(vault),
-            alexandria_root="Alexandria",
-            vault_exists=True,
-            alexandria_root_exists=True,
-            indexed_notes=3,
-            stale_notes=0,
-            error_notes=0,
-            index_errors=(),
-        )
-
-    def vault_location(self) -> ObsidianVaultLocation:
-        return self._location
-
-    async def status(self) -> ObsidianVaultStatus:
-        self.calls += 1
-        return self._status
-
-
-async def _fresh_snapshot(
-    *,
-    database: Database,
-    tmp_path: Path,
-) -> OperationalReadinessSnapshot:
-    service = OperationalReadinessService(
-        database=database,
-        context_service=_CountingContextService(),
-        obsidian_vault=_CountingObsidianService(tmp_path),
-        graph_projection_service=HealthyGraphProjectionService(),
-        readiness_cache=NoopOperationalReadinessCache(),
+def test_readiness_cache_coalesces_misses_and_uses_completion_time_for_ttl() -> None:
+    now = 50.0
+    healthy = RagHealthState.HEALTHY
+    snapshot = OperationalReadinessSnapshot(
+        OperationalReadinessStatus.READY,
+        True,
+        datetime.now(UTC),
+        0,
+        OperationalVaultSnapshot(True, True, "/vault", "Alexandria", True, 0, 0, 0),
+        OperationalDatabaseSnapshot(True, "HEALTHY", "head"),
+        OperationalRagSnapshot(
+            healthy, healthy, healthy, RagStrategy.HYBRID, "test", 1, None
+        ),
+        (),
+        (),
+        (),
+        OperationalGraphSnapshot("healthy", True, 0, 0, None, None, None),
     )
-    return await service.snapshot()
 
-
-def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl(
-    tmp_path: Path,
-) -> None:
-    """InMemoryOperationalReadinessCache serves hits within monotonic TTL and expires deterministically."""
+    def clock() -> float:
+        return now
 
     async def scenario() -> None:
-        now = 50.0
+        nonlocal now
+        cache = OperationalReadinessCache(ttl_seconds=5.0, clock=clock)
+        first_build = asyncio.Event()
+        second_attempt = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
 
-        def fake_clock() -> float:
-            return now
+        async def build() -> OperationalReadinessSnapshot:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_build.set()
+                await release.wait()
+            return snapshot
 
-        database = Database(
-            database_url=os.environ["DATABASE_URL"],
-        )
+        async def second_request() -> OperationalReadinessSnapshot:
+            second_attempt.set()
+            return await cache.get_or_build(build)
+
+        first = asyncio.create_task(cache.get_or_build(build))
         try:
-            snapshot = await _fresh_snapshot(database=database, tmp_path=tmp_path)
-            cache = InMemoryOperationalReadinessCache(ttl_seconds=5.0, clock=fake_clock)
-            assert await cache.get() is None
-
-            await cache.set(snapshot)
-            assert await cache.get() is snapshot
-
-            now = 54.9
-            assert await cache.get() is snapshot
-
-            now = 55.0
-            assert await cache.get() is None
+            await first_build.wait()
+            second = asyncio.create_task(second_request())
+            await second_attempt.wait()
+            assert calls == 1
+            now = 100.0
         finally:
-            await database.shutdown()
+            release.set()
+
+        assert await asyncio.gather(first, second) == [snapshot, snapshot]
+        assert calls == 1
+        now = 104.9
+        assert await cache.get_or_build(build) is snapshot
+        assert calls == 1
+        now = 105.0
+        assert await cache.get_or_build(build) is snapshot
+        assert calls == 2
+
+        uncached = OperationalReadinessCache(ttl_seconds=0.0, clock=clock)
+        await uncached.get_or_build(build)
+        await uncached.get_or_build(build)
+        assert calls == 4
 
     anyio.run(scenario)

@@ -43,8 +43,6 @@ from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repo
     create_postgresql_obsidian_graph_projection_repositories,
 )
 from app.operations.application.readiness.operational_readiness_cache import (
-    InMemoryOperationalReadinessCache,
-    NoopOperationalReadinessCache,
     OperationalReadinessCache,
 )
 from app.operations.application.steward.memory_steward_compact_service import (
@@ -90,11 +88,11 @@ async def initialize_database(database_url: str) -> AsyncGenerator[Database]:
 def create_operational_readiness_cache(
     config: StatusCacheConfig,
 ) -> OperationalReadinessCache:
-    """Create a process-local monotonic TTL readiness cache or no-op fallback."""
-    if not config.cache_enabled:
-        return NoopOperationalReadinessCache()
-    return InMemoryOperationalReadinessCache(
-        ttl_seconds=config.operational_readiness_ttl_seconds,
+    """Create the process-local readiness cache with its configured TTL."""
+    return OperationalReadinessCache(
+        ttl_seconds=(
+            config.operational_readiness_ttl_seconds if config.cache_enabled else 0.0
+        ),
     )
 
 
@@ -234,6 +232,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
     maintenance_memory = providers.Container(
         MaintenanceMemoryContainer,
         db_session=db_session,
+        recall_health_cache=memory.recall_health_cache,
         embedding_config=providers.Singleton(
             maintenance_embedding_config,
             config=embedding_config,

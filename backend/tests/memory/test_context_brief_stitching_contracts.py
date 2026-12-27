@@ -1012,160 +1012,83 @@ def test_phase1c_real_postgres_fenced_sibling_stitching_and_concurrent_reindex(
     anyio.run(scenario)
 
 
-def test_phase1c_real_postgres_nine_branch_embedding_index_status(
+def test_embedding_health_and_reindex_agree_on_incomplete_or_incompatible_vectors(
     tmp_path: Path,
 ) -> None:
-    async def scenario() -> None:
-        vault = tmp_path / "vault"
-        target_fp = "fp-mid"
-        valid_vec = unit_vector(0)
+    """Partial coverage stays usable unless fingerprints conflict or no vector is usable."""
 
+    async def scenario() -> None:
+        fp = "fp-mid"
+        vector = unit_vector(0)
         async with _database() as database, database.session() as session:
-            await seed_obsidian_context(
-                session,
-                vault,
-                note_id="emb_visible",
-                title="Visible Embedded Note",
-                body="# Visible\n\nNon-empty visible chunk content.",
-                project="emb-proj",
-                scope=ContextScope.PROJECT,
+            for status in ("active", "archived"):
+                await seed_obsidian_context(
+                    session,
+                    tmp_path / "vault",
+                    note_id=status,
+                    title=status,
+                    body="One chunk of text",
+                    project="emb-proj",
+                    status=status,
+                )
+            chunk = await session.scalar(
+                select(ObsidianChunkORM).where(ObsidianChunkORM.note_id == "active")
             )
-            await seed_obsidian_context(
-                session,
-                vault,
-                note_id="emb_archived",
-                title="Archived Null Embedding Note",
-                body="# Archived\n\nArchived chunk with null embedding.",
-                project="emb-proj",
-                scope=ContextScope.PROJECT,
-                status="archived",
-            )
-            visible_chunks = list(
-                (
-                    await session.scalars(
-                        select(ObsidianChunkORM).where(
-                            ObsidianChunkORM.note_id == "emb_visible"
-                        )
-                    )
-                ).all()
-            )
-            assert len(visible_chunks) == 1
-            visible_chunk_id = visible_chunks[0].id
+            assert chunk is not None
             session.add(
                 ObsidianChunkORM(
-                    id="emb-visible-empty-chunk",
-                    note_id="emb_visible",
+                    id="empty",
+                    note_id="active",
                     chunk_index=99,
-                    heading_path=None,
                     text="   ",
                     token_count=0,
-                    content_hash="empty-chunk-hash",
-                    embedding=None,
-                    embedding_fingerprint_key=None,
+                    content_hash="empty",
                     created_at=NOW,
                 )
             )
-            await session.execute(
-                update(ObsidianChunkORM)
-                .where(ObsidianChunkORM.id == visible_chunk_id)
-                .values(
-                    embedding=valid_vec,
-                    embedding_fingerprint_key=target_fp,
-                )
-            )
-            await session.commit()
-
             store = ObsidianContextEmbeddingStore(session=session)
-            assert (
-                await store.embedding_index_status(
-                    fingerprint_key=target_fp,
-                )
-                is RagHealthState.HEALTHY
-            )
 
-            single_chunk_mutations: list[tuple[str, dict[str, str | None]]] = [
-                ("fp_null", {"embedding_fingerprint_key": None}),
-                ("fp_lt", {"embedding_fingerprint_key": "fp-aaa"}),
-                ("fp_gt", {"embedding_fingerprint_key": "fp-zzz"}),
-            ]
-            for label, mutation in single_chunk_mutations:
-                await session.execute(
-                    update(ObsidianChunkORM)
-                    .where(ObsidianChunkORM.id == visible_chunk_id)
-                    .values(
-                        embedding=valid_vec,
-                        embedding_fingerprint_key=target_fp,
-                    )
+            async def check(
+                expected: RagHealthState, current: int, missing: int, pending: int
+            ) -> None:
+                await session.flush()
+                assert await store.embedding_index_status(fp) is expected
+                details = await store.embedding_source_status(
+                    fp, {"fingerprint_key": fp}
                 )
-                await session.execute(
-                    update(ObsidianChunkORM)
-                    .where(ObsidianChunkORM.id == visible_chunk_id)
-                    .values(**mutation)
-                )
-                await session.commit()
-                status = await store.embedding_index_status(
-                    fingerprint_key=target_fp,
-                )
-                assert status is RagHealthState.REINDEX_REQUIRED, (
-                    f"branch {label} failed to trigger REINDEX_REQUIRED"
-                )
-
-            await session.execute(
-                update(ObsidianChunkORM)
-                .where(ObsidianChunkORM.id == visible_chunk_id)
-                .values(
-                    embedding=valid_vec,
-                    embedding_fingerprint_key=target_fp,
-                )
-            )
-            session.add(
-                ObsidianChunkORM(
-                    id="emb-visible-pending-chunk",
-                    note_id="emb_visible",
-                    chunk_index=1,
-                    heading_path="# Pending",
-                    text="Newly written pending unembedded chunk.",
-                    token_count=6,
-                    content_hash="pending-chunk-hash",
-                    embedding=None,
-                    embedding_fingerprint_key=None,
-                    created_at=NOW,
-                )
-            )
-            await session.commit()
-            assert (
-                await store.embedding_index_status(
-                    fingerprint_key=target_fp,
-                )
-                is RagHealthState.HEALTHY
-            )
-            source_status = await store.embedding_source_status(
-                fingerprint_key=target_fp,
-                current_fingerprint={"fingerprint_key": target_fp},
-            )
-            assert source_status.status is RagHealthState.HEALTHY
-            assert source_status.total_rows == 2
-            assert source_status.current_rows == 1
-            assert source_status.stale_rows == 1
-            assert source_status.missing_rows == 1
-
-            for incompatible_fp in ("fp-aaa", "fp-zzz"):
-                await session.execute(
-                    update(ObsidianChunkORM)
-                    .where(ObsidianChunkORM.id == "emb-visible-pending-chunk")
-                    .values(embedding_fingerprint_key=incompatible_fp)
-                )
-                await session.commit()
+                assert details.status is expected
+                assert details.total_rows == current + pending
                 assert (
-                    await store.embedding_index_status(
-                        fingerprint_key=target_fp,
-                    )
-                    is RagHealthState.REINDEX_REQUIRED
+                    details.current_rows == current and details.missing_rows == missing
                 )
-                mismatch_source_status = await store.embedding_source_status(
-                    fingerprint_key=target_fp,
-                    current_fingerprint={"fingerprint_key": target_fp},
+                assert details.stale_rows == pending
+                assert (
+                    len(await store.chunks_missing_embeddings(fp, limit=10)) == pending
                 )
-                assert mismatch_source_status.status is RagHealthState.REINDEX_REQUIRED
+
+            chunk.embedding_fingerprint_key = fp
+            await check(RagHealthState.REINDEX_REQUIRED, 0, 1, 1)
+            chunk.embedding = vector
+            await check(RagHealthState.HEALTHY, 1, 0, 0)
+            chunk.embedding_fingerprint_key = None
+            await check(RagHealthState.REINDEX_REQUIRED, 0, 1, 1)
+            for other in ("fp-aaa", "fp-zzz"):
+                chunk.embedding_fingerprint_key = other
+                await check(RagHealthState.REINDEX_REQUIRED, 0, 0, 1)
+            chunk.embedding_fingerprint_key = fp
+            extra = ObsidianChunkORM(
+                id="pending",
+                note_id="active",
+                chunk_index=1,
+                text="new document",
+                token_count=2,
+                content_hash="pending",
+                created_at=NOW,
+            )
+            session.add(extra)
+            await check(RagHealthState.HEALTHY, 1, 1, 1)
+            for other in ("fp-aaa", "fp-zzz"):
+                extra.embedding_fingerprint_key = other
+                await check(RagHealthState.REINDEX_REQUIRED, 1, 1, 1)
 
     anyio.run(scenario)

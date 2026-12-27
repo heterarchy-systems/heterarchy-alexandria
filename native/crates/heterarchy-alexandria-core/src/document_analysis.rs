@@ -341,7 +341,7 @@ pub fn analyze_batch(batch: DocumentBatch) -> DocumentBatchResult {
                 relative_path,
                 text,
             } = document;
-            match analyze_document(&text) {
+            match analyze_document(text) {
                 Ok(analysis) => DocumentOutcome::Success {
                     document_id,
                     relative_path,
@@ -387,18 +387,20 @@ struct LogicalLine<'text> {
     ending_end: usize,
 }
 
-fn analyze_document(text: &str) -> Result<DocumentAnalysis, ParseError> {
-    let lines = split_logical_lines(text);
+fn analyze_document(text: String) -> Result<DocumentAnalysis, ParseError> {
+    let lines = split_logical_lines(&text);
     if lines.is_empty() || lines[0].text.trim() != "---" {
+        let headings = extract_headings(&lines, 0);
+        let text_len = text.len();
         return Ok(DocumentAnalysis {
             analysis_version: DOCUMENT_ANALYSIS_VERSION,
             has_frontmatter: false,
             frontmatter: Vec::new(),
-            body: text.to_owned(),
+            body: text,
             frontmatter_source_range: None,
             frontmatter_content_range: None,
-            body_source_range: SourceRange::new(0, text.len()),
-            headings: extract_headings(&lines, 0),
+            body_source_range: SourceRange::new(0, text_len),
+            headings,
         });
     }
 
@@ -412,7 +414,7 @@ fn analyze_document(text: &str) -> Result<DocumentAnalysis, ParseError> {
         })?;
     let frontmatter = parse_frontmatter_lines(&lines[1..closing_index])?;
     let body_line_start = closing_index + 1;
-    let body = normalized_body(text, &lines[body_line_start..]);
+    let body = normalized_body(&text, &lines[body_line_start..]);
     let body_start = lines[closing_index].ending_end;
     let content_start = lines[0].ending_end;
     let content_end = lines[closing_index].start;

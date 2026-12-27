@@ -115,6 +115,9 @@ The next migration, `202612270100_recall_fields`, derives visibility,
 daily status and the creation timestamp text from indexed frontmatter.
 It rewrites the file table once under an exclusive lock. Apply it when
 writes are quiet. It does not change Markdown or re-embed chunks.
+The following revision, `202612280300_pending_embeddings`, adds a partial
+index for nonempty chunks missing a vector or its fingerprint. It can
+briefly block writes to the chunk table. Existing vectors remain valid.
 Deploy the matching Python package and native compile-plan contract v3
 together. Run the standard Alembic upgrade before starting the new backend.
 A mixed-version compiler must reject the wire payload. The identity used
@@ -297,6 +300,18 @@ database, vault, metadata/FTS, vector/embedding, and graph state. Unknown counts
 remain null, and an
 outage is not treated as proof of revision age. Database-dependent probes stop
 after a failed database check while source availability remains observable.
+
+When status caching is enabled, concurrent readiness requests share one
+completed probe within its TTL. The HTTP status cache holds up to 64 entries
+for graph, RAG and steward status. Queries over 4 KiB and response bodies
+over 64 KiB bypass storage. Check for a matching vector and fingerprint
+when investigating reindex status. A pending chunk can coexist with healthy
+coverage from other current chunks.
+
+Workers renew ownership while a batch runs. If PostgreSQL confirms a
+different claim owns the job, the old attempt stops, drains dispatched
+inference and skips publishing a queue result. Earlier committed batches
+remain durable.
 
 Use the bounded recovery and maintenance operations referenced by diagnostics
 (`heterarchy-alexandria ops recover` and `heterarchy-alexandria ops reindex`).

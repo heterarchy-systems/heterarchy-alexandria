@@ -85,7 +85,7 @@ class ContextRetrievalLaneExecutor:
                 query=query, recall_filter=recall_filter
             )
         if effective is RagStrategy.VECTOR_ONLY:
-            return await self._embedding_service.search_vector(
+            return await self._embedding_service.vector_recall.search(
                 query=query,
                 recall_filter=recall_filter,
                 query_embedding=None,
@@ -105,10 +105,7 @@ class ContextRetrievalLaneExecutor:
         )
         vector_recall = self._embedding_service.vector_recall
         query_embedding: tuple[float, ...] | None = None
-        if (
-            vector_recall is not None
-            and vector_recall.should_precompute_query_embedding(query)
-        ):
+        if vector_recall.should_precompute_query_embedding(query):
             embed_task = asyncio.create_task(vector_recall.embed_query(query))
             try:
                 fts_matches = await self._search_fts_sources(
@@ -124,7 +121,7 @@ class ContextRetrievalLaneExecutor:
             fts_matches = await self._search_fts_sources(
                 query=query, recall_filter=candidates
             )
-        vector_matches = await self._embedding_service.search_vector(
+        vector_matches = await vector_recall.search(
             query=query,
             recall_filter=candidates,
             query_embedding=query_embedding,

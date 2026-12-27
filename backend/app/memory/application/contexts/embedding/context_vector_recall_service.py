@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
+
+import anyio.to_thread
+from anyio.lowlevel import RunVar
 
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     EmbeddingProvider,
 )
 from app.memory.application.retrieval.recall.recall_request_cache import (
+    QueryVectorKey,
     current_recall_request_cache,
 )
 from app.memory.domain.contracts.context_recall_contracts import (
@@ -23,7 +26,43 @@ from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
 )
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
-from app.shared.infrastructure.critical_task import run_critical_sync
+from app.shared.infrastructure.critical_task import wait_for_critical_task
+
+
+class _ActiveQueries:
+    """Own only in-flight inference in one loop, bounded by its shared thread pool."""
+
+    def __init__(self) -> None:
+        self.workers: dict[QueryVectorKey, asyncio.Task[tuple[float, ...]]] = {}
+        self.capacity: asyncio.Event | None = None
+
+    async def compute(
+        self, provider: EmbeddingProvider, query: str, key: QueryVectorKey
+    ) -> tuple[float, ...]:
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        while key not in self.workers and len(self.workers) >= limiter.total_tokens:
+            if self.capacity is None:
+                self.capacity = asyncio.Event()
+            await self.capacity.wait()
+        if (worker := self.workers.get(key)) is not None:
+            return await asyncio.shield(worker)
+
+        worker = asyncio.create_task(
+            anyio.to_thread.run_sync(_query_vector, provider, query, limiter=limiter),
+            name="query-embedding",
+        )
+        self.workers[key] = worker
+        try:
+            return await wait_for_critical_task(worker)
+        finally:
+            del self.workers[key]
+            if self.capacity is not None:
+                self.capacity.set()
+                # A waited asyncio.Event would keep its RunVar loop alive.
+                self.capacity = None
+
+
+_active_queries = RunVar[_ActiveQueries]("active_query_embeddings")
 
 
 class ContextVectorRecallService:
@@ -40,62 +79,35 @@ class ContextVectorRecallService:
         self._retrieval_kernel_provider = retrieval_kernel_provider
 
     def should_precompute_query_embedding(self, query: str) -> bool:
-        """Return whether a cold query embedding can be precomputed off-thread.
-
-        Returns:
-            True when a provider is configured and no cached or in-flight vector exists.
-        """
+        """Overlap embedding with FTS unless this cascade already has the vector."""
         provider = self._provider
         if provider is None:
             return False
         cache = current_recall_request_cache()
-        if cache is None:
-            return True
-        cache_key = (provider.fingerprint().key(), query)
         return (
-            cache_key not in cache.query_vectors
-            and cache_key not in cache.inflight_query_vectors
+            cache is None
+            or (id(provider), provider.fingerprint().key(), query)
+            not in cache.query_vectors
         )
 
     async def embed_query(self, query: str) -> tuple[float, ...] | None:
-        """Compute or reuse one validated query embedding with single-flight caching.
-
-        Returns:
-            Normalized query vector tuple, or None when no provider is configured.
-
-        Raises:
-            MemoryContextValidationError: When the provider returns unexpected dimensions.
-        """
+        """Share only inference across requests. Search scopes and results stay local."""
         provider = self._provider
         if provider is None:
             return None
-        fingerprint_key = provider.fingerprint().key()
+        key = (id(provider), provider.fingerprint().key(), query)
         cache = current_recall_request_cache()
-        if cache is None:
-            return await _compute_query_embedding(provider, query)
-        cache_key = (fingerprint_key, query)
-        cached_vector = cache.query_vectors.get(cache_key)
-        if cached_vector is not None:
-            return cached_vector
-        inflight = cache.inflight_query_vectors.get(cache_key)
-        if inflight is not None:
-            return await asyncio.shield(inflight)
-        future: asyncio.Future[tuple[float, ...]] = (
-            asyncio.get_running_loop().create_future()
-        )
-        cache.inflight_query_vectors[cache_key] = future
-        try:
-            query_embedding = await _compute_query_embedding(provider, query)
-            cache.query_vectors[cache_key] = query_embedding
-            future.set_result(query_embedding)
-            return query_embedding
-        except BaseException as exc:
-            if not future.done():
-                future.set_exception(exc)
-                future.exception()
-            raise
-        finally:
-            cache.inflight_query_vectors.pop(cache_key, None)
+        if cache is not None and (cached := cache.query_vectors.get(key)) is not None:
+            return cached
+
+        active = _active_queries.get(None)
+        if active is None:
+            active = _ActiveQueries()
+            _active_queries.set(active)
+        vector = await active.compute(provider, query, key)
+        if cache is not None:
+            cache.query_vectors[key] = vector
+        return vector
 
     async def search(
         self,
@@ -132,19 +144,11 @@ class ContextVectorRecallService:
         return self._retrieval_kernel_provider.rank_best(matches, recall_filter.limit)
 
 
-async def _compute_query_embedding(
-    provider: EmbeddingProvider,
-    query: str,
-) -> tuple[float, ...]:
-    """Run synchronous query embedding off-thread and validate dimensions."""
-    raw_embedding = await _embed_query(provider, query)
-    if len(raw_embedding) != provider.dimensions:
+def _query_vector(provider: EmbeddingProvider, query: str) -> tuple[float, ...]:
+    """Validate before publishing an immutable vector to concurrent callers."""
+    values = provider.embed_query(query)
+    if len(values) != provider.dimensions:
         raise MemoryContextValidationError(
             "Embedding provider returned an unexpected dimension"
         )
-    return tuple(raw_embedding)
-
-
-async def _embed_query(provider: EmbeddingProvider, text: str) -> list[float]:
-    """Dispatch synchronous query embedding computation through AnyIO worker capacity."""
-    return await run_critical_sync(partial(provider.embed_query, text))
+    return tuple(values)

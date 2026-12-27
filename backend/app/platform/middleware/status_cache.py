@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from fastapi import FastAPI
+from starlette.datastructures import QueryParams
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.platform.config.maintenance_config import StatusCacheConfig
@@ -19,7 +22,12 @@ _COMPACT_MUTATION_PREFIX = "/memory/compacts/"
 _CACHE_HEADER_NAME_LOWER = b"x-alexandria-cache"
 _CACHE_HEADER_OUTPUT = b"X-Alexandria-Cache"
 
-type _StatusCacheKey = tuple[str, bytes]
+# Typical payloads are 0.3-4 KiB. Keep at most 4 MiB of status bodies.
+_MAX_ENTRIES = 64
+_MAX_BODY_BYTES = 64 * 1024
+_MAX_QUERY_BYTES = 4096
+
+type _StatusCacheKey = tuple[str, tuple[tuple[str, str], ...]]
 
 _INVALIDATION_PATHS: dict[str, tuple[str, ...]] = {
     "/obsidian/graph/projection/rebuild": (_GRAPH_STATUS_PATH,),
@@ -45,9 +53,12 @@ class _CachedStatusEntry:
     body: bytes
 
 
-def _normalize_query_string(query_string: bytes) -> bytes:
-    """Sort parameters so equivalent queries share one cache entry."""
-    return b"&".join(sorted(part for part in query_string.split(b"&") if part))
+def _cache_key(scope: Scope) -> _StatusCacheKey | None:
+    """Match FastAPI's last value for each scalar status parameter."""
+    raw = scope["query_string"]
+    if len(raw) > _MAX_QUERY_BYTES:
+        return None
+    return scope["path"], tuple(sorted(QueryParams(raw).items())) if raw else ()
 
 
 def _resolve_invalidation_targets(method: str, path: str) -> tuple[str, ...] | None:
@@ -85,10 +96,9 @@ class InMemoryStatusCacheMiddleware:
             _EMBEDDING_HEALTH_PATH: float(config.embedding_health_ttl_seconds),
             _STEWARD_READINESS_PATH: float(config.operational_readiness_ttl_seconds),
         }
-        self._entries: dict[_StatusCacheKey, _CachedStatusEntry] = {}
-        # Bumped by every eviction, so a GET that started earlier cannot store
-        # the state it read before the write.
-        self._generation = 0
+        self._entries: OrderedDict[
+            _StatusCacheKey, _CachedStatusEntry | asyncio.Event
+        ] = OrderedDict()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Serve cached GET status responses and invalidate on successful writes."""
@@ -112,9 +122,20 @@ class InMemoryStatusCacheMiddleware:
         self, scope: Scope, receive: Receive, send: Send
     ) -> None:
         """Serve a cached entry on HIT or capture and decorate a MISS response."""
-        cache_key = (scope["path"], _normalize_query_string(scope["query_string"]))
-        cached = self._entries.get(cache_key)
-        if cached is not None and self._clock() < cached.expires_at:
+        cache_key = _cache_key(scope)
+        cached = self._entries.get(cache_key) if cache_key is not None else None
+        if cache_key is not None and isinstance(cached, asyncio.Event):
+            await cached.wait()
+            cached = self._entries.get(cache_key)
+            # A failed load must not make each waiter queue behind another retry.
+            if isinstance(cached, asyncio.Event):
+                cache_key = None
+        if (
+            cache_key is not None
+            and isinstance(cached, _CachedStatusEntry)
+            and self._clock() < cached.expires_at
+        ):
+            self._entries.move_to_end(cache_key)
             await send(
                 {
                     "type": "http.response.start",
@@ -125,7 +146,14 @@ class InMemoryStatusCacheMiddleware:
             await send({"type": "http.response.body", "body": cached.body})
             return
 
-        generation = self._generation
+        pending = asyncio.Event()
+        if cache_key is not None:
+            self._entries[cache_key] = pending
+            self._entries.move_to_end(cache_key)
+            if len(self._entries) > _MAX_ENTRIES:
+                _, evicted = self._entries.popitem(last=False)
+                if isinstance(evicted, asyncio.Event):
+                    evicted.set()
         cacheable = False
         headers: tuple[tuple[bytes, bytes], ...] = ()
         body = bytearray()
@@ -148,32 +176,32 @@ class InMemoryStatusCacheMiddleware:
                     **message,
                     "headers": [*headers, (_CACHE_HEADER_OUTPUT, b"MISS")],
                 }
-            elif cacheable and message["type"] == "http.response.body":
-                body.extend(message.get("body", b""))
-                if not message.get("more_body", False):
-                    self._store(cache_key, headers, bytes(body), generation)
+            elif (
+                cacheable
+                and cache_key is not None
+                and message["type"] == "http.response.body"
+            ):
+                data = message.get("body", b"")
+                if len(body) + len(data) > _MAX_BODY_BYTES:
+                    cacheable = False
+                elif message.get("more_body", False):
+                    body.extend(data)
+                elif self._entries.get(cache_key) is pending:
+                    # A successful write or eviction detaches this particular reader.
+                    self._entries[cache_key] = _CachedStatusEntry(
+                        expires_at=self._clock() + self._ttls[cache_key[0]],
+                        headers=headers,
+                        body=bytes(body) + data if body else bytes(data),
+                    )
+                    pending.set()
             await send(message)
 
-        await self._app(scope, receive, send_and_capture)
-
-    def _store(
-        self,
-        cache_key: _StatusCacheKey,
-        headers: tuple[tuple[bytes, bytes], ...],
-        body: bytes,
-        generation: int,
-    ) -> None:
-        """Store one response unless a write evicted entries since it started."""
-        if generation != self._generation:
-            return
-        now = self._clock()
-        # Query strings are caller controlled, so expired keys must not pile up.
-        self._entries = {
-            key: entry for key, entry in self._entries.items() if now < entry.expires_at
-        }
-        self._entries[cache_key] = _CachedStatusEntry(
-            expires_at=now + self._ttls[cache_key[0]], headers=headers, body=body
-        )
+        try:
+            await self._app(scope, receive, send_and_capture)
+        finally:
+            if cache_key is not None and self._entries.get(cache_key) is pending:
+                del self._entries[cache_key]
+            pending.set()
 
     async def _handle_invalidating_request(
         self, targets: tuple[str, ...], scope: Scope, receive: Receive, send: Send
@@ -186,12 +214,11 @@ class InMemoryStatusCacheMiddleware:
 
         async def evict_on_success(message: Message) -> None:
             if message["type"] == "http.response.start" and message["status"] < 400:
-                self._generation += 1
-                self._entries = {
-                    key: entry
-                    for key, entry in self._entries.items()
-                    if key[0] not in targets
-                }
+                for key in tuple(self._entries):
+                    if key[0] in targets:
+                        entry = self._entries.pop(key)
+                        if isinstance(entry, asyncio.Event):
+                            entry.set()
             await send(message)
 
         await self._app(scope, receive, evict_on_success)

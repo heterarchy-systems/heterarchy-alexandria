@@ -81,12 +81,10 @@ class ContextEmbeddingReindexService:
         if limit < 1:
             raise MemoryContextValidationError("limit must be at least 1")
         provider = self._provider
-        fingerprint = None if provider is None else provider.fingerprint()
         health = self._health_service.health()
         warnings = list(health.warnings)
         if (
             provider is None
-            or fingerprint is None
             or health.vector is not RagHealthState.HEALTHY
             or health.embedding is not RagHealthState.HEALTHY
         ):
@@ -97,35 +95,22 @@ class ContextEmbeddingReindexService:
                 skipped=0,
                 warnings=tuple(warnings),
             )
-        processed_by_source: dict[int, set[str]] = {}
-        fingerprint_key = fingerprint.key()
+        fingerprint_key = provider.fingerprint().key()
         source_batches, scanned = await _select_embedding_source_batches(
-            sources=self._search_sources,
-            fingerprint_key=fingerprint_key,
-            limit=limit,
-            force=False,
-            processed_by_source=processed_by_source,
+            self._search_sources, fingerprint_key, limit, force
         )
-        if force and scanned < limit:
-            forced_batches, forced_scanned = await _select_embedding_source_batches(
-                sources=self._search_sources,
-                fingerprint_key=fingerprint_key,
-                limit=limit - scanned,
-                force=True,
-                processed_by_source=processed_by_source,
-            )
-            source_batches.extend(forced_batches)
-            scanned += forced_scanned
         await self._batch_transaction.release_read_transaction()
         updated = 0
-        for source_batch in source_batches:
-            updates = await _embedding_updates(
-                provider=provider,
-                chunks=list(source_batch.chunks),
-            )
-            updated += await source_batch.source.update_chunk_embeddings(updates)
-            await self._batch_transaction.commit_embedding_updates()
-        self._health_service.invalidate_cache()
+        try:
+            for batch in source_batches:
+                updates = await run_critical_sync(
+                    partial(_embedding_updates, provider, batch.chunks, fingerprint_key)
+                )
+                updated += await batch.source.update_chunk_embeddings(updates)
+                await self._batch_transaction.commit_embedding_updates()
+        finally:
+            # A later batch can fail after an earlier commit.
+            self._health_service.invalidate_cache()
         return ContextReindexResult(
             scanned=scanned,
             updated=updated,
@@ -139,51 +124,36 @@ async def _select_embedding_source_batches(
     fingerprint_key: str,
     limit: int,
     force: bool,
-    processed_by_source: dict[int, set[str]],
 ) -> tuple[list[_EmbeddingSourceBatch], int]:
-    source_batches: list[_EmbeddingSourceBatch] = []
+    """Select pending chunks across all sources before spending spare capacity on forced work."""
+    batches: list[_EmbeddingSourceBatch] = []
     scanned = 0
-    for source_index, source in enumerate(sources):
-        remaining = limit - scanned
-        if remaining < 1:
-            break
-        processed_ids = processed_by_source.setdefault(source_index, set())
-        chunks = await source.chunks_missing_embeddings(
-            fingerprint_key=fingerprint_key,
-            limit=remaining + len(processed_ids),
-            force=force,
-        )
-        selected = tuple(chunk for chunk in chunks if chunk.id not in processed_ids)[
-            :remaining
-        ]
-        if not selected:
-            continue
-        processed_ids.update(chunk.id for chunk in selected)
-        scanned += len(selected)
-        source_batches.append(
-            _EmbeddingSourceBatch(
-                source=source,
-                chunks=selected,
+    pending: dict[int, set[str]] = {}
+    for forced in (False, True) if force else (False,):
+        for index, source in enumerate(sources):
+            remaining = limit - scanned
+            if not remaining:
+                return batches, scanned
+            seen = pending.get(index, ())
+            chunks = await source.chunks_missing_embeddings(
+                fingerprint_key=fingerprint_key,
+                limit=remaining + len(seen),
+                force=forced,
             )
-        )
-    return source_batches, scanned
+            selected = tuple(c for c in chunks if c.id not in seen)[:remaining]
+            if not selected:
+                continue
+            if force and not forced:
+                pending[index] = {chunk.id for chunk in selected}
+            batches.append(_EmbeddingSourceBatch(source=source, chunks=selected))
+            scanned += len(selected)
+    return batches, scanned
 
 
-async def _embed_documents(
+def _embedding_updates(
     provider: EmbeddingProvider,
-    texts: list[str],
-) -> list[list[float]]:
-    """Run synchronous document embedding inference on the bounded critical executor.
-
-    Returns:
-        Ordered embedding vectors matching ``texts``.
-    """
-    return await run_critical_sync(partial(provider.embed_documents, texts))
-
-
-async def _embedding_updates(
-    provider: EmbeddingProvider,
-    chunks: list[ContextChunkRecord],
+    chunks: tuple[ContextChunkRecord, ...],
+    fingerprint_key: str,
 ) -> list[ContextChunkEmbeddingUpdate]:
     """Generate and normalize chunk embedding updates for one detached source batch.
 
@@ -193,8 +163,6 @@ async def _embedding_updates(
     Raises:
         MemoryContextValidationError: Vector count, dimensions, or norm failed validation.
     """
-    if not chunks:
-        return []
     document_texts = [
         build_embedding_document_text(
             content=chunk.content,
@@ -203,16 +171,12 @@ async def _embedding_updates(
         )
         for chunk in chunks
     ]
-    embeddings = await _embed_documents(
-        provider,
-        document_texts,
-    )
+    embeddings = provider.embed_documents(document_texts)
     if len(embeddings) != len(chunks):
         raise MemoryContextValidationError(
             "Embedding provider returned an unexpected vector count"
         )
     updates: list[ContextChunkEmbeddingUpdate] = []
-    fingerprint = provider.fingerprint()
     indexed_at = now_utc()
     for chunk, embedding in zip(chunks, embeddings, strict=True):
         if len(embedding) != provider.dimensions:
@@ -230,7 +194,7 @@ async def _embedding_updates(
             ContextChunkEmbeddingUpdate(
                 chunk_id=chunk.id,
                 embedding=normalized,
-                embedding_fingerprint_key=fingerprint.key(),
+                embedding_fingerprint_key=fingerprint_key,
                 embedding_indexed_at=indexed_at,
             )
         )
