@@ -117,7 +117,9 @@ It rewrites the file table once under an exclusive lock. Apply it when
 writes are quiet. It does not change Markdown or re-embed chunks.
 The following revision, `202612280300_pending_embeddings`, adds a partial
 index for nonempty chunks missing a vector or its fingerprint. It can
-briefly block writes to the chunk table. Existing vectors remain valid.
+briefly block writes to the chunk table. Revision `202612280400_pending_order`
+replaces that index with one ordered by embedding time, creation time and
+chunk ID. Apply both when writes are quiet. Existing vectors remain valid.
 Deploy the matching Python package and native compile-plan contract v3
 together. Run the standard Alembic upgrade before starting the new backend.
 A mixed-version compiler must reject the wire payload. The identity used

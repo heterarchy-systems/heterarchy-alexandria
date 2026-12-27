@@ -165,6 +165,10 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
         in chunk_indexes["ix_obsidian_chunks_active_fp_key"].lower()
     )
     pending = chunk_indexes["ix_obsidian_chunks_pending"].lower()
+    assert (
+        "(embedding_indexed_at nulls first, created_at, id) include (note_id)"
+        in pending
+    )
     assert "token_count > 0" in pending
     assert (
         "embedding is null" in pending
