@@ -17,9 +17,6 @@ from app.obsidian.application.notes.frontmatter.obsidian_context_frontmatter_map
 from app.obsidian.application.notes.writing import (
     obsidian_note_persistence as note_persistence_module,
 )
-from app.obsidian.application.notes.writing.obsidian_note_body_patch import (
-    ObsidianNoteBodyPatchResult,
-)
 from app.obsidian.application.service.notes.obsidian_body_patch import (
     validate_body_patch_replacements,
 )
@@ -34,10 +31,6 @@ from app.obsidian.infrastructure.models import (
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
-)
-from app.obsidian.interface.schemas.obsidian.notes.obsidian_source_schema import (
-    ObsidianBodyPatchRequest,
-    ObsidianBodyPatchResponse,
 )
 from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.exceptions.obsidian_exceptions import (
@@ -257,6 +250,7 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
             await assert_rejected((("title: Synthetic", "caller-frontmatter"),))
             await assert_rejected((("<REDACTED_LONG_VALUE>", "replacement"),))
             await assert_rejected((("covered-through21", "<REDACTED>"),))
+            await assert_rejected((("covered-through21", "contains\x00nul"),))
             await assert_rejected(
                 (("api_key=abcdefghijklmnopqrstuvwxyz0123456789", "safe"),)
             )
@@ -391,56 +385,6 @@ def test_body_patch_preserves_unsubmitted_source_bytes(
             await database.shutdown()
 
     anyio.run(scenario)
-
-
-def test_body_patch_http_schema_never_exposes_source_body() -> None:
-    """Unified POST /obsidian/notes/update accepts body-patch spans without exposing body."""
-    openapi_paths = app.openapi()["paths"]
-    assert "post" in openapi_paths["/obsidian/notes/update"]
-    assert "/obsidian/notes/body-patch" not in openapi_paths
-    assert "/obsidian/notes/by-path" not in openapi_paths
-    assert "/obsidian/notes/raw" not in openapi_paths
-    with pytest.raises(ValueError):
-        validate_body_patch_replacements((("ordinary text", "contains\x00nul"),))
-    request = ObsidianBodyPatchRequest.model_validate(
-        {
-            "path": "Alexandria/Contexts/Synthetic.md",
-            "expected_content_hash": "a" * 64,
-            "replacements": [{"old_text": "old span", "new_text": "new span"}],
-        }
-    )
-    assert request.replacements[0].old_text == "old span"
-    assert set(ObsidianBodyPatchResponse.model_fields) == {
-        "relative_path",
-        "note_id",
-        "content_hash_before",
-        "content_hash_after",
-        "index_status",
-        "body_replacement_count",
-        "changed_span_count",
-        "managed_content_hash_updated",
-        "source_persisted",
-        "untouched_source_bytes_preserved",
-    }
-
-    response = ObsidianBodyPatchResponse.from_entity(
-        ObsidianNoteBodyPatchResult(
-            relative_path="Alexandria/Contexts/Synthetic.md",
-            note_id="ctx_synthetic_patch",
-            content_hash_before="a" * 64,
-            content_hash_after="b" * 64,
-            index_status=ObsidianIndexStatus.INDEXED,
-            body_replacement_count=1,
-            changed_span_count=2,
-            managed_content_hash_updated=True,
-            source_persisted=True,
-            untouched_source_bytes_preserved=True,
-        ),
-    )
-    payload = response.model_dump_json()
-    assert "old span" not in payload
-    assert "new span" not in payload
-    assert "body" not in ObsidianBodyPatchResponse.model_fields
 
 
 def test_unified_update_route_dispatches_replacements_to_body_patcher(

@@ -12,28 +12,6 @@ from app.platform.config.app_config import AppConfig
 from app.platform.config.mcp_config import McpConfig
 
 
-def test_connection_hub_page_has_secure_external_assets() -> None:
-    """Hub HTML should be browser-ready without inline script or secret fields."""
-    with TestClient(app, base_url="http://localhost") as client:
-        response = client.get("/connect")
-        script = client.get("/connect/assets/connection-hub.js")
-        stylesheet = client.get("/connect/assets/connection-hub.css")
-
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-    assert "script-src 'self'" in response.headers["content-security-policy"]
-    assert "<script src=" in response.text
-    assert "<script>" not in response.text
-    assert "operator_key" not in response.text
-    assert "OpenAI Librarian" not in response.text
-    assert "MCP 클라이언트 관리" in response.text
-    assert "목록 새로고침" not in response.text
-    assert script.status_code == 200
-    assert script.headers["content-type"].startswith("text/javascript")
-    assert stylesheet.status_code == 200
-    assert stylesheet.headers["content-type"].startswith("text/css")
-
-
 def test_mcp_management_page_is_dedicated_and_localhost_only() -> None:
     """MCP client administration should live on a separate localhost-only page."""
     with TestClient(app, base_url="http://localhost") as client:

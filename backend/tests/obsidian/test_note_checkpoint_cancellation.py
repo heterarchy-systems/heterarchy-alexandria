@@ -95,8 +95,6 @@ class _UpsertPorts:
     ) -> ObsidianCanonicalIdentityResult:
         self.resolutions += 1
         return ObsidianCanonicalIdentityResult(
-            canonical_report_family="Report",
-            canonical_entity="ETH",
             canonical_path="Alexandria/test.md",
             existing_note_id=None if self.note is None else self.note.note_id,
             aliases=(),

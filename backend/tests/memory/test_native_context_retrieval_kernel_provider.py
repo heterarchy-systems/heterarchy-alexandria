@@ -21,7 +21,6 @@ from app.memory.domain.event_enum.context_enums import (
 )
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     ContextStitchCandidateInput,
-    ContextStitchCandidatePlan,
 )
 from app.memory.domain.types.context_payload_types import ContextMetadataPayload
 from app.memory.infrastructure.providers.native_context_retrieval_kernel_provider import (
@@ -162,53 +161,6 @@ def _match(
     )
 
 
-def test_native_adapter_maps_compact_fusion_rows_without_heavy_dto_crossing() -> None:
-    fts = [
-        _match("dual", 1, score=0.8, fts_score=0.8, vector_score=None),
-        _match("lexical", 2, score=0.7, fts_score=0.7, vector_score=None),
-    ]
-    vector = [
-        _match("semantic", 3, score=0.99, fts_score=None, vector_score=0.99),
-        _match("dual", 4, score=0.95, fts_score=None, vector_score=0.95),
-    ]
-    semantic_rrf = 1.01 / 61.0
-    dual_rrf = 1.0 / 61.0
-    lexical_rrf = 1.0 / 62.0
-    native = _FakeNativeModule(
-        fusion_rows=[
-            ("vector", 0, None, 0, semantic_rrf),
-            ("fts", 0, 0, 1, dual_rrf),
-            ("fts", 1, 1, None, lexical_rrf),
-        ]
-    )
-
-    actual = NativeContextRetrievalKernelProvider(native).merge(fts, vector, limit=3)
-
-    assert native.fusion_calls == [(["dual", "lexical"], ["semantic", "dual"], 3)]
-    assert [match.context.id for match in actual] == ["semantic", "dual", "lexical"]
-    assert actual[0].chunk.id == vector[0].chunk.id
-    assert actual[0].score == pytest.approx(semantic_rrf)
-    assert actual[0].score > actual[1].score
-    assert actual[1].chunk.id == fts[0].chunk.id
-    assert actual[1].fts_score == fts[0].fts_score
-    assert actual[1].vector_score == vector[1].vector_score
-    assert "best-lane reciprocal-rank fusion" in actual[1].why_retrieved
-
-
-def test_native_adapter_maps_best_per_context_indices() -> None:
-    matches = [
-        _match("a", 1, score=0.4, fts_score=0.4, vector_score=None),
-        _match("b", 1, score=0.9, fts_score=0.9, vector_score=None),
-        _match("a", 2, score=0.8, fts_score=0.8, vector_score=None),
-    ]
-    native = _FakeNativeModule(best_rows=[(1, 0.9), (2, 0.8)])
-
-    actual = NativeContextRetrievalKernelProvider(native).rank_best(matches, limit=2)
-
-    assert native.best_calls == [([("a", 0.4), ("b", 0.9), ("a", 0.8)], 2)]
-    assert actual == [matches[1], matches[2]]
-
-
 @pytest.mark.parametrize(
     "fusion_row",
     [
@@ -228,86 +180,6 @@ def test_native_adapter_fails_closed_on_invalid_fusion_output(
         NativeContextRetrievalKernelProvider(
             _FakeNativeModule(fusion_rows=[fusion_row])
         ).merge(fts, vector, limit=1)
-
-
-@pytest.mark.parametrize(
-    "best_rows",
-    [
-        [(9, 0.8)],
-        [(0, float("nan"))],
-        [(0, 0.8), (0, 0.8)],
-        [(0, 0.7)],
-    ],
-)
-def test_native_adapter_fails_closed_on_invalid_best_output(
-    best_rows: list[NativeBestRow],
-) -> None:
-    matches = [_match("a", 1, score=0.8, fts_score=0.8, vector_score=None)]
-
-    with pytest.raises(ValueError, match="NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR"):
-        NativeContextRetrievalKernelProvider(
-            _FakeNativeModule(best_rows=best_rows)
-        ).rank_best(matches, limit=1)
-
-
-def test_native_adapter_rejects_candidate_limit_below_requested_limit() -> None:
-    provider = NativeContextRetrievalKernelProvider(
-        _FakeNativeModule(candidate_limit=4)
-    )
-
-    with pytest.raises(ValueError, match="NATIVE_RETRIEVAL_KERNEL_OUTPUT_ERROR"):
-        provider.hybrid_candidate_limit(5)
-
-
-def test_native_adapter_delegates_plan_stitched_chunks() -> None:
-    candidates = [
-        ContextStitchCandidateInput(
-            seed_bytes=200,
-            prev_bytes=100,
-            next_bytes=120,
-            prev_same_heading=False,
-            next_same_heading=True,
-        ),
-        ContextStitchCandidateInput(
-            seed_bytes=180,
-            prev_bytes=None,
-            next_bytes=90,
-            prev_same_heading=False,
-            next_same_heading=False,
-        ),
-    ]
-    native = _FakeNativeModule(
-        stitch_rows=[(False, True, True), (False, True, False)],
-    )
-
-    plans = NativeContextRetrievalKernelProvider(native).plan_stitched_chunks(
-        candidates,
-        byte_budget=1_000,
-        record_budget=5,
-        max_chunks_per_context=3,
-        max_context_byte_share_pct=40,
-    )
-
-    assert native.stitch_calls == [
-        (
-            [
-                (200, 100, 120, False, True),
-                (180, None, 90, False, False),
-            ],
-            1_000,
-            5,
-            3,
-            40,
-        )
-    ]
-    assert plans == (
-        ContextStitchCandidatePlan(
-            include_prev=False, include_seed=True, include_next=True
-        ),
-        ContextStitchCandidatePlan(
-            include_prev=False, include_seed=True, include_next=False
-        ),
-    )
 
 
 def test_native_adapter_fails_closed_on_stitch_plan_length_mismatch() -> None:

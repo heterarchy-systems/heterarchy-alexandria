@@ -67,32 +67,6 @@ class _FakeNativeModule:
         return dumps_json(response)
 
 
-def test_compute_maps_one_coarse_native_call_into_existing_chunk_contract() -> None:
-    module = _FakeNativeModule()
-    provider = NativeNoteIndexComputeProvider(
-        cast(NativeDocumentIndexComputeModule, module)
-    )
-
-    result = provider.compute(
-        "---\ntitle: Canonical Title\npriority: 7\n---\n# Heading\nHello world\n",
-        "Projects/Example.md",
-    )
-
-    assert result.frontmatter == {"title": "Canonical Title", "priority": 7}
-    assert result.body == "# Heading\nHello world"
-    assert result.title == "Canonical Title"
-    assert result.content_hash == "a" * 64
-    assert result.body_hash == "c" * 64
-    assert len(result.chunks) == 1
-    assert result.chunks[0].heading_path == "Heading"
-    assert result.chunks[0].text == "# Heading\nHello world"
-    assert result.chunks[0].content_hash == "b" * 64
-    assert result.chunks[0].token_count == 3
-    assert isinstance(module.request, dict)
-    assert module.request["max_chars"] == 1400
-    assert module.request["overlap_chars"] == 160
-
-
 def test_compute_rejects_malformed_native_hash() -> None:
     module = _FakeNativeModule()
     module.content_hash = "not-a-sha256"

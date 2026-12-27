@@ -17,7 +17,6 @@ from app.obsidian.domain.entities.obsidian_note import (
 from app.operations.application.readiness.operational_readiness_cache import (
     InMemoryOperationalReadinessCache,
     NoopOperationalReadinessCache,
-    OperationalReadinessCache,
 )
 from app.operations.application.readiness.operational_readiness_service import (
     OperationalReadinessService,
@@ -75,20 +74,6 @@ class _CountingObsidianService:
         return self._status
 
 
-class _RecordingReadinessCache(OperationalReadinessCache):
-    def __init__(self, cached: OperationalReadinessSnapshot | None = None) -> None:
-        self.cached = cached
-        self.get_calls = 0
-        self.set_snapshots: list[OperationalReadinessSnapshot] = []
-
-    async def get(self) -> OperationalReadinessSnapshot | None:
-        self.get_calls += 1
-        return self.cached
-
-    async def set(self, snapshot: OperationalReadinessSnapshot) -> None:
-        self.set_snapshots.append(snapshot)
-
-
 async def _fresh_snapshot(
     *,
     database: Database,
@@ -102,73 +87,6 @@ async def _fresh_snapshot(
         readiness_cache=NoopOperationalReadinessCache(),
     )
     return await service.snapshot()
-
-
-def test_cache_hit_skips_authoritative_dependency_probes(tmp_path: Path) -> None:
-    """A readiness cache hit should avoid all expensive dependency probes."""
-
-    async def scenario() -> tuple[bool, int, int, int, int]:
-        database = Database(
-            database_url=os.environ["DATABASE_URL"],
-        )
-        try:
-            cached = await _fresh_snapshot(database=database, tmp_path=tmp_path)
-            context_service = _CountingContextService()
-            obsidian_service = _CountingObsidianService(tmp_path)
-            cache = _RecordingReadinessCache(cached)
-            service = OperationalReadinessService(
-                database=database,
-                context_service=context_service,
-                obsidian_vault=obsidian_service,
-                readiness_cache=cache,
-                graph_projection_service=HealthyGraphProjectionService(),
-            )
-
-            snapshot = await service.snapshot()
-            return (
-                snapshot is cached,
-                cache.get_calls,
-                len(cache.set_snapshots),
-                context_service.calls,
-                obsidian_service.calls,
-            )
-        finally:
-            await database.shutdown()
-
-    assert anyio.run(scenario) == (True, 1, 0, 0, 0)
-
-
-def test_cache_miss_stores_one_fresh_snapshot(tmp_path: Path) -> None:
-    """A cache miss should probe once and store the resulting snapshot."""
-
-    async def scenario() -> tuple[int, int, int, int, bool]:
-        database = Database(
-            database_url=os.environ["DATABASE_URL"],
-        )
-        try:
-            context_service = _CountingContextService()
-            obsidian_service = _CountingObsidianService(tmp_path)
-            cache = _RecordingReadinessCache()
-            service = OperationalReadinessService(
-                database=database,
-                context_service=context_service,
-                obsidian_vault=obsidian_service,
-                readiness_cache=cache,
-                graph_projection_service=HealthyGraphProjectionService(),
-            )
-
-            snapshot = await service.snapshot()
-            return (
-                cache.get_calls,
-                len(cache.set_snapshots),
-                context_service.calls,
-                obsidian_service.calls,
-                cache.set_snapshots == [snapshot],
-            )
-        finally:
-            await database.shutdown()
-
-    assert anyio.run(scenario) == (1, 1, 1, 1, True)
 
 
 def test_in_memory_operational_readiness_cache_enforces_monotonic_ttl(

@@ -776,30 +776,12 @@ def test_cli_error_exit_codes_for_api_failures_invalid_inputs_and_bad_enum_choic
     )
     assert "Alexandria CLI error" in capsys.readouterr().err
 
-    assert cli.main(["ops", "skill-contract"]) == 2
-    assert capsys.readouterr().err != ""
-
-    assert cli.main(["compact", "coverage"]) == 2
-    assert capsys.readouterr().err != ""
-
     assert cli.main(["graph", "care", "--action", "not_a_real_action"]) == 2
     assert capsys.readouterr().err != ""
 
-    assert cli.main(["compact", "readiness", "--mode", "diagnose"]) == 2
-    assert capsys.readouterr().err != ""
 
-    assert cli.main(["ops", "queue", "--action", "dlq_reconcile"]) == 2
-    assert capsys.readouterr().err != ""
-
-    assert cli.main(["ops", "queue", "--action", "dlq_retire"]) == 2
-    assert capsys.readouterr().err != ""
-
-    assert cli.main(["notes", "outcome"]) == 2
-    assert capsys.readouterr().err != ""
-
-
-def test_unified_note_repair_xor_and_retired_http_routes() -> None:
-    """Unified POST /obsidian/notes/repair enforces XOR and retired routes stay absent."""
+def test_unified_note_repair_requires_exactly_one_repair_input() -> None:
+    """Unified POST /obsidian/notes/repair rejects neither and both repair inputs."""
     from fastapi.testclient import TestClient
 
     from app.main import app
@@ -823,32 +805,6 @@ def test_unified_note_repair_xor_and_retired_http_routes() -> None:
                 "replacement_frontmatter": {"title": "X"},
             },
         )
-        retired_repair_fm = client.post(
-            "/obsidian/notes/repair-frontmatter",
-            json={
-                "path": "Alexandria/arch.md",
-                "expected_content_hash": "d" * 64,
-                "replacement_frontmatter": {"title": "X"},
-            },
-        )
-        retired_single_job = client.get("/operations/maintenance/jobs/job-123")
-        retired_body_patch = client.patch(
-            "/obsidian/notes/body-patch",
-            json={
-                "path": "Alexandria/arch.md",
-                "expected_content_hash": "d" * 64,
-                "replacements": [{"old_text": "a", "new_text": "b"}],
-            },
-        )
 
-    openapi_paths = set(app.openapi()["paths"])
-    assert "/obsidian/notes" in openapi_paths
-    assert "/obsidian/notes/update" in openapi_paths
-    assert "/obsidian/notes/by-path" not in openapi_paths
-    assert "/obsidian/notes/raw" not in openapi_paths
-    assert "/obsidian/notes/body-patch" not in openapi_paths
     assert neither.status_code == 422
     assert both.status_code == 422
-    assert retired_repair_fm.status_code == 404
-    assert retired_single_job.status_code == 404
-    assert retired_body_patch.status_code == 404

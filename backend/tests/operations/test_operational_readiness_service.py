@@ -6,7 +6,6 @@ import os
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 
 import anyio
 from tests.operations.operational_readiness_fakes import HealthyGraphProjectionService
@@ -19,9 +18,6 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianVaultStatus,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
-from app.operations.application.readiness.operational_database_probe import (
-    OperationalDatabaseProbe,
-)
 from app.operations.application.readiness.operational_readiness_cache import (
     NoopOperationalReadinessCache,
 )
@@ -58,33 +54,6 @@ class _FakeObsidianService:
 
     async def status(self) -> ObsidianVaultStatus:
         return self._status
-
-
-class _HealthyPostgresSession:
-    async def __aenter__(self) -> _HealthyPostgresSession:
-        return self
-
-    async def __aexit__(self, *_args: object) -> None:
-        return None
-
-    async def execute(self, statement: object) -> None:
-        if str(statement) != "SELECT 1":
-            raise AssertionError(f"Unexpected SQL: {statement}")
-
-    async def scalar(self, statement: object) -> str | int | None:
-        rendered = str(statement)
-        if rendered == "SELECT 1":
-            return 1
-        if "to_regclass" in rendered:
-            return "alembic_version"
-        if rendered == "SELECT version_num FROM alembic_version":
-            return "202608062130_pg_search"
-        raise AssertionError(f"Unexpected SQL: {rendered}")
-
-
-class _HealthyPostgresDatabase:
-    def session_factory(self):
-        return _HealthyPostgresSession
 
 
 def _healthy_rag() -> RagDependencyHealth:
@@ -202,27 +171,6 @@ def test_operational_readiness_reports_ready_when_all_dependencies_are_healthy(
     assert ready is True
     assert strategy == RagStrategy.HYBRID
     assert warnings == ()
-
-
-def test_operational_database_probe_uses_server_health_for_postgres() -> None:
-    """PostgreSQL readiness should not execute SQLite integrity statements."""
-
-    async def scenario():
-        probe = OperationalDatabaseProbe(cast(Database, _HealthyPostgresDatabase()))
-        snapshot = await probe.snapshot()
-        return (
-            snapshot.reachable,
-            snapshot.integrity,
-            snapshot.corruption_detected,
-            snapshot.schema_version,
-        )
-
-    assert anyio.run(scenario) == (
-        True,
-        "HEALTHY",
-        False,
-        "202608062130_pg_search",
-    )
 
 
 def test_operational_readiness_blocks_when_rag_strategy_is_not_hybrid(

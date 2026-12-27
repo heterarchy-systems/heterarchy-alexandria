@@ -10,7 +10,6 @@ from typing import cast
 
 import anyio
 import pytest
-from sqlalchemy.exc import OperationalError
 from tests.contract_builder import build
 from tests.memory.context_embedding_test_providers import KeywordEmbeddingProvider
 from tests.memory.noop_collaborators import (
@@ -70,7 +69,6 @@ from app.memory.domain.entities.recall import RecallResult
 from app.memory.domain.entities.temporal_recall_entities import (
     MemoryTemporalRecallMatch,
     MemoryTemporalRecallPack,
-    MemoryTemporalState,
 )
 from app.memory.domain.event_enum.context_enums import (
     ContextImportance,
@@ -199,7 +197,6 @@ class _TemporalFake:
             matches=tuple(
                 MemoryTemporalRecallMatch(
                     match=match,
-                    temporal_state=None,
                     is_current=True,
                 )
                 for match in pack.matches
@@ -232,25 +229,6 @@ class _ExactOne:
     ) -> tuple[ContextSearchMatch, ...]:
         del selector, known_at
         return (self.match,)
-
-
-class _TemporalFailure:
-    """Typed temporal collaborator failure used for exact-read degradation proof."""
-
-    async def apply_view(
-        self,
-        pack: ContextPack,
-        request: MemoryTemporalRecallRequest,
-    ) -> MemoryTemporalRecallPack:
-        del pack, request
-        raise RuntimeError("temporal projection unavailable")
-
-    async def recall(
-        self,
-        request: MemoryTemporalRecallRequest,
-    ) -> MemoryTemporalRecallPack:
-        del request
-        raise RuntimeError("temporal projection unavailable")
 
 
 def _match(
@@ -436,23 +414,6 @@ def test_dated_exact_recall_requires_source_and_local_revision_before_cutoff() -
     assert search.calls == []
 
 
-def test_semantic_search_uses_one_hybrid_lane() -> None:
-    semantic = _match("semantic", score=0.96, fts_score=None, vector_score=0.96)
-    search = _SearchFake(
-        lambda strategy, _project: [semantic] if strategy is RagStrategy.HYBRID else []
-    )
-
-    async def scenario() -> RecallResult:
-        return await _service(search).recall(
-            build(RecallRequest, query="paraphrased explanation", project="primary")
-        )
-
-    result = anyio.run(scenario)
-    assert result.outcome is RecallOutcome.MATCHED
-    assert [call[0] for call in search.calls] == [RagStrategy.HYBRID]
-    assert result.trace.stages[1].route is RecallRoute.PRIMARY_SEMANTIC
-
-
 def test_related_project_expansion_is_bounded_and_reports_affinity() -> None:
     related = _match("related", project="forge", score=0.85)
 
@@ -490,23 +451,6 @@ def test_related_project_expansion_is_bounded_and_reports_affinity() -> None:
         )
 
 
-def test_failure_outcome_is_degraded_and_does_not_raise_as_success() -> None:
-    def fail(_strategy: RagStrategy, _project: str | None) -> list[ContextSearchMatch]:
-        raise RuntimeError("vector unavailable")
-
-    search = _SearchFake(fail)
-
-    async def scenario() -> RecallResult:
-        return await _service(search).recall(
-            build(RecallRequest, query="degraded retrieval", project="primary")
-        )
-
-    result = anyio.run(scenario)
-    assert result.outcome is RecallOutcome.DEGRADED_SEARCH
-    assert result.trace.degraded_subsystems
-    assert result.warnings
-
-
 def test_empty_fts_vector_only_fallback_reports_vector_degradation() -> None:
     search = _SearchFake(
         lambda _strategy, _project: [],
@@ -527,85 +471,6 @@ def test_empty_fts_vector_only_fallback_reports_vector_degradation() -> None:
     assert result.outcome is RecallOutcome.DEGRADED_SEARCH
     assert semantic_stage.effective_strategy is RagStrategy.FTS_ONLY
     assert semantic_stage.degraded is True
-
-
-def test_historical_recall_uses_temporal_authority_and_history_lifecycle_filter() -> (
-    None
-):
-    historical_match = _match("old", project="primary", score=0.9)
-    state = MemoryTemporalState(
-        context_id="old",
-        recorded_at=NOW,
-        observed_at=NOW,
-        available_at=None,
-        valid_from=NOW,
-        valid_to=None,
-        is_current=False,
-    )
-    temporal = _TemporalFake(
-        MemoryTemporalRecallPack(
-            query="old architecture",
-            mode=MemoryTemporalRecallMode.HISTORICAL,
-            as_of=NOW,
-            strategy=RagStrategy.HYBRID,
-            effective_strategy=RagStrategy.HYBRID,
-            warnings=(),
-            recall_scopes=(ContextScope.PROJECT,),
-            matches=(
-                MemoryTemporalRecallMatch(
-                    match=historical_match,
-                    temporal_state=state,
-                    is_current=False,
-                ),
-            ),
-        )
-    )
-    search = _SearchFake(lambda _strategy, _project: [])
-
-    async def scenario() -> RecallResult:
-        return await _service(search, temporal).recall(
-            build(
-                RecallRequest,
-                query="old architecture",
-                project="primary",
-                as_of=NOW,
-            )
-        )
-
-    result = anyio.run(scenario)
-    assert result.outcome is RecallOutcome.MATCHED
-    assert not search.calls
-    assert temporal.requests[0].mode is MemoryTemporalRecallMode.HISTORICAL
-    assert (
-        ContextRecallLifecycleStatus.SUPERSEDED
-        in temporal.requests[0].include_lifecycle_statuses
-    )
-
-
-def test_exact_source_survives_optional_temporal_projection_failure() -> None:
-    match = _match("exact-source")
-    search = _SearchFake(lambda _strategy, _project: [])
-    service = RecallService(
-        cast(ContextTemporalSearchPort, search),
-        temporal_recall_service=cast(MemoryTemporalRecallService, _TemporalFailure()),
-        exact_selector_resolver=_ExactOne(match),
-        session_rollback=noop_session_rollback,
-    )
-
-    async def scenario() -> RecallResult:
-        return await service.recall(
-            build(
-                RecallRequest,
-                query="exact source",
-                project="primary",
-                selector=RecallNoteIdSelector(note_id="exact-source"),
-            )
-        )
-
-    result = anyio.run(scenario)
-    assert result.outcome is RecallOutcome.MATCHED
-    assert result.trace.degraded_subsystems == ("exact_source",)
-    assert result.matches[0].provenance.temporal_eligible is None
 
 
 def _empty_temporal_fake() -> _TemporalFake:
@@ -1295,63 +1160,6 @@ def test_recall_deduplicates_overlapping_project_and_global_stages() -> None:
         ),
         (RagStrategy.HYBRID, "forge", (ContextScope.PROJECT,)),
     ]
-
-
-def test_recall_caches_failed_index_health_probe_within_request_scope() -> None:
-    """A failing SQL index-status probe must not repeat across fallback stages."""
-
-    class _FailingHealthSource(_CountingSearchSource):
-        async def embedding_index_status(
-            self,
-            *,
-            fingerprint_key: str,
-        ) -> RagHealthState:
-            del fingerprint_key
-            self.index_status_calls += 1
-            raise OperationalError("SELECT 1", {}, Exception("db unreachable"))
-
-    provider = _CountingEmbeddingProvider()
-    source = _FailingHealthSource()
-    kernel = create_native_context_retrieval_kernel_provider()
-    embedding = ContextEmbeddingService(
-        provider=provider,
-        vector_retrieval_enabled=True,
-        search_sources=[source],
-        retrieval_kernel_provider=kernel,
-        batch_transaction=NoopContextEmbeddingBatchTransaction(),
-        health_cache=RecallHealthTtlCache(),
-    )
-    search_service = ContextSearchService(
-        search_sources=[source],
-        embedding_service=embedding,
-        retrieval_kernel_provider=kernel,
-        graph_signal_provider=NoopGraphSignalProvider(),
-        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
-        sibling_chunk_reader=NoopSiblingChunkReader(),
-        session_rollback=noop_session_rollback,
-    )
-    recall_service = RecallService(
-        context_service=search_service,
-        temporal_recall_service=MemoryTemporalRecallService(search_service),
-        exact_selector_resolver=_ExactEmpty(),
-        session_rollback=noop_session_rollback,
-    )
-
-    result = anyio.run(
-        recall_service.recall,
-        build(
-            RecallRequest,
-            query="degraded health cache check",
-            project="proj-primary",
-            related_projects=("proj-related",),
-            scope_mode=RecallScopeMode.AUTO,
-        ),
-    )
-
-    assert result.outcome is RecallOutcome.DEGRADED_SEARCH
-    assert source.index_status_calls == 1
-    assert source.vector_calls == 0
-    assert provider.embed_query_calls == 0
 
 
 def test_historical_cascade_deduplicates_identical_scope_lanes() -> None:

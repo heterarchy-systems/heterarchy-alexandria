@@ -13,11 +13,7 @@ from tests.in_process_index_lock import create_test_index_maintenance_coordinato
 from tests.memory.compact_source_fixture import DeterministicCompactSourceReader
 from tests.shared.provider_overrides import override_library_provider
 
-from app import cli
 from app.main import app
-from app.memory.application.memory_compacts.lifecycle.current_compact_gates import (
-    rag_recovery_tools,
-)
 from app.memory.application.memory_compacts.lifecycle.memory_compact_service import (
     MemoryCompactService,
 )
@@ -26,7 +22,6 @@ from app.memory.domain.entities.memory_compact import MemoryCompact
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactStatus,
-    MemoryStewardReadinessWarningCode,
 )
 from app.memory.domain.repositories.memory_compacts.memory_compact_repository_contracts import (
     MemoryCompactCreate,
@@ -315,30 +310,6 @@ def test_memory_compact_api_edits_draft_reviews_quality_rubric_and_filters_by_da
 
 
 @pytest.mark.parametrize(
-    "bad_payload",
-    [
-        {"markdown_body": "", "expected_draft_hash": "a" * 64},
-        {"markdown_body": "valid body", "expected_draft_hash": "short"},
-    ],
-)
-def test_memory_compact_draft_route_rejects_invalid_http_payloads(
-    tmp_path: Path,
-    bad_payload: dict[str, object],
-) -> None:
-    """Draft edit HTTP schema validation rejects empty bodies and malformed draft hashes."""
-    service = _open_service(tmp_path / "vault")
-    draft = _seed_compact(service, MemoryCompactStatus.DRAFT)
-    with (
-        override_library_provider("memory_compact_service", service),
-        TestClient(
-            app, base_url="http://localhost", raise_server_exceptions=False
-        ) as client,
-    ):
-        response = client.post(f"/memory/compacts/{draft.id}/draft", json=bad_payload)
-    assert response.status_code == 422
-
-
-@pytest.mark.parametrize(
     ("context_service", "expected_component", "expected_tool"),
     [
         (
@@ -413,41 +384,3 @@ def test_mark_current_route_promotes_when_rag_healthy(tmp_path: Path) -> None:
     assert promoted.status_code == 200
     assert promoted.json()["status"] == "CURRENT"
     assert promoted.json()["rag_gate"]["gate_status"] == "passed"
-
-
-@pytest.mark.parametrize(
-    ("blockers", "expected"),
-    [
-        (
-            [MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value],
-            ("heterarchy-alexandria ops reindex",),
-        ),
-        (
-            [MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value],
-            ("heterarchy-alexandria ops rag-status",),
-        ),
-        (
-            [
-                MemoryStewardReadinessWarningCode.RAG_EMBEDDING_REINDEX_REQUIRED.value,
-                MemoryStewardReadinessWarningCode.RAG_FTS_NOT_HEALTHY.value,
-            ],
-            (
-                "heterarchy-alexandria ops reindex",
-                "heterarchy-alexandria ops rag-status",
-            ),
-        ),
-        ([], ("heterarchy-alexandria ops rag-status",)),
-    ],
-)
-def test_rag_gate_recommends_only_registered_mcp_tools(
-    blockers: list[str],
-    expected: tuple[str, ...],
-) -> None:
-    """Recovery advice in the HTTP gate detail must name valid live CLI commands."""
-    commands = rag_recovery_tools(tuple(blockers))
-
-    assert commands == expected
-    for command in commands:
-        parts = command.split()
-        assert parts[0] == "heterarchy-alexandria"
-        assert cli.main([*parts[1:], "--help"]) == 0

@@ -83,8 +83,6 @@ class _LockedVaultReindex:
             files_indexed=2,
             files_skipped=0,
             stale_marked=0,
-            plan_fingerprint=None,
-            policy_version=None,
         )
 
 

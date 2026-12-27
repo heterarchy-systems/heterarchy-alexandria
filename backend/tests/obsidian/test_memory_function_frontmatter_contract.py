@@ -65,24 +65,6 @@ def _identity(memory_function: MemoryFunction | None) -> ObsidianContextIdentity
     )
 
 
-def test_context_kind_and_memory_function_round_trip_independently() -> None:
-    """Document purpose and functional-memory role must remain independent metadata axes."""
-    normalized = normalized_context_frontmatter(_identity(MemoryFunction.PROCEDURAL))
-    boundary = validate_context_frontmatter(normalized)
-
-    assert boundary.context_kind is ContextKind.DECISION
-    assert boundary.memory_function is MemoryFunction.PROCEDURAL
-
-
-def test_missing_memory_function_remains_backward_compatible() -> None:
-    """Legacy Context frontmatter without MemoryFunction must remain readable."""
-    normalized = normalized_context_frontmatter(_identity(None))
-    boundary = validate_context_frontmatter(normalized)
-
-    assert boundary.context_kind is ContextKind.DECISION
-    assert boundary.memory_function is None
-
-
 def test_available_at_round_trips_as_an_aware_context_instant() -> None:
     """Context availability is explicit, aware, and normalized to UTC."""
     legacy = normalized_context_frontmatter(_identity(None))

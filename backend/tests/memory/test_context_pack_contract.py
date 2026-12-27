@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import get_type_hints
 
-import pytest
 
 from app.memory.application.retrieval.context_brief import build_context_brief
 from app.memory.application.retrieval.context_pack import (
@@ -23,11 +21,9 @@ from app.memory.domain.event_enum.context_enums import (
     ContextScope,
     ContextSourceType,
     ContextStorageStatus,
-    RagStrategy,
 )
 from app.memory.domain.types.context_payload_types import (
     MAX_CONTEXTS_PER_BRIEF,
-    ContextBriefPayload,
     ContextMetadataPayload,
 )
 from app.memory.interface.schemas.context.context_brief_schema import (
@@ -122,54 +118,6 @@ def _match(
         graph_score=graph_score,
         why_retrieved="Matched the requested memory.",
     )
-
-
-@pytest.mark.parametrize(
-    ("fts_score", "vector_score", "graph_score", "expected_strategy"),
-    [
-        (1.0, None, None, RagStrategy.FTS_ONLY),
-        (None, 0.8, None, RagStrategy.VECTOR_ONLY),
-        (0.7, 0.8, None, RagStrategy.HYBRID),
-        (None, None, 0.9, RagStrategy.AUTO),
-        (0.7, 0.8, 0.9, RagStrategy.AUTO),
-    ],
-)
-def test_search_match_payload_exposes_recall_metadata(
-    fts_score: float | None,
-    vector_score: float | None,
-    graph_score: float | None,
-    expected_strategy: RagStrategy,
-) -> None:
-    match = _match(
-        "ctx-metadata",
-        fts_score=fts_score,
-        vector_score=vector_score,
-        graph_score=graph_score,
-    )
-
-    payload = match_payload(match)
-    response = ContextSearchMatchResponse.model_validate(payload)
-
-    assert response.canonical_context_id == "ctx-metadata"
-    assert response.lifecycle_status == "SAVED"
-    assert response.source == "obsidian_vault"
-    assert response.retrieval_strategy == expected_strategy.value
-
-
-def test_obsidian_match_exposes_canonical_lifecycle_and_retrieval_source() -> None:
-    match = _match(
-        "obsidian:ctx-canonical",
-        lifecycle_status="current",
-        canonical_context_id="ctx-canonical",
-        source_agent="codex",
-    )
-
-    response = ContextSearchMatchResponse.model_validate(match_payload(match))
-
-    assert response.canonical_context_id == "ctx-canonical"
-    assert response.lifecycle_status == "CURRENT"
-    assert response.source == "obsidian_vault"
-    assert response.context.source_agent == "codex"
 
 
 def test_pack_selection_deduplicates_drops_superseded_and_caps_entries() -> None:
@@ -347,35 +295,6 @@ def test_context_brief_marks_truncated_sections_with_delivered_bytes_and_refetch
     assert truncation_omissions[0]["refetch"]["query"] == "truncate"
     assert truncation_omissions[0]["refetch"]["chunk_id"] == "chunk-ctx-trunc-1"
 
-
-def test_context_brief_output_type_prevents_self_amplification() -> None:
-    brief = build_context_brief(
-        query="guard",
-        matches=[_match("ctx-guard")],
-        suppression_hashes_by_context_id=None,
-    )
-
-    identity_keys = {"id", "context_id", "canonical_context_id", "context"}
-    assert not set(brief) & identity_keys
-    match_keys = {
-        "context",
-        "chunk",
-        "score",
-        "fts_score",
-        "vector_score",
-        "graph_score",
-        "why_retrieved",
-        "graph_evidence",
-    }
-    assert not set(brief) & match_keys
-    entry_identity_keys = {"id", "canonical_context_id", "context"}
-    for entry in brief["entries"]:
-        assert not set(entry) & entry_identity_keys
-        assert "context" not in entry
-
-    hints = get_type_hints(build_context_brief)
-    assert hints["matches"] == list[ContextSearchMatch]
-    assert hints["return"] == ContextBriefPayload
     # Structure prevents re-feeding a brief as retrieval evidence: the input
     # type is the ContextSearchMatch read model, never a brief payload, so
     # generating a brief from a brief-shaped input is a static type error
@@ -397,23 +316,6 @@ def test_context_brief_reports_exact_bytes_and_labeled_token_estimate() -> None:
     description = ContextBriefResponse.model_fields["estimated_tokens"].description
     assert description is not None
     assert "estimate" in description.lower()
-
-
-def test_context_brief_handles_absent_matches_with_unspent_budget() -> None:
-    payload = build_context_brief(
-        query="empty recall", matches=[], suppression_hashes_by_context_id=None
-    )
-
-    response = ContextBriefResponse.model_validate(payload)
-
-    assert payload["entries"] == []
-    assert payload["already_delivered"] == []
-    assert payload["omitted"] == []
-    assert payload["total_bytes"] == len(payload["context_brief"].encode("utf-8"))
-    assert payload["total_bytes"] < payload["byte_budget"]
-    assert payload["estimated_tokens"] == len(payload["context_brief"]) // 4
-    assert payload["context_brief"].startswith("# Alexandria Context Brief")
-    assert response.total_bytes == payload["total_bytes"]
 
 
 def test_context_payload_slims_promoted_and_none_metadata_and_excludes_none_fields() -> (

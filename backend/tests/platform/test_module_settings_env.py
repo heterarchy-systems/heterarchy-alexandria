@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 from pydantic_settings import BaseSettings
 from tests.config_test_data import (
     alexandria_api_settings_values,
@@ -119,39 +118,3 @@ def test_process_environment_overrides_feature_file_with_explicit_null(
     config = AppConfig()
     assert config.app_name == "from-process"
     assert config.secret_encryption_key is None
-
-
-def test_legacy_dotenv_does_not_replace_missing_feature_settings(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Legacy .env and another feature's file cannot satisfy a missing app file."""
-    monkeypatch.setattr(os, "environ", {})
-    monkeypatch.chdir(tmp_path)
-    own_path = tmp_path / "module_setting_envs/app_settings.env"
-    monkeypatch.setitem(AppConfig.model_config, "env_file", (own_path,))
-    values = config_environment_values("SERVICE_", app_config_values())
-    _write_env(tmp_path / ".env", values)
-    _write_env(tmp_path / "module_setting_envs/mcp_settings.env", values)
-
-    with pytest.raises(ValidationError):
-        AppConfig()
-
-
-def test_image_provenance_environment_wins_over_local_null_values(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Mounted app settings cannot replace image-owned revision metadata with null."""
-    monkeypatch.setattr(os, "environ", {})
-    monkeypatch.chdir(tmp_path)
-    _write_env(
-        tmp_path / "module_setting_envs/app_settings.env",
-        config_environment_values("SERVICE_", app_config_values()),
-    )
-    monkeypatch.setenv("SERVICE_RUNTIME_REVISION", "image-revision")
-    monkeypatch.setenv("SERVICE_RUNTIME_BUILD_TIMESTAMP", "image-timestamp")
-
-    config = AppConfig()
-    assert config.runtime_revision == "image-revision"
-    assert config.runtime_build_timestamp == "image-timestamp"

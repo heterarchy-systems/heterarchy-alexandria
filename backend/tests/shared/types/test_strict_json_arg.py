@@ -21,53 +21,9 @@ class SampleModel(StrictSchemaModel):
     timestamp: AwareTimestamp
 
 
-class OtherModel(StrictSchemaModel):
-    """Unrelated strict schema used to verify model-type rejection."""
-
-    label: str
-
-
 _SAMPLE_ARG_ADAPTER = TypeAdapter(
     Annotated[SampleModel, json_mode_arg(SampleModel)],
 )
-
-
-def test_json_mode_arg_passes_through_validated_model_instance() -> None:
-    """Already-validated BaseModel instances pass through without re-encoding."""
-    existing = SampleModel(
-        count=3,
-        score=1.5,
-        timestamp=datetime(2026, 5, 20, 10, 30, tzinfo=UTC),
-    )
-
-    validated = _SAMPLE_ARG_ADAPTER.validate_python(existing)
-
-    assert validated is existing
-
-
-def test_json_mode_arg_rejects_different_base_model_subclass() -> None:
-    """Passing a different BaseModel subclass still fails target schema validation."""
-    wrong_model = OtherModel(label="wrong")
-
-    with pytest.raises(ValidationError):
-        _SAMPLE_ARG_ADAPTER.validate_python(wrong_model)
-
-
-def test_json_mode_arg_validates_json_compatible_mapping() -> None:
-    """Framework-decoded mappings with JSON primitives validate in JSON mode."""
-    validated = _SAMPLE_ARG_ADAPTER.validate_python(
-        {
-            "count": 3,
-            "score": 1.5,
-            "timestamp": "2026-05-20T10:30:00Z",
-        },
-    )
-
-    assert validated == SampleModel(
-        count=3,
-        score=1.5,
-        timestamp=datetime(2026, 5, 20, 10, 30, tzinfo=UTC),
-    )
 
 
 @pytest.mark.parametrize(

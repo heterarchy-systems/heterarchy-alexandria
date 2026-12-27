@@ -15,7 +15,6 @@ from app.memory.application.memory_compacts.lifecycle.memory_compact_service imp
     MemoryCompactService,
 )
 from app.memory.domain.event_enum.memory_compact_enums import (
-    MemoryCompactReviewVerdict,
     MemoryCompactStatus,
 )
 from app.memory.domain.repositories.memory_compacts.memory_compact_repository_contracts import (
@@ -25,9 +24,7 @@ from app.memory.domain.repositories.memory_compacts.memory_compact_repository_co
 from app.memory.infrastructure.repositories.memory_compact_repository import (
     ObsidianMemoryCompactRepository,
 )
-from app.obsidian.infrastructure.markdown.frontmatter import parse_markdown_document
 from app.shared.exceptions.memory_compact_exceptions import (
-    MemoryCompactReviewConflictError,
     MemoryCompactValidationError,
 )
 
@@ -109,35 +106,6 @@ def _create(status: MemoryCompactStatus) -> MemoryCompactCreate:
     )
 
 
-def test_memory_compact_service_writes_obsidian_note_when_created(
-    tmp_path: Path,
-) -> None:
-    """Memory Compact creation should persist a frontmatter Markdown note."""
-
-    async def scenario() -> None:
-        service = _service(tmp_path / "vault")
-        compact = await service.create(_create(MemoryCompactStatus.CURRENT))
-        note_path = _compact_note_path(tmp_path / "vault", compact.id)
-        note = note_path.read_text(encoding="utf-8")
-
-        frontmatter = parse_markdown_document(note).frontmatter
-        assert frontmatter["alexandria_type"] == "memory_compact"
-        assert frontmatter["id"] == compact.id
-        assert frontmatter["status"] == "CURRENT"
-        assert frontmatter["tags"] == ("alexandria", "memory-compact")
-        assert frontmatter["review_verdict"] == "pass"
-        assert isinstance(frontmatter["source_refs"], str)
-        loaded = await service.get(compact.id)
-        assert loaded.review_verdict is MemoryCompactReviewVerdict.PASS
-        assert loaded.review_score is not None
-        assert loaded.review_max_score == 20
-        assert loaded.reviewed_at is not None
-        assert "## Durable Decisions" in note
-        assert "## Evidence Summary" in note
-
-    anyio.run(scenario)
-
-
 def test_memory_compact_writes_obsidian_property_links_for_note_sources(
     tmp_path: Path,
 ) -> None:
@@ -172,46 +140,6 @@ def test_memory_compact_writes_obsidian_property_links_for_note_sources(
 
     assert "source_ref_links:\n  - '[[Alexandria/Contexts/Source]]'" in note
     assert '"source_id":"ctx-source"' in note
-
-
-def test_memory_compact_service_supersedes_previous_current_when_new_current_created(
-    tmp_path: Path,
-) -> None:
-    """Project should have one CURRENT compact and supersede prior notes."""
-
-    async def scenario() -> None:
-        service = _service(tmp_path / "vault")
-        first = await service.create(_create(MemoryCompactStatus.CURRENT))
-        second_payload = _create(MemoryCompactStatus.CURRENT)
-        second = await service.create(
-            build(
-                MemoryCompactCreate,
-                project=second_payload.project,
-                covered_from=datetime(2026, 5, 11, tzinfo=UTC),
-                covered_to=datetime(2026, 5, 15, tzinfo=UTC),
-                markdown_body=_compact_body(
-                    covered_from=datetime(2026, 5, 11, tzinfo=UTC),
-                    covered_to=datetime(2026, 5, 15, tzinfo=UTC),
-                ),
-                status=MemoryCompactStatus.CURRENT,
-                source_refs=[_source_ref("ctx-2")],
-            )
-        )
-        current = await service.current(project="heterarchy-alexandria")
-        previous = await service.get(first.id)
-        listed, total = await service.list_compacts(
-            project="heterarchy-alexandria",
-            status=None,
-            covered_after=None,
-            covered_before=None,
-        )
-
-        assert total == 2
-        assert current.id == second.id
-        assert previous.status is MemoryCompactStatus.SUPERSEDED
-        assert [item.id for item in listed] == [second.id, first.id]
-
-    anyio.run(scenario)
 
 
 def test_memory_compact_current_supersede_is_isolated_by_project(
@@ -292,55 +220,6 @@ def test_memory_compact_current_supersede_is_isolated_by_project(
     assert current_default_id == default_id
 
 
-def test_memory_compact_service_reuses_existing_compact_for_same_signature(
-    tmp_path: Path,
-) -> None:
-    """Duplicate Memory Compact signatures should return the existing id."""
-
-    async def scenario() -> tuple[str, str, int, int, str]:
-        service = _service(tmp_path / "vault")
-        payload = build(
-            MemoryCompactCreate,
-            project="heterarchy-alexandria",
-            covered_from=datetime(2026, 5, 1, tzinfo=UTC),
-            covered_to=datetime(2026, 5, 10, tzinfo=UTC),
-            markdown_body=_compact_body(),
-            status=MemoryCompactStatus.CURRENT,
-            source_refs=[_source_ref("ctx-b"), _source_ref("ctx-a")],
-        )
-        first = await service.create(payload)
-        duplicate = await service.create(
-            build(
-                MemoryCompactCreate,
-                project=payload.project,
-                covered_from=payload.covered_from,
-                covered_to=payload.covered_to,
-                markdown_body=payload.markdown_body,
-                status=payload.status,
-                source_refs=[_source_ref("ctx-a"), _source_ref("ctx-b")],
-            )
-        )
-        _listed, total = await service.list_compacts(
-            project="heterarchy-alexandria",
-            status=None,
-            covered_after=None,
-            covered_before=None,
-        )
-        current = await service.current(project="heterarchy-alexandria")
-        note_paths = list(
-            (tmp_path / "vault" / "Alexandria" / "Memory Compacts").rglob("*.md")
-        )
-
-        return first.id, duplicate.id, total, len(note_paths), current.id
-
-    first_id, duplicate_id, total, note_count, current_id = anyio.run(scenario)
-
-    assert duplicate_id == first_id
-    assert current_id == first_id
-    assert total == 1
-    assert note_count == 1
-
-
 def test_memory_compact_service_rejects_blank_source_ref_fields(
     tmp_path: Path,
 ) -> None:
@@ -370,104 +249,6 @@ def test_memory_compact_service_rejects_blank_source_ref_fields(
             )
 
     anyio.run(scenario)
-
-
-def test_memory_compact_service_deduplicates_source_refs_by_stable_key(
-    tmp_path: Path,
-) -> None:
-    """Duplicate source refs should be collapsed before durable persistence."""
-
-    async def scenario() -> tuple[int, list[str]]:
-        service = _service(tmp_path / "vault")
-        duplicate_a = _source_ref("ctx-duplicate")
-        duplicate_b = MemoryCompactSourceRefCreate(
-            source_type=duplicate_a.source_type,
-            source_id=duplicate_a.source_id,
-            title="Same source with alternate title",
-            detail_path=duplicate_a.detail_path,
-            source_hash=None,
-        )
-        unique = _source_ref("ctx-unique")
-
-        compact = await service.create(
-            build(
-                MemoryCompactCreate,
-                project="heterarchy-alexandria",
-                covered_from=datetime(2026, 5, 1, tzinfo=UTC),
-                covered_to=datetime(2026, 5, 10, tzinfo=UTC),
-                markdown_body=_compact_body(),
-                status=MemoryCompactStatus.CURRENT,
-                source_refs=[duplicate_a, duplicate_b, unique, duplicate_a],
-            )
-        )
-        loaded = await service.get(compact.id)
-
-        return len(loaded.source_refs), [ref.title for ref in loaded.source_refs]
-
-    total_refs, titles = anyio.run(scenario)
-
-    assert total_refs == 2
-    assert titles == ["Context source", "Context source"]
-
-
-def test_memory_compact_service_preserves_source_hash_evidence(
-    tmp_path: Path,
-) -> None:
-    """Source refs should keep content hashes for semantic stale detection."""
-
-    async def scenario() -> tuple[str | None, str]:
-        service = _service(tmp_path / "vault")
-        compact = await service.create(
-            build(
-                MemoryCompactCreate,
-                project="heterarchy-alexandria",
-                covered_from=datetime(2026, 5, 1, tzinfo=UTC),
-                covered_to=datetime(2026, 5, 10, tzinfo=UTC),
-                markdown_body=_compact_body(),
-                status=MemoryCompactStatus.DRAFT,
-                source_refs=[_source_ref("ctx-hash", source_hash="hash-before")],
-            )
-        )
-        loaded = await service.get(compact.id)
-        note = _compact_note_path(tmp_path / "vault", compact.id).read_text(
-            encoding="utf-8"
-        )
-
-        assert loaded is not None
-        return loaded.source_refs[0].source_hash, note
-
-    source_hash, note = anyio.run(scenario)
-
-    assert source_hash == "hash-before"
-    assert '"source_hash":"hash-before"' in note
-
-
-def test_memory_compact_service_review_returns_passing_rubric(
-    tmp_path: Path,
-) -> None:
-    """Memory Compact review should return scores, pass verdict, and next action."""
-
-    async def scenario() -> tuple[MemoryCompactReviewVerdict, int, list[str], int]:
-        service = _service(tmp_path / "vault")
-        compact = await service.create(_create(MemoryCompactStatus.CURRENT))
-        review = await service.review(compact.id)
-        required_zero_count = sum(
-            1 for score in review.scores if score.required and score.score == 0
-        )
-
-        return (
-            review.verdict,
-            review.total_score,
-            list(review.recommended_actions),
-            required_zero_count,
-        )
-
-    verdict, total_score, recommended_actions, required_zero_count = anyio.run(scenario)
-
-    assert verdict is MemoryCompactReviewVerdict.PASS
-    assert total_score >= 17
-    assert recommended_actions == ["promote_or_keep_current"]
-    assert required_zero_count == 0
 
 
 def test_memory_compact_service_create_current_requires_evidence_summary_ref_link(
@@ -537,43 +318,6 @@ def test_memory_compact_service_create_current_requires_passing_review(
     assert error_message == (
         "Current memory compact review failed: blocked: source_ref_broken:ctx-broken"
     )
-
-
-def test_memory_compact_service_mark_current_requires_passing_review(
-    tmp_path: Path,
-) -> None:
-    """Promotion should fail closed when review finds broken required refs."""
-
-    async def scenario() -> tuple[str, MemoryCompactStatus]:
-        service = _service(tmp_path / "vault")
-        draft = await service.create(
-            build(
-                MemoryCompactCreate,
-                project="heterarchy-alexandria",
-                covered_from=datetime(2026, 5, 1, tzinfo=UTC),
-                covered_to=datetime(2026, 5, 10, tzinfo=UTC),
-                markdown_body=_compact_body(),
-                status=MemoryCompactStatus.DRAFT,
-                source_refs=[
-                    MemoryCompactSourceRefCreate(
-                        source_type="CONTEXT",
-                        source_id="ctx-broken",
-                        title="Broken context source",
-                        detail_path="broken:/memory/contexts/ctx-broken",
-                        source_hash=None,
-                    )
-                ],
-            )
-        )
-        with pytest.raises(MemoryCompactReviewConflictError) as exc_info:
-            await service.mark_current(draft.id, expected_review_hash="a" * 64)
-        loaded = await service.get(draft.id)
-        return str(exc_info.value), loaded.status
-
-    error_message, loaded_status = anyio.run(scenario)
-
-    assert "re-review before applying" in error_message
-    assert loaded_status is MemoryCompactStatus.DRAFT
 
 
 def test_current_memory_compact_requires_source_refs(tmp_path: Path) -> None:

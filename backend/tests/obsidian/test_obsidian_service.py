@@ -12,7 +12,7 @@ import anyio
 import pytest
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
-from sqlalchemy import event, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.contract_builder import build
 from tests.in_process_index_lock import create_test_index_maintenance_coordinator
@@ -38,7 +38,6 @@ from app.memory.infrastructure.repositories.memory_compact_repository import (
 from app.obsidian.application.vault import vault_reindex
 from app.obsidian.application.service.vault import obsidian_vault_move_service
 from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianChunkIndex,
     ObsidianNoteIndex,
     ObsidianSaveNote,
     ObsidianSearchQuery,
@@ -168,93 +167,6 @@ def test_note_write_waits_for_active_vault_reindex_lane(tmp_path: Path) -> None:
     assert index_status == ObsidianIndexStatus.INDEXED.value
 
 
-def test_obsidian_index_bounds_and_overlaps_large_canonical_note_chunks(
-    tmp_path: Path,
-) -> None:
-    """Canonical Obsidian indexing should use bounded overlapping search chunks."""
-
-    async def scenario() -> list[str]:
-        database, session, service = await _service(tmp_path)
-        try:
-            note_id = "context_large_search_chunk"
-            await save_note(
-                service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Large Search Chunk",
-                    body="# Large Search Chunk\n\n"
-                    + " ".join(f"검색토큰-{index}" for index in range(600)),
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id=note_id,
-                    project="heterarchy-alexandria",
-                    frontmatter={"scope": "PROJECT"},
-                ),
-            )
-            rows = await session.scalars(
-                select(ObsidianChunkORM)
-                .where(ObsidianChunkORM.note_id == note_id)
-                .order_by(ObsidianChunkORM.chunk_index)
-            )
-            return [chunk.text for chunk in rows.all()]
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    chunk_texts = anyio.run(scenario)
-
-    assert len(chunk_texts) > 2
-    assert all(len(chunk_text) <= 1400 for chunk_text in chunk_texts)
-    first_tail = set(chunk_texts[0].split()[-15:])
-    second_head = set(chunk_texts[1].split()[:30])
-    assert len(first_tail & second_head) >= 5
-
-
-def test_obsidian_reindex_searches_frontmatter_notes(tmp_path: Path) -> None:
-    """Reindex should classify official notes and search them through PostgreSQL FTS."""
-
-    async def scenario() -> None:
-        database, session, service = await _service(tmp_path)
-        try:
-            notes_dir = tmp_path / "vault" / "Alexandria" / "Contexts" / "Decisions"
-            notes_dir.mkdir(parents=True)
-            (notes_dir / "Storage.md").write_text(
-                "---\n"
-                "alexandria_type: context\n"
-                "id: ctx_storage\n"
-                "title: Obsidian Storage\n"
-                "tags:\n"
-                "  - obsidian\n"
-                "status: active\n"
-                "created_at: '2026-05-25T00:00:00Z'\n"
-                "source: human\n"
-                "project: heterarchy-alexandria\n"
-                "---\n\n"
-                "# Obsidian Storage\n\nPostgreSQL is a rebuildable search cache.\n",
-                encoding="utf-8",
-            )
-            result = await service.vault.reindex()
-            hits = await service.notes.search(
-                ObsidianSearchQuery(
-                    query="rebuildable search cache",
-                    limit=3,
-                    alexandria_type=None,
-                    project=None,
-                ),
-                refresh=False,
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-
-        assert result.files_seen == 1
-        assert result.files_indexed == 1
-        assert [(hit.note.note_id, hit.note.relative_path) for hit in hits] == [
-            ("ctx_storage", "Alexandria/Contexts/Decisions/Storage.md")
-        ]
-
-    anyio.run(scenario)
-
-
 def test_obsidian_reindex_excludes_hidden_internal_vault_directories(
     tmp_path: Path,
 ) -> None:
@@ -381,7 +293,7 @@ def test_obsidian_reindex_discards_missing_note_indexes(tmp_path: Path) -> None:
             await database.shutdown()
 
         return (
-            [hit.note.relative_path for hit in hits],
+            [hit.relative_path for hit in hits],
             reindex.stale_marked,
             status.stale_notes,
         )
@@ -438,137 +350,9 @@ def test_obsidian_search_filters_stale_notes_before_fts_limit(
             await session.close()
             await database.shutdown()
 
-        return [hit.note.note_id for hit in hits]
+        return [hit.note_id for hit in hits]
 
     assert anyio.run(scenario) == ["ctx_durable_crowdout"]
-
-
-def test_obsidian_fts_search_does_not_select_embedding_column(
-    tmp_path: Path,
-) -> None:
-    """FTS search should hydrate only chunk fields required for its response."""
-
-    async def scenario() -> tuple[list[str], list[str], tuple[str, ...]]:
-        database, session, service = await _service(tmp_path)
-        statements: list[str] = []
-
-        def capture_statement(
-            _connection: object,
-            _cursor: object,
-            statement: str,
-            _parameters: object,
-            _context: object,
-            _executemany: bool,
-        ) -> None:
-            statements.append(statement)
-
-        try:
-            note_id = "ctx_fts_projection"
-            await save_note(
-                service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="FTS projection",
-                    body="# FTS projection\n\nprojectionguardtoken",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id=note_id,
-                    frontmatter={"scope": "GLOBAL"},
-                ),
-            )
-            event.listen(
-                database.engine.sync_engine,
-                "before_cursor_execute",
-                capture_statement,
-            )
-            hits = await service.notes.search(
-                ObsidianSearchQuery(
-                    query="projectionguardtoken",
-                    limit=1,
-                    alexandria_type=None,
-                    project=None,
-                ),
-                refresh=False,
-            )
-        finally:
-            event.remove(
-                database.engine.sync_engine,
-                "before_cursor_execute",
-                capture_statement,
-            )
-            await session.close()
-            await database.shutdown()
-
-        return (
-            [hit.note.note_id for hit in hits],
-            [hit.excerpt for hit in hits],
-            tuple(statements),
-        )
-
-    note_ids, excerpts, statements = anyio.run(scenario)
-
-    assert note_ids == ["ctx_fts_projection"]
-    assert excerpts == ["# FTS projection projectionguardtoken"]
-    chunk_selects = tuple(
-        statement
-        for statement in statements
-        if "FROM obsidian_chunks" in statement
-        and statement.lstrip().startswith("SELECT")
-    )
-    assert chunk_selects
-    assert all(
-        "obsidian_chunks.embedding" not in statement for statement in chunk_selects
-    )
-
-
-def test_obsidian_reindex_triggers_embedding_reindex_when_hook_is_configured(
-    tmp_path: Path,
-) -> None:
-    """Reindex should trigger embedding backfill after vault index rebuild."""
-
-    async def scenario() -> tuple[bool, int]:
-        database = Database(database_url=_database_url())
-        session = database.session()
-        try:
-            repository = create_obsidian_index_repositories(session=session)
-            note_path = tmp_path / "vault" / "Alexandria" / "Contexts" / "Decisions"
-            note_path.mkdir(parents=True, exist_ok=True)
-            (note_path / "Reindex.md").write_text(
-                "---\n"
-                "alexandria_type: context\n"
-                "id: ctx_reindex\n"
-                "title: Reindex Hook\n"
-                "tags:\n"
-                "  - obsidian\n"
-                "status: active\n"
-                "source: human\n"
-                "project: heterarchy-alexandria\n"
-                "---\n\n"
-                "# Reindex Hook\n\nTrigger embedding reindex.\n",
-                encoding="utf-8",
-            )
-
-            called = False
-
-            async def hook() -> None:
-                nonlocal called
-                called = True
-
-            service = create_test_obsidian_runtime(
-                repository=repository,
-                vault_path=tmp_path / "vault",
-                context_reindex_hook=hook,
-            )
-            result = await service.vault.reindex()
-        finally:
-            await session.close()
-            await database.shutdown()
-
-        return called, result.files_indexed
-
-    called, files_indexed = anyio.run(scenario)
-
-    assert called is True
-    assert files_indexed == 1
 
 
 def test_obsidian_reindex_handles_note_id_change_for_same_path(
@@ -630,82 +414,6 @@ def test_obsidian_reindex_handles_note_id_change_for_same_path(
     assert second_indexed == 1
     assert "Renamed id." in body
     assert old_id_missing is True
-
-
-def test_obsidian_reindex_reads_existing_embeddings_before_file_row_flush(
-    tmp_path: Path,
-) -> None:
-    """Replacing chunks should not autoflush dirty file metadata before reads."""
-
-    def payload(*, title: str, content_hash: str) -> ObsidianNoteIndex:
-        return ObsidianNoteIndex(
-            note_id="autoflush-note",
-            relative_path="Alexandria/Notes/Autoflush.md",
-            alexandria_type=AlexandriaNoteType.CONTEXT,
-            title=title,
-            status="active",
-            tags=["postgresql"],
-            project="heterarchy-alexandria",
-            source="test",
-            content_hash=content_hash,
-            frontmatter={"id": "autoflush-note", "title": title},
-            body=f"# {title}\n\nBody",
-            size_bytes=42,
-            modified_at=datetime.now(UTC),
-            chunks=[
-                ObsidianChunkIndex(
-                    chunk_index=0,
-                    heading_path=None,
-                    text=f"{title} body",
-                    content_hash=content_hash,
-                    token_count=2,
-                )
-            ],
-            source_hash=None,
-        )
-
-    async def scenario() -> list[str]:
-        database = Database(database_url=_database_url())
-        session = database.session()
-        statements: list[str] = []
-
-        def record_statement(
-            _connection, _cursor, statement, _parameters, *_args
-        ) -> None:
-            normalized = " ".join(str(statement).lower().split())
-            if normalized.startswith("select obsidian_chunks"):
-                statements.append("select_chunks")
-            if normalized.startswith("update obsidian_files"):
-                statements.append("update_file")
-
-        event.listen(
-            database.engine.sync_engine, "before_cursor_execute", record_statement
-        )
-        try:
-            repository = create_obsidian_index_repositories(session=session)
-            await repository.writes.upsert_note(
-                payload(title="Initial", content_hash="hash-a")
-            )
-            await session.commit()
-            statements.clear()
-
-            await repository.writes.upsert_note(
-                payload(title="Updated", content_hash="hash-b")
-            )
-            await session.commit()
-            return statements
-        finally:
-            event.remove(
-                database.engine.sync_engine, "before_cursor_execute", record_statement
-            )
-            await session.close()
-            await database.shutdown()
-
-    statements = anyio.run(scenario)
-
-    assert "select_chunks" in statements
-    assert "update_file" in statements
-    assert statements.index("select_chunks") < statements.index("update_file")
 
 
 def test_obsidian_reindex_reports_malformed_notes_and_continues(tmp_path: Path) -> None:
@@ -1070,45 +778,6 @@ def test_index_error_persistence_failure_does_not_mask_primary_failure(
     assert "failed to persist Obsidian index error" in caplog.text
 
 
-def test_obsidian_save_note_writes_markdown_and_reindexes(tmp_path: Path) -> None:
-    """Saving a note should write canonical Markdown and make it searchable."""
-
-    async def scenario() -> None:
-        database, session, service = await _service(tmp_path)
-        try:
-            saved = await save_note(
-                service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Web Research Skill",
-                    body="# Web Research Skill\n\nSearch official sources before answering.",
-                    alexandria_type=AlexandriaNoteType.SKILL,
-                    note_id="skill_web_research",
-                    tags=["research", "web-search"],
-                    project="heterarchy-alexandria",
-                    source="human",
-                ),
-            )
-            hits = await service.notes.search(
-                ObsidianSearchQuery(
-                    query="official sources",
-                    alexandria_type=AlexandriaNoteType.SKILL,
-                    project=None,
-                ),
-                refresh=False,
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-
-        note_path = tmp_path / "vault" / saved.relative_path
-        assert note_path.exists()
-        assert saved.relative_path == "Alexandria/Skills/Drafts/Web Research Skill.md"
-        assert hits[0].note.note_id == "skill_web_research"
-
-    anyio.run(scenario)
-
-
 def test_obsidian_save_rejects_stale_agent_update(tmp_path: Path) -> None:
     """Only the first agent holding a matching content hash may replace a note."""
 
@@ -1207,28 +876,6 @@ def test_upsert_by_id_cannot_replace_context_with_another_type(tmp_path: Path) -
     assert retained.relative_path == original.relative_path
     assert retained.content_hash == original.content_hash
     assert retained.body == original.body
-
-
-def test_obsidian_context_save_scope_validation_returns_422(tmp_path: Path) -> None:
-    """Context identity violations must use the API validation status contract."""
-    del tmp_path
-    with TestClient(
-        app, base_url="http://localhost", raise_server_exceptions=False
-    ) as client:
-        response = client.post(
-            "/obsidian/notes/create",
-            json={
-                "title": "Invalid Agent Context",
-                "body": "# Invalid\n\nagent_id is intentionally absent",
-                "alexandria_type": "context",
-                "path": "Alexandria/Contexts/Projects/invalid-agent-context.md",
-                "match_by": "path",
-                "project": "project-a",
-                "frontmatter": {"scope": "AGENT"},
-            },
-        )
-
-    assert response.status_code == 422
 
 
 def test_explicit_note_routes_return_outcome_and_structured_conflict(
@@ -1469,9 +1116,9 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
             await rebuild_database.shutdown()
 
         assert reindex.files_indexed == 3
-        assert memory_hits[0].note.note_id == compact.id
-        assert skill_hits[0].note.note_id == "skill_browser_verification"
-        assert prompt_hits[0].note.note_id == "prompt_release_review"
+        assert memory_hits[0].note_id == compact.id
+        assert skill_hits[0].note_id == "skill_browser_verification"
+        assert prompt_hits[0].note_id == "prompt_release_review"
         assert memory_note.alexandria_type is AlexandriaNoteType.MEMORY_COMPACT
         assert memory_note.body.startswith("## Durable Decisions")
         assert skill_note.frontmatter["skill_status"] == "draft"

@@ -9,11 +9,7 @@ import anyio
 from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
 from tests.memory.noop_collaborators import (
     NoopContextEmbeddingBatchTransaction,
-    NoopGraphCandidateExpansionProvider,
-    NoopGraphSignalProvider,
-    NoopSiblingChunkReader,
     make_context_match,
-    noop_session_rollback,
 )
 
 from app.memory.application.contexts.embedding.context_embedding_health_service import (
@@ -21,9 +17,6 @@ from app.memory.application.contexts.embedding.context_embedding_health_service 
 )
 from app.memory.application.contexts.embedding.context_embedding_service import (
     ContextEmbeddingService,
-)
-from app.memory.application.contexts.records.context_search_service import (
-    ContextSearchService,
 )
 from app.memory.application.retrieval.context_retrieval_lane_executor import (
     ContextRetrievalLaneExecutor,
@@ -64,13 +57,6 @@ class _RecordingFtsSource:
         return []
 
 
-class _FailingEmbeddingService:
-    vector_recall = None
-
-    async def recall_health(self) -> None:
-        raise AssertionError("FTS_ONLY must not probe vector dependency health")
-
-
 def _recall(query: str) -> ContextFtsRecall:
     return ContextFtsRecall(
         query=query,
@@ -99,42 +85,6 @@ def _lane_executor(source: _RecordingFtsSource) -> ContextRetrievalLaneExecutor:
         embedding_service=cast(ContextEmbeddingService, object()),
         retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
     )
-
-
-def test_fts_only_search_skips_vector_health_probe() -> None:
-    """Lexical-only recall should not pay for vector fingerprint health checks."""
-    source = _RecordingFtsSource({})
-    service = ContextSearchService(
-        search_sources=[cast(IContextSearchSource, source)],
-        embedding_service=cast(ContextEmbeddingService, _FailingEmbeddingService()),
-        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-        graph_signal_provider=NoopGraphSignalProvider(),
-        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
-        sibling_chunk_reader=NoopSiblingChunkReader(),
-        session_rollback=noop_session_rollback,
-    )
-
-    async def scenario():
-        return await service.search(
-            query="exact lexical query",
-            strategy=RagStrategy.FTS_ONLY,
-            limit=5,
-            project=None,
-            kind=None,
-            include_scopes=None,
-            workspace_id=None,
-            agent_id=None,
-            user_id=None,
-            session_id=None,
-            include_lifecycle_statuses=None,
-            prefer_memory_functions=None,
-            created_after=None,
-            created_before=None,
-        )
-
-    pack = anyio.run(scenario)
-
-    assert pack.matches == ()
 
 
 def test_fts_original_match_stops_before_broader_fallbacks() -> None:

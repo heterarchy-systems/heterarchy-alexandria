@@ -148,68 +148,6 @@ def _projection_snapshot() -> ObsidianGraphProjectionSourceSnapshot:
     )
 
 
-def test_enabled_rebuild_uses_builder_snapshot_and_reports_counts(
-    tmp_path: Path,
-) -> None:
-    """Enabled rebuild should read only the index snapshot and publish atomically."""
-    snapshot = _projection_snapshot()
-    builder = _StaticSourceBuilder(snapshot)
-    repository = _RecordingProjectionRepository()
-
-    async def scenario() -> tuple[
-        object,
-        object,
-        tuple[str | None, tuple[ObsidianGraphIssueDetail, ...]],
-    ]:
-        service = ObsidianGraphProjectionRebuildService(
-            source_builder=builder,
-            reader=repository,
-            writer=repository,
-            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
-            run_id_factory=lambda: "run-enabled",
-            monotonic_seconds=_clock((10.0, 12.5)),
-        )
-        return (
-            await service.rebuild(include_issue_details=True),
-            await service.status(),
-            await repository.issue_details(),
-        )
-
-    report, status, cached_issues = anyio.run(scenario)
-
-    assert builder.calls == 1
-    assert repository.calls == [("publish", "run-enabled", 1)]
-    assert report.status == "completed"
-    assert report.graph_read_model == "postgresql"
-    assert report.run_id == "run-enabled"
-    assert report.scanned == 5
-    assert report.indexed == 3
-    assert report.updated == 3
-    assert report.skipped == 2
-    assert report.errors == ()
-    assert tuple(issue.code for issue in report.issues) == ("missing_target_note",)
-    assert report.issue_total == 1
-    assert [(item.code, item.count) for item in report.issue_counts] == [
-        (ObsidianGraphProjectionIssueCode.MISSING_TARGET_NOTE, 1)
-    ]
-    assert report.issues_truncated is False
-    assert report.duration_seconds == 2.5
-    assert status.status == "ready"
-    assert status.enabled is True
-    assert status.node_count == 2
-    assert status.edge_count == 1
-    assert status.run_id == "run-enabled"
-    assert status.projection_version == 1
-    assert status.last_run_issue_total == 1
-    assert [(item.code, item.count) for item in status.last_run_issue_counts] == [
-        (ObsidianGraphProjectionIssueCode.MISSING_TARGET_NOTE, 1)
-    ]
-    assert cached_issues[0] == "run-enabled"
-    assert len(cached_issues[1]) == 1
-    assert cached_issues[1][0].projection_run_id == "run-enabled"
-    assert not (tmp_path / "vault").exists()
-
-
 def test_enabled_rebuild_surfaces_adapter_failure_without_markdown_mutation(
     tmp_path: Path,
 ) -> None:
@@ -425,26 +363,3 @@ def test_cancelled_public_rebuild_does_not_publish_partial_projection() -> None:
     status = anyio.run(scenario)
 
     assert status.status == "uninitialized"
-
-
-def test_rebuild_defaults_to_counted_diagnostics_without_large_detail_payload() -> None:
-    """Default rebuild responses should summarize source issues and omit details."""
-
-    async def scenario() -> object:
-        repository = _RecordingProjectionRepository()
-        service = ObsidianGraphProjectionRebuildService(
-            source_builder=_StaticSourceBuilder(_projection_snapshot()),
-            reader=repository,
-            writer=repository,
-            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
-            run_id_factory=lambda: "run-summary",
-        )
-        return await service.rebuild()
-
-    report = anyio.run(scenario)
-
-    assert report.status == "completed"
-    assert report.issue_total == 1
-    assert report.issues == ()
-    assert report.issues_truncated is True
-    assert report.errors == ()

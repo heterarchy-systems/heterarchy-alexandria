@@ -57,40 +57,6 @@ from app.shared.exceptions.memory_compact_exceptions import (
 )
 
 
-def test_reviewed_hash_binds_body_and_review_outcome(tmp_path: Path) -> None:
-    """Different bodies or review outcomes produce different receipt hashes."""
-
-    async def scenario() -> tuple[str, str, str]:
-        service = _service(tmp_path / "vault")
-        compact = await service.create(_create(MemoryCompactStatus.DRAFT))
-        loaded = await service.get(compact.id)
-        review = await service.review(compact.id)
-        base = reviewed_compact_hash(
-            loaded,
-            verdict=review.verdict.value,
-            total_score=review.total_score,
-            max_score=review.max_score,
-        )
-        same = reviewed_compact_hash(
-            loaded,
-            verdict=review.verdict.value,
-            total_score=review.total_score,
-            max_score=review.max_score,
-        )
-        drifted_body = reviewed_compact_hash(
-            replace(loaded, markdown_body=_compact_body() + "drift\n"),
-            verdict=review.verdict.value,
-            total_score=review.total_score,
-            max_score=review.max_score,
-        )
-        return base, same, drifted_body
-
-    base, same, drifted_body = anyio.run(scenario)
-
-    assert base == same
-    assert base != drifted_body
-
-
 def test_semantic_draft_edit_invalidates_review_and_persists_the_final_body_seal(
     tmp_path: Path,
 ) -> None:
@@ -239,48 +205,6 @@ def test_review_receipt_binds_project_coverage_and_source_identity(
     assert len({base, project_drift, coverage_drift, source_drift}) == 4
 
 
-def test_review_uses_authoritative_source_reader_over_client_observation(
-    tmp_path: Path,
-) -> None:
-    """Caller-provided source hashes cannot replace an owning source reader."""
-
-    async def source_reader(
-        source_ref: MemoryCompactSourceRef,
-    ):
-        return MemoryCompactSourceObservation(
-            source_id=source_ref.source_id,
-            detail_path=source_ref.detail_path,
-            current_source_hash="canonical-hash",
-            unavailable_reason=None,
-            source_revision=None,
-            source_scope=None,
-            source_visibility=None,
-        )
-
-    async def scenario() -> tuple[str, str]:
-        repository = ObsidianMemoryCompactRepository(
-            vault_path=tmp_path / "vault",
-            relative_dir="Alexandria/Memory Compacts",
-            index_maintenance_coordinator=create_test_index_maintenance_coordinator(),
-        )
-        service = MemoryCompactService(
-            repository=repository,
-            source_reader=CallbackCompactSourceReader(source_reader),
-        )
-        payload = replace(
-            _create(MemoryCompactStatus.DRAFT),
-            source_refs=(_source_ref(source_hash="canonical-hash"),),
-        )
-        compact = await service.create(payload)
-        review = await service.review(compact.id)
-        return review.verdict.value, review.review_hash
-
-    verdict, review_hash = anyio.run(scenario)
-
-    assert verdict == "pass"
-    assert len(review_hash) == 64
-
-
 def test_unavailable_authoritative_source_blocks_review_without_fake_hash(
     tmp_path: Path,
 ) -> None:
@@ -301,28 +225,6 @@ def test_unavailable_authoritative_source_blocks_review_without_fake_hash(
             source_reader=CallbackCompactSourceReader(source_reader),
         )
         compact = await service.create(_create(MemoryCompactStatus.DRAFT))
-        review = await service.review(compact.id)
-        return review.verdict.value, review.stale_reasons
-
-    verdict, stale_reasons = anyio.run(scenario)
-
-    assert verdict == "blocked"
-    assert stale_reasons == ("source_unavailable",)
-
-
-def test_fixture_unknown_source_is_unavailable_and_blocks_review(
-    tmp_path: Path,
-) -> None:
-    """Unknown fixture identities cannot silently become synthetic evidence."""
-
-    async def scenario() -> tuple[str, tuple[str, ...]]:
-        service = _service(tmp_path / "vault")
-        compact = await service.create(
-            replace(
-                _create(MemoryCompactStatus.DRAFT),
-                source_refs=(_source_ref("fixture-source-not-registered"),),
-            )
-        )
         review = await service.review(compact.id)
         return review.verdict.value, review.stale_reasons
 

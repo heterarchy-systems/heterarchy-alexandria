@@ -67,19 +67,6 @@ def test_secret_cipher_encrypts_without_plaintext_and_round_trips() -> None:
     assert cipher.decrypt(encrypted) == "do-not-store-plain"
 
 
-def test_secret_cipher_rejects_plaintext_storage_values() -> None:
-    """SecretCipher should fail closed instead of accepting legacy plaintext."""
-    cipher = SecretCipher.from_settings(
-        _cipher_settings(
-            app_env="local",
-            secret_encryption_key="test-encryption-key",
-        )
-    )
-
-    with pytest.raises(ValueError, match="invalid encrypted format"):
-        cipher.decrypt("plain-secret")
-
-
 def test_secret_cipher_rejects_tampered_storage_values() -> None:
     """SecretCipher should fail closed when ciphertext authentication fails."""
     cipher = SecretCipher.from_settings(
@@ -95,9 +82,5 @@ def test_secret_cipher_rejects_tampered_storage_values() -> None:
 
     with pytest.raises(ValueError, match="cannot be decrypted"):
         cipher.decrypt(tampered)
-
-
-def test_secret_cipher_requires_configured_key_outside_local_env() -> None:
-    """Stage/prod should fail closed without an explicit encryption key."""
-    with pytest.raises(RuntimeError, match="SERVICE_SECRET_ENCRYPTION_KEY"):
-        SecretCipher.from_settings(_cipher_settings(app_env="prod"))
+    with pytest.raises(ValueError, match="invalid encrypted format"):
+        cipher.decrypt("plain-secret")

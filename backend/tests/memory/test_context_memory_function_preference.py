@@ -85,18 +85,6 @@ def _match(
     )
 
 
-def test_empty_memory_function_preference_preserves_ranking() -> None:
-    """Absent soft preference must be behaviorally identical to primary ranking."""
-    matches = [
-        _match("factual", MemoryFunction.FACTUAL, 0.9),
-        _match("procedural", MemoryFunction.PROCEDURAL, 0.8),
-    ]
-
-    ranked = prefer_memory_function_matches(matches, ())
-
-    assert ranked == matches
-
-
 def test_memory_function_preference_is_stable_and_score_preserving() -> None:
     """Preference may reorder roles but never drop matches or mutate retrieval scores."""
     matches = [

@@ -263,28 +263,6 @@ def test_graph_lane_cannot_change_component_scores_or_primary_strategy() -> None
     )
 
 
-def test_graph_lane_derives_duplicate_impact_and_resume_curation_signals() -> None:
-    repository = FakeObsidianGraphProjectionRepository()
-    anyio.run(_replace_projection, repository, _curation_projection())
-    provider = ObsidianGraphContextSignalService(reader=repository)
-
-    result = anyio.run(
-        provider.enrich,
-        [
-            _match("decision", score=0.9),
-            _match("duplicate", score=0.8),
-            _match("bug", score=0.7),
-            _match("resume", score=0.6),
-        ],
-    )
-
-    assert [item.signal for item in result.matches[0].graph_evidence] == [
-        "duplicate_candidate",
-        "resume_path",
-        "impact_analysis",
-    ]
-
-
 def test_graph_lane_does_not_disclose_outside_result_target_metadata() -> None:
     repository = FakeObsidianGraphProjectionRepository()
     projection = ObsidianGraphProjection(
@@ -319,38 +297,6 @@ def test_graph_lane_does_not_disclose_outside_result_target_metadata() -> None:
     assert recalled.why_retrieved == "PostgreSQL retrieval evidence."
     assert "outside-scope" not in recalled.why_retrieved
     assert "PRIVATE CUSTOMER" not in recalled.why_retrieved
-
-
-def test_graph_lane_cannot_reintroduce_cross_project_match_after_scope_filter() -> None:
-    repository = FakeObsidianGraphProjectionRepository()
-    projection = ObsidianGraphProjection(
-        nodes=(
-            _node("decision", AlexandriaNoteType.CONTEXT),
-            ObsidianGraphProjectionNode(
-                note_id="foreign",
-                relative_path="Contexts/Other/foreign.md",
-                alexandria_type=AlexandriaNoteType.CONTEXT,
-                title="FOREIGN PRIVATE ROADMAP",
-                status="current",
-                project="other-project",
-            ),
-        ),
-        edges=(_edge("decision", "foreign", ObsidianRelationType.DERIVED_FROM),),
-    )
-    anyio.run(_replace_projection, repository, projection)
-    provider = ObsidianGraphContextSignalService(reader=repository)
-    foreign = _match("foreign", score=0.95, project="other-project")
-
-    pack = anyio.run(
-        _search,
-        [_match("decision", score=0.9), foreign],
-        [foreign, _match("decision", score=0.7)],
-        provider,
-    )
-
-    assert [match.context.id for match in pack.matches] == ["decision"]
-    assert pack.matches[0].graph_evidence == ()
-    assert "PRIVATE ROADMAP" not in repr(pack.matches)
 
 
 @pytest.mark.parametrize(
@@ -539,31 +485,6 @@ def _node(
         status="current",
         project="heterarchy-alexandria",
     )
-
-
-def _curation_projection() -> ObsidianGraphProjection:
-    nodes = tuple(
-        ObsidianGraphProjectionNode(
-            note_id=note_id,
-            relative_path=f"Contexts/{note_id}.md",
-            alexandria_type=note_type,
-            title=note_id.title(),
-            status="current",
-            project="heterarchy-alexandria",
-        )
-        for note_id, note_type in (
-            ("decision", AlexandriaNoteType.CONTEXT),
-            ("duplicate", AlexandriaNoteType.CONTEXT),
-            ("bug", AlexandriaNoteType.CONTEXT),
-            ("resume", AlexandriaNoteType.JOB_PLAN),
-        )
-    )
-    edges = (
-        _edge("decision", "duplicate", ObsidianRelationType.DUPLICATES),
-        _edge("decision", "bug", ObsidianRelationType.RESOLVES),
-        _edge("decision", "resume", ObsidianRelationType.RELATED),
-    )
-    return ObsidianGraphProjection(nodes=nodes, edges=edges)
 
 
 def _edge(

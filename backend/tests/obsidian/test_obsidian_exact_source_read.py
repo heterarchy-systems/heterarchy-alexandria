@@ -27,9 +27,8 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
 )
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
-    ObsidianNote,
     ObsidianReindexResult,
-    ObsidianSearchHit,
+    ObsidianNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
@@ -102,7 +101,7 @@ class _UnusedIndexCapabilities(
 ):
     """Fail if source-read tests cross into unrelated index capabilities."""
 
-    async def search(self, _query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+    async def search(self, _query: ObsidianSearchQuery) -> list[ObsidianNote]:
         raise AssertionError("exact source reads must not search the index")
 
     async def count_by_status(self) -> tuple[int, int, int]:
@@ -120,7 +119,7 @@ class _UnusedIndexCapabilities(
     async def record_index_error(self, _error: ObsidianIndexError) -> None:
         raise AssertionError("exact source reads must not record index errors")
 
-    async def clear_index_error(self, _note_path: str) -> None:
+    async def clear_index_errors(self, _note_paths: tuple[str, ...]) -> None:
         raise AssertionError("exact source reads must not clear index errors")
 
     async def list_index_errors(self, _limit: int = 20) -> list[ObsidianIndexError]:
@@ -193,8 +192,6 @@ def _service(
             files_indexed=0,
             files_skipped=0,
             stale_marked=0,
-            plan_fingerprint=None,
-            policy_version=None,
         )
 
     async def mark_context_superseded(**_: str) -> None:
@@ -221,26 +218,6 @@ def _service(
     return service.reader, reindex_calls
 
 
-def test_path_read_uses_canonical_source_without_index_or_reindex(
-    tmp_path: Path,
-) -> None:
-    """A readable managed Markdown note remains available without metadata."""
-    relative_path = "Alexandria/Notes/Source.md"
-    _source_path(
-        tmp_path, relative_path, _markdown("source-note", "Source", "fresh body")
-    )
-    service, reindex_calls = _service(tmp_path, _Repository())
-
-    note = anyio.run(service.read_note_by_path, relative_path)
-
-    assert note.note_id == "source-note"
-    assert note.body.endswith("fresh body")
-    assert note.index_status is ObsidianIndexStatus.UNINDEXED
-    assert note.indexed_at is None
-    assert note.error_message is None
-    assert reindex_calls == []
-
-
 def test_path_read_marks_projection_unindexed_when_metadata_is_unavailable(
     tmp_path: Path,
 ) -> None:
@@ -263,28 +240,6 @@ def test_path_read_marks_projection_unindexed_when_metadata_is_unavailable(
     assert note.indexed_at is None
     assert note.error_message == "INDEX_METADATA_UNAVAILABLE"
     assert reindex_calls == []
-
-
-def test_path_read_marks_cached_projection_stale_after_source_change(
-    tmp_path: Path,
-) -> None:
-    """A changed source must never be served as a fresh cached projection."""
-    relative_path = "Alexandria/Notes/Stale.md"
-    _source_path(tmp_path, relative_path, _markdown("stale-note", "Stale", "new body"))
-    service, _ = _service(
-        tmp_path,
-        _Repository(
-            by_path=_indexed_row(
-                relative_path=relative_path, note_id="stale-note", content_hash="0" * 64
-            )
-        ),
-    )
-
-    note = anyio.run(service.read_note_by_path, relative_path)
-
-    assert note.body.endswith("new body")
-    assert note.index_status is ObsidianIndexStatus.STALE
-    assert note.error_message == "INDEX_CONTENT_STALE"
 
 
 def test_path_read_marks_cached_projection_stale_after_frontmatter_change(

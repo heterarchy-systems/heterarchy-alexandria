@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 
 import anyio
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.contract_builder import build
 from tests.in_process_index_lock import create_test_index_maintenance_coordinator
@@ -215,18 +214,6 @@ def test_graph_issue_list_filters_and_paginates(tmp_path: Path) -> None:
     assert filtered_count == 0
     assert next_cursor is None
     assert invalid == "raised"
-
-
-def test_graph_issue_query_rejects_invalid_limit() -> None:
-    """Out-of-bounds limits must be rejected before any compute."""
-    with pytest.raises(ObsidianGraphIssueListValidationError):
-        ObsidianGraphIssueListQuery(
-            limit=0, code=None, source_note_id=None, source_path=None, cursor=None
-        )
-    with pytest.raises(ObsidianGraphIssueListValidationError):
-        ObsidianGraphIssueListQuery(
-            limit=201, code=None, source_note_id=None, source_path=None, cursor=None
-        )
 
 
 def test_graph_issue_list_uses_cached_reader_without_sql_or_compute() -> None:

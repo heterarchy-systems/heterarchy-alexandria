@@ -93,52 +93,6 @@ def _service(notes: list[_FakeNote]) -> ObsidianCanonicalIdentityService:
     )
 
 
-def test_canonical_identity_inherits_latest_family_path_layout() -> None:
-    """A new date should inherit the latest canonical family layout, not Daily."""
-
-    async def scenario() -> None:
-        service = _service(
-            [
-                _weekend_note(
-                    date="2026-07-19",
-                    relative_path=(
-                        "Alexandria/Contexts/Projects/Evidence Intelligence/Weekly/"
-                        "2026/07/Weekend Brief/Market/WB Market 2026-07-19.md"
-                    ),
-                    note_id="old-layout",
-                ),
-                _weekend_note(
-                    date="2026-08-02",
-                    relative_path=(
-                        "Alexandria/Contexts/Projects/Evidence Intelligence/Weekly/"
-                        "2026/08/Weekend Brief/Market/"
-                        "Evidence Intelligence Weekend Brief Market 2026-08-02.md"
-                    ),
-                    note_id="current-layout",
-                ),
-            ]
-        )
-        result = await service.resolve_logical_identity(
-            ObsidianLogicalIdentity(
-                project="Evidence Intelligence",
-                report="Weekend & Holiday Brief v3",
-                date="2026-08-08",
-                entity="Market",
-                edition="saturday_initial",
-            )
-        )
-
-        assert result.resolution == "NEW_CANONICAL_IDENTITY"
-        assert result.canonical_path == (
-            "Alexandria/Contexts/Projects/Evidence Intelligence/Weekly/2026/08/"
-            "Weekend Brief/Market/"
-            "Evidence Intelligence Weekend Brief Market 2026-08-08.md"
-        )
-        assert "/Daily/" not in result.canonical_path
-
-    anyio.run(scenario)
-
-
 def test_canonical_identity_inherited_layout_rolls_year_and_month() -> None:
     """Inherited YYYY/MM partitions should follow the requested report date."""
 

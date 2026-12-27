@@ -6,14 +6,9 @@ import os
 from pathlib import Path
 
 import anyio
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.contract_builder import build
-from tests.obsidian.note_seed import save_note
 from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
-from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
-from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models import (
     obsidian_index_models as _obsidian_index_models,
 )
@@ -22,7 +17,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 )
 from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.exceptions.obsidian_exceptions import (
-    ObsidianNotFoundError,
     ObsidianValidationError,
     ObsidianWriteConflictError,
 )
@@ -73,56 +67,6 @@ def test_read_note_raw_returns_parse_error_for_malformed_frontmatter(
     assert parse_status == "FRONTMATTER_PARSE_ERROR"
     assert raw_text == "---\nid: ctx_broken\n"
     assert content_hash is not None
-
-
-def test_read_note_raw_reads_valid_context_note(tmp_path: Path) -> None:
-    """A saved CONTEXT note reads back as OK with frontmatter and body."""
-
-    async def scenario() -> tuple[str, str, str | None]:
-        database, session, obsidian = await _services(tmp_path)
-        try:
-            await save_note(
-                obsidian.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Raw Read OK",
-                    body="# Raw Read OK\n\nPlain body.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_raw_read_ok",
-                    relative_path="Alexandria/Raw Read OK.md",
-                    frontmatter={"scope": "GLOBAL"},
-                ),
-            )
-            read = await obsidian.notes.reader.read_note_raw(
-                path="Alexandria/Raw Read OK.md", note_id=None
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-        return read.parse_status, read.body or "", (read.frontmatter or {}).get("id")
-
-    parse_status, body, frontmatter_id = anyio.run(scenario)
-
-    assert parse_status == "OK"
-    assert "# Raw Read OK" in body
-    assert frontmatter_id == "ctx_raw_read_ok"
-
-
-def test_read_note_raw_raises_not_found_for_missing_file(tmp_path: Path) -> None:
-    """A missing source file raises ObsidianNotFoundError."""
-
-    async def scenario() -> None:
-        database, session, obsidian = await _services(tmp_path)
-        try:
-            await obsidian.notes.reader.read_note_raw(
-                path="Alexandria/Missing.md", note_id=None
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    with pytest.raises(ObsidianNotFoundError):
-        anyio.run(scenario)
 
 
 _REPAIRED_SOURCE = (

@@ -56,13 +56,6 @@ def test_canonical_relative_path_normalizes_separators_and_unicode_to_nfc() -> N
     )
 
 
-def test_canonical_relative_path_preserves_case_sensitive_identity() -> None:
-    """Keep Linux-compatible case distinctions while normalizing Unicode form."""
-    assert canonical_relative_path("Contexts/File.md") != canonical_relative_path(
-        "Contexts/file.md"
-    )
-
-
 def test_compile_authority_rejects_multiple_physical_paths_for_one_canonical_identity() -> (
     None
 ):

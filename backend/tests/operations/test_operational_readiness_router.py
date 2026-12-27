@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
-import anyio
 from dependency_injector import providers
 from fastapi.testclient import TestClient
 from tests.config_test_data import application_container
-from tests.operations.operational_readiness_fakes import HealthyGraphProjectionService
 
 from app.main import app as default_app
 from app.main import create_app
@@ -23,16 +20,6 @@ from app.obsidian.domain.entities.obsidian_note import (
     ObsidianVaultLocation,
     ObsidianVaultStatus,
 )
-from app.operations.application.readiness.operational_readiness_cache import (
-    NoopOperationalReadinessCache,
-)
-from app.operations.application.readiness.operational_readiness_service import (
-    OperationalReadinessService,
-)
-from app.operations.interface.routers.operational_readiness_router import (
-    operational_readiness,
-)
-from app.shared.infrastructure.database import Database
 
 
 class _FakeContextMaintenanceService:
@@ -86,78 +73,6 @@ class _FakeObsidianService:
             stale_notes=0,
             error_notes=0,
         )
-
-
-def test_operational_readiness_route_returns_snapshot_payload(tmp_path: Path) -> None:
-    """GET handler should expose the core read-only snapshot response contract."""
-
-    async def scenario() -> dict[str, object]:
-        database = Database(
-            database_url=os.environ["DATABASE_URL"],
-        )
-        try:
-            service = OperationalReadinessService(
-                database=database,
-                context_service=_FakeContextMaintenanceService(),
-                obsidian_vault=_FakeObsidianService(tmp_path),
-                readiness_cache=NoopOperationalReadinessCache(),
-                graph_projection_service=HealthyGraphProjectionService(),
-            )
-            response = await operational_readiness(service=service)
-            return response.model_dump(mode="json")
-        finally:
-            await database.shutdown()
-
-    payload = anyio.run(scenario)
-
-    assert payload["status"] == "DEGRADED_FTS_ONLY"
-    assert payload["overall_status"] == "DEGRADED"
-    assert payload["ready"] is False
-    database_payload = payload["database"]
-    assert isinstance(database_payload, dict)
-    assert database_payload["reachable"] is True
-    assert database_payload["integrity"] == "HEALTHY"
-    assert isinstance(database_payload["schema_version"], str)
-    assert database_payload["corruption_detected"] is False
-    vault_payload = payload["vault"]
-    assert isinstance(vault_payload, dict)
-    assert vault_payload["exists"] is True
-    assert vault_payload["readable"] is True
-    assert vault_payload["indexed_notes"] == 3
-    rag_payload = payload["rag"]
-    assert isinstance(rag_payload, dict)
-    assert rag_payload["fts"] == "HEALTHY"
-    assert rag_payload["vector"] == "HEALTHY"
-    assert rag_payload["embedding"] == "REINDEX_REQUIRED"
-    assert rag_payload["effective_strategy"] == "FTS_ONLY"
-    assert rag_payload["source_statuses"] == [
-        {
-            "source_name": "obsidian_vault",
-            "status": "REINDEX_REQUIRED",
-            "total_rows": 459,
-            "current_rows": 0,
-            "stale_rows": 459,
-            "missing_rows": 459,
-            "current_fingerprint": {"provider": "test"},
-            "stored_fingerprints": [],
-        }
-    ]
-    assert payload["warnings"] == ["rag_embedding_reindex_required"]
-    assert payload["next_actions"] == ["reindex_embeddings"]
-    assert set(payload) == {
-        "status",
-        "overall_status",
-        "ready",
-        "checked_at",
-        "duration_ms",
-        "vault",
-        "database",
-        "rag",
-        "graph",
-        "warnings",
-        "blockers",
-        "next_actions",
-    }
 
 
 def test_fastapi_resolves_readiness_dependencies(

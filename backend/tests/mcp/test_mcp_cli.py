@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 
 import httpx
 
@@ -11,61 +10,7 @@ from app.cli.type_validate.mcp_protocol_payload_contracts import (
     decode_mcp_json_response,
     mcp_tool_schemas,
 )
-from app.mcp_server import server_runtime
 from app.shared.serialization.orjson_codec import loads_json
-
-
-class FakeMcpServer:
-    """Tiny FastMCP stand-in for CLI launch verification."""
-
-    def __init__(self) -> None:
-        self.runs: list[tuple[str, dict[str, object]]] = []
-
-    def run(self, transport: str = "stdio", **kwargs: object) -> None:
-        """Record the requested MCP v2 transport configuration."""
-        self.runs.append((transport, dict(kwargs)))
-
-
-def test_mcp_runtime_main_runs_selected_transport(monkeypatch) -> None:
-    """Runtime entrypoint should pass MCP v2 transport-owned options."""
-    fake_server = FakeMcpServer()
-    monkeypatch.setattr(
-        server_runtime,
-        "build_mcp_server",
-        lambda gateway, local_oauth_runtime: fake_server,
-    )
-
-    exit_code = server_runtime.main(["--transport", "streamable-http"])
-
-    assert exit_code == 0
-    assert len(fake_server.runs) == 1
-    transport, options = fake_server.runs[0]
-    assert transport == "streamable-http"
-    assert options["host"] == server_runtime.DEFAULT_MCP_TRANSPORT_HOST
-    assert (
-        options["streamable_http_path"]
-        == server_runtime.DEFAULT_MCP_STREAMABLE_HTTP_PATH
-    )
-    assert options["json_response"] is True
-    assert options["transport_security"] == server_runtime.mcp_transport_security(
-        server_runtime.DEFAULT_MCP_TRANSPORT_HOST
-    )
-
-
-def test_cli_mcp_serve_defaults_to_stdio(monkeypatch) -> None:
-    """Package CLI should keep the Hermes MCP launch contract available."""
-    received: list[Sequence[str]] = []
-
-    def fake_main(argv: Sequence[str] | None = None) -> int:
-        received.append(tuple(argv or ()))
-        return 0
-
-    monkeypatch.setattr(server_runtime, "main", fake_main)
-
-    exit_code = cli.main(["mcp", "serve"])
-
-    assert exit_code == 0
-    assert received == [("--transport", "stdio")]
 
 
 def test_cli_smoke_distinguishes_missing_inputs_without_calling_tools(

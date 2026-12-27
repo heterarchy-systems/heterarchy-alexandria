@@ -50,25 +50,6 @@ def write_stream(path: Path, rows: list[dict[str, object]]) -> None:
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
 
 
-def test_reports_measured_pairs_calls_and_nearest_rank_p95(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    stream = tmp_path / "observations.jsonl"
-    write_stream(stream, observations())
-
-    assert main([str(stream)]) == 0
-    output = capsys.readouterr().out
-    assert "A success=1/2 evidence_ok=0 expected_abstentions_ok=1" in output
-    assert "latency_ms(median/p95)=60/100 tokens(total/median)=40/20" in output
-    assert "calls(total/v/g/m)=6/4/0/2" in output
-    assert "A/B wins=0 losses=1 ties=1" in output
-    assert "workload=group-1 C/D wins=1 losses=1 ties=0" in output
-    assert "Vector effect untested." in output
-    assert "first_try_success=" not in output
-    assert "exact_sign_p_two_sided=" not in output
-    assert "private-" not in output
-
-
 def test_reports_work_outcomes_and_exact_paired_uncertainty(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

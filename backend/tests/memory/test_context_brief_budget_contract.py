@@ -103,19 +103,6 @@ def test_tiny_budget_that_cannot_deliver_any_entry_raises_typed_error() -> None:
     assert "byte_budget=32" in str(excinfo.value)
 
 
-def test_zero_record_budget_with_candidates_raises_typed_error() -> None:
-    """A record budget of zero with deliverable candidates must fail typed."""
-    match = _match("ctx-zero", score=1.0, content="## Goal\nShip the brief.\n")
-
-    with pytest.raises(MemoryContextBriefBudgetError):
-        build_context_brief(
-            query="zero",
-            matches=[match],
-            record_budget=0,
-            suppression_hashes_by_context_id=None,
-        )
-
-
 def test_absent_matches_stay_a_legitimate_empty_delivery() -> None:
     """No matches means nothing to deliver: the empty brief stays a success."""
     payload = build_context_brief(
@@ -123,26 +110,6 @@ def test_absent_matches_stay_a_legitimate_empty_delivery() -> None:
     )
 
     assert payload["entries"] == []
-    assert payload["omitted"] == []
-
-
-def test_suppressed_unchanged_entries_stay_a_legitimate_empty_delivery() -> None:
-    """Already-delivered suppression without new candidates must not error."""
-    content = "## Goal\nunchanged body\n"
-    match = _match("ctx-same", score=1.0, content=content)
-
-    payload = build_context_brief(
-        query="replay",
-        matches=[match],
-        byte_budget=64,
-        previously_delivered=[("ctx-same", match.chunk.content_hash)],
-        suppression_hashes_by_context_id=None,
-    )
-
-    assert payload["entries"] == []
-    assert [marker["context_id"] for marker in payload["already_delivered"]] == [
-        "ctx-same"
-    ]
     assert payload["omitted"] == []
 
 

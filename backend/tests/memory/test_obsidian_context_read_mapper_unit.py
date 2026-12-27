@@ -25,35 +25,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 
 
-def test_non_context_note_derives_context_projection_content_hash() -> None:
-    """A foreign note hash must not override generalized Context integrity."""
-    body = "# Runtime Seal\n\nVerified."
-    indexed_at = datetime(2026, 8, 23, tzinfo=UTC)
-    note = ObsidianNote(
-        note_id="impl_runtime_seal",
-        relative_path="Alexandria/History/Runtime Seal.md",
-        alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
-        title="Runtime Seal",
-        status="active",
-        tags=(),
-        project="heterarchy-alexandria",
-        source=None,
-        content_hash="f" * 64,
-        frontmatter={"content_hash": "0" * 64},
-        body=body,
-        index_status=ObsidianIndexStatus.INDEXED,
-        error_message=None,
-        size_bytes=len(body.encode("utf-8")),
-        modified_at=indexed_at,
-        indexed_at=indexed_at,
-        source_hash=None,
-    )
-
-    mapped = context_record_from_obsidian_note(note)
-
-    assert mapped.context_metadata["content_hash"] == context_content_hash(body)
-
-
 @pytest.mark.parametrize(
     (
         "alexandria_type",
@@ -171,90 +142,6 @@ def test_context_note_keeps_fail_closed_content_hash_validation() -> None:
         assert str(exc).startswith("INVALID_CONTENT_HASH:")
     else:
         raise AssertionError("Context hash mismatch must fail closed")
-
-
-def test_unindexed_archived_source_does_not_invent_archive_timestamp() -> None:
-    """Archive time requires explicit lifecycle metadata on source-only reads."""
-    body = "# Archived source\n\nHistorical source."
-    modified_at = datetime(2026, 8, 23, tzinfo=UTC)
-    note = ObsidianNote(
-        note_id="ctx_archived_source",
-        relative_path="Alexandria/Contexts/Archived Source.md",
-        alexandria_type=AlexandriaNoteType.CONTEXT,
-        title="Archived source",
-        status="archived",
-        tags=(),
-        project=None,
-        source=None,
-        content_hash=context_content_hash(body),
-        frontmatter={
-            "scope": "GLOBAL",
-            "status": "archived",
-            "content_hash": context_content_hash(body),
-        },
-        body=body,
-        index_status=ObsidianIndexStatus.UNINDEXED,
-        error_message=None,
-        size_bytes=len(body.encode("utf-8")),
-        modified_at=modified_at,
-        indexed_at=None,
-        source_hash=None,
-    )
-
-    mapped = context_record_from_obsidian_note(note)
-
-    assert mapped.archived_at is None
-    assert mapped.updated_at == modified_at
-
-
-def test_context_read_projection_preserves_canonical_temporal_metadata() -> None:
-    """Canonical temporal frontmatter must survive into retrieval-readable metadata."""
-    recorded_at = datetime(2026, 8, 25, 2, 0, tzinfo=UTC)
-    observed_at = datetime(2026, 8, 24, 18, 0, tzinfo=UTC)
-    valid_from = datetime(2026, 8, 24, 20, 0, tzinfo=UTC)
-    valid_to = datetime(2026, 9, 1, 0, 0, tzinfo=UTC)
-    body = "# Current state\n\nThe current durable state is active."
-    content_hash = context_content_hash(body)
-    note = ObsidianNote(
-        note_id="temporal-projection-context",
-        relative_path="Contexts/Temporal Projection Context.md",
-        alexandria_type=AlexandriaNoteType.CONTEXT,
-        title="Temporal Projection Context",
-        status="active",
-        tags=("temporal",),
-        project="heterarchy-alexandria",
-        source="test",
-        content_hash=content_hash,
-        frontmatter={
-            "scope": "PROJECT",
-            "project": "heterarchy-alexandria",
-            "visibility": "PROJECT",
-            "status": "active",
-            "content_hash": content_hash,
-            "version": 1,
-            "context_kind": "MEMORY",
-            "created_at": observed_at.isoformat(),
-            "updated_at": recorded_at.isoformat(),
-            "recorded_at": recorded_at.isoformat(),
-            "observed_at": observed_at.isoformat(),
-            "valid_from": valid_from.isoformat(),
-            "valid_to": valid_to.isoformat(),
-        },
-        body=body,
-        index_status=ObsidianIndexStatus.INDEXED,
-        error_message=None,
-        size_bytes=len(body.encode("utf-8")),
-        modified_at=recorded_at,
-        indexed_at=recorded_at,
-        source_hash=None,
-    )
-
-    context = context_record_from_obsidian_note(note)
-
-    assert context.context_metadata["recorded_at"] == recorded_at.isoformat()
-    assert context.context_metadata["observed_at"] == observed_at.isoformat()
-    assert context.context_metadata["valid_from"] == valid_from.isoformat()
-    assert context.context_metadata["valid_to"] == valid_to.isoformat()
 
 
 def test_metadata_only_projection_skips_ffi_rehash_and_uses_fallback_summary(

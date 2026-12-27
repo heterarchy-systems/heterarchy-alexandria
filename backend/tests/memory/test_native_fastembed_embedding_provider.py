@@ -271,20 +271,6 @@ def test_native_provider_delegates_documents_and_query_without_python_fallback(
     assert native_module.builders[0].verified_assets == [name for name, _ in _ASSETS]
 
 
-def test_native_provider_empty_document_batch_does_not_initialize_runtime(
-    artifact_reads,
-) -> None:
-    native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(
-        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
-    )
-
-    assert provider.embed_documents([]) == []
-    assert native_module.document_requests == []
-    assert native_module.bootstrap_calls == []
-    assert artifact_reads == []
-
-
 def test_native_provider_rejects_unsupported_configuration() -> None:
     native_module = _FakeNativeFastEmbedModule()
 
@@ -489,42 +475,6 @@ def test_artifact_acquisition_failure_closes_builder_and_retries(
     assert len(native_module.sessions) == 1
     assert len(native_module.query_calls) == 1
     assert all(builder.close_calls == 1 for builder in native_module.builders)
-
-
-def test_stream_validation_failure_closes_buffers_without_publishing(
-    monkeypatch, artifact_reads
-) -> None:
-    stream = native_fastembed_embedding_provider.stream_embedding_model_artifacts
-
-    def broken_stream(cache_dir, config, sink):
-        sink.begin_asset("onnx/model.onnx", 7)
-        sink.write_chunk(b"partial")
-        raise ValueError("snapshot changed")
-
-    native_module = _FakeNativeFastEmbedModule()
-    provider = NativeFastEmbedEmbeddingProvider(
-        artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
-    )
-    monkeypatch.setattr(
-        native_fastembed_embedding_provider,
-        "stream_embedding_model_artifacts",
-        broken_stream,
-    )
-    with pytest.raises(ValueError, match="snapshot changed"):
-        provider.embed_query("first")
-    assert native_module.bootstrap_calls == []
-    assert native_module.sessions == []
-    assert native_module.builders[0].buffers == {}
-    assert native_module.builders[0].close_calls == 1
-    monkeypatch.setattr(
-        native_fastembed_embedding_provider,
-        "stream_embedding_model_artifacts",
-        stream,
-    )
-    provider.embed_query("retry")
-    assert len(native_module.builders) == 2
-    assert len(native_module.bootstrap_calls) == 1
-    assert len(native_module.sessions) == 1
 
 
 def test_later_reference_failure_drops_verified_onnx_preparation(

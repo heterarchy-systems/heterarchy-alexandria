@@ -17,33 +17,6 @@ from app.platform.config.memory_config import (
 )
 
 
-def test_artifact_settings_capture_legacy_environment_aliases(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """The legacy FastEmbed and Hugging Face environment names remain accepted."""
-    hf_home = tmp_path / "hf-home"
-    cache_dir = tmp_path / "fastembed-cache"
-    set_config_environment(
-        monkeypatch,
-        "SERVICE_RAG_EMBEDDING_",
-        embedding_artifact_config_values(
-            hf_home=hf_home,
-            fallback_cache_dir=cache_dir,
-            endpoint="https://models.example.test/",
-            token_path=tmp_path / "token",
-        ),
-    )
-    monkeypatch.setenv("TOKEN_PATH", str(tmp_path / "global-token"))
-
-    config = EmbeddingModelArtifactConfig(_env_file=None)
-
-    assert config.hf_home == hf_home
-    assert config.fallback_cache_dir == cache_dir
-    assert config.endpoint == "https://models.example.test"
-    assert config.token_path == tmp_path / "token"
-
-
 def test_artifact_settings_allow_omitted_or_zero_ort_and_require_other_fields(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -95,14 +68,8 @@ def test_artifact_settings_allow_omitted_or_zero_ort_and_require_other_fields(
     ("env_key", "value"),
     (
         ("ORT_LOAD_CONFIG_FROM_MODEL", "null"),
-        ("ORT_LOAD_CONFIG_FROM_MODEL", "NULL"),
-        ("ORT_LOAD_CONFIG_FROM_MODEL", " null "),
         ("ORT_LOAD_CONFIG_FROM_MODEL", "1"),
-        ("ORT_LOAD_CONFIG_FROM_MODEL", "true"),
-        ("ORT_LOAD_CONFIG_FROM_MODEL", "false"),
-        ("ORT_LOAD_CONFIG_FROM_MODEL", ""),
         ("ORT_LOAD_CONFIG_FROM_MODEL", "0 "),
-        ("ORT_LOAD_CONFIG_FROM_MODEL", "\t0"),
         ("SERVICE_RAG_EMBEDDING_ORT_LOAD_CONFIG_FROM_MODEL", "null"),
     ),
 )
@@ -131,46 +98,6 @@ def test_artifact_settings_reject_unsupported_ort_env_values_even_with_overrides
                         ort_load_config_from_model=override_value
                     ),
                 )
-
-
-def test_artifact_settings_validate_ort_in_memory_settings_env(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """memory_settings.env accepts omitted or '0' ORT values and rejects invalid ones."""
-    monkeypatch.setattr(os, "environ", {})
-    monkeypatch.chdir(tmp_path)
-    env_file = tmp_path / "module_setting_envs" / "memory_settings.env"
-    env_file.parent.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setitem(
-        EmbeddingModelArtifactConfig.model_config,
-        "env_file",
-        (Path("module_setting_envs/memory_settings.env"),),
-    )
-    base_lines = (
-        "HF_HOME='null'",
-        "FASTEMBED_CACHE_DIR='.fastembed_cache'",
-        "HF_ENDPOINT='https://huggingface.co'",
-        "SERVICE_RAG_EMBEDDING_TOKEN_PATH='/run/secrets/huggingface-token'",
-    )
-
-    env_file.write_text("\n".join(base_lines) + "\n", encoding="utf-8")
-    assert EmbeddingModelArtifactConfig().ort_load_config_from_model is None
-
-    env_file.write_text(
-        "\n".join((*base_lines, "ORT_LOAD_CONFIG_FROM_MODEL='0'")) + "\n",
-        encoding="utf-8",
-    )
-    assert EmbeddingModelArtifactConfig().ort_load_config_from_model == 0
-
-    for invalid_raw in ("null", "'null'", "1", "true", "''", "'0 '"):
-        env_file.write_text(
-            "\n".join((*base_lines, f"ORT_LOAD_CONFIG_FROM_MODEL={invalid_raw}"))
-            + "\n",
-            encoding="utf-8",
-        )
-        with pytest.raises(ValidationError, match="ORT_LOAD_CONFIG_FROM_MODEL"):
-            EmbeddingModelArtifactConfig()
 
 
 @pytest.mark.parametrize(

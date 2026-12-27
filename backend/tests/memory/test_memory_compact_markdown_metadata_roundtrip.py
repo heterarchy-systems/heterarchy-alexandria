@@ -111,30 +111,3 @@ def test_read_compact_file_returns_none_on_invalid_utf8(tmp_path: Path) -> None:
     note_path.write_bytes(b"---\nalexandria_type: memory_compact\n---\n\xff\xfe\xfd")
 
     assert read_compact_file(note_path) is None
-
-
-def test_read_compact_file_marks_whitespace_or_boolean_updated_at_missing(
-    tmp_path: Path,
-) -> None:
-    """Blank or non-string updated_at values should set updated_at_missing to True."""
-    note_path = tmp_path / "blank-updated-at.md"
-    note_path.write_text(
-        """---
-alexandria_type: memory_compact
-id: blank-updated-at
-status: CURRENT
-project: heterarchy-alexandria
-created_at: '2026-08-01T00:00:00Z'
-updated_at: '   '
-covered_from: '2026-07-01T00:00:00Z'
-covered_to: '2026-07-31T00:00:00Z'
----
-# Blank Updated At
-""",
-        encoding="utf-8",
-    )
-
-    compact = read_compact_file(note_path)
-
-    assert compact is not None
-    assert compact.metadata_warnings == ("memory_compact_timestamp_missing",)

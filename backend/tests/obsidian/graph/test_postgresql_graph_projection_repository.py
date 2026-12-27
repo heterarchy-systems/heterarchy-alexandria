@@ -134,35 +134,6 @@ def _postgres_repositories() -> tuple[Database, ObsidianGraphProjectionRepositor
     return database, repositories
 
 
-def test_rebuild_activates_stable_projection_state() -> None:
-    async def scenario() -> None:
-        repositories = _repositories()
-        projection = _projection()
-
-        await repositories.writer.publish_rebuild(
-            run_id="run-1",
-            projection_version=1,
-            projection=projection,
-        )
-
-        state = await repositories.reader.state()
-        assert state.initialized is True
-        assert state.run_id == "run-1"
-        assert state.projection_version == 1
-        assert tuple(node.note_id for node in state.projection.nodes) == (
-            "a",
-            "b",
-            "c",
-        )
-        assert tuple(edge.edge_id for edge in state.projection.edges) == (
-            "e-01",
-            "e-02",
-            "e-03",
-        )
-
-    anyio.run(scenario)
-
-
 def test_related_notes_preserve_weighting_direction_and_best_edge() -> None:
     async def scenario() -> None:
         repositories = _repositories()

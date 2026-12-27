@@ -692,3 +692,52 @@ def test_local_oauth_write_flows_prune_expired_consumed_and_revoked_state() -> N
             await database.shutdown()
 
     anyio.run(scenario)
+
+
+def test_local_oauth_rejects_an_expired_access_token() -> None:
+    """An access token stops working at its expiry time, before any cleanup."""
+
+    async def scenario() -> None:
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        expires_at = 2_000_000
+        try:
+            repositories = create_local_mcp_oauth_repositories(
+                session_factory=database.session_factory()
+            )
+            await repositories.clients.save_client(
+                client_id="client-1",
+                client_secret_ciphertext=None,
+                metadata={},
+                issued_at=1,
+                secret_expires_at=None,
+            )
+            async with database.session_factory()() as session, session.begin():
+                session.add(
+                    McpOAuthTokenORM(
+                        token_hash="access-hash",
+                        token_kind=LocalOAuthTokenKind.ACCESS.value,
+                        family_id="family-1",
+                        client_id="client-1",
+                        scopes=["alexandria:mcp"],
+                        resource=RESOURCE,
+                        expires_at=expires_at,
+                        revoked_at=None,
+                        created_at=1,
+                    )
+                )
+            live, expired = [
+                await repositories.grants.get_token(
+                    raw_token="raw-access",
+                    token_hash="access-hash",
+                    token_kind=LocalOAuthTokenKind.ACCESS,
+                    now=now,
+                )
+                for now in (expires_at - 1, expires_at)
+            ]
+        finally:
+            await database.shutdown()
+
+        assert live is not None
+        assert expired is None
+
+    anyio.run(scenario)

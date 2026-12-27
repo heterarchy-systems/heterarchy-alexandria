@@ -11,7 +11,6 @@ from app.memory.application.retrieval.obsidian_exact_selector_resolver import (
     ObsidianExactSelectorResolver,
 )
 from app.memory.domain.contracts.recall_contracts import (
-    RecallLogicalIdentitySelector,
     RecallPathSelector,
 )
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
@@ -77,8 +76,6 @@ class _IdentityFake:
         active_only: bool = True,
     ) -> ObsidianCanonicalIdentityResult:
         return ObsidianCanonicalIdentityResult(
-            canonical_report_family=identity.report,
-            canonical_entity=identity.entity,
             canonical_path=self.note.relative_path,
             existing_note_id=self.note.note_id,
             aliases=(),
@@ -142,23 +139,3 @@ def test_exact_path_preserves_unindexed_projection_truth() -> None:
     assert matches[0].context.updated_at == note.modified_at
     assert matches[0].context.updated_at != note.indexed_at
     assert source.read_paths == [note.relative_path]
-
-
-def test_exact_logical_identity_uses_canonical_identity_service() -> None:
-    note = _note()
-    resolver, source = _resolver(note)
-    identity = ObsidianLogicalIdentity(
-        project="alexandria",
-        report="implementation",
-        date="2026-09-08",
-        entity="recall",
-    )
-
-    async def scenario() -> tuple[ContextSearchMatch, ...]:
-        return await resolver.resolve(
-            RecallLogicalIdentitySelector(logical_identity=identity),
-        )
-
-    matches = anyio.run(scenario)
-    assert len(matches) == 1
-    assert source.read_ids == [note.note_id]

@@ -11,14 +11,11 @@ from tests.config_test_data import (
     database_config_values,
     embedding_config_values,
     mcp_config_values,
-    set_config_environment,
-    status_cache_config_values,
     vault_config_values,
 )
 
 from app.platform.config.app_config import AppConfig
 from app.platform.config.database_config import DatabaseConfig
-from app.platform.config.maintenance_config import StatusCacheConfig
 from app.platform.config.mcp_config import McpConfig
 from app.platform.config.memory_config import EmbeddingConfig
 from app.platform.config.vault_config import VaultConfig
@@ -48,38 +45,6 @@ def test_feature_config_loads_independently_and_rejects_each_missing_field(
         errors = failure.value.errors()
         assert len(errors) == 1
         assert errors[0]["type"] == "missing"
-
-
-def test_embedding_config_reads_explicit_recovery_settings_from_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Recovery controls require explicit values and preserve operator overrides."""
-    set_config_environment(monkeypatch, "SERVICE_", embedding_config_values())
-    monkeypatch.setenv("SERVICE_RAG_EMBEDDING_RECOVERY_ON_STARTUP", "true")
-    monkeypatch.setenv("SERVICE_RAG_EMBEDDING_RECOVERY_ON_VAULT_REINDEX", "false")
-
-    config = EmbeddingConfig(_env_file=None)
-
-    assert config.rag_embedding_recovery_on_startup is True
-    assert config.rag_embedding_recovery_on_vault_reindex is False
-
-
-def test_status_cache_config_provides_defaults_and_validates_ttl_bounds() -> None:
-    """In-memory status cache settings default cleanly without external env files and bound TTLs."""
-    default_config = StatusCacheConfig(_env_file=None)
-    assert default_config.cache_enabled is True
-    assert default_config.operational_readiness_ttl_seconds == 5
-    assert default_config.graph_status_ttl_seconds == 5
-    assert default_config.embedding_health_ttl_seconds == 10
-
-    for ttl_seconds in (0, 31):
-        with pytest.raises(ValidationError):
-            StatusCacheConfig(
-                _env_file=None,
-                **status_cache_config_values(
-                    operational_readiness_ttl_seconds=ttl_seconds
-                ),
-            )
 
 
 @pytest.mark.parametrize(

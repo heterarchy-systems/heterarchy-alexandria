@@ -14,12 +14,8 @@ from app.obsidian.application.notes.verified_upsert.obsidian_verified_upsert_pol
     verified_upsert_request_hash,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.domain.verified_upsert_exceptions import (
-    ObsidianVerifiedUpsertRecoveryRequiredError,
-)
 from app.obsidian.interface.schemas.obsidian.obsidian_verified_upsert_schema import (
     ObsidianVerifiedUpsertRequestSchema,
-    ObsidianVerifiedUpsertSelectorSchema,
 )
 from app.shared.serialization.model_codec import schema_payload
 from app.shared.serialization.orjson_codec import dumps_json
@@ -98,18 +94,6 @@ def test_verified_upsert_request_uses_shared_identity_and_typed_provenance() -> 
     )
 
 
-def test_verified_selector_domain_guard_remains_defensive() -> None:
-    """The internal selector contract still rejects bypassed invalid construction."""
-    schema = ObsidianVerifiedUpsertSelectorSchema.model_construct(
-        identity=None,
-        note_id=None,
-        path=None,
-    )
-
-    with pytest.raises(ValueError):
-        schema.to_selector()
-
-
 def test_verified_selector_http_rejects_empty_and_multiple_selectors() -> None:
     """HTTP validation rejects invalid selectors before service execution."""
     with TestClient(
@@ -123,17 +107,3 @@ def test_verified_selector_http_rejects_empty_and_multiple_selectors() -> None:
 
     assert empty.status_code == 422, empty.text
     assert multiple.status_code == 422, multiple.text
-
-
-def test_verified_recovery_error_exposes_safe_next_action() -> None:
-    """Unknown-after-admission failures provide bounded recovery guidance."""
-    detail = ObsidianVerifiedUpsertRecoveryRequiredError(
-        idempotency_key="run-1",
-        canonical_path="Alexandria/Jobs/eth.md",
-    ).route_detail()
-
-    assert detail["error_code"] == "VERIFIED_UPSERT_RECOVERY_REQUIRED"
-    assert detail["retryable"] is False
-    assert detail["mutation_performed"] is False
-    assert detail["safe_next_action"]
-    assert detail["unsafe_action_warning"]

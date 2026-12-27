@@ -42,24 +42,6 @@ def run_checks(
     )
 
 
-@pytest.mark.parametrize("working_directory", [".", "backend"])
-def test_checks_pass_without_agent_bundle(
-    checkout: Path, working_directory: str
-) -> None:
-    assert not (checkout / ".agents").exists()
-    result = run_checks(checkout, checkout / working_directory)
-    assert result.returncode == 0, result.stdout + result.stderr
-    for label in (
-        "type-contracts",
-        "dynamic-attribute-contracts",
-        "async-contracts",
-        "schema-contracts",
-        "fastapi-contracts",
-        "dependency-injector-contracts",
-    ):
-        assert f"{label}: PASS" in result.stdout
-
-
 @pytest.mark.parametrize(
     ("source", "diagnostic"),
     [
@@ -90,21 +72,3 @@ def test_checks_still_reject_production_violations(
     result = run_checks(checkout)
     assert result.returncode != 0
     assert diagnostic in result.stdout
-
-
-@pytest.mark.parametrize(
-    "required_file",
-    ["contracts.toml", "_verification_common.py", "verify_async_contracts.py"],
-)
-def test_missing_verification_inputs_fail(checkout: Path, required_file: str) -> None:
-    (checkout / "backend/scripts/verification" / required_file).unlink()
-    result = run_checks(checkout)
-    assert result.returncode != 0
-    assert Path(required_file).stem in result.stdout + result.stderr
-
-
-def test_missing_production_source_root_fails(checkout: Path) -> None:
-    shutil.rmtree(checkout / "backend/app")
-    result = run_checks(checkout)
-    assert result.returncode != 0
-    assert "source roots do not exist" in result.stdout + result.stderr

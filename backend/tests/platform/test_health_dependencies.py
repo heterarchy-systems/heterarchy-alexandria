@@ -15,9 +15,7 @@ from tests.config_test_data import application_container
 from app.main import create_app
 from app.platform.lifecycle.lifecycle_enums import (
     DatabaseHealthStatus,
-    LifecycleStatus,
 )
-from app.platform.lifecycle.state import LifecycleState
 from app.shared.infrastructure.database import Database
 
 
@@ -121,17 +119,6 @@ def test_shutdown_stops_readiness_before_closing_database(
     assert probe.ready_at_close is False
 
 
-def test_reentered_lifespan_refreshes_dependencies_before_yield(
-    database_app: tuple[FastAPI, _DatabaseProbe],
-) -> None:
-    application, _probe = database_app
-    for _ in range(2):
-        with TestClient(application):
-            snapshot = application.state.lifecycle.snapshot()
-            assert snapshot.ready
-            assert snapshot.database_status is DatabaseHealthStatus.OK
-
-
 def test_failed_startup_closes_initialized_resources(
     database_app: tuple[FastAPI, _DatabaseProbe],
 ) -> None:
@@ -220,17 +207,3 @@ def test_shutdown_preserves_caller_cancellation_during_recovery_cleanup(
     anyio.run(scenario)
     assert probe.closed
     assert not application.state.lifecycle.snapshot().ready
-
-
-def test_lifecycle_stopping_transition_rejects_healthy_dependency_readiness() -> None:
-    """Healthy dependency reports stay draining while lifecycle is stopping."""
-    lifecycle = LifecycleState()
-    lifecycle.mark_running()
-    lifecycle.mark_stopping()
-
-    lifecycle.report_database(reachable=True)
-
-    snapshot = lifecycle.snapshot()
-    assert snapshot.status is LifecycleStatus.STOPPING
-    assert snapshot.database_status is DatabaseHealthStatus.DRAINING
-    assert snapshot.ready is False

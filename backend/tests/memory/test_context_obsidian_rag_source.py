@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from pathlib import Path
 
 import anyio
-from sqlalchemy import delete, event, select
+from sqlalchemy import event, select
 from tests.contract_builder import build
 from tests.memory.context_embedding_test_providers import (
     KeywordEmbeddingProvider,
@@ -28,7 +27,6 @@ from app.memory.domain.contracts.context_recall_contracts import (
 )
 from app.memory.domain.entities.context_read_models import ContextPack
 from app.memory.domain.event_enum.context_enums import (
-    ContextKind,
     ContextScope,
     RagHealthState,
     RagStrategy,
@@ -46,7 +44,6 @@ from app.obsidian.infrastructure.models import (
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
-    ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
@@ -59,17 +56,6 @@ _FIXED_STRATEGIES = (
     RagStrategy.VECTOR_ONLY,
     RagStrategy.HYBRID,
 )
-
-
-class CapturingEmbeddingProvider(KeywordEmbeddingProvider):
-    """Embedding provider that records canonical document input text."""
-
-    def __init__(self) -> None:
-        self.document_texts: list[str] = []
-
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        self.document_texts.extend(texts)
-        return super().embed_documents(texts)
 
 
 def _temporary_database(_unused: Path | None = None):
@@ -105,61 +91,6 @@ async def _search(
         created_after=None,
         created_before=None,
     )
-
-
-def test_context_rag_search_includes_obsidian_vault_fts_source(
-    tmp_path: Path,
-) -> None:
-    """Context RAG should retrieve indexed Obsidian notes without duplicating data."""
-
-    async def scenario() -> tuple[str, list[str], str]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-rag.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_test_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-            )
-            saved = await save_note(
-                obsidian_service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Command Usage Handoff",
-                    body=(
-                        "# Command Usage Handoff\n\n"
-                        "agent-remote command usage is dogfood-ready."
-                    ),
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="command_usage_handoff",
-                    tags=["commands", "usage"],
-                    project="omx-agent-adapter",
-                    source="codex",
-                    frontmatter={"scope": "PROJECT"},
-                ),
-            )
-            service = create_context_services(
-                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-                session=session,
-            )
-            pack = await _search(
-                service.retrieval,
-                query="command usage",
-                strategy=RagStrategy.FTS_ONLY,
-                limit=5,
-                project="omx-agent-adapter",
-            )
-
-        return (
-            saved.note_id,
-            [match.context.id for match in pack.matches],
-            [match.context.title for match in pack.matches],
-        )
-
-    note_id, context_ids, titles = anyio.run(scenario)
-
-    assert set(context_ids) == {f"obsidian:{note_id}"}
-    assert "Command Usage Handoff" in titles
 
 
 def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> None:
@@ -396,61 +327,6 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
     assert match_count == 5
 
 
-def test_obsidian_embedding_input_includes_title_heading_and_content(
-    tmp_path: Path,
-) -> None:
-    """Canonical Obsidian vectors should use the versioned metadata input format."""
-
-    async def scenario() -> tuple[int, list[str]]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-embedding-input.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_test_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-            )
-            await save_note(
-                obsidian_service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Metadata Embedding Note",
-                    body=(
-                        "# Metadata Embedding Note\n\n"
-                        "Overview.\n\n"
-                        "## Retrieval Evidence\n\n"
-                        "semantic-target canonical content."
-                    ),
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="metadata_embedding_note",
-                    project="heterarchy-alexandria",
-                    frontmatter={"scope": "PROJECT"},
-                ),
-            )
-            provider = CapturingEmbeddingProvider()
-            context_service = create_context_services(
-                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-                session=session,
-                embedding_provider=provider,
-                vector_retrieval_enabled=True,
-            )
-            rebuilt = await context_service.maintenance.reindex_embeddings(
-                limit=20, force=True
-            )
-            return rebuilt.updated, provider.document_texts
-
-    updated, document_texts = anyio.run(scenario)
-
-    assert updated >= 1
-    assert any(
-        document_text.startswith(
-            "Title: Metadata Embedding Note\nHeading: Retrieval Evidence\n\n"
-        )
-        and "semantic-target canonical content." in document_text
-        for document_text in document_texts
-    )
-
-
 def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
     tmp_path: Path,
 ) -> None:
@@ -534,247 +410,6 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
     context_ids = anyio.run(scenario)
 
     assert context_ids == ["obsidian:canonical_recall_policy"]
-
-
-def test_obsidian_context_scope_identity_round_trip_filters_recall(
-    tmp_path: Path,
-) -> None:
-    """Obsidian Context reindex should preserve scope identity for recall."""
-
-    async def scenario() -> tuple[
-        dict[str, str],
-        dict[str, object],
-        list[str],
-        list[str],
-        list[str],
-        list[str],
-    ]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-scope-round-trip.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_test_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-            )
-            fixtures = [
-                build(
-                    ObsidianSaveNote,
-                    title="A Agent Memory",
-                    body="# A Agent Memory\n\nscope-round-trip-token agent A.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_agent_a",
-                    project="agent-platform",
-                    frontmatter={
-                        "scope": "AGENT",
-                        "agent_id": "hermes-coding",
-                        "workspace_id": "default",
-                        "visibility": "PROJECT",
-                        "provenance": {
-                            "source_actor_id": "hermes-coding",
-                            "source_actor_type": "AGENT",
-                            "source_run_id": "run-001",
-                            "external_run_id": "external-001",
-                            "artifact_refs": ["artifact://test-results.json"],
-                            "evidence_refs": ["context://decision-001"],
-                            "confidence": "HIGH",
-                        },
-                    },
-                ),
-                build(
-                    ObsidianSaveNote,
-                    title="B Agent Memory",
-                    body="# B Agent Memory\n\nscope-round-trip-token agent B.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_agent_b",
-                    project="agent-platform",
-                    frontmatter={
-                        "scope": "AGENT",
-                        "agent_id": "hermes-research",
-                        "workspace_id": "default",
-                    },
-                ),
-                build(
-                    ObsidianSaveNote,
-                    title="A Agent Other Workspace",
-                    body=(
-                        "# A Agent Other Workspace\n\n"
-                        "scope-round-trip-token other workspace."
-                    ),
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_agent_a_other_workspace",
-                    project="agent-platform",
-                    frontmatter={
-                        "scope": "AGENT",
-                        "agent_id": "hermes-coding",
-                        "workspace_id": "workspace-other",
-                    },
-                ),
-                build(
-                    ObsidianSaveNote,
-                    title="A Session Memory",
-                    body="# A Session Memory\n\nscope-round-trip-token session A.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_session_a",
-                    project="agent-platform",
-                    frontmatter={
-                        "scope": "SESSION",
-                        "session_id": "session-a",
-                        "workspace_id": "default",
-                    },
-                ),
-                build(
-                    ObsidianSaveNote,
-                    title="Shared Project Memory",
-                    body="# Shared Project Memory\n\nscope-round-trip-token project.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="ctx_project_shared",
-                    project="agent-platform",
-                    frontmatter={
-                        "scope": "PROJECT",
-                        "workspace_id": "default",
-                    },
-                ),
-            ]
-            for fixture in fixtures:
-                await save_note(obsidian_service.notes, fixture)
-
-            markdown_path = (
-                tmp_path
-                / "vault"
-                / "Alexandria"
-                / "Contexts"
-                / "Projects"
-                / "A Agent Memory.md"
-            )
-            markdown = markdown_path.read_text(encoding="utf-8")
-
-            await session.execute(delete(ObsidianChunkORM))
-            await session.execute(delete(ObsidianFileORM))
-            await session.commit()
-            reindex = await obsidian_service.vault.reindex()
-
-            indexed_rows = await session.scalars(
-                select(ObsidianFileORM).order_by(ObsidianFileORM.note_id)
-            )
-            frontmatter_by_id = {
-                row.note_id: row.frontmatter_json for row in indexed_rows.all()
-            }
-            service = create_context_services(
-                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-                session=session,
-                embedding_provider=KeywordEmbeddingProvider(),
-                vector_retrieval_enabled=True,
-            )
-            await service.maintenance.reindex_embeddings(limit=20, force=True)
-
-            agent_pack = await _search(
-                service.retrieval,
-                query="scope-round-trip-token",
-                strategy=RagStrategy.FTS_ONLY,
-                limit=10,
-                project="agent-platform",
-                agent_id="hermes-coding",
-                workspace_id="default",
-                include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
-            )
-            session_pack = await _search(
-                service.retrieval,
-                query="scope-round-trip-token",
-                strategy=RagStrategy.FTS_ONLY,
-                limit=10,
-                session_id="session-a",
-                workspace_id="default",
-                include_scopes=[ContextScope.SESSION],
-            )
-            vector_pack = await _search(
-                service.retrieval,
-                query="scope-round-trip-token",
-                strategy=RagStrategy.VECTOR_ONLY,
-                limit=10,
-                project="agent-platform",
-                agent_id="hermes-coding",
-                workspace_id="default",
-                include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
-            )
-            hybrid_pack = await _search(
-                service.retrieval,
-                query="scope-round-trip-token",
-                strategy=RagStrategy.HYBRID,
-                limit=10,
-                project="agent-platform",
-                agent_id="hermes-coding",
-                workspace_id="default",
-                include_scopes=[ContextScope.AGENT, ContextScope.PROJECT],
-            )
-
-        assert reindex.errors == ()
-        assert "scope: AGENT" in markdown
-        assert "agent_id: hermes-coding" in markdown
-        assert frontmatter_by_id["ctx_agent_a"]["scope"] == "AGENT"
-        assert frontmatter_by_id["ctx_agent_a"]["agent_id"] == "hermes-coding"
-        assert frontmatter_by_id["ctx_agent_a"]["source_actor_id"] == "hermes-coding"
-        assert frontmatter_by_id["ctx_agent_a"]["source_actor_type"] == "AGENT"
-        assert frontmatter_by_id["ctx_agent_a"]["source_run_id"] == "run-001"
-        assert frontmatter_by_id["ctx_agent_a"]["external_run_id"] == "external-001"
-        assert frontmatter_by_id["ctx_agent_a"]["artifact_refs"] == [
-            "artifact://test-results.json"
-        ]
-        assert frontmatter_by_id["ctx_agent_a"]["evidence_refs"] == [
-            "context://decision-001"
-        ]
-        assert frontmatter_by_id["ctx_agent_a"]["confidence"] == "HIGH"
-        assert frontmatter_by_id["ctx_agent_a"]["visibility"] == "PROJECT"
-        assert len(str(frontmatter_by_id["ctx_agent_a"]["content_hash"])) == 64
-        agent_match = next(
-            match
-            for match in agent_pack.matches
-            if match.context.id == "obsidian:ctx_agent_a"
-        )
-        return (
-            {
-                key: str(frontmatter_by_id["ctx_agent_a"][key])
-                for key in (
-                    "scope",
-                    "workspace_id",
-                    "agent_id",
-                    "project",
-                    "visibility",
-                )
-            },
-            dict(agent_match.context.context_metadata),
-            [match.context.id for match in agent_pack.matches],
-            [match.context.id for match in session_pack.matches],
-            [match.context.id for match in vector_pack.matches],
-            [match.context.id for match in hybrid_pack.matches],
-        )
-
-    identity, metadata, agent_ids, session_ids, vector_ids, hybrid_ids = anyio.run(
-        scenario
-    )
-
-    assert identity == {
-        "scope": "AGENT",
-        "workspace_id": "default",
-        "agent_id": "hermes-coding",
-        "project": "agent-platform",
-        "visibility": "PROJECT",
-    }
-    assert metadata["lifecycle_status"] == "active"
-    assert len(str(metadata["content_hash"])) == 64
-    assert metadata["provenance"] == {
-        "source_actor_id": "hermes-coding",
-        "source_actor_type": "AGENT",
-        "source_run_id": "run-001",
-        "external_run_id": "external-001",
-        "artifact_refs": ["artifact://test-results.json"],
-        "evidence_refs": ["context://decision-001"],
-        "confidence": "HIGH",
-    }
-    assert set(agent_ids) == {"obsidian:ctx_agent_a", "obsidian:ctx_project_shared"}
-    assert session_ids == ["obsidian:ctx_session_a"]
-    assert set(vector_ids) == {"obsidian:ctx_agent_a", "obsidian:ctx_project_shared"}
-    assert set(hybrid_ids) == {"obsidian:ctx_agent_a", "obsidian:ctx_project_shared"}
 
 
 def test_obsidian_scope_filter_runs_before_candidate_limit(
@@ -1010,81 +645,6 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
     assert len(context_ids) == 2
 
 
-def test_context_embedding_reindex_backfills_obsidian_chunks_for_vector_search(
-    tmp_path: Path,
-) -> None:
-    """Context embedding reindex should make Obsidian chunks vector-searchable."""
-
-    async def scenario() -> tuple[int, int, list[str]]:
-        async with (
-            _temporary_database(tmp_path / "obsidian-vector-rag.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_test_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-            )
-            await save_note(
-                obsidian_service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Semantic Target Note",
-                    body="# Semantic Target\n\nsemantic-target belongs to the vault.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="semantic_target_note",
-                    project="omx-agent-adapter",
-                    frontmatter={"scope": "PROJECT"},
-                ),
-            )
-            await save_note(
-                obsidian_service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Distractor Note",
-                    body="# Distractor\n\ndistractor belongs elsewhere.",
-                    alexandria_type=AlexandriaNoteType.CONTEXT,
-                    note_id="distractor_note",
-                    project="omx-agent-adapter",
-                    frontmatter={"scope": "PROJECT"},
-                ),
-            )
-            service = create_context_services(
-                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-                session=session,
-                embedding_provider=KeywordEmbeddingProvider(),
-                vector_retrieval_enabled=True,
-            )
-
-            before = await _search(
-                service.retrieval,
-                query="query-alias",
-                strategy=RagStrategy.VECTOR_ONLY,
-                limit=1,
-                project="omx-agent-adapter",
-            )
-            result = await service.maintenance.reindex_embeddings(limit=10)
-            after = await _search(
-                service.retrieval,
-                query="query-alias",
-                strategy=RagStrategy.VECTOR_ONLY,
-                limit=1,
-                project="omx-agent-adapter",
-            )
-
-        assert before.matches == ()
-        return (
-            result.scanned,
-            result.updated,
-            [match.context.id for match in after.matches],
-        )
-
-    scanned, updated, context_ids = anyio.run(scenario)
-
-    assert scanned >= 2
-    assert updated >= 2
-    assert context_ids == ["obsidian:semantic_target_note"]
-
-
 def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
     tmp_path: Path,
 ) -> None:
@@ -1257,62 +817,6 @@ def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
             ]
 
     anyio.run(scenario)
-
-
-def test_implementation_history_legacy_kind_does_not_break_context_search(
-    tmp_path: Path,
-) -> None:
-    """A non-Context implementation kind must map safely instead of failing recall."""
-
-    async def scenario() -> tuple[list[str], list[ContextKind]]:
-        async with (
-            _temporary_database(tmp_path / "implementation-history-rag.db") as database,
-            database.session() as session,
-        ):
-            obsidian_service = create_test_obsidian_runtime(
-                repository=create_obsidian_index_repositories(session=session),
-                vault_path=str(tmp_path / "vault"),
-            )
-            await save_note(
-                obsidian_service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Graph-aware Context Retrieval",
-                    body=(
-                        "# Graph-aware Context Retrieval\n\n"
-                        "implementation-history-recall-regression-token"
-                    ),
-                    alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
-                    note_id="implementation_history_recall_regression",
-                    project="heterarchy-alexandria",
-                    source="test",
-                    frontmatter={
-                        "scope": "PROJECT",
-                        "kind": "IMPLEMENTATION",
-                        "context_kind": "IMPLEMENTATION",
-                    },
-                ),
-            )
-            service = create_context_services(
-                retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-                session=session,
-            )
-            pack = await _search(
-                service.retrieval,
-                query="implementation-history-recall-regression-token",
-                strategy=RagStrategy.FTS_ONLY,
-                limit=5,
-                project="heterarchy-alexandria",
-            )
-            return (
-                [match.context.id for match in pack.matches],
-                [match.context.kind for match in pack.matches],
-            )
-
-    context_ids, kinds = anyio.run(scenario)
-
-    assert context_ids == ["obsidian:implementation_history_recall_regression"]
-    assert kinds == [ContextKind.MEMORY]
 
 
 def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(

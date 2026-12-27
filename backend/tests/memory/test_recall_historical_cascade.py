@@ -33,7 +33,6 @@ from app.memory.domain.entities.recall import RecallResult
 from app.memory.domain.entities.temporal_recall_entities import (
     MemoryTemporalRecallMatch,
     MemoryTemporalRecallPack,
-    MemoryTemporalState,
 )
 from app.memory.domain.event_enum.context_enums import (
     ContextKind,
@@ -78,15 +77,6 @@ class _HistoricalTemporalFake:
             (
                 MemoryTemporalRecallMatch(
                     match=self.related_match,
-                    temporal_state=MemoryTemporalState(
-                        context_id=self.related_match.context.id,
-                        recorded_at=AS_OF,
-                        observed_at=AS_OF,
-                        available_at=None,
-                        valid_from=AS_OF,
-                        valid_to=None,
-                        is_current=False,
-                    ),
                     is_current=False,
                 ),
             )

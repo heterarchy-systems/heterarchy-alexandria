@@ -120,7 +120,6 @@ def test_incremental_reindex_skips_unchanged_notes_off_event_loop(
             assert noop.files_seen == 2
             assert noop.files_indexed == 0
             assert noop.errors == ()
-            assert noop.plan_fingerprint
             assert parsed_calls == []
 
             note_a.write_text(

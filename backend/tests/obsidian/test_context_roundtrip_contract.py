@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import anyio
-from pytest import MonkeyPatch, raises
+from pytest import raises
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.contract_builder import build
 from tests.obsidian.note_seed import save_note
@@ -23,14 +22,12 @@ from app.memory.domain.contracts.context_recall_contracts import (
     ContextRecallFilter,
     ScopeIdentity,
 )
-from app.memory.domain.entities.context_read_models import ContextRecord
-from app.memory.domain.event_enum.context_enums import ContextKind, ContextScope
+from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
     recall_note_clause,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
 from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianNoteIndex,
     ObsidianSaveNote,
 )
 from app.obsidian.domain.entities.obsidian_note import ObsidianNote
@@ -352,40 +349,6 @@ def test_supersede_preserves_nested_unknown_yaml_bytes(tmp_path: Path) -> None:
     assert NESTED_METADATA in superseded_document
 
 
-def test_context_kind_and_aware_timestamps_survive_save_reindex_read(
-    tmp_path: Path,
-) -> None:
-    """Canonical kind and aware timestamps must survive the full round trip."""
-
-    async def scenario() -> tuple[ContextRecord, list[str]]:
-        database, session, service = await _service(tmp_path)
-        try:
-            saved = await save_note(
-                service.notes,
-                _context_save(
-                    "ctx_handoff_roundtrip",
-                    "Handoff Roundtrip",
-                    "# Handoff\n\nrestore exact canonical metadata",
-                    {
-                        "context_kind": "HANDOFF",
-                    },
-                ),
-            )
-            rebuilt = await service.vault.reindex()
-            reread = await service.notes.reader.read_note(saved.note_id)
-            return context_record_from_obsidian_note(reread), rebuilt.errors
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    record, errors = anyio.run(scenario)
-
-    assert errors == ()
-    assert record.kind is ContextKind.HANDOFF
-    assert record.created_at.utcoffset() is not None
-    assert record.updated_at.utcoffset() is not None
-
-
 def test_new_context_save_rejects_missing_explicit_scope(tmp_path: Path) -> None:
     """New canonical Context writes must not infer a missing scope."""
 
@@ -429,95 +392,27 @@ def test_new_context_save_rejects_missing_explicit_scope(tmp_path: Path) -> None
 
 def test_repository_nested_transaction_recovers_after_sqlalchemy_error(
     tmp_path: Path,
-    monkeypatch: MonkeyPatch,
 ) -> None:
-    """One SQLAlchemy write error must not poison the next note upsert."""
+    """One failed SQL write must not poison the next note upsert."""
 
-    async def scenario() -> tuple[str, str]:
+    async def scenario() -> str:
+        relative_path = "Alexandria/Contexts/Projects/Valid.md"
+        path = tmp_path / relative_path
+        _write_context(path, "ctx_sqlalchemy_valid", "Valid")
+        payload = note_index_from_path(
+            path, relative_path, alexandria_root="Alexandria"
+        )
+        assert payload is not None
         database = Database(database_url=_database_url())
         session = database.session()
-        repository = create_obsidian_index_repositories(session=session)
-        root = tmp_path / "vault" / "Alexandria" / "Contexts" / "Projects"
-        failed_path = root / "A Failed.md"
-        valid_path = root / "B Valid.md"
-        _write_context(failed_path, "ctx_sqlalchemy_failed", "A Failed")
-        _write_context(valid_path, "ctx_sqlalchemy_valid", "B Valid")
-        failed_payload = note_index_from_path(
-            failed_path,
-            "Alexandria/Contexts/Projects/A Failed.md",
-            alexandria_root="Alexandria",
-        )
-        valid_payload = note_index_from_path(
-            valid_path,
-            "Alexandria/Contexts/Projects/B Valid.md",
-            alexandria_root="Alexandria",
-        )
-        assert failed_payload is not None
-        assert valid_payload is not None
-        original_upsert = repository.writes._upsert_note
-
-        async def fail_one(payload: ObsidianNoteIndex) -> ObsidianNote:
-            if payload.note_id == failed_payload.note_id:
-                raise SQLAlchemyError("synthetic nested transaction failure")
-            return await original_upsert(payload)
-
-        monkeypatch.setattr(repository.writes, "_upsert_note", fail_one)
+        writes = create_obsidian_index_repositories(session=session).writes
         try:
-            error = ""
-            try:
-                await repository.writes.upsert_note(failed_payload)
-            except ObsidianIndexWriteError as exc:
-                error = str(exc)
-            indexed = await repository.writes.upsert_note(valid_payload)
-            return error, indexed.note_id
+            with raises(ObsidianIndexWriteError, match="failed to index Obsidian note"):
+                # PostgreSQL refuses a title longer than its VARCHAR(255) column.
+                await writes.upsert_note(replace(payload, title="x" * 256))
+            return (await writes.upsert_note(payload)).note_id
         finally:
             await session.close()
             await database.shutdown()
 
-    error, indexed_note_id = anyio.run(scenario)
-
-    assert "failed to index Obsidian note" in error
-    assert indexed_note_id == "ctx_sqlalchemy_valid"
-
-
-def test_index_write_records_max_width_context_id() -> None:
-    """Index writes support the full 255-char note-id width."""
-    note_id = "x" * 255
-    body = "# Maximum-width context\n\nIndexed durable content."
-
-    async def scenario() -> str | None:
-        database = Database(database_url=_database_url())
-        session = database.session()
-        repository = create_obsidian_index_repositories(session=session)
-        payload = ObsidianNoteIndex(
-            note_id=note_id,
-            relative_path="Alexandria/Contexts/Projects/Maximum Width.md",
-            alexandria_type=AlexandriaNoteType.CONTEXT,
-            title="Maximum Width",
-            status="current",
-            tags=(),
-            project="project-a",
-            source="regression-test",
-            content_hash="a" * 64,
-            frontmatter={"id": note_id, "alexandria_type": "context"},
-            body=body,
-            size_bytes=len(body.encode("utf-8")),
-            modified_at=datetime.now(UTC),
-            chunks=(),
-            source_hash=None,
-        )
-        try:
-            await repository.writes.upsert_note(payload)
-            await session.commit()
-            return await session.scalar(
-                select(ObsidianFileORM.note_id).where(
-                    ObsidianFileORM.note_id == note_id
-                )
-            )
-        finally:
-            await session.close()
-            await database.shutdown()
-
-    stored_id = anyio.run(scenario)
-
-    assert stored_id == note_id
+    assert anyio.run(scenario) == "ctx_sqlalchemy_valid"

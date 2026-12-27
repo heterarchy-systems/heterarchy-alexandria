@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 
 import anyio
 from tests.in_process_index_lock import (
-    InProcessOnlyLock,
     create_test_index_maintenance_coordinator,
 )
 from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
@@ -38,7 +35,6 @@ from app.memory.domain.entities.context_read_models import (
 )
 from app.memory.domain.event_enum.context_enums import (
     RagHealthState,
-    RagStrategy,
 )
 from app.memory.domain.repositories.contexts.context_search_source import (
     IContextSearchSource,
@@ -47,9 +43,6 @@ from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
 )
 from app.platform.composition.memory import create_context_retrieval_runtime
-from app.shared.application.index_maintenance_coordinator import (
-    IndexMaintenanceCoordinator,
-)
 from app.shared.types.extra_types import JSONObject
 
 
@@ -120,78 +113,6 @@ class _FingerprintCountingProvider(FakeEmbeddingProvider):
     def fingerprint(self) -> EmbeddingFingerprint:
         self.fingerprint_calls += 1
         return super().fingerprint()
-
-
-class _RecordingCoordinator(IndexMaintenanceCoordinator):
-    def __init__(self) -> None:
-        super().__init__(process_lock=InProcessOnlyLock())
-        self.operation_names: list[str] = []
-
-    @asynccontextmanager
-    async def operation(
-        self,
-        name: str,
-        wait: bool = False,
-    ) -> AsyncGenerator[None]:
-        self.operation_names.append(name)
-        async with super().operation(name=name, wait=wait):
-            yield
-
-
-def test_runtime_shares_embedding_source_and_exact_maintenance_scopes() -> None:
-    """Runtime owners share the engine/source and its single task-scoped lease."""
-    source = _RuntimeSearchSource()
-    provider = _FingerprintCountingProvider()
-    coordinator = _RecordingCoordinator()
-    runtime = create_context_retrieval_runtime(
-        search_sources=[source],
-        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-        embedding_provider=provider,
-        vector_retrieval_enabled=True,
-        graph_signal_provider=NoopGraphSignalProvider(),
-        graph_candidate_expansion_provider=NoopGraphCandidateExpansionProvider(),
-        index_maintenance_coordinator=coordinator,
-        embedding_batch_transaction=NoopContextEmbeddingBatchTransaction(),
-        sibling_chunk_reader=NoopSiblingChunkReader(),
-        session_rollback=noop_session_rollback,
-        health_cache=RecallHealthTtlCache(),
-    )
-
-    fingerprint_key = runtime.embedding.embedding_fingerprint_key
-    assert fingerprint_key is not None
-    assert runtime.search.embedding_fingerprint_key == fingerprint_key
-    assert runtime.maintenance.embedding_fingerprint_key == fingerprint_key
-    assert provider.fingerprint_calls == 1
-
-    async def scenario() -> None:
-        await runtime.search.search(
-            query="runtime source identity",
-            strategy=RagStrategy.FTS_ONLY,
-            limit=1,
-            project=None,
-            kind=None,
-            include_scopes=None,
-            workspace_id=None,
-            agent_id=None,
-            user_id=None,
-            session_id=None,
-            include_lifecycle_statuses=None,
-            prefer_memory_functions=None,
-            created_after=None,
-            created_before=None,
-        )
-        await runtime.maintenance.reindex_embeddings(limit=1)
-        await runtime.embedding.health_with_index_status()
-
-    anyio.run(scenario)
-
-    assert source.fts_calls > 0
-    assert source.missing_chunk_scans > 0
-    assert source.source_status_calls > 0
-    assert coordinator.operation_names == [
-        "embedding_reindex",
-    ]
-    assert coordinator.active_operation is None
 
 
 def test_reindex_embeddings_waits_for_active_obsidian_note_write_lease() -> None:

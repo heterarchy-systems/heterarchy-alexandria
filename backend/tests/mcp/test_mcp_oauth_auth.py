@@ -100,6 +100,49 @@ def test_oauth_bearer_verifier_accepts_jwks_signed_rs256_token() -> None:
     assert anyio.run(verify_token) == "https://auth.example.com"
 
 
+@pytest.mark.parametrize(
+    ("changed_claims", "forged", "reason"),
+    [
+        ({}, True, "signature is invalid"),
+        ({"exp": 1}, False, "is expired"),
+        ({"iss": "https://evil.example.com"}, False, "issuer is invalid"),
+        ({"aud": "https://other.example.com/mcp"}, False, "audience is invalid"),
+        ({"nbf": 4_102_444_800}, False, "is not active yet"),
+        ({"scope": "alexandria:read"}, False, "scope is insufficient"),
+    ],
+)
+def test_oauth_bearer_verifier_rejects_untrusted_token(
+    changed_claims: dict[str, object], forged: bool, reason: str
+) -> None:
+    """Each trust condition of the external OAuth mode denies on its own."""
+    issuer_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    attacker_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    token = _signed_jwt(
+        attacker_key if forged else issuer_key,
+        {
+            "iss": "https://auth.example.com",
+            "aud": "https://mcp.example.com/mcp",
+            "exp": int((datetime.now(UTC) + timedelta(minutes=5)).timestamp()),
+            "scope": "alexandria:mcp",
+            **changed_claims,
+        },
+    )
+    verifier = OAuthBearerTokenVerifier(
+        OAuthBearerVerifierConfig(
+            issuer="https://auth.example.com",
+            audience="https://mcp.example.com/mcp",
+            jwks_url="https://auth.example.com/.well-known/jwks.json",
+            required_scopes=("alexandria:mcp",),
+        ),
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=_jwks(issuer_key))
+        ),
+    )
+
+    with pytest.raises(OAuthBearerTokenError, match=reason):
+        anyio.run(verifier.verify, token)
+
+
 def test_oauth_bearer_verifier_refetches_rotated_keys_once_per_interval() -> None:
     """A rotated key is accepted, and unknown key ids cannot flood the issuer."""
     old_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

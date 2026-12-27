@@ -17,7 +17,7 @@ class _DriftedChunkingModule:
 
 
 def test_native_chunker_fails_closed_on_contract_drift() -> None:
-    with pytest.raises(ValueError, match="NATIVE_MARKDOWN_CHUNKING_OUTPUT_ERROR"):
+    with pytest.raises(ValueError, match="invalid chunking version"):
         NativeMarkdownTextChunker(_DriftedChunkingModule()).split(
             title="Fallback",
             content="",

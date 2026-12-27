@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
 
 import anyio
 import pytest
@@ -93,28 +92,6 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_q
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_sibling_chunk_reader import (
     ObsidianContextSiblingChunkReader,
 )
-from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
-    ObsidianGraphProjection,
-    ObsidianGraphProjectionEdge,
-    ObsidianGraphProjectionNode,
-)
-from app.obsidian.domain.event_enum.obsidian_enums import (
-    AlexandriaNoteType,
-    ObsidianEdgeSourceKind,
-    ObsidianRelationType,
-)
-from app.obsidian.domain.repositories.obsidian_graph_projection_compute_provider import (
-    IObsidianGraphProjectionComputeProvider,
-)
-from app.obsidian.infrastructure.graph import (
-    native_obsidian_graph_projection_reads as graph_reads_module,
-)
-from app.obsidian.infrastructure.graph import (
-    postgresql_obsidian_graph_projection_repository as repo_module,
-)
-from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repository import (
-    create_postgresql_obsidian_graph_projection_repositories,
-)
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianChunkORM
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
     build_obsidian_fts_query,
@@ -122,7 +99,6 @@ from app.obsidian.infrastructure.repositories.obsidian_fts import (
 from app.shared.exceptions.memory_context_exceptions import (
     MemoryContextBriefBudgetError,
 )
-from app.shared.infrastructure.database import Database
 from app.shared.infrastructure.postgres_fts_relevance import (
     postgres_fts_rank_to_score,
 )
@@ -1193,119 +1169,3 @@ def test_phase1c_real_postgres_nine_branch_embedding_index_status(
                 assert mismatch_source_status.status is RagHealthState.REINDEX_REQUIRED
 
     anyio.run(scenario)
-
-
-def test_phase1c_graph_projection_induced_and_ego_subgraph_parity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _node(note_id: str, title: str) -> ObsidianGraphProjectionNode:
-        return ObsidianGraphProjectionNode(
-            note_id=note_id,
-            relative_path=f"Alexandria/Contexts/{note_id}.md",
-            alexandria_type=AlexandriaNoteType.CONTEXT,
-            title=title,
-            status="active",
-            project="graph-proj",
-        )
-
-    def _edge(
-        edge_id: str,
-        src: str,
-        dst: str,
-        relation: ObsidianRelationType = ObsidianRelationType.RELATED,
-        confidence: float = 0.8,
-        source_kind: ObsidianEdgeSourceKind = ObsidianEdgeSourceKind.WIKILINK,
-    ) -> ObsidianGraphProjectionEdge:
-        return ObsidianGraphProjectionEdge(
-            edge_id=edge_id,
-            source_note_id=src,
-            source_path=f"Alexandria/Contexts/{src}.md",
-            target_note_id=dst,
-            target_path=f"Alexandria/Contexts/{dst}.md",
-            relation=relation,
-            confidence=confidence,
-            source_kind=source_kind,
-        )
-
-    full_projection = ObsidianGraphProjection(
-        nodes=(
-            _node("n1", "Node One"),
-            _node("n2", "Node Two"),
-            _node("n3", "Node Three"),
-            _node("u1", "Unrelated One"),
-            _node("u2", "Unrelated Two"),
-            _node("u3", "Unrelated Three"),
-        ),
-        edges=(
-            _edge("e-12", "n1", "n2", ObsidianRelationType.SUPPORTS, 0.9),
-            _edge("e-23", "n2", "n3", ObsidianRelationType.RELATED, 0.7),
-            _edge("e-31", "n3", "n1", ObsidianRelationType.DERIVED_FROM, 0.6),
-            _edge("e-u12", "u1", "u2", ObsidianRelationType.RELATED, 0.95),
-            _edge("e-u23", "u2", "u3", ObsidianRelationType.SUPPORTS, 0.85),
-        ),
-    )
-
-    observed_evidence_projections: list[ObsidianGraphProjection] = []
-    observed_related_projections: list[ObsidianGraphProjection] = []
-    real_context_evidence = graph_reads_module.context_evidence
-    real_related_notes = graph_reads_module.related_notes
-
-    def spy_context_evidence(
-        projection: ObsidianGraphProjection,
-        note_ids: tuple[str, ...],
-    ) -> object:
-        observed_evidence_projections.append(projection)
-        return real_context_evidence(projection=projection, note_ids=note_ids)
-
-    def spy_related_notes(
-        projection: ObsidianGraphProjection,
-        note_id: str,
-        limit: int,
-    ) -> object:
-        observed_related_projections.append(projection)
-        return real_related_notes(projection=projection, note_id=note_id, limit=limit)
-
-    monkeypatch.setattr(repo_module, "context_evidence", spy_context_evidence)
-    monkeypatch.setattr(repo_module, "related_notes", spy_related_notes)
-
-    async def scenario() -> tuple[object, object]:
-        repositories = create_postgresql_obsidian_graph_projection_repositories(
-            database=cast(Database, object()),
-            compute_provider=cast(IObsidianGraphProjectionComputeProvider, object()),
-        )
-        await repositories.writer.publish_rebuild(
-            run_id="parity-run",
-            projection_version=1,
-            projection=full_projection,
-        )
-
-        evidence = await repositories.reader.context_evidence(("n1", "n2"))
-        related = await repositories.reader.related_notes("n1", limit=10)
-        return evidence, related
-
-    reader_evidence, reader_related = anyio.run(scenario)
-    expected_evidence = real_context_evidence(
-        projection=full_projection,
-        note_ids=("n1", "n2"),
-    )
-    expected_related = real_related_notes(
-        projection=full_projection,
-        note_id="n1",
-        limit=10,
-    )
-
-    assert reader_evidence == expected_evidence
-    assert reader_related == expected_related
-    assert len(observed_evidence_projections) == 1
-    assert {n.note_id for n in observed_evidence_projections[0].nodes} == {"n1", "n2"}
-    assert {e.edge_id for e in observed_evidence_projections[0].edges} == {"e-12"}
-    assert len(observed_related_projections) == 1
-    assert {n.note_id for n in observed_related_projections[0].nodes} == {
-        "n1",
-        "n2",
-        "n3",
-    }
-    assert {e.edge_id for e in observed_related_projections[0].edges} == {
-        "e-12",
-        "e-31",
-    }

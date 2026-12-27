@@ -139,7 +139,7 @@ def test_reindex_rejects_symlinked_markdown_without_reading_external_content(
                 refresh=False,
             )
             return [detail.error_code for detail in rebuilt.error_details], [
-                hit.note.note_id for hit in hits
+                hit.note_id for hit in hits
             ]
         finally:
             await session.close()
@@ -237,7 +237,7 @@ def test_secret_named_frontmatter_is_removed_on_save_and_quarantined_on_reindex(
             return (
                 saved_text,
                 [detail.error_code for detail in rebuilt.error_details],
-                [hit.note.note_id for hit in hits],
+                [hit.note_id for hit in hits],
                 messages,
             )
         finally:

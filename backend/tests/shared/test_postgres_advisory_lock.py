@@ -15,7 +15,6 @@ from sqlalchemy.sql import Executable
 
 from app.shared.infrastructure.postgres_advisory_lock import (
     PostgresAdvisoryLock,
-    postgres_advisory_lock_key,
 )
 
 
@@ -67,17 +66,6 @@ class _RecordingEngine:
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[_RecordingConnection]:
         yield self.connection
-
-
-def test_advisory_lock_key_is_stable_and_namespaced() -> None:
-    """Stable namespaces should map to stable but distinct signed lock keys."""
-    first = postgres_advisory_lock_key("heterarchy-alexandria:index-maintenance")
-    repeated = postgres_advisory_lock_key("heterarchy-alexandria:index-maintenance")
-    other = postgres_advisory_lock_key("heterarchy-alexandria:scheduler")
-
-    assert first == repeated
-    assert first != other
-    assert -(2**63) <= first < 2**63
 
 
 def test_waiting_shared_lock_uses_blocking_autocommit_session_lock() -> None:

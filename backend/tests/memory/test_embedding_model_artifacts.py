@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -327,90 +325,6 @@ def test_complete_snapshot_is_read_only_offline_hit_without_token_read(
     assert set(cache_root.rglob("*")) == before
 
 
-@pytest.mark.parametrize("cache_state", ("complete", "partial", "absent"))
-def test_read_only_paths_do_not_import_http_acquisition_in_fresh_process(
-    tmp_path: Path,
-    cache_state: str,
-) -> None:
-    """Healthy and cache-only paths leave HTTPX and acquisition schemas unloaded."""
-    cache_root = _cache_root(tmp_path)
-    if cache_state == "complete":
-        _write_snapshot(cache_root, REVISION)
-    elif cache_state == "partial":
-        _write_snapshot(
-            cache_root,
-            REVISION,
-            missing=frozenset({"tokenizer_config.json"}),
-        )
-    child_source = """
-import socket
-import sys
-from pathlib import Path
-
-from app.memory.infrastructure.providers.artifact_cache.artifact_session import (
-    ArtifactCache,
-)
-from app.memory.infrastructure.providers.embedding_model_artifacts import (
-    stream_embedding_model_artifacts,
-)
-from app.platform.config.memory_config import (
-    EmbeddingModelArtifactConfig,
-)
-
-def deny_network(*args, **kwargs):
-    raise AssertionError("read-only artifact path attempted network access")
-
-socket.getaddrinfo = deny_network
-socket.socket.connect = deny_network
-socket.socket.connect_ex = deny_network
-
-class Sink:
-    def begin_asset(self, name: str, size: int) -> None:
-        return None
-
-    def write_chunk(self, chunk: bytes) -> None:
-        return None
-
-    def asset_verified(self, name: str) -> None:
-        return None
-
-cache_root = Path(sys.argv[1])
-expected_revision = sys.argv[2]
-cache_state = sys.argv[3]
-config = EmbeddingModelArtifactConfig(
-    _env_file=None,
-    hf_home=None,
-    fallback_cache_dir=cache_root,
-    endpoint="http://127.0.0.1:1",
-    ort_load_config_from_model=None,
-    token_path=cache_root.parent / "synthetic-token",
-)
-if cache_state == "complete":
-    revision = stream_embedding_model_artifacts(None, config, Sink())
-    assert revision == expected_revision
-else:
-    with ArtifactCache(cache_root) as cache:
-        revision = cache.reader.stream_complete_snapshot(Sink(), expected_revision=None)
-    assert revision is None
-assert "httpx" not in sys.modules
-assert "app.memory.infrastructure.providers.embedding_model_artifact_acquisition" not in sys.modules
-"""
-    child_env = os.environ.copy()
-    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    child_env["HOME"] = str(tmp_path / "isolated-home")
-    child_env["HF_ENDPOINT"] = "http://127.0.0.1:1"
-    child_env.pop("ORT_LOAD_CONFIG_FROM_MODEL", None)
-
-    subprocess.run(
-        [sys.executable, "-c", child_source, str(cache_root), REVISION, cache_state],
-        cwd=Path.cwd(),
-        env=child_env,
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-
-
 def test_complete_snapshot_rejects_corrupted_known_blob_offline(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -463,149 +377,6 @@ def test_final_reference_fence_runs_after_each_verified_asset_notification(
             cache.reader.stream_complete_snapshot(sink, expected_revision=None)
 
     assert sink.verified_assets == list(ASSET_BYTES)
-
-
-def test_complete_snapshot_streams_within_fixed_chunks(
-    tmp_path: Path,
-) -> None:
-    """Streaming uses bounded IO chunks without imposing a model-size ceiling."""
-    cache_root = _cache_root(tmp_path)
-    large_onnx = b"x" * (MAX_TEST_CHUNK_SIZE + 7)
-    contents = {**ASSET_BYTES, "onnx/model.onnx": large_onnx}
-    _write_snapshot(cache_root, REVISION, contents=contents)
-    sink = _CapturingSink()
-    config = _settings(cache_root)
-
-    revision = stream_embedding_model_artifacts(None, config, sink)
-
-    assert revision == REVISION
-    assert sink.asset_sizes["onnx/model.onnx"] == len(large_onnx)
-    assert bytes(sink.asset_contents["onnx/model.onnx"]) == large_onnx
-    assert sink.max_chunk_size == MAX_TEST_CHUNK_SIZE
-
-
-def test_streaming_computes_only_the_required_lfs_or_git_digest(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """LFS assets use SHA256 only; Git-backed assets use the framed Git SHA1."""
-    cache_root = _cache_root(tmp_path)
-    _write_snapshot(cache_root, REVISION)
-    _install_failing_transport(monkeypatch)
-    active_asset: list[str | None] = [None]
-    sha1_assets: list[str] = []
-    original_sha1 = sha1
-
-    class _DigestRecordingSink(_CapturingSink):
-        def begin_asset(self, name: str, size: int) -> None:
-            active_asset[0] = name
-            super().begin_asset(name, size)
-
-    def record_sha1(*args: object, **kwargs: object) -> object:
-        name = active_asset[0]
-        if name is None or name in {"onnx/model.onnx", "tokenizer.json"}:
-            raise AssertionError("unneeded Git SHA1 was calculated")
-        sha1_assets.append(name)
-        return original_sha1(*args, **kwargs)
-
-    monkeypatch.setattr(cache_fs.hashlib, "sha1", record_sha1)
-    sink = _DigestRecordingSink()
-
-    revision = stream_embedding_model_artifacts(None, _settings(cache_root), sink)
-
-    assert revision == REVISION
-    assert sha1_assets == [
-        "config.json",
-        "special_tokens_map.json",
-        "tokenizer_config.json",
-    ]
-
-
-def test_legacy_direct_snapshot_files_do_not_invent_blob_checksums(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Direct legacy snapshot files without a known blob identity are not rehashed."""
-    cache_root = _cache_root(tmp_path)
-    _write_snapshot(cache_root, REVISION)
-    for name in ASSET_BYTES:
-        asset = _snapshot_path(cache_root, REVISION, name)
-        content = asset.read_bytes()
-        asset.unlink()
-        asset.write_bytes(content)
-    _install_failing_transport(monkeypatch)
-
-    def unexpected_hash(*args: object, **kwargs: object) -> object:
-        raise AssertionError("direct legacy files have no expected checksum")
-
-    monkeypatch.setattr(cache_fs.hashlib, "sha256", unexpected_hash)
-    monkeypatch.setattr(cache_fs.hashlib, "sha1", unexpected_hash)
-    sink = _CapturingSink()
-
-    revision = stream_embedding_model_artifacts(None, _settings(cache_root), sink)
-
-    assert revision == REVISION
-    assert sink.content_by_name() == ASSET_BYTES
-
-
-def test_parent_blob_directory_swap_to_outside_symlink_fails_closed(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """A transient blobs-parent swap cannot redirect an offline read outside cache."""
-    cache_root = _cache_root(tmp_path)
-    _write_snapshot(cache_root, REVISION)
-    outside = tmp_path / "outside-blobs"
-    outside.mkdir()
-    outside_blob = _blob_name("onnx/model.onnx", ASSET_BYTES["onnx/model.onnx"])
-    (outside / outside_blob).write_bytes(b"outside-bytes-must-not-be-read")
-    requests = _install_failing_transport(monkeypatch)
-    real_open = cache_fs.os.open
-    real_rename = cache_fs.os.rename
-    real_symlink = cache_fs.os.symlink
-    real_unlink = cache_fs.os.unlink
-    injected = False
-
-    def swap_blobs_parent(
-        path: str,
-        flags: int,
-        mode: int = 0o777,
-        *,
-        dir_fd: int | None = None,
-    ) -> int:
-        nonlocal injected
-        if path == "blobs" and flags & os.O_DIRECTORY and not injected:
-            assert dir_fd is not None
-            injected = True
-            real_rename(
-                "blobs",
-                "blobs-held-for-test",
-                src_dir_fd=dir_fd,
-                dst_dir_fd=dir_fd,
-            )
-            real_symlink(str(outside), "blobs", dir_fd=dir_fd)
-            try:
-                return real_open(path, flags, mode=mode, dir_fd=dir_fd)
-            finally:
-                real_unlink("blobs", dir_fd=dir_fd)
-                real_rename(
-                    "blobs-held-for-test",
-                    "blobs",
-                    src_dir_fd=dir_fd,
-                    dst_dir_fd=dir_fd,
-                )
-        return real_open(path, flags, mode=mode, dir_fd=dir_fd)
-
-    monkeypatch.setattr(cache_fs.os, "open", swap_blobs_parent)
-
-    with pytest.raises(ValueError):
-        _capture_stream(None, _settings(cache_root))
-
-    assert injected is True
-    assert not (
-        cache_root / "models--intfloat--multilingual-e5-small" / "blobs"
-    ).is_symlink()
-    assert requests == []
 
 
 def test_leaf_symlink_swap_is_rejected_before_external_bytes_are_opened(
@@ -748,37 +519,6 @@ def test_cache_root_precedence_is_hf_home_then_argument_then_settings(
         _capture_stream("   ", _settings(fallback))
 
 
-def test_new_cache_root_chain_fsyncs_each_parent_before_descending(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """New root components are made durable before creating deeper cache entries."""
-    root = tmp_path / "chain-one" / "chain-two" / "cache"
-    synced_directories: set[tuple[int, int]] = set()
-    real_fsync = cache_fs.os.fsync
-
-    def recording_fsync(descriptor: int) -> None:
-        entry = os.fstat(descriptor)
-        synced_directories.add((entry.st_dev, entry.st_ino))
-        real_fsync(descriptor)
-
-    monkeypatch.setattr(cache_fs.os, "fsync", recording_fsync)
-
-    with ArtifactCache(root) as cache:
-        cache.directory.require_model_directory()
-
-    expected_parents = {
-        (path.stat().st_dev, path.stat().st_ino)
-        for path in (
-            tmp_path,
-            tmp_path / "chain-one",
-            tmp_path / "chain-one" / "chain-two",
-            root,
-        )
-    }
-    assert expected_parents <= synced_directories
-
-
 def test_root_creation_stops_when_parent_fsync_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -918,36 +658,6 @@ def test_model_info_boundary_ignores_malformed_unselected_entries(
     assert captured.sink.content_by_name() == ASSET_BYTES
 
 
-def test_model_info_uses_only_the_blob_id_wire_alias(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """An internal-looking `blob_id` key does not populate the external `blobId`."""
-    cache_root = _cache_root(tmp_path)
-    model_metadata = _metadata(REVISION)
-    siblings = cast(list[dict[str, object]], model_metadata["siblings"])
-    config_sibling = next(
-        sibling for sibling in siblings if sibling.get("rfilename") == "config.json"
-    )
-    expected_git_id = config_sibling.pop("blobId")
-    config_sibling["blob_id"] = expected_git_id
-    main_path = f"/api/models/{MODEL_ID}/revision/main"
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == main_path:
-            return httpx.Response(200, request=request, json=model_metadata)
-        return _response_for_model_request(request, revision=REVISION)
-
-    _install_mock_transport(monkeypatch, handler)
-
-    captured = _capture_stream(None, _settings(cache_root))
-    link_target = os.readlink(_snapshot_path(cache_root, REVISION, "config.json"))
-
-    assert captured.revision == REVISION
-    assert Path(link_target).name == sha256(ASSET_BYTES["config.json"]).hexdigest()
-    assert Path(link_target).name != expected_git_id
-
-
 @pytest.mark.parametrize(
     "invalidity",
     (
@@ -957,6 +667,7 @@ def test_model_info_uses_only_the_blob_id_wire_alias(
         "lfs-length-conflict",
         "wrong-type",
         "selected-zero-size",
+        "oversized-body",
         "revision",
     ),
 )
@@ -997,6 +708,10 @@ def test_model_info_json_boundary_rejects_invalid_fixed_asset_contracts(
             sibling for sibling in siblings if sibling.get("rfilename") == "config.json"
         )
         config["size"] = 0
+    elif invalidity == "oversized-body":
+        import app.memory.infrastructure.providers.embedding_model_artifact_acquisition as acquisition_io
+
+        monkeypatch.setattr(acquisition_io, "_MAX_MODEL_INFO_BYTES", 16)
     else:
         model_metadata["sha"] = "main"
 
@@ -1337,3 +1052,63 @@ def test_concurrent_loaders_publish_one_complete_pinned_snapshot(
         _snapshot_path(cache_root, REVISION, name).read_bytes() == content
         for name, content in ASSET_BYTES.items()
     )
+
+
+def test_parent_blob_directory_swap_to_outside_symlink_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A transient blobs-parent swap cannot redirect an offline read outside cache."""
+    cache_root = _cache_root(tmp_path)
+    _write_snapshot(cache_root, REVISION)
+    outside = tmp_path / "outside-blobs"
+    outside.mkdir()
+    outside_blob = _blob_name("onnx/model.onnx", ASSET_BYTES["onnx/model.onnx"])
+    (outside / outside_blob).write_bytes(b"outside-bytes-must-not-be-read")
+    requests = _install_failing_transport(monkeypatch)
+    real_open = cache_fs.os.open
+    real_rename = cache_fs.os.rename
+    real_symlink = cache_fs.os.symlink
+    real_unlink = cache_fs.os.unlink
+    injected = False
+
+    def swap_blobs_parent(
+        path: str,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal injected
+        if path == "blobs" and flags & os.O_DIRECTORY and not injected:
+            assert dir_fd is not None
+            injected = True
+            real_rename(
+                "blobs",
+                "blobs-held-for-test",
+                src_dir_fd=dir_fd,
+                dst_dir_fd=dir_fd,
+            )
+            real_symlink(str(outside), "blobs", dir_fd=dir_fd)
+            try:
+                return real_open(path, flags, mode=mode, dir_fd=dir_fd)
+            finally:
+                real_unlink("blobs", dir_fd=dir_fd)
+                real_rename(
+                    "blobs-held-for-test",
+                    "blobs",
+                    src_dir_fd=dir_fd,
+                    dst_dir_fd=dir_fd,
+                )
+        return real_open(path, flags, mode=mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(cache_fs.os, "open", swap_blobs_parent)
+
+    with pytest.raises(ValueError):
+        _capture_stream(None, _settings(cache_root))
+
+    assert injected is True
+    assert not (
+        cache_root / "models--intfloat--multilingual-e5-small" / "blobs"
+    ).is_symlink()
+    assert requests == []

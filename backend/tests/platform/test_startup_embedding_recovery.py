@@ -25,7 +25,6 @@ from app.memory.domain.entities.context_read_models import (
     RagDependencyHealth,
 )
 from app.memory.domain.event_enum.context_enums import RagHealthState, RagStrategy
-from app.obsidian.containers import _build_context_reindex_hook
 from app.operations.application.maintenance_job_queue import MaintenanceJobSubmitter
 from app.operations.domain.entities.maintenance_job import (
     MaintenanceDeadLetterRetryResult,
@@ -39,7 +38,6 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
 )
 from app.platform.composition.operations import (
     EnabledMaintenanceQueue,
-    noop_chunk_mutation_hook,
 )
 from app.shared.infrastructure.database import Database
 
@@ -272,11 +270,3 @@ def test_create_app_skips_startup_enqueue_when_no_missing_or_stale_embeddings(
         default_app.state.container.wire()
 
     assert submitter.auto_enqueue_count == 0
-
-
-def test_vault_reindex_hook_is_absent_unless_enabled_with_a_real_queue() -> None:
-    async def enqueue() -> None: ...
-
-    assert _build_context_reindex_hook(False, enqueue) is None
-    assert _build_context_reindex_hook(True, noop_chunk_mutation_hook) is None
-    assert _build_context_reindex_hook(True, enqueue) is enqueue

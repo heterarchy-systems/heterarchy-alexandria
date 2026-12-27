@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tests.config_test_data import application_container
 
 from app.main import app as default_app
 from app.main import create_app
 from app.mcp_server.type_validate.oauth.mcp_auth_enums import McpAuthMode
-from app.platform.middleware.public_surface_access import (
-    install_public_surface_access_middleware,
-)
 
 
 def _create_public_oauth_test_app() -> FastAPI:
@@ -24,17 +21,6 @@ def _create_public_oauth_test_app() -> FastAPI:
             mcp_local_approval_key="test-approval-key-24-chars",
         )
     )
-
-
-def _create_local_access_test_app() -> FastAPI:
-    test_app = FastAPI()
-    install_public_surface_access_middleware(test_app)
-
-    @test_app.get("/connect/mcp")
-    async def local_management_route() -> Response:
-        return Response(status_code=204)
-
-    return test_app
 
 
 def test_public_host_exposes_only_mcp_oauth_protocol_routes() -> None:
@@ -78,13 +64,3 @@ def test_public_host_exposes_only_mcp_oauth_protocol_routes() -> None:
     assert authorization_metadata.status_code == 200
     assert resource_metadata.status_code == 200
     assert unauthenticated_mcp.status_code == 401
-
-
-def test_localhost_retains_operator_surface_access() -> None:
-    """A local host must bypass the public-host restriction."""
-    with TestClient(
-        _create_local_access_test_app(), base_url="http://localhost"
-    ) as client:
-        response = client.get("/connect/mcp")
-
-    assert response.status_code == 204

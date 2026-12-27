@@ -17,7 +17,7 @@ from app.obsidian.application.service.vault.obsidian_vault_inventory_service imp
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSearchQuery
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianReindexResult,
-    ObsidianSearchHit,
+    ObsidianNote,
 )
 from app.obsidian.domain.policies.obsidian_source_scan_policy import (
     DEFAULT_SOURCE_SCAN_LIMIT,
@@ -36,7 +36,7 @@ class _SearchRepository(IObsidianIndexSearchRepository):
     def __init__(self) -> None:
         self.search_calls = 0
 
-    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianNote]:
         del query
         self.search_calls += 1
         return []
@@ -60,8 +60,6 @@ def test_search_uses_existing_index_unless_refresh_is_explicit(tmp_path) -> None
             files_indexed=0,
             files_skipped=0,
             stale_marked=0,
-            plan_fingerprint=None,
-            policy_version=None,
         )
 
     async def mark_context_superseded(**_: str) -> None:
