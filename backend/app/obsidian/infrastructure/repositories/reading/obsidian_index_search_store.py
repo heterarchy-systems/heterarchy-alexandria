@@ -10,7 +10,7 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSearchQuery,
 )
 from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianSearchHit,
+    ObsidianNote,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIndexStatus,
@@ -19,7 +19,6 @@ from app.obsidian.domain.repositories.index.obsidian_index_search_repository imp
     IObsidianIndexSearchRepository,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
-    ObsidianChunkORM,
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
@@ -28,10 +27,6 @@ from app.obsidian.infrastructure.repositories.obsidian_fts import (
 from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
     matches_tags,
     note_from_model,
-    obsidian_excerpt,
-)
-from app.shared.infrastructure.postgres_fts_relevance import (
-    postgres_fts_rank_to_score,
 )
 
 
@@ -41,7 +36,7 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianNote]:
         """Search notes using FTS and indexed metadata filters."""
         fts_query = build_obsidian_fts_query(
             query_text=query.query,
@@ -59,21 +54,13 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
             return await _recent_notes(session=self._session, query=query)
         candidate_statement = fts_query.statement.limit(None).subquery()
         best_chunk_per_note = (
-            select(
-                candidate_statement.c.id,
-                candidate_statement.c.note_id,
-                candidate_statement.c.rank,
-            )
+            select(candidate_statement.c.note_id, candidate_statement.c.rank)
             .ext(distinct_on(candidate_statement.c.note_id))
             .order_by(candidate_statement.c.note_id, candidate_statement.c.rank.desc())
             .subquery()
         )
         statement = (
-            select(
-                best_chunk_per_note.c.id,
-                best_chunk_per_note.c.note_id,
-                best_chunk_per_note.c.rank,
-            )
+            select(best_chunk_per_note.c.note_id)
             .order_by(best_chunk_per_note.c.rank.desc())
             .limit(query.limit)
         )
@@ -85,60 +72,27 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
                 if key != "limit"
             },
         )
-        ranked_rows = [
-            (str(chunk_id), str(note_id), float(rank))
-            for chunk_id, note_id, rank in rows.all()
-        ]
-        if not ranked_rows:
+        note_ids = [str(note_id) for note_id in rows.scalars().all()]
+        if not note_ids:
             return []
-        note_ids = {note_id for _, note_id, _ in ranked_rows}
-        chunk_ids = {chunk_id for chunk_id, _, _ in ranked_rows}
         note_models = (
             await self._session.scalars(
                 select(ObsidianFileORM).where(ObsidianFileORM.note_id.in_(note_ids))
             )
         ).all()
         notes = {model.note_id: note_from_model(model) for model in note_models}
-        chunk_rows = (
-            await self._session.execute(
-                select(
-                    ObsidianChunkORM.id,
-                    ObsidianChunkORM.text,
-                    ObsidianChunkORM.heading_path,
-                ).where(ObsidianChunkORM.id.in_(chunk_ids))
-            )
-        ).all()
-        chunks = {
-            chunk_id: (text, heading_path)
-            for chunk_id, text, heading_path in chunk_rows
-        }
-        hits: list[ObsidianSearchHit] = []
-        for chunk_id, note_id, rank in ranked_rows:
-            note = notes.get(note_id)
-            if note is None:
-                continue
-            if note.index_status != ObsidianIndexStatus.INDEXED:
-                continue
-            chunk = chunks.get(chunk_id)
-            chunk_text = note.body if chunk is None else chunk[0]
-            heading_path = None if chunk is None else chunk[1]
-            excerpt = obsidian_excerpt(chunk_text)
-            hits.append(
-                ObsidianSearchHit(
-                    note=note,
-                    excerpt=excerpt,
-                    score=postgres_fts_rank_to_score(rank),
-                    chunk_id=chunk_id,
-                    heading_path=heading_path,
-                )
-            )
-        return hits
+        return [
+            note
+            for note_id in note_ids
+            if (note := notes.get(note_id)) is not None
+            and note.index_status == ObsidianIndexStatus.INDEXED
+        ]
 
 
 async def _recent_notes(
     session: AsyncSession,
     query: ObsidianSearchQuery,
-) -> list[ObsidianSearchHit]:
+) -> list[ObsidianNote]:
     statement = select(ObsidianFileORM).where(
         ObsidianFileORM.index_status == ObsidianIndexStatus.INDEXED.value
     )
@@ -159,13 +113,7 @@ async def _recent_notes(
     )
     rows = await session.execute(statement)
     return [
-        ObsidianSearchHit(
-            note=note_from_model(model),
-            excerpt=obsidian_excerpt(model.body),
-            score=0.0,
-            chunk_id=None,
-            heading_path=None,
-        )
+        note_from_model(model)
         for model in rows.scalars().all()
         if matches_tags(tags=model.tags, required=query.tags)
     ]

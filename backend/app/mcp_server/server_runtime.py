@@ -31,7 +31,6 @@ from app.mcp_server.tools.obsidian.obsidian_relation_registration import (
 from app.mcp_server.tools.obsidian.verified_upsert.verified_upsert_registration import (
     register_verified_upsert_tools,
 )
-from app.mcp_server.toolset_revision import ToolsetRevisionMCPServer
 from app.mcp_server.type_validate.mcp_transport_enums import McpTransport
 from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 
@@ -47,9 +46,7 @@ def build_mcp_server(
     """Build the heterarchy-alexandria MCPServer server.
 
     Returns:
-        MCPServer server with async tool callbacks registered. Every tool's
-        discovery ``_meta`` carries the observation-only tool-set revision
-        under ``alexandria.toolset_revision``.
+        MCPServer server with async tool callbacks registered.
     """
     instructions = (
         "Core MCP tools: use alexandria_context_brief for budgeted context delivery, "
@@ -64,12 +61,12 @@ def build_mcp_server(
         "(compact, notes, graph, ops)."
     )
     if local_oauth_runtime is None:
-        server = ToolsetRevisionMCPServer(
+        server = MCPServer(
             "heterarchy-alexandria",
             instructions=instructions,
         )
     else:
-        server = ToolsetRevisionMCPServer(
+        server = MCPServer(
             "heterarchy-alexandria",
             instructions=instructions,
             auth_server_provider=local_oauth_runtime.provider,

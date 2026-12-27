@@ -41,6 +41,8 @@ _MODEL_ID = "intfloat/multilingual-e5-small"
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 10
 _HTTP_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+# The real model-info document is a few hundred KiB; the cap only stops an endless body.
+_MAX_MODEL_INFO_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +216,12 @@ def _fetch_model_metadata(
     )
     try:
         try:
-            metadata = _HuggingFaceModelInfo.model_validate_json(response.read())
+            body = bytearray()
+            for chunk in response.iter_bytes(chunk_size=CHUNK_SIZE):
+                body += chunk
+                if len(body) > _MAX_MODEL_INFO_BYTES:
+                    cache_error("model metadata response is too large")
+            metadata = _HuggingFaceModelInfo.model_validate_json(body)
         except httpx.HTTPError, ValidationError:
             cache_error("model metadata response is invalid")
     finally:

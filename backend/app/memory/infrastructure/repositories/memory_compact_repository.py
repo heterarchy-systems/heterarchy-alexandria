@@ -126,7 +126,9 @@ class MemoryCompactCreateRepositoryDelegate:
             await run_critical_sync(
                 lambda: _persist_created_compact(self._store, compact)
             )
-            return _require_compact(self._store, compact_id)
+            return await run_critical_sync(
+                partial(_require_compact, self._store, compact_id)
+            )
 
 
 class MemoryCompactQueryRepositoryDelegate:
@@ -212,7 +214,9 @@ class MemoryCompactLifecycleRepositoryDelegate:
             self._creation_lock.hold(),
             self._index_maintenance_coordinator.write_operation("memory_compact_edit"),
         ):
-            compact = _require_compact(self._store, compact_id)
+            compact = await run_critical_sync(
+                partial(_require_compact, self._store, compact_id)
+            )
             if (
                 compact.status is not MemoryCompactStatus.DRAFT
                 or compact_state_hash(compact) != expected_state_hash
@@ -250,7 +254,9 @@ class MemoryCompactLifecycleRepositoryDelegate:
                 "memory_compact_promotion"
             ),
         ):
-            compact = _require_compact(self._store, compact_id)
+            compact = await run_critical_sync(
+                partial(_require_compact, self._store, compact_id)
+            )
             if compact_state_hash(compact) != receipt.expected_state_hash:
                 raise MemoryCompactReviewConflictError(
                     "MEMORY_COMPACT_REVIEW_CONFLICT: compact state changed "
@@ -258,7 +264,7 @@ class MemoryCompactLifecycleRepositoryDelegate:
                 )
             snapshot = tuple(
                 item
-                for item in self._store.read_all()
+                for item in await run_critical_sync(self._store.read_all)
                 if item.project == compact.project
             )
             updated = replace(

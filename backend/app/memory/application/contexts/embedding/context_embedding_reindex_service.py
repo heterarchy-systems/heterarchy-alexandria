@@ -101,7 +101,6 @@ class ContextEmbeddingReindexService:
         fingerprint_key = fingerprint.key()
         source_batches, scanned = await _select_embedding_source_batches(
             sources=self._search_sources,
-            provider=provider,
             fingerprint_key=fingerprint_key,
             limit=limit,
             force=False,
@@ -110,7 +109,6 @@ class ContextEmbeddingReindexService:
         if force and scanned < limit:
             forced_batches, forced_scanned = await _select_embedding_source_batches(
                 sources=self._search_sources,
-                provider=provider,
                 fingerprint_key=fingerprint_key,
                 limit=limit - scanned,
                 force=True,
@@ -138,7 +136,6 @@ class ContextEmbeddingReindexService:
 
 async def _select_embedding_source_batches(
     sources: list[IContextSearchSource],
-    provider: EmbeddingProvider,
     fingerprint_key: str,
     limit: int,
     force: bool,

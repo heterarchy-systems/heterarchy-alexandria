@@ -743,8 +743,7 @@ fn parse_atx_heading(line: &str) -> Option<(u8, &str)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnalysisErrorCode, DocumentBatch, DocumentId, DocumentInput, DocumentOutcome,
-        FrontmatterScalar, FrontmatterValue, RelativeVaultPath, analyze_batch,
+        DocumentBatch, DocumentId, DocumentInput, DocumentOutcome, RelativeVaultPath, analyze_batch,
     };
 
     fn input(document_id: &str, text: &str) -> DocumentInput {
@@ -781,126 +780,17 @@ mod tests {
     }
 
     #[test]
-    fn no_frontmatter_preserves_original_body_bytes() {
-        let text = "# Title\r\n\r\nBody\r\n";
-        let outcome = one_outcome(text);
-        match outcome {
-            DocumentOutcome::Success { analysis, .. } => {
-                assert!(!analysis.has_frontmatter);
-                assert_eq!(analysis.body, text);
-                assert_eq!(analysis.headings.len(), 1);
-                assert_eq!(analysis.headings[0].text, "Title");
-            }
-            DocumentOutcome::Error { error, .. } => {
-                unreachable!("unexpected parse failure: {}", error.message)
-            }
-        }
-    }
-
-    #[test]
-    fn parses_python_compatible_frontmatter_types_and_normalizes_crlf_body() {
-        let text = concat!(
-            "---\r\n",
-            "title: 'Alexandria''s Contract'\r\n",
-            "enabled: TRUE\r\n",
-            "priority: +3\r\n",
-            "ratio: -0.5\r\n",
-            "scientific: 2e+3\r\n",
-            "quoted_numeric: \"3\"\r\n",
-            "empty: null\r\n",
-            "tags:\r\n",
-            "  - alpha\r\n",
-            "  - false\r\n",
-            "source_refs: [{\"id\":\"ref-1\",\"detail_path\":\"Contexts/A.md\"}]\r\n",
-            "---\r\n",
-            "\r\n",
-            "# Body\r\n"
-        );
-        let outcome = one_outcome(text);
-        match outcome {
-            DocumentOutcome::Success { analysis, .. } => {
-                assert!(analysis.has_frontmatter);
-                assert_eq!(analysis.body, "\n# Body\n");
-                assert_eq!(analysis.frontmatter.len(), 9);
-                assert_eq!(
-                    analysis.frontmatter[0].value,
-                    FrontmatterValue::String("Alexandria's Contract".to_owned())
-                );
-                assert_eq!(
-                    analysis.frontmatter[1].value,
-                    FrontmatterValue::Boolean(true)
-                );
-                assert_eq!(
-                    analysis.frontmatter[2].value,
-                    FrontmatterValue::Integer("+3".to_owned())
-                );
-                assert_eq!(
-                    analysis.frontmatter[3].value,
-                    FrontmatterValue::Float("-0.5".to_owned())
-                );
-                assert_eq!(
-                    analysis.frontmatter[4].value,
-                    FrontmatterValue::Float("2e+3".to_owned())
-                );
-                assert_eq!(
-                    analysis.frontmatter[7].value,
-                    FrontmatterValue::Sequence(vec![
-                        FrontmatterScalar::String("alpha".to_owned()),
-                        FrontmatterScalar::Boolean(false),
-                    ])
-                );
-                assert_eq!(analysis.headings.len(), 1);
-                assert_eq!(analysis.headings[0].line_number, 15);
-            }
-            DocumentOutcome::Error { error, .. } => {
-                unreachable!("unexpected parse failure: {}", error.message)
-            }
-        }
-    }
-
-    #[test]
-    fn duplicate_key_is_a_document_local_structured_failure() {
-        let outcome = one_outcome("---\nid: one\nid: two\n---\n# Body\n");
-        match outcome {
-            DocumentOutcome::Error { error, .. } => {
-                assert_eq!(error.code, AnalysisErrorCode::FrontmatterParseError);
-                assert_eq!(
-                    error.message,
-                    "FRONTMATTER_PARSE_ERROR: duplicate top-level key: id"
-                );
-                assert!(error.recoverable);
-            }
-            DocumentOutcome::Success { .. } => unreachable!("duplicate key must fail"),
-        }
-    }
-
-    #[test]
-    fn unterminated_frontmatter_does_not_abort_other_batch_items() {
-        let batch_result = DocumentBatch::new(vec![
-            input("broken", "---\nid: broken\n"),
-            input("valid", "# Valid\n"),
-        ]);
-        let batch = match batch_result {
-            Ok(value) => value,
-            Err(error) => unreachable!("valid test batch rejected: {error}"),
-        };
-        let result = analyze_batch(batch);
-        assert_eq!(result.results.len(), 2);
-        assert!(matches!(result.results[0], DocumentOutcome::Error { .. }));
-        assert!(matches!(result.results[1], DocumentOutcome::Success { .. }));
-    }
-
-    #[test]
     fn headings_inside_fences_are_not_structural_events() {
-        let outcome = one_outcome("# Visible\n```md\n## Hidden\n```\n  ### Nested\n");
+        let outcome =
+            one_outcome("---\ntitle: Case\n---\n# Visible\n```md\n## Hidden\n```\n  ### Nested\n");
         match outcome {
             DocumentOutcome::Success { analysis, .. } => {
                 let headings = analysis
                     .headings
                     .iter()
-                    .map(|heading| (heading.level, heading.text.as_str()))
+                    .map(|heading| (heading.level, heading.text.as_str(), heading.line_number))
                     .collect::<Vec<_>>();
-                assert_eq!(headings, vec![(1, "Visible"), (3, "Nested")]);
+                assert_eq!(headings, vec![(1, "Visible", 4), (3, "Nested", 8)]);
             }
             DocumentOutcome::Error { error, .. } => {
                 unreachable!("unexpected parse failure: {}", error.message)

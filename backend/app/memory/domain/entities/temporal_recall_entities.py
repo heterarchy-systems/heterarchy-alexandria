@@ -31,7 +31,6 @@ class MemoryTemporalRecallMatch:
     """One Context search match enriched with canonical temporal metadata."""
 
     match: ContextSearchMatch
-    temporal_state: MemoryTemporalState | None
     is_current: bool
     superseded_by: tuple[str, ...] = ()
     supersedes: tuple[str, ...] = ()

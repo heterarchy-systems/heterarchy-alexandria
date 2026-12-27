@@ -250,9 +250,5 @@ fn select_initializers<'a>(
         }
     }
 
-    if initializers.is_empty() {
-        return Ok(None);
-    }
-
     Ok(Some(initializers))
 }

@@ -126,9 +126,3 @@ class McpOAuthClientConnectionListResponse(StrictSchemaModel):
             description="Clients for this MCP o auth client connection list response."
         ),
     ]
-    extension_policy: Annotated[
-        str,
-        Field(
-            description="Extension policy for this MCP o auth client connection list response."
-        ),
-    ]

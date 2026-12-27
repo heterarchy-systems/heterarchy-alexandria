@@ -29,15 +29,14 @@ from app.obsidian.application.service.notes.obsidian_note_service_contracts impo
 from app.obsidian.application.service.notes.obsidian_write_target_resolver import (
     ObsidianWriteTargetResolver,
 )
-from app.obsidian.application.service.obsidian_service_ports import ObsidianSearchPort
 from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSearchQuery,
     ObsidianWriteNote,
 )
 from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianNote,
     ObsidianNoteWriteResult,
     ObsidianReindexResult,
-    ObsidianSearchHit,
     ObsidianVaultSourceSnapshot,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import (
@@ -56,7 +55,7 @@ from app.shared.application.index_maintenance_coordinator import (
 )
 
 
-class ObsidianNoteService(ObsidianSearchPort):
+class ObsidianNoteService:
     """Own note mutations, Markdown persistence, and index write-through."""
 
     def __init__(
@@ -171,7 +170,7 @@ class ObsidianNoteService(ObsidianSearchPort):
         self,
         query: ObsidianSearchQuery,
         refresh: bool = False,
-    ) -> list[ObsidianSearchHit]:
+    ) -> list[ObsidianNote]:
         """Search Obsidian notes through the PostgreSQL index.
 
         Args:

@@ -41,7 +41,6 @@ def _smoke_tools_command(
 ) -> int:
     """Check that required live MCP tools are exposed."""
     from app.cli.mcp_tool_smoke_checker import McpToolSmokeChecker
-    from app.cli.type_validate.mcp_protocol_payload_contracts import mcp_smoke_ok
     from app.mcp_server.type_validate.oauth.config_contracts import McpApiConfig
 
     async def operation() -> JSONValue:
@@ -56,5 +55,7 @@ def _smoke_tools_command(
     return run_json_command(
         operation,
         error_prefix="Alexandria MCP smoke error",
-        attention_required=lambda payload: not mcp_smoke_ok(payload),
+        attention_required=lambda payload: (
+            not isinstance(payload, dict) or payload.get("ok") is not True
+        ),
     )

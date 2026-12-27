@@ -19,9 +19,7 @@ pub(super) fn rewrite_model(
             let Some(graph) = graphs.get(graph_index) else {
                 return Err(invalid_protobuf());
             };
-            graph_index = graph_index
-                .checked_add(1)
-                .ok_or(OnnxInitializerProjectionError::ResourceExhausted)?;
+            graph_index += 1;
             let rewritten = rewrite_graph(graph)?;
             append_length_field_with_key(&mut projected_model, field.key, &rewritten)?;
         } else {

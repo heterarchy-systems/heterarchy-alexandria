@@ -79,11 +79,3 @@ def matches_tags(tags: Sequence[str], required: Sequence[str]) -> bool:
         return True
     tag_set = set(tags)
     return all(tag in tag_set for tag in required)
-
-
-def obsidian_excerpt(text: str, limit: int = 240) -> str:
-    """Build a bounded Obsidian note excerpt."""
-    normalized = " ".join(text.split())
-    if len(normalized) <= limit:
-        return normalized
-    return f"{normalized[: limit - 1]}…"

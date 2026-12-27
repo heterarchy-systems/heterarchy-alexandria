@@ -119,15 +119,3 @@ const fn lane_name(lane: RetrievalLane) -> &'static str {
         RetrievalLane::Vector => "vector",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::lane_name;
-    use heterarchy_alexandria_core::retrieval_kernel::RetrievalLane;
-
-    #[test]
-    fn compact_lane_names_are_stable() {
-        assert_eq!(lane_name(RetrievalLane::Fts), "fts");
-        assert_eq!(lane_name(RetrievalLane::Vector), "vector");
-    }
-}

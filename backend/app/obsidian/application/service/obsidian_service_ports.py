@@ -4,13 +4,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianSearchQuery,
-)
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianNote,
     ObsidianReindexResult,
-    ObsidianSearchHit,
     ObsidianVaultLocation,
     ObsidianVaultStatus,
 )
@@ -26,22 +22,6 @@ class ObsidianReadinessPort(ABC):
     @abstractmethod
     async def status(self) -> ObsidianVaultStatus:
         """Return current vault and index status."""
-
-
-class ObsidianSearchPort(ABC):
-    """Expose indexed Obsidian search to other bounded contexts."""
-
-    @abstractmethod
-    async def search(
-        self,
-        query: ObsidianSearchQuery,
-        refresh: bool = False,
-    ) -> list[ObsidianSearchHit]:
-        """Return indexed Obsidian search results.
-
-        Args:
-            refresh: Whether the vault should be refreshed before searching.
-        """
 
 
 class ObsidianReadPort(ABC):

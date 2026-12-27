@@ -140,8 +140,8 @@ def connection_hub_status(request: Request) -> ConnectionHubStatusResponse:
     Returns:
         Public connection state without credentials.
     """
-    app_config = _request_app_config(request)
-    mcp_config = _request_mcp_config(request)
+    app_config: AppConfig = request.app.state.app_config
+    mcp_config: McpConfig = request.app.state.mcp_config
     host = request.url.hostname or ""
     request_mcp_endpoint = str(request.base_url).rstrip("/") + "/mcp"
     return ConnectionHubStatusResponse(
@@ -200,10 +200,6 @@ async def list_mcp_oauth_clients(
     connections = await runtime.connections_service.list_client_connections()
     return McpOAuthClientConnectionListResponse(
         clients=[_connection_response(connection) for connection in connections],
-        extension_policy=(
-            "Each extension adds the configured local OAuth TTL to the current "
-            "refresh-token expiry; unlimited bearer tokens are not exposed."
-        ),
     )
 
 
@@ -264,48 +260,19 @@ async def extend_mcp_oauth_client(
 def _local_oauth_runtime(request: Request) -> LocalMcpOAuthRuntime:
     """Return the running localhost OAuth services, or reject the request."""
     _require_local_management_request(request)
-    config = _request_mcp_config(request)
+    config: McpConfig = request.app.state.mcp_config
     if config.mcp_auth_mode is not McpAuthMode.LOCAL_OAUTH2:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="MCP local OAuth is not enabled",
         )
-    try:
-        runtime = request.app.state.local_mcp_oauth_runtime
-    except AttributeError:
-        runtime = None
+    runtime = request.app.state.local_mcp_oauth_runtime
     if not isinstance(runtime, LocalMcpOAuthRuntime):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MCP local OAuth is still starting",
         )
     return runtime
-
-
-def _request_app_config(request: Request) -> AppConfig:
-    try:
-        config = request.app.state.app_config
-    except AttributeError:
-        config = None
-    if isinstance(config, AppConfig):
-        return config
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Application configuration is not available",
-    )
-
-
-def _request_mcp_config(request: Request) -> McpConfig:
-    try:
-        config = request.app.state.mcp_config
-    except AttributeError:
-        config = None
-    if isinstance(config, McpConfig):
-        return config
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="MCP configuration is not available",
-    )
 
 
 def _require_local_management_request(request: Request) -> None:
@@ -326,7 +293,7 @@ def _connection_response(
         connected=connection.connected,
         scopes=list(connection.scopes),
         resource=connection.resource,
-        issued_at=_datetime_from_epoch(connection.issued_at),
+        issued_at=datetime.fromtimestamp(connection.issued_at, tz=UTC),
         access_token_expires_at=_optional_datetime_from_epoch(
             connection.access_token_expires_at
         ),
@@ -340,9 +307,5 @@ def _connection_response(
     )
 
 
-def _datetime_from_epoch(epoch: int) -> datetime:
-    return datetime.fromtimestamp(epoch, tz=UTC)
-
-
 def _optional_datetime_from_epoch(epoch: int | None) -> datetime | None:
-    return None if epoch is None else _datetime_from_epoch(epoch)
+    return None if epoch is None else datetime.fromtimestamp(epoch, tz=UTC)

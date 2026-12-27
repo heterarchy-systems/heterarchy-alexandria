@@ -24,7 +24,6 @@ class OAuthBearerErrorCode(StrEnum):
 
     INVALID_REQUEST = "invalid_request"
     INVALID_TOKEN = "invalid_token"
-    INSUFFICIENT_SCOPE = "insufficient_scope"
 
 
 class LocalOAuthHttpHost(StrEnum):

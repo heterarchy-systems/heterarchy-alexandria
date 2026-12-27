@@ -15,11 +15,6 @@ class ContextGraphCandidateExpansionResult:
 
     matches: tuple[ContextSearchMatch, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
-    discovered_candidate_count: int = 0
-    selected_candidate_count: int = 0
-    hydrated_candidate_count: int = 0
-    filtered_candidate_count: int = 0
-    appended_candidate_count: int = 0
 
     def __post_init__(self) -> None:
         """Normalize result collections to immutable tuples."""

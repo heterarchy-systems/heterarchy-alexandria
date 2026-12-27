@@ -90,7 +90,6 @@ class CompactStewardCommands:
         final_markdown_file: Annotated[
             str | None,
             typer.Option(
-                "--final-markdown-file",
                 "--body-file",
                 help="File path (or '-' for stdin) containing final Markdown body.",
             ),
@@ -140,7 +139,6 @@ class CompactStewardCommands:
             bool,
             typer.Option(
                 "--list",
-                "--list-artifacts",
                 help="List paginated compact artifacts instead of reading one compact.",
             ),
         ] = False,
@@ -194,7 +192,6 @@ class CompactDraftCommands:
             str | None,
             typer.Option(
                 "--body",
-                "--markdown-body",
                 help="Inline replacement Markdown body.",
             ),
         ] = None,

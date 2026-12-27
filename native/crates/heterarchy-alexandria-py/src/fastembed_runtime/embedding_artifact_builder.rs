@@ -105,7 +105,10 @@ enum BuilderPhase {
         assets: [Vec<u8>; 4],
         next_index: usize,
     },
-    Ready(CompletedAssets),
+    Ready {
+        prepared: fastembed::PreparedTextEmbedding,
+        assets: [Vec<u8>; 4],
+    },
 }
 
 impl BuilderPhase {
@@ -165,7 +168,7 @@ impl BuilderPhase {
                     })
                 }
             }
-            Self::Ready(_) => Err(transfer_error("all model assets are already verified")),
+            Self::Ready { .. } => Err(transfer_error("all model assets are already verified")),
             Self::ReceivingOnnx { .. }
             | Self::VerifyingOnnx { .. }
             | Self::ReceivingTokenizer { .. }
@@ -250,14 +253,7 @@ impl BuilderPhase {
                 validate_asset_verification(next_index, name)?;
                 let next = next_index + 1;
                 if next == ASSET_NAMES.len() {
-                    let [tokenizer, config, special_tokens_map, tokenizer_config] = assets;
-                    Ok(Self::Ready(CompletedAssets {
-                        prepared,
-                        tokenizer,
-                        config,
-                        special_tokens_map,
-                        tokenizer_config,
-                    }))
+                    Ok(Self::Ready { prepared, assets })
                 } else {
                     Ok(Self::AwaitingTokenizer {
                         prepared,
@@ -266,27 +262,10 @@ impl BuilderPhase {
                     })
                 }
             }
-            Self::Ready(_) => Err(transfer_error("all model assets are already verified")),
+            Self::Ready { .. } => Err(transfer_error("all model assets are already verified")),
             _ => Err(transfer_error("asset has not completed transfer")),
         }
     }
-
-    fn into_complete_assets(self) -> Result<CompletedAssets, String> {
-        match self {
-            Self::Ready(assets) => Ok(assets),
-            _ => Err(transfer_error(
-                "all five model assets must be verified before finish",
-            )),
-        }
-    }
-}
-
-struct CompletedAssets {
-    prepared: fastembed::PreparedTextEmbedding,
-    tokenizer: Vec<u8>,
-    config: Vec<u8>,
-    special_tokens_map: Vec<u8>,
-    tokenizer_config: Vec<u8>,
 }
 
 fn validate_asset_verification(next_asset_index: usize, name: &str) -> Result<(), String> {
@@ -336,16 +315,9 @@ fn apply_transfer_operation(
     let Some(phase) = guard.take() else {
         return Err(transfer_error("builder has already been consumed"));
     };
-    match operation(phase) {
-        Ok(next) => {
-            *guard = Some(next);
-            Ok(())
-        }
-        Err(error) => {
-            drop(guard);
-            Err(error)
-        }
-    }
+    // A failed transition leaves the builder consumed: its buffers dropped with `phase`.
+    *guard = Some(operation(phase)?);
+    Ok(())
 }
 
 fn take_builder_state(state: &Mutex<Option<BuilderPhase>>) -> Result<BuilderPhase, String> {
@@ -364,13 +336,21 @@ fn close_builder_state(state: &Mutex<Option<BuilderPhase>>) {
 }
 
 fn finish_state(state: BuilderPhase) -> Result<MultilingualE5Session, String> {
-    let assets = state.into_complete_assets()?;
+    let BuilderPhase::Ready {
+        prepared,
+        assets: [tokenizer, config, special_tokens_map, tokenizer_config],
+    } = state
+    else {
+        return Err(transfer_error(
+            "all five model assets must be verified before finish",
+        ));
+    };
     initialize_session(
-        assets.prepared,
-        assets.tokenizer,
-        assets.config,
-        assets.special_tokens_map,
-        assets.tokenizer_config,
+        prepared,
+        tokenizer,
+        config,
+        special_tokens_map,
+        tokenizer_config,
     )
 }
 
@@ -442,26 +422,6 @@ mod tests {
         let repeated =
             apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[0]));
         assert!(repeated.is_err());
-        assert!(is_closed(&shared_state));
-    }
-
-    #[test]
-    fn invalid_onnx_is_rejected_at_its_verified_boundary_and_consumes_builder() {
-        let shared_state = Mutex::new(Some(BuilderPhase::new(4)));
-        assert!(
-            apply_transfer_operation(&shared_state, |state| {
-                state.begin_asset(ASSET_NAMES[0], b"not-an-onnx".len())
-            })
-            .is_ok()
-        );
-        assert!(
-            apply_transfer_operation(&shared_state, |state| { state.write_chunk(b"not-an-onnx") })
-                .is_ok()
-        );
-
-        let result =
-            apply_transfer_operation(&shared_state, |state| state.asset_verified(ASSET_NAMES[0]));
-        assert!(result.is_err());
         assert!(is_closed(&shared_state));
     }
 

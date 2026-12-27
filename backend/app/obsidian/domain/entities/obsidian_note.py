@@ -115,7 +115,6 @@ class ObsidianVaultSourceSnapshot:
     scanned_paths: int
     errors: tuple[str, ...] = field(default_factory=tuple)
     entries_seen: int = 0
-    total_bytes: int = 0
 
     def __post_init__(self) -> None:
         """Normalize snapshot collections to immutable sequences."""
@@ -183,8 +182,6 @@ class ObsidianFrontmatterRepairResult:
 class ObsidianCanonicalIdentityResult:
     """Generic frontmatter-backed canonical report identity resolution."""
 
-    canonical_report_family: str
-    canonical_entity: str
     canonical_path: str
     existing_note_id: str | None
     aliases: tuple[str, ...]
@@ -211,17 +208,6 @@ class ObsidianRelatedNote:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianSearchHit:
-    """One Obsidian search result with path and snippet metadata."""
-
-    note: ObsidianNote
-    excerpt: str
-    score: float
-    chunk_id: str | None
-    heading_path: str | None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class ObsidianReindexResult:
     """Summary of one vault indexing pass."""
 
@@ -233,10 +219,6 @@ class ObsidianReindexResult:
     error_details: tuple[ObsidianIndexError, ...] = field(default_factory=tuple)
     skip_reasons: dict[str, int] = field(default_factory=dict)
     edge_targets_resolved: int = 0
-    plan_fingerprint: str | None
-    policy_version: str | None
-    embedding_invalidated_documents: int = 0
-    diagnostic_count: int = 0
 
     def __post_init__(self) -> None:
         """Normalize reindex diagnostics to immutable sequences."""

@@ -39,6 +39,12 @@ class RecallHealthTtlCache:
         self._entry: (
             tuple[tuple[bool, str | None], float, RagDependencyHealth] | None
         ) = None
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        """Return the invalidation count a probe must read before it starts."""
+        return self._generation
 
     def get(self, key: tuple[bool, str | None]) -> RagDependencyHealth | None:
         """Return a cached health snapshot when unexpired for the active key.
@@ -60,17 +66,22 @@ class RecallHealthTtlCache:
         self,
         key: tuple[bool, str | None],
         health: RagDependencyHealth,
+        generation: int,
     ) -> None:
-        """Store a fresh recall health snapshot for `ttl_seconds` monotonic seconds.
+        """Store a health snapshot unless the cache was invalidated during its probe.
 
         Args:
             key: Tuple of `(vector_retrieval_enabled, fingerprint_key)`.
+            generation: Value of `generation` read before the probe started.
         """
+        if generation != self._generation:
+            return
         self._entry = (key, time.monotonic() + self._ttl_seconds, health)
 
     def invalidate(self) -> None:
         """Clear any cached recall health snapshot immediately."""
         self._entry = None
+        self._generation += 1
 
 
 class ContextEmbeddingHealthService:
@@ -122,12 +133,13 @@ class ContextEmbeddingHealthService:
             if cache is not None:
                 cache.recall_health = ttl_cached
             return ttl_cached
+        generation = self._health_cache.generation
         health = self.health()
         if provider is None or not _requires_embedding_index_probe(
             health=health,
             vector_retrieval_enabled=self._vector_retrieval_enabled,
         ):
-            self._health_cache.set(ttl_key, health)
+            self._health_cache.set(ttl_key, health, generation)
             if cache is not None:
                 cache.recall_health = health
             return health
@@ -146,7 +158,7 @@ class ContextEmbeddingHealthService:
             index_status=index_status,
             source_statuses=(),
         )
-        self._health_cache.set(ttl_key, result)
+        self._health_cache.set(ttl_key, result, generation)
         if cache is not None:
             cache.recall_health = result
         return result

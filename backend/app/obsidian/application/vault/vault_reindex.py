@@ -111,8 +111,6 @@ class VaultReindexExecutor:
                 files_skipped=0,
                 stale_marked=0,
                 errors=("Alexandria Obsidian root does not exist",),
-                plan_fingerprint=None,
-                policy_version=None,
             )
         incremental_states = (
             await self._repository.compilation.list_incremental_document_states()
@@ -156,14 +154,11 @@ class VaultReindexExecutor:
                 errors=diagnostics.errors,
                 details=diagnostics.details,
             )
-        files_skipped = 0
+        files_skipped = len(scan.unmanaged_paths)
         skip_reasons: dict[str, int] = {}
-        for unmanaged_path in scan.unmanaged_paths:
-            await self._repository.errors.clear_index_error(unmanaged_path)
-            files_skipped += 1
-            skip_reasons["missing_alexandria_frontmatter"] = (
-                skip_reasons.get("missing_alexandria_frontmatter", 0) + 1
-            )
+        if scan.unmanaged_paths:
+            await self._repository.errors.clear_index_errors(scan.unmanaged_paths)
+            skip_reasons["missing_alexandria_frontmatter"] = files_skipped
         embedding_policy_changed = (
             previous_embedding_fingerprint_key != current_embedding_fingerprint_key
         )
@@ -215,11 +210,6 @@ class VaultReindexExecutor:
                 if removal["relative_path"] not in scan.seen_paths
             )
         )
-        embedding_invalidated_documents = sum(
-            1
-            for upsert in plan["upserts"]
-            if upsert["embedding"]["action"] == "REEMBED"
-        )
         if self._context_reindex_hook is not None:
             await self._context_reindex_hook()
         return ObsidianReindexResult(
@@ -231,10 +221,6 @@ class VaultReindexExecutor:
             error_details=tuple(diagnostics.details),
             skip_reasons=skip_reasons,
             edge_targets_resolved=edge_targets_resolved,
-            plan_fingerprint=plan["plan_fingerprint"],
-            policy_version=plan["policy_version"],
-            embedding_invalidated_documents=embedding_invalidated_documents,
-            diagnostic_count=len(plan["diagnostics"]),
         )
 
     async def _upsert_planned(

@@ -236,7 +236,6 @@ def _source_snapshot_sync(
         scanned_paths=len(bounded_paths),
         errors=tuple(errors),
         entries_seen=scan.entries_seen,
-        total_bytes=total_bytes,
     )
     # Recently written files are not cached, so their IDs cannot prove absence.
     if (

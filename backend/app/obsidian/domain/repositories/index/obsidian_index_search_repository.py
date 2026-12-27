@@ -8,7 +8,7 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSearchQuery,
 )
 from app.obsidian.domain.entities.obsidian_note import (
-    ObsidianSearchHit,
+    ObsidianNote,
 )
 
 
@@ -16,5 +16,5 @@ class IObsidianIndexSearchRepository(ABC):
     """Indexed FTS and recent-note retrieval."""
 
     @abstractmethod
-    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianSearchHit]:
+    async def search(self, query: ObsidianSearchQuery) -> list[ObsidianNote]:
         """Search indexed notes using the PostgreSQL FTS index."""

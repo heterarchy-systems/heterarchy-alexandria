@@ -70,12 +70,6 @@ class McpToolsListResponsePayload(McpProtocolPayloadSchema):
     ] = McpToolsResultPayload()
 
 
-class McpSmokeStatusPayload(McpProtocolPayloadSchema):
-    """Validated subset of the CLI MCP smoke result payload."""
-
-    ok: bool = False
-
-
 def decode_mcp_json_response(text: str) -> JSONValue:
     """Decode JSON or SSE-framed JSON from an MCP HTTP response."""
     stripped = text.strip()
@@ -164,18 +158,6 @@ def _resolve_input_schema_ref(schema: JSONValue, root: JSONObject) -> JSONValue 
                 return None
             schema = schema.get(token.replace("~1", "/").replace("~0", "~"))
     return schema
-
-
-def mcp_smoke_ok(payload: JSONValue) -> bool:
-    """Return whether an MCP smoke result payload is healthy.
-
-    Returns:
-        True when all required MCP tools are exposed.
-    """
-    return (
-        model_validate_json_value(McpSmokeStatusPayload, _object_or_empty(payload)).ok
-        is True
-    )
 
 
 def _object_or_empty(payload: JSONValue) -> JSONObject:

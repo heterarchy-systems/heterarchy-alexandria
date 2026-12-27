@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import batched
 from typing import NotRequired
 
 from sqlalchemy import select
@@ -121,19 +122,20 @@ class ObsidianIndexErrorStore(IObsidianIndexErrorRepository):
         model.indexed_at = error.detected_at
         await self._session.flush()
 
-    async def clear_index_error(self, note_path: str) -> None:
-        """Remove a resolved failed-note row without touching indexed content.
-
-        Args:
-            note_path: Vault-relative Markdown path whose source is readable again.
-        """
-        model = await get_obsidian_file_by_path(
-            session=self._session, relative_path=note_path
-        )
-        if model is None or model.index_status != ObsidianIndexStatus.ERROR.value:
-            return
-        await discard_obsidian_note_index(session=self._session, note_id=model.note_id)
-        await self._session.delete(model)
+    async def clear_index_errors(self, note_paths: tuple[str, ...]) -> None:
+        """Remove resolved failed-note rows without touching indexed content."""
+        for paths in batched(note_paths, 1000, strict=False):
+            models = await self._session.scalars(
+                select(ObsidianFileORM).where(
+                    ObsidianFileORM.index_status == ObsidianIndexStatus.ERROR.value,
+                    ObsidianFileORM.relative_path.in_(paths),
+                )
+            )
+            for model in models.all():
+                await discard_obsidian_note_index(
+                    session=self._session, note_id=model.note_id
+                )
+                await self._session.delete(model)
         await self._session.flush()
 
     async def list_index_errors(

@@ -217,7 +217,6 @@ class MemoryTemporalRecallService:
             matches.append(
                 MemoryTemporalRecallMatch(
                     match=match,
-                    temporal_state=state,
                     is_current=match.context.context_metadata.get("authority")
                     != "HISTORICAL"
                     and state_is_current(

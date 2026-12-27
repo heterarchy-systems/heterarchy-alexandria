@@ -19,12 +19,8 @@ class IObsidianIndexErrorRepository(ABC):
         """
 
     @abstractmethod
-    async def clear_index_error(self, note_path: str) -> None:
-        """Remove a resolved structured error for one canonical note path.
-
-        Args:
-            note_path: Vault-relative Markdown path whose source is readable again.
-        """
+    async def clear_index_errors(self, note_paths: tuple[str, ...]) -> None:
+        """Remove resolved structured errors for readable note paths."""
 
     @abstractmethod
     async def list_index_errors(self, limit: int = 20) -> list[ObsidianIndexError]:

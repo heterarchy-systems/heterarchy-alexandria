@@ -162,7 +162,7 @@ class ObsidianCanonicalIdentityService:
         active_only: bool,
     ) -> ObsidianCanonicalIdentityResult:
         """Resolve one already-loaded source snapshot without additional reads."""
-        matches: list[tuple[_CanonicalNote, str, tuple[str, ...]]] = []
+        matches: list[tuple[_CanonicalNote, tuple[str, ...]]] = []
         family_candidates: list[_CanonicalNote] = []
         for note in candidates:
             family = _text(note.frontmatter.get("report_family")) or _text(
@@ -182,13 +182,11 @@ class ObsidianCanonicalIdentityService:
                 continue
             family_candidates.append(note)
             if _edition_matches(note, date, edition, active_only):
-                matches.append((note, family, aliases))
+                matches.append((note, aliases))
 
         if len(matches) == 1:
-            note, family, aliases = matches[0]
+            note, aliases = matches[0]
             return ObsidianCanonicalIdentityResult(
-                canonical_report_family=family,
-                canonical_entity=_text(note.frontmatter.get("entity")) or entity,
                 canonical_path=note.relative_path,
                 existing_note_id=note.note_id,
                 aliases=aliases,
@@ -205,8 +203,6 @@ class ObsidianCanonicalIdentityService:
         )
         if len(matches) > 1:
             return ObsidianCanonicalIdentityResult(
-                canonical_report_family=report,
-                canonical_entity=entity,
                 canonical_path=generated_path,
                 existing_note_id=None,
                 aliases=(),
@@ -215,8 +211,6 @@ class ObsidianCanonicalIdentityService:
                 source_payload=None,
             )
         return ObsidianCanonicalIdentityResult(
-            canonical_report_family=report,
-            canonical_entity=entity,
             canonical_path=generated_path,
             existing_note_id=None,
             aliases=(),

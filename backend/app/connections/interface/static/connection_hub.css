@@ -187,17 +187,6 @@ h2 {
   line-height: 1.65;
 }
 
-.connection-state {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  margin: 25px 0;
-  padding: 15px 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-}
-
 .pill {
   flex: 0 0 auto;
   border: 1px solid var(--line);
@@ -227,7 +216,6 @@ h2 {
   font-size: 2rem;
   letter-spacing: 0.1em;
 }
-.device-panel a { color: var(--acid); }
 
 .actions {
   display: flex;

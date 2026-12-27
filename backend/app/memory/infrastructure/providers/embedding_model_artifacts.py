@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import NoReturn
 
 from app.memory.infrastructure.providers.artifact_cache.artifact_contracts import (
     SinkProtocol as EmbeddingModelArtifactSink,
+    cache_error,
 )
 from app.memory.infrastructure.providers.artifact_cache.artifact_session import (
     ArtifactCache,
@@ -14,10 +14,6 @@ from app.memory.infrastructure.providers.artifact_cache.artifact_session import 
 from app.platform.config.memory_config import (
     EmbeddingModelArtifactConfig,
 )
-
-
-class _EmbeddingModelArtifactError(ValueError):
-    """Represent a sanitized, expected artifact-acquisition failure."""
 
 
 def stream_embedding_model_artifacts(
@@ -43,17 +39,8 @@ def stream_embedding_model_artifacts(
             )
 
             return acquire_and_stream(cache, config, sink)
-    except _EmbeddingModelArtifactError:
-        raise
     except OSError, UnicodeError:
-        _artifact_error("cache or remote operation failed")
-
-
-def _artifact_error(reason: str) -> NoReturn:
-    """Raise one stable sanitized artifact failure."""
-    raise _EmbeddingModelArtifactError(
-        f"EMBEDDING_MODEL_ARTIFACT_ERROR: {reason}"
-    ) from None
+        cache_error("cache or remote operation failed")
 
 
 def _resolve_cache_root(
@@ -65,11 +52,11 @@ def _resolve_cache_root(
         selected = config.hf_home
     elif cache_dir is not None:
         if not cache_dir.strip():
-            _artifact_error("cache path is invalid")
+            cache_error("cache path is invalid")
         selected = Path(cache_dir)
     else:
         selected = config.fallback_cache_dir
     try:
         return selected.resolve(strict=False)
     except OSError, RuntimeError, ValueError:
-        _artifact_error("cache path is invalid")
+        cache_error("cache path is invalid")

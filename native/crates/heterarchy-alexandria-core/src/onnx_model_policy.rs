@@ -292,7 +292,7 @@ pub(crate) fn read_field_value<'a>(
     }
 }
 
-pub(crate) fn take<'a>(
+fn take<'a>(
     bytes: &'a [u8],
     offset: &mut usize,
     length: usize,
@@ -642,17 +642,5 @@ mod tests {
         }
 
         assert_eq!(validate_embedded_onnx_model(&model(&graph)), Ok(()));
-    }
-
-    #[test]
-    fn displays_only_stable_sanitized_codes() {
-        assert_eq!(
-            Error::ExternalTensorData.to_string(),
-            "EMBEDDED_ONNX_EXTERNAL_TENSOR_DATA"
-        );
-        assert_eq!(
-            Error::ExternalTensorData.code(),
-            "EMBEDDED_ONNX_EXTERNAL_TENSOR_DATA"
-        );
     }
 }

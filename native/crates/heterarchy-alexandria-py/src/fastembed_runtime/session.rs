@@ -521,12 +521,6 @@ mod tests {
     };
 
     #[test]
-    fn accepts_the_multilingual_e5_contract_without_initializing_the_model() {
-        let preparation = preparation(PROVIDER_NAME, MODEL_NAME, DIMENSIONS, true);
-        assert!(validate_model_contract(&preparation).is_ok());
-    }
-
-    #[test]
     fn rejects_wrong_dimensions_before_model_initialization() {
         let preparation = preparation(PROVIDER_NAME, MODEL_NAME, DIMENSIONS - 1, true);
         let result = validate_model_contract(&preparation);

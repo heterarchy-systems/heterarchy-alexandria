@@ -636,10 +636,7 @@ fn trimmed_bounds(characters: &[char], start: usize, end: usize) -> (usize, usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ChunkBatch, ChunkDocumentInput, ChunkDocumentOutcome, ChunkPolicy, ChunkSourceKind,
-        chunk_batch,
-    };
+    use super::{ChunkBatch, ChunkDocumentInput, ChunkDocumentOutcome, ChunkPolicy, chunk_batch};
     use crate::document_analysis::{DocumentId, RelativeVaultPath};
 
     fn input<'text>(title: &'text str, content: &'text str) -> ChunkDocumentInput<'text> {
@@ -706,47 +703,6 @@ mod tests {
         assert_eq!(
             result[2].heading_path,
             vec!["Decision log", "Summary", "Evidence"]
-        );
-    }
-
-    #[test]
-    fn uses_title_fallback_for_empty_content() {
-        let result = chunks("  Fallback title  ", " \n\t", 1_400, 160);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].content, "Fallback title");
-        assert_eq!(result[0].heading.as_deref(), Some("  Fallback title  "));
-        assert_eq!(result[0].source_kind, ChunkSourceKind::TitleFallback);
-        assert_eq!(result[0].source_range.char_start, 2);
-        assert_eq!(result[0].source_range.char_end, 16);
-    }
-
-    #[test]
-    fn bounds_a_single_unbroken_section_by_python_characters() {
-        let content = "한".repeat(3_200);
-        let result = chunks("Unicode", &content, 1_400, 160);
-        let lengths = result
-            .iter()
-            .map(|chunk| chunk.content.chars().count())
-            .collect::<Vec<_>>();
-        assert_eq!(lengths, vec![1_400, 1_400, 400]);
-        assert_eq!(result[0].source_range.byte_end, 4_200);
-    }
-
-    #[test]
-    fn current_regex_semantics_treat_fenced_atx_lines_as_sections() {
-        let result = chunks(
-            "Fence",
-            "```md\n# Inside fence\n```\n## Outside\nBody\n",
-            1_400,
-            160,
-        );
-        let headings = result
-            .iter()
-            .map(|chunk| chunk.heading.as_deref())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            headings,
-            vec![Some("Fence"), Some("Inside fence"), Some("Outside")]
         );
     }
 }

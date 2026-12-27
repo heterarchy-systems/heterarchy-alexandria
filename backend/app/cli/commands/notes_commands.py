@@ -58,7 +58,6 @@ class NotesCrudCommands:
             AlexandriaNoteType,
             typer.Option(
                 "--alexandria-type",
-                "--type",
                 case_sensitive=True,
                 help="Managed Alexandria note classification.",
             ),
@@ -232,7 +231,6 @@ class NotesCrudCommands:
             AlexandriaNoteType | None,
             typer.Option(
                 "--alexandria-type",
-                "--type",
                 case_sensitive=True,
                 help="Managed note classification for full note writes.",
             ),

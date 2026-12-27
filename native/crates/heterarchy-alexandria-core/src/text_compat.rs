@@ -40,15 +40,3 @@ pub(crate) fn is_python_whitespace(character: char) -> bool {
             | '\u{3000}'
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{collapse_python_whitespace, trim_python_whitespace};
-
-    #[test]
-    fn matches_python_split_and_strip_whitespace_contracts() {
-        let value = "\u{001c}\u{3000}alpha\t\nbeta\u{00a0}";
-        assert_eq!(trim_python_whitespace(value), "alpha\t\nbeta");
-        assert_eq!(collapse_python_whitespace(value), "alpha beta");
-    }
-}

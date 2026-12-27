@@ -64,7 +64,7 @@ def register_local_oauth_approval_route(
             )
         form = await request.form()
         request_id = _form_text(form.get("request_id"))
-        approval_code = _form_text(form.get("pairing_code") or form.get("operator_key"))
+        approval_code = _form_text(form.get("pairing_code"))
         decision = _form_text(form.get("decision"))
         try:
             if decision == "approve":

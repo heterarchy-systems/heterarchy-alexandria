@@ -83,7 +83,6 @@ class NotesMaintenanceCommands:
             str | None,
             typer.Option(
                 "--moves-json",
-                "--json",
                 help="Inline JSON array (or @path) of {'source_path', 'destination_path', 'reason'} moves.",
             ),
         ] = None,
@@ -91,7 +90,6 @@ class NotesMaintenanceCommands:
             str | None,
             typer.Option(
                 "--moves-file",
-                "--json-file",
                 help="File path (or '-' for stdin) containing JSON move specifications.",
             ),
         ] = None,

@@ -19,8 +19,8 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianVaultMoveRequest,
 )
 from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianNote,
     ObsidianReindexResult,
-    ObsidianSearchHit,
     ObsidianVaultMoveApplied,
     ObsidianVaultMoveCandidate,
     ObsidianVaultMovePlan,
@@ -50,7 +50,7 @@ class ObsidianVaultSearchHook(Protocol):
         self,
         query: ObsidianSearchQuery,
         refresh: bool = True,
-    ) -> list[ObsidianSearchHit]:
+    ) -> list[ObsidianNote]:
         """Search indexed notes."""
 
 
