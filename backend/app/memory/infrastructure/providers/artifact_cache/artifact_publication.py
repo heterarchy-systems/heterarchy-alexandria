@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import posixpath
 import stat
-from contextlib import suppress
 
 from app.memory.infrastructure.providers.artifact_cache.artifact_contracts import (
     ASSET_NAMES,
@@ -83,19 +82,16 @@ class ArtifactPublisher:
             cache_error("model blob directory could not be created")
         blob_fd, blob_evidence = blob_directory
         try:
-            for name in ASSET_NAMES:
-                staged = staged_assets.get(name)
-                if staged is None:
-                    continue
-                self._validate_existing_blob(blob_fd, staged)
             for staged in staged_assets.values():
-                with suppress(FileExistsError):
+                try:
+                    # A fresh link is proven to be the file hashed while downloading.
                     staging.link_to_blob(
                         staged.stage_name,
                         blob_fd,
                         staged.blob_name,
                     )
-                self._validate_existing_blob(blob_fd, staged)
+                except FileExistsError:
+                    self._validate_existing_blob(blob_fd, staged)
             os.fsync(blob_fd)
             self._directory.assert_directory_evidence(blob_evidence)
             os.fsync(model_fd)
@@ -178,7 +174,7 @@ class ArtifactPublisher:
         self._directory.assert_model_entry()
 
     def _validate_existing_blob(self, blob_fd: int, staged: StagedAsset) -> None:
-        """Fail before publication if an immutable blob name already conflicts.
+        """Refuse an existing blob whose bytes do not match its immutable name.
 
         Args:
             blob_fd: Borrowed descriptor for the model blob directory.

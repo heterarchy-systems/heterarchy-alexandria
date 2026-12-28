@@ -19,6 +19,7 @@ from app.memory.infrastructure.providers.artifact_cache.artifact_session import 
     ArtifactCache,
 )
 from app.memory.infrastructure.providers.artifact_cache.artifact_staging import (
+    ArtifactStaging,
     staging_directory,
 )
 from app.memory.infrastructure.providers.embedding_model_artifacts import (
@@ -823,6 +824,41 @@ def test_conflicting_cached_blob_is_never_overwritten(
         _capture_stream(None, _settings(cache_root))
 
     assert blob.read_bytes() == original
+
+
+def test_blob_that_appears_at_link_time_is_hashed_before_it_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Only a blob this run linked itself skips the publish-time hash."""
+    cache_root = _cache_root(tmp_path)
+    name = "onnx/model.onnx"
+    rival = bytes(len(ASSET_BYTES[name]))
+    blob = _model_dir(cache_root) / "blobs" / _blob_name(name, ASSET_BYTES[name])
+    real_link = ArtifactStaging.link_to_blob
+
+    def link_after_rival(
+        self: ArtifactStaging, stage_name: str, blob_fd: int, blob_name: str
+    ) -> None:
+        if blob_name == blob.name:
+            blob.write_bytes(rival)
+        real_link(self, stage_name, blob_fd, blob_name)
+
+    monkeypatch.setattr(ArtifactStaging, "link_to_blob", link_after_rival)
+    _install_mock_transport(
+        monkeypatch,
+        lambda request: (
+            httpx.Response(200, request=request, json=_metadata(REVISION))
+            if request.url.path.endswith("/revision/main")
+            else _response_for_model_request(request, revision=REVISION)
+        ),
+    )
+
+    with pytest.raises(ValueError, match="conflicting cached asset identity"):
+        _capture_stream(None, _settings(cache_root))
+
+    assert blob.read_bytes() == rival
+    assert not (_model_dir(cache_root) / "snapshots").exists()
 
 
 def test_failed_download_keeps_ref_and_does_not_publish_staged_files(
