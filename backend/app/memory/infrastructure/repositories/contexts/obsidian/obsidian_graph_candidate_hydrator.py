@@ -25,9 +25,7 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_q
     representative_chunks,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
-    _recall_visibility_conditions,
-    obsidian_scope_recall_clause,
-    recall_note_clause,
+    recall_conditions,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianFileORM,
@@ -63,7 +61,7 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
         by_note = await representative_chunks(
             session=self._session,
             recall_filter=recall_filter,
-            predicate=ObsidianFileORM.note_id.in_(unique_ids),
+            selector=unique_ids,
             limit=len(unique_ids),
         )
         hydrated: list[ContextGraphHydratedCandidate] = []
@@ -107,21 +105,18 @@ class ObsidianGraphCandidateHydrator(IContextGraphCandidateHydrator):
                 "GRAPH_BRIDGE_VISIBILITY_LIMIT_EXCEEDED: "
                 f"max {_MAX_GRAPH_BRIDGE_VISIBILITY_IDS}"
             )
-        scope_filter = recall_filter.scope_identity
         note_statement = (
             select(ObsidianFileORM)
             .options(obsidian_file_metadata_load_only())
             .where(
                 ObsidianFileORM.note_id.in_(unique_ids),
-                *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
-                recall_note_clause(recall_filter),
+                *recall_conditions(recall_filter),
             )
-            .where(obsidian_scope_recall_clause(scope_filter))
         )
         notes = (
             await self._session.scalars(
                 note_statement,
-                scope_filter.sql_parameters(),
+                recall_filter.sql_parameters(),
             )
         ).all()
         visible: set[str] = set()

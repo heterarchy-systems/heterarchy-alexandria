@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from datetime import datetime
+from functools import lru_cache
 from itertools import batched, islice
 from typing import cast
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import ARRAY, REAL, Float, and_, bindparam, cast as sql_cast, select
+from sqlalchemy import ARRAY, REAL, Float, Select, bindparam, cast as sql_cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -27,11 +29,7 @@ from app.memory.domain.entities.context_read_models import (
     ContextRecord,
     ContextSearchMatch,
 )
-from app.memory.domain.event_enum.context_enums import (
-    ContextRecallLifecycleStatus,
-)
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_mapping import (
-    DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES,
     chunk_record_from_obsidian_row,
     context_record_from_obsidian_row,
     matches_context_filters,
@@ -39,20 +37,19 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     obsidian_file_metadata_load_only,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
+    RecallConditions,
     _candidate_limit,
-    _recall_visibility_conditions,
-    obsidian_scope_recall_clause,
-    recall_note_clause,
+    recall_conditions,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
-    build_obsidian_fts_batch_query,
-    build_obsidian_fts_query,
+    variant_fts_statement,
 )
 from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
+    fts_parameters,
     normalized_alias,
 )
 from app.shared.infrastructure.postgres_fts_relevance import (
@@ -63,14 +60,35 @@ from app.shared.types.extra_types import JSONObject, JSONValue
 type RankedObsidianCandidate = tuple[str, str, float]
 
 
-async def representative_chunks(
-    session: AsyncSession,
-    recall_filter: ContextRecallFilter,
-    predicate: ColumnElement[bool],
-    limit: int,
-) -> dict[str, tuple[ObsidianFileORM, ObsidianChunkORM]]:
-    """Read one meaningful chunk per eligible title or graph candidate."""
-    scope = recall_filter.scope_identity
+# SQL shape only. IDs, terms, timestamps and limits are bound by each call.
+_rank_statement = lru_cache(maxsize=16)(variant_fts_statement)
+
+
+@lru_cache(maxsize=16)
+def _hydration_statement(
+    conditions: RecallConditions,
+) -> Select[ObsidianFileORM, ObsidianChunkORM]:
+    return (
+        select(ObsidianFileORM, ObsidianChunkORM)
+        .join(ObsidianChunkORM, ObsidianChunkORM.note_id == ObsidianFileORM.note_id)
+        .options(
+            obsidian_file_metadata_load_only(), obsidian_chunk_metadata_load_only()
+        )
+        .where(
+            ObsidianChunkORM.id.in_(bindparam("chunk_ids", expanding=True)), *conditions
+        )
+    )
+
+
+@lru_cache(maxsize=16)
+def _representative_statement(
+    conditions: RecallConditions, by_title: bool
+) -> Select[ObsidianFileORM, ObsidianChunkORM]:
+    predicate = (
+        ObsidianFileORM.title == bindparam("selector")
+        if by_title
+        else ObsidianFileORM.note_id.in_(bindparam("selector", expanding=True))
+    )
     chunk = ObsidianChunkORM
     first_id = (
         select(chunk.id)
@@ -80,23 +98,80 @@ async def representative_chunks(
         .correlate(ObsidianFileORM)
         .scalar_subquery()
     )
-    statement = (
+    return (
         select(ObsidianFileORM, chunk)
         .join(chunk, chunk.id == first_id)
         .options(
             obsidian_file_metadata_load_only(), obsidian_chunk_metadata_load_only()
         )
-        .where(
-            predicate,
-            *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
-            obsidian_scope_recall_clause(scope),
-            recall_note_clause(recall_filter),
-        )
+        .where(predicate, *conditions)
         .order_by(ObsidianFileORM.note_id)
-        .limit(limit)
+        .limit(bindparam("limit"))
     )
-    rows = await session.execute(statement, scope.sql_parameters())
+
+
+async def representative_chunks(
+    session: AsyncSession,
+    recall_filter: ContextRecallFilter,
+    selector: str | tuple[str, ...],
+    limit: int,
+) -> dict[str, tuple[ObsidianFileORM, ObsidianChunkORM]]:
+    """Read one meaningful chunk per eligible title or tuple of graph IDs."""
+    statement = _representative_statement(
+        recall_conditions(recall_filter), isinstance(selector, str)
+    )
+    rows = await session.execute(
+        statement,
+        {**recall_filter.sql_parameters(), "selector": selector, "limit": limit},
+    )
     return {note.note_id: (note, chunk) for note, chunk in rows}
+
+
+@lru_cache(maxsize=16)
+def _vector_statement(
+    conditions: RecallConditions, dimensions: int, include_candidates: bool
+) -> Select[ObsidianFileORM, ObsidianChunkORM, float]:
+    distance = cast(
+        ColumnElement[float],
+        ObsidianChunkORM.embedding.op("<=>", return_type=Float)(
+            sql_cast(
+                bindparam("query_embedding", type_=ARRAY(REAL, dimensions=1)),
+                Vector(dimensions),
+            )
+        ).label("distance"),
+    )
+    ranked = (
+        select(
+            ObsidianChunkORM.id,
+            ObsidianChunkORM.note_id,
+            distance,
+        )
+        .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
+        .where(
+            ObsidianChunkORM.embedding.is_not(None),
+            ObsidianChunkORM.embedding_fingerprint_key == bindparam("fingerprint_key"),
+            *conditions,
+        )
+        .order_by(distance.asc())
+        .limit(bindparam("limit"))
+        .cte("nearest_chunks")
+        .prefix_with("MATERIALIZED")
+    )
+    # Apply the floor after HNSW's bounded scan. Load only accepted note/chunk pairs.
+    statement = (
+        select(ObsidianFileORM, ObsidianChunkORM, ranked.c.distance)
+        .select_from(ranked)
+        .join(ObsidianChunkORM, ObsidianChunkORM.id == ranked.c.id)
+        .join(ObsidianFileORM, ObsidianFileORM.note_id == ranked.c.note_id)
+        .options(
+            obsidian_file_metadata_load_only(), obsidian_chunk_metadata_load_only()
+        )
+        # PostgreSQL 17 otherwise trusts relaxed HNSW order across the CTE.
+        .order_by(ranked.c.distance + 0)
+    )
+    if not include_candidates:
+        statement = statement.where(ranked.c.distance <= MAX_VECTOR_EVIDENCE_DISTANCE)
+    return statement
 
 
 class ObsidianContextQueryStore:
@@ -114,7 +189,7 @@ class ObsidianContextQueryStore:
             rows = await representative_chunks(
                 session=self._session,
                 recall_filter=recall_filter,
-                predicate=ObsidianFileORM.title == recall.query,
+                selector=recall.query,
                 limit=title_limit,
             )
             matches: list[ContextSearchMatch] = []
@@ -140,75 +215,33 @@ class ObsidianContextQueryStore:
                     )
             return matches
 
-        scope_filter = recall_filter.scope_identity
-        scope_predicate = and_(
-            obsidian_scope_recall_clause(scope_filter),
-            recall_note_clause(recall_filter),
-        )
-        included_statuses = list(
-            ContextRecallLifecycleStatus.obsidian_values(
-                recall_filter.lifecycle_statuses
+        conditions = recall_conditions(recall_filter)
+        remaining = recall.queries or (recall.query,)
+        original = recall.original_query or recall.query
+        while remaining:
+            parameters = fts_parameters(
+                remaining, recall.original_query, _candidate_limit(recall_filter.limit)
             )
-        )
-        excluded_prefixes = list(DEFAULT_EXCLUDED_OBSIDIAN_RECALL_PREFIXES)
-        candidate_limit = _candidate_limit(recall_filter.limit)
-        active_queries = recall.queries or (recall.query,)
-        start_index = 0
-        while start_index < len(active_queries):
-            remaining_queries = active_queries[start_index:]
-            if len(remaining_queries) == 1:
-                matched_query = remaining_queries[0]
-                fts_query = build_obsidian_fts_query(
-                    matched_query,
-                    limit=candidate_limit,
-                    included_statuses=included_statuses,
-                    excluded_path_prefixes=excluded_prefixes,
-                    project=None,
-                    extra_file_predicate=scope_predicate,
-                    original_query_text=recall.original_query,
-                    alexandria_type=None,
-                    excluded_alexandria_types=None,
-                    tags=None,
+            if parameters is None:
+                return []
+            rows = (
+                await self._session.execute(
+                    _rank_statement(conditions, len(remaining) > 1),
+                    {**parameters, **recall_filter.sql_parameters()},
                 )
-                if fts_query is None:
-                    return []
-                parameters = dict(fts_query.parameters)
-                parameters.update(scope_filter.sql_parameters())
-                rows = await self._session.execute(fts_query.statement, parameters)
-                ranked = [(row[0], row[1], row[2]) for row in rows.all()]
-                rel_variant_order = 0
-            else:
-                batch_query = build_obsidian_fts_batch_query(
-                    remaining_queries,
-                    limit=candidate_limit,
-                    included_statuses=included_statuses,
-                    excluded_path_prefixes=excluded_prefixes,
-                    extra_file_predicate=scope_predicate,
-                    original_query_text=recall.original_query,
-                )
-                if batch_query is None:
-                    return []
-                parameters = dict(batch_query.parameters)
-                parameters.update(scope_filter.sql_parameters())
-                batch_rows = (
-                    await self._session.execute(batch_query.statement, parameters)
-                ).all()
-                if not batch_rows:
-                    return []
-                rel_variant_order = batch_rows[0][3]
-                matched_query = remaining_queries[rel_variant_order]
-                ranked = [(row[0], row[1], row[2]) for row in batch_rows]
+            ).all()
+            if not rows:
+                return []
+            variant = rows[0][3]
             matches = await self._hydrate_fts_matches(
-                ranked=ranked,
+                ranked=[(row[0], row[1], row[2]) for row in rows],
                 recall_filter=recall_filter,
-                provenance_query=recall.original_query or recall.query,
-                partial_fts=is_partial_fts_query(
-                    recall.original_query or recall.query, matched_query
-                ),
+                provenance_query=original,
+                partial_fts=is_partial_fts_query(original, remaining[variant]),
             )
             if matches:
                 return matches
-            start_index += rel_variant_order + 1
+            remaining = remaining[variant + 1 :]
         return []
 
     async def search_vector(
@@ -216,38 +249,8 @@ class ObsidianContextQueryStore:
     ) -> list[ContextSearchMatch]:
         """Search indexed Obsidian note chunks through pgvector."""
         recall_filter = recall.recall_filter
-        scope_filter = recall_filter.scope_identity
-        distance = cast(
-            ColumnElement[float],
-            ObsidianChunkORM.embedding.op("<=>", return_type=Float)(
-                sql_cast(
-                    bindparam("query_embedding", type_=ARRAY(REAL, dimensions=1)),
-                    Vector(recall.dimensions),
-                )
-            ).label("distance"),
-        )
-        ranked = (
-            select(
-                ObsidianChunkORM.id,
-                ObsidianChunkORM.note_id,
-                distance,
-            )
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .where(
-                ObsidianChunkORM.embedding.is_not(None),
-                ObsidianChunkORM.embedding_fingerprint_key
-                == bindparam("fingerprint_key"),
-                *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
-                recall_note_clause(recall_filter),
-                obsidian_scope_recall_clause(scope_filter),
-            )
-            .order_by(distance.asc())
-            .limit(bindparam("limit"))
-            .cte("nearest_chunks")
-            .prefix_with("MATERIALIZED")
-        )
-        parameters: dict[str, str | int | tuple[float, ...]] = {
-            **scope_filter.sql_parameters(),
+        parameters: dict[str, str | int | datetime | tuple[float, ...]] = {
+            **recall_filter.sql_parameters(),
             "query_embedding": recall.query_embedding,
             "fingerprint_key": recall.fingerprint_key,
             # The Rust lane budget already accounts for vector over-fetch except for kind.
@@ -255,22 +258,11 @@ class ObsidianContextQueryStore:
             if recall_filter.kind is None
             else _candidate_limit(recall_filter.limit),
         }
-        # Apply the floor after HNSW's bounded scan. Load only accepted note/chunk pairs.
-        statement = (
-            select(ObsidianFileORM, ObsidianChunkORM, ranked.c.distance)
-            .select_from(ranked)
-            .join(ObsidianChunkORM, ObsidianChunkORM.id == ranked.c.id)
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ranked.c.note_id)
-            .options(
-                obsidian_file_metadata_load_only(), obsidian_chunk_metadata_load_only()
-            )
-            # PostgreSQL 17 otherwise trusts relaxed HNSW order across the CTE.
-            .order_by(ranked.c.distance + 0)
+        statement = _vector_statement(
+            recall_conditions(recall_filter),
+            recall.dimensions,
+            recall_filter.include_vector_candidates,
         )
-        if not recall_filter.include_vector_candidates:
-            statement = statement.where(
-                ranked.c.distance <= MAX_VECTOR_EVIDENCE_DISTANCE
-            )
         rows = await self._session.execute(statement, parameters)
         matches = _matches(rows=rows, recall_filter=recall_filter, contexts={})
         return list(islice(matches, recall_filter.limit))
@@ -285,26 +277,12 @@ class ObsidianContextQueryStore:
         """Fetch each bounded batch in one snapshot, retaining its original lane order."""
         matches: list[ContextSearchMatch] = []
         contexts: dict[str, ContextRecord] = {}
-        scope = recall_filter.scope_identity
+        statement = _hydration_statement(recall_conditions(recall_filter))
+        params = recall_filter.sql_parameters()
         for batch in batched(ranked, recall_filter.limit, strict=False):
-            statement = (
-                select(ObsidianFileORM, ObsidianChunkORM)
-                .join(
-                    ObsidianChunkORM,
-                    ObsidianChunkORM.note_id == ObsidianFileORM.note_id,
-                )
-                .options(
-                    obsidian_file_metadata_load_only(),
-                    obsidian_chunk_metadata_load_only(),
-                )
-                .where(
-                    ObsidianChunkORM.id.in_([chunk_id for chunk_id, _, _ in batch]),
-                    *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
-                    obsidian_scope_recall_clause(scope),
-                    recall_note_clause(recall_filter),
-                )
+            rows = await self._session.execute(
+                statement, {**params, "chunk_ids": [row[0] for row in batch]}
             )
-            rows = await self._session.execute(statement, scope.sql_parameters())
             by_chunk = {chunk.id: (note, chunk) for note, chunk in rows}
             ordered = (
                 (pair[0], pair[1], raw_score)

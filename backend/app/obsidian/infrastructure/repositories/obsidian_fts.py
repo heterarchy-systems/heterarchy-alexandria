@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from types import MappingProxyType
+from collections.abc import Sequence
 
 from sqlalchemy import (
+    ARRAY,
     CTE,
     Integer,
     Select,
+    Text,
     bindparam,
     case,
-    cast as sql_cast,
     func,
     literal_column,
     or_,
@@ -22,17 +21,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
-    ObsidianFtsParameter,
-    build_file_conditions,
     exact_alias_match,
-    normalized_alias,
-    normalized_tsquery_text,
 )
 
 EXACT_TITLE_FTS_RANK_BOOST = 1.0
@@ -42,64 +36,11 @@ type ObsidianFtsStatement = Select[str, str, float]
 type ObsidianFtsBatchStatement = Select[str, str, float, int]
 
 
-@dataclass(slots=True)
-class ObsidianFtsQuery[Statement: ObsidianFtsStatement | ObsidianFtsBatchStatement]:
-    """SQL statement and parameters for one Obsidian PostgreSQL FTS query."""
-
-    statement: Statement
-    parameters: Mapping[str, ObsidianFtsParameter]
-
-    def __post_init__(self) -> None:
-        """Freeze SQL bind parameters after query construction."""
-        self.parameters = MappingProxyType(dict(self.parameters))
-
-
-def build_obsidian_fts_query(
-    query_text: str,
-    limit: int,
-    alexandria_type: AlexandriaNoteType | None,
-    excluded_alexandria_types: Sequence[AlexandriaNoteType] | None,
-    included_statuses: list[str] | None,
-    excluded_path_prefixes: list[str] | None,
-    project: str | None,
-    tags: Sequence[str] | None,
-    *,
-    extra_file_predicate: ColumnElement[bool] | None,
-    original_query_text: str | None,
-) -> ObsidianFtsQuery[ObsidianFtsStatement] | None:
-    """Build a bound PostgreSQL full-text query from validated search input.
-
-    Args:
-        extra_file_predicate: Optional additional filter over ``obsidian_files``
-            pushed into candidate selection and note scoring.
-        original_query_text: Optional unreduced user query text used for exact
-            title and alias boost matching instead of a reduced query variant.
-
-    Returns:
-        Bound PostgreSQL FTS query, or None when no searchable tokens remain.
-    """
-    normalized = normalized_tsquery_text(query_text)
-    if normalized is None:
-        return None
+def single_fts_statement(
+    file_conditions: Sequence[ColumnElement[bool]],
+) -> ObsidianFtsStatement:
+    """Rank a single tsquery under the caller's file policy."""
     query = func.to_tsquery(literal_column("'simple'"), bindparam("query"))
-    exact_text = original_query_text if original_query_text is not None else query_text
-    parameters: dict[str, ObsidianFtsParameter] = {
-        "query": normalized,
-        "exact_title": exact_text.strip().lower(),
-        "exact_alias": normalized_alias(exact_text),
-        "limit": limit,
-        "indexed_status": "indexed",
-    }
-    file_conditions = build_file_conditions(
-        parameters,
-        alexandria_type,
-        excluded_alexandria_types,
-        included_statuses,
-        excluded_path_prefixes,
-        project,
-        tags,
-        extra_file_predicate,
-    )
     alias_notes = _alias_notes_cte(file_conditions)
     # Gate and score each distinct note once, even when many chunks match.
     chunk = ObsidianChunkORM
@@ -130,69 +71,19 @@ def build_obsidian_fts_query(
         .cte("obsidian_fts_note_scores")
         .prefix_with("MATERIALIZED")
     )
-    return ObsidianFtsQuery(
-        statement=_ranked_chunks(note_scores, chunk_matches), parameters=parameters
-    )
+    return _ranked_chunks(note_scores, chunk_matches)
 
 
-def build_obsidian_fts_batch_query(
-    query_texts: Sequence[str],
-    limit: int,
-    included_statuses: list[str],
-    excluded_path_prefixes: list[str],
-    extra_file_predicate: ColumnElement[bool],
-    original_query_text: str | None,
-) -> ObsidianFtsQuery[ObsidianFtsBatchStatement] | None:
-    """Build a single parameterized PostgreSQL FTS query over ordered variants.
-
-    Args:
-        extra_file_predicate: Additional filter over ``obsidian_files``.
-
-    Returns:
-        Bound multi-variant PostgreSQL FTS query, or None when no tokens remain.
-    """
-    deduped: list[tuple[int, str]] = []
-    seen: set[str] = set()
-    for order, raw_variant in enumerate(query_texts):
-        normalized = normalized_tsquery_text(raw_variant)
-        if normalized is not None and normalized not in seen:
-            seen.add(normalized)
-            deduped.append((order, normalized))
-    if not deduped:
-        return None
-    exact_text = (
-        original_query_text
-        if original_query_text is not None
-        else query_texts[deduped[0][0]]
-    )
-    # A & B already covers A & B & C in the OR prefilter. Keep every original
-    # variant for first-match selection and ranking.
-    groups = {frozenset(tsq.split(" & ")): tsq for _, tsq in deduped}
-    parameters: dict[str, ObsidianFtsParameter] = {
-        "combined_query": " | ".join(
-            f"({tsq})"
-            for terms, tsq in groups.items()
-            if not any(other < terms for other in groups)
-        ),
-        "exact_title": exact_text.strip().lower(),
-        "exact_alias": normalized_alias(exact_text),
-        "limit": limit,
-        "indexed_status": "indexed",
-    }
-    file_conditions = build_file_conditions(
-        parameters,
-        alexandria_type=None,
-        excluded_alexandria_types=None,
-        included_statuses=included_statuses,
-        excluded_path_prefixes=excluded_path_prefixes,
-        project=None,
-        tags=None,
-        extra_file_predicate=extra_file_predicate,
-    )
+def variant_fts_statement(
+    file_conditions: Sequence[ColumnElement[bool]], multiple: bool
+) -> ObsidianFtsBatchStatement:
+    """Choose the first successful lexical variant before ranking candidates."""
+    if not multiple:
+        return single_fts_statement(file_conditions).add_columns(literal_column("0"))
     combined_tsq = func.to_tsquery(
         literal_column("'simple'"), bindparam("combined_query")
     )
-    fts_variants = _variants_cte(deduped, parameters)
+    fts_variants = _variants_cte()
     alias_notes = _alias_notes_cte(file_conditions)
     prefiltered_chunks = _prefiltered_chunks_cte(combined_tsq, file_conditions)
     prefiltered_files = _prefiltered_files_cte(combined_tsq, file_conditions)
@@ -242,10 +133,7 @@ def build_obsidian_fts_batch_query(
         .prefix_with("MATERIALIZED")
     )
     ranked = _ranked_chunks(note_scores, chunk_matches)
-    return ObsidianFtsQuery(
-        statement=ranked.add_columns(select(winning.c.variant_order).scalar_subquery()),
-        parameters=parameters,
-    )
+    return ranked.add_columns(select(winning.c.variant_order).scalar_subquery())
 
 
 def _alias_notes_cte(file_conditions: Sequence[ColumnElement[bool]]) -> CTE:
@@ -258,28 +146,26 @@ def _alias_notes_cte(file_conditions: Sequence[ColumnElement[bool]]) -> CTE:
     )
 
 
-def _variants_cte(
-    deduped: Sequence[tuple[int, str]],
-    parameters: dict[str, ObsidianFtsParameter],
-) -> CTE:
-    """Build the materialized CTE of bound `(variant_order, ts_query)` rows."""
-    config = literal_column("'simple'")
-    rows = []
-    for idx, (variant_order, normalized_tsquery) in enumerate(deduped):
-        parameters[f"variant_order_{idx}"] = variant_order
-        parameters[f"variant_query_{idx}"] = normalized_tsquery
-        rows.append(
-            select(
-                sql_cast(bindparam(f"variant_order_{idx}"), Integer).label(
-                    "variant_order"
-                ),
-                func.to_tsquery(config, bindparam(f"variant_query_{idx}")).label(
-                    "ts_query"
-                ),
-            )
+def _variants_cte() -> CTE:
+    """Zip original positions and normalized queries without changing SQL per batch size."""
+    rows = (
+        func.unnest(
+            bindparam("variant_orders", type_=ARRAY(Integer, dimensions=1)),
+            bindparam("variant_queries", type_=ARRAY(Text, dimensions=1)),
         )
-    stmt = rows[0] if len(rows) == 1 else union_all(*rows)
-    return stmt.cte("obsidian_fts_variants").prefix_with("MATERIALIZED")
+        .table_valued("variant_order", "needle")
+        .render_derived()
+    )
+    return (
+        select(
+            rows.c.variant_order,
+            func.to_tsquery(literal_column("'simple'"), rows.c.needle).label(
+                "ts_query"
+            ),
+        )
+        .cte("obsidian_fts_variants")
+        .prefix_with("MATERIALIZED")
+    )
 
 
 def _prefiltered_chunks_cte(
