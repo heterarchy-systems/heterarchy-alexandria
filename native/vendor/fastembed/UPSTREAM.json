@@ -25,7 +25,7 @@
     "src/output/output_precedence.rs": "86e7f20ffaaa5d728b3912809b25935c7d983a61bc685b292fd6f21f76a26696",
     "src/pooling.rs": "21438da1a06f4e2d7fd9fb6656b35e9118f5ede66527b2a2ef2ee74bedbf68bd",
     "src/text_embedding/impl.rs": "543a9591661f57722129898f062c7c0e6de338099ae744c0ce68453a1cb9d6bf",
-    "src/text_embedding/init.rs": "64bbe6a96db9ec6e0ff9660a9ab00458f6ada78e1290a65f0ea118280f14ff20",
+    "src/text_embedding/init.rs": "f8988500b05efaf004cfe812bec07ccbce5042191476414323a0683d3441fe4a",
     "src/text_embedding/mod.rs": "8e339b5db18c8e43db8331b1435b4218f373bc300006f017b207546ac9ed829d",
     "src/text_embedding/output.rs": "f5f77dd3fc7a0460e3b6f8030eda0b13fb49c3618d4759490f5d0e2744451d55"
   },
@@ -69,7 +69,7 @@
     {
       "file": "src/text_embedding/init.rs",
       "original_sha256": "cc2dbc3f77f986f32adebc399db636f6eb55e523fe05893ff593f7fc4ad360cc",
-      "patched_sha256": "64bbe6a96db9ec6e0ff9660a9ab00458f6ada78e1290a65f0ea118280f14ff20"
+      "patched_sha256": "f8988500b05efaf004cfe812bec07ccbce5042191476414323a0683d3441fe4a"
     }
   ]
 }

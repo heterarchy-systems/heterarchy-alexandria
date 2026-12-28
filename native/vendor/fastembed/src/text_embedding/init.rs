@@ -108,29 +108,29 @@ impl OwnedFloatTensorInitializer {
         }
 
         // Keep one weak slot for the largest table. No live session means no pinned weights.
-        static LARGEST: Mutex<Weak<DynValue>> = Mutex::new(Weak::new());
+        static LARGEST: Mutex<(usize, Weak<DynValue>)> = Mutex::new((0, Weak::new()));
         let mut slot = LARGEST
             .lock()
             .map_err(|_| anyhow!("initializer lock poisoned"))?;
-        if let Some(value) = slot.upgrade() {
-            let (shape, elements) = value.try_extract_tensor::<f32>()?;
-            if cfg!(target_endian = "little")
-                && shape.iter().eq(dimensions.iter())
-                && elements.as_bytes() == raw_data
-            {
-                return Ok(Self {
-                    name: name.to_owned(),
-                    dimensions: dimensions.to_vec(),
-                    value,
-                });
-            }
-            if elements.len() > element_count {
-                drop(slot);
-                return Self::allocate(name, dimensions, raw_data, element_count);
+        // Unrelated allocations must not pin another session's weights.
+        if slot.0 > element_count && slot.1.strong_count() != 0 {
+            drop(slot);
+            return Self::allocate(name, dimensions, raw_data, element_count);
+        }
+        if slot.0 == element_count && cfg!(target_endian = "little") {
+            if let Some(value) = slot.1.upgrade() {
+                let (shape, elements) = value.try_extract_tensor::<f32>()?;
+                if shape.iter().eq(dimensions.iter()) && elements.as_bytes() == raw_data {
+                    return Ok(Self {
+                        name: name.to_owned(),
+                        dimensions: dimensions.to_vec(),
+                        value,
+                    });
+                }
             }
         }
         let tensor = Self::allocate(name, dimensions, raw_data, element_count)?;
-        *slot = Arc::downgrade(&tensor.value);
+        *slot = (element_count, Arc::downgrade(&tensor.value));
         Ok(tensor)
     }
 
