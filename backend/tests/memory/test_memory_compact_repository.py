@@ -119,14 +119,23 @@ def test_note_store_caches_parsed_compacts_by_mtime_ns_and_size(
     assert {item.id for item in initial} == {"compact-1", "compact-2"}
     assert len(parsed_paths) == 2
 
-    # Warm read_all, get, and _paths_for_compact_id perform zero file parses.
+    # A warm lookup reads the cached object without reparsing.
     parsed_paths.clear()
     assert len(store.read_all()) == 2
     fetched = store.get("compact-2")
     assert fetched is not None and fetched.id == "compact-2"
     assert store.get("missing-compact") is None
-    assert store._paths_for_compact_id("compact-1") == [first_path]
     assert parsed_paths == []
+
+    # Sync clients may preserve both length and mtime during atomic replacement.
+    info = first_path.stat()
+    replacement = first_path.with_suffix(".new")
+    replacement.write_bytes(first_path.read_bytes().replace(b"Initial", b"Revised"))
+    os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+    replacement.replace(first_path)
+    changed = store.get("compact-1")
+    assert changed is not None and changed.markdown_body == "Revised compact body."
+    parsed_paths.clear()
 
     # In-process store.write refreshes the cache entry for the written file only.
     updated_first = _make_compact(
@@ -166,11 +175,10 @@ def test_note_store_caches_parsed_compacts_by_mtime_ns_and_size(
     parsed_paths.clear()
     store.delete("compact-1")
     assert store.get("compact-1") is None
-    assert first_path not in store._cache
+    assert not first_path.exists()
 
     second_path.unlink()
     assert store.read_all() == []
-    assert store._cache == {}
     assert parsed_paths == []
 
 
@@ -182,7 +190,7 @@ def test_note_store_keeps_the_old_note_when_the_new_one_cannot_be_synced(
         vault_path=tmp_path / "vault", relative_dir=_NOTES_DIR
     )
     store.write(_make_compact("compact-1"))
-    path = store._paths_for_compact_id("compact-1")[0]
+    (path,) = (tmp_path / "vault").rglob("compact-1.md")
 
     def fail_sync(descriptor: int) -> None:
         raise OSError("synthetic fsync failure")

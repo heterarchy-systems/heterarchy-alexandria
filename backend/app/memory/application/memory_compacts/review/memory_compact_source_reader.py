@@ -37,15 +37,8 @@ async def read_current_source_observations(
         try:
             observation = await source_reader(source_ref)
         except Exception as exc:
-            observation = MemoryCompactSourceObservation(
-                source_id=source_ref.source_id,
-                detail_path=source_ref.detail_path,
-                available=False,
-                unavailable_reason=type(exc).__name__,
-                current_source_hash=None,
-                source_revision=None,
-                source_scope=None,
-                source_visibility=None,
+            observation = MemoryCompactSourceObservation.unavailable(
+                source_ref, type(exc).__name__
             )
         if observation.source_id != source_ref.source_id:
             raise ValueError(

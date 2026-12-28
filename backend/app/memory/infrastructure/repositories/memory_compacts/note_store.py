@@ -24,7 +24,8 @@ from app.obsidian.infrastructure.markdown.atomic_markdown_write import (
     atomic_write_markdown,
 )
 
-type CachedCompactEntry = tuple[int, int, MemoryCompact | None]
+type FileStamp = tuple[int, int, int, int, int]
+type CachedCompactEntry = tuple[FileStamp, MemoryCompact | None]
 
 
 class MemoryCompactNoteStore:
@@ -60,29 +61,32 @@ class MemoryCompactNoteStore:
             ValueError: When the compact identifier cannot be used as a safe note filename.
         """
         with self._lock:
-            existing_paths = self._paths_for_compact_id(compact.id)
             path = self._compact_path(compact.id, created_at=compact.created_at)
             if path is None:
                 raise ValueError("Memory Compact id cannot be used as a note filename")
+            self._refresh_indexes()
             atomic_write_markdown(path=path, content=serialize_compact(compact))
-            parsed = read_compact_file(path)
-            try:
-                file_stat = path.stat()
-            except OSError:
-                self._cache.pop(path, None)
-            else:
-                self._cache[path] = (file_stat.st_mtime_ns, file_stat.st_size, parsed)
-            for existing_path in existing_paths:
-                if existing_path != path:
-                    if existing_path.exists():
-                        existing_path.unlink()
-                    self._cache.pop(existing_path, None)
+            _refresh_entry(path, self._cache)
+            current = self._cache.get(path)
+            if (
+                current is not None
+                and current[1] is not None
+                and current[1].id == compact.id
+            ):
+                for old in self._paths_by_id.get(compact.id, ()):
+                    if old != path:
+                        if old.exists():
+                            old.unlink()
+                        self._cache.pop(old, None)
             self._by_id, self._paths_by_id = _rebuild_indexes(self._cache)
 
     def delete(self, compact_id: str) -> None:
         """Delete one Memory Compact note by stable id and evict cached entries."""
+        if not is_safe_note_id(compact_id):
+            return
         with self._lock:
-            matching_paths = self._paths_for_compact_id(compact_id)
+            self._refresh_indexes()
+            matching_paths = self._paths_by_id.get(compact_id, ())
             if not matching_paths:
                 return
             for path in matching_paths:
@@ -92,25 +96,20 @@ class MemoryCompactNoteStore:
             self._by_id, self._paths_by_id = _rebuild_indexes(self._cache)
 
     def _refresh_indexes(self) -> None:
-        self._by_id, self._paths_by_id = _sync_store_cache(
-            self._base_dir,
-            self._cache,
-            self._by_id,
-            self._paths_by_id,
-        )
-
-    def _paths_for_compact_id(self, compact_id: str) -> list[Path]:
-        """Find all note files matching a given Memory Compact identifier."""
-        if not is_safe_note_id(compact_id) or not self._base_dir.exists():
-            return []
-        with self._lock:
-            self._refresh_indexes()
-            return list(self._paths_by_id.get(compact_id, ()))
+        unseen = set(self._cache)
+        dirty = False
+        for path in self._base_dir.rglob(f"*{NOTE_SUFFIX}"):
+            unseen.discard(path)
+            dirty |= _refresh_entry(path, self._cache)
+        for path in unseen:
+            del self._cache[path]
+        if dirty or unseen:
+            self._by_id, self._paths_by_id = _rebuild_indexes(self._cache)
 
     def _compact_path(
         self,
         compact_id: str,
-        created_at: datetime | None,
+        created_at: datetime,
     ) -> Path | None:
         """Resolve the canonical note path for a Memory Compact identifier and creation date.
 
@@ -119,74 +118,33 @@ class MemoryCompactNoteStore:
         """
         if not is_safe_note_id(compact_id):
             return None
-        directory = self._base_dir
-        if created_at is not None:
-            directory = directory / f"{created_at.year:04d}" / f"{created_at.month:02d}"
+        directory = (
+            self._base_dir / f"{created_at.year:04d}" / f"{created_at.month:02d}"
+        )
         return directory / f"{compact_id}{NOTE_SUFFIX}"
 
 
-def _sync_store_cache(
-    base_dir: Path,
-    cache: dict[Path, CachedCompactEntry],
-    current_by_id: dict[str, MemoryCompact],
-    current_paths_by_id: dict[str, tuple[Path, ...]],
-) -> tuple[dict[str, MemoryCompact], dict[str, tuple[Path, ...]]]:
-    """Synchronize path-keyed stat metadata and re-parse only changed Markdown files.
+def _file_stamp(path: Path) -> FileStamp:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size
 
-    Args:
-        cache: Mutable path-to-stat-and-entity dictionary protected by caller lock.
-        current_by_id: Previously built ``compact_id -> MemoryCompact`` index.
-        current_paths_by_id: Previously built ``compact_id -> paths`` index.
 
-    Returns:
-        Updated ``(by_id, paths_by_id)`` indexes when changed, or existing indexes.
-    """
-    paths = _note_paths(base_dir)
-    if not paths:
-        if not cache:
-            return current_by_id, current_paths_by_id
-        cache.clear()
-        return {}, {}
-
-    seen: set[Path] = set()
-    dirty = False
-    for path in paths:
-        try:
-            before_stat = path.stat()
-        except OSError:
-            if cache.pop(path, None) is not None:
-                dirty = True
-            continue
-        seen.add(path)
-        mtime_ns = before_stat.st_mtime_ns
-        size = before_stat.st_size
-        cached = cache.get(path)
-        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
-            continue
-        compact = read_compact_file(path)
-        try:
-            after_stat = path.stat()
-        except OSError:
-            cache.pop(path, None)
-            dirty = True
-            continue
-        if after_stat.st_mtime_ns == mtime_ns and after_stat.st_size == size:
-            cache[path] = (mtime_ns, size, compact)
-        else:
-            retry_compact = read_compact_file(path)
-            cache[path] = (after_stat.st_mtime_ns, after_stat.st_size, retry_compact)
-        dirty = True
-
-    if len(cache) != len(seen):
-        stale_paths = [cached_path for cached_path in cache if cached_path not in seen]
-        for stale_path in stale_paths:
-            cache.pop(stale_path, None)
-        if stale_paths:
-            dirty = True
-
-    if not dirty:
-        return current_by_id, current_paths_by_id
-    return _rebuild_indexes(cache)
+def _refresh_entry(path: Path, cache: dict[Path, CachedCompactEntry]) -> bool:
+    """Cache only a stable read. A second racing edit defers this path until the next scan."""
+    try:
+        stamp = _file_stamp(path)
+        if (entry := cache.get(path)) is not None and entry[0] == stamp:
+            return False
+        for _ in range(2):
+            compact = read_compact_file(path)
+            after = _file_stamp(path)
+            if stamp == after:
+                cache[path] = (stamp, compact)
+                return True
+            stamp = after
+    except OSError:
+        return cache.pop(path, None) is not None
+    return cache.pop(path, None) is not None
 
 
 def _rebuild_indexes(
@@ -200,7 +158,7 @@ def _rebuild_indexes(
     compacts_by_id: dict[str, MemoryCompact] = {}
     paths_accum: dict[str, list[Path]] = {}
     for path in sorted(cache):
-        _, _, compact = cache[path]
+        _, compact = cache[path]
         if is_safe_note_id(path.stem):
             paths_accum.setdefault(path.stem, []).append(path)
         if compact is None:
@@ -212,13 +170,6 @@ def _rebuild_indexes(
             compacts_by_id[compact.id] = compact
     paths_by_id = {key: tuple(items) for key, items in paths_accum.items()}
     return compacts_by_id, paths_by_id
-
-
-def _note_paths(base_dir: Path) -> list[Path]:
-    """List all Markdown note paths under the configured Memory Compact directory."""
-    if not base_dir.exists():
-        return []
-    return sorted(base_dir.rglob(f"*{NOTE_SUFFIX}"))
 
 
 def _compact_sort_key(compact: MemoryCompact) -> tuple[datetime, datetime]:
