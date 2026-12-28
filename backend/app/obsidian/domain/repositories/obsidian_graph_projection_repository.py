@@ -63,10 +63,6 @@ class IObsidianGraphProjectionReader(ABC):
     ) -> tuple[ObsidianGraphContextEvidence, ...]:
         """Return active-run edges limited to the recalled context ids."""
 
-    async def snapshot(self) -> ObsidianGraphProjection:
-        """Return the active projection for graph consumers."""
-        return (await self.state()).projection
-
     @abstractmethod
     async def neighborhood_snapshot(
         self,

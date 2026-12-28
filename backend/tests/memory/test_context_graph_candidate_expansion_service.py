@@ -93,12 +93,7 @@ def _projection() -> ObsidianGraphProjection:
 class _ProjectionSource:
     def __init__(self, projection: ObsidianGraphProjection) -> None:
         self.projection = projection
-        self.calls = 0
         self.neighborhood_calls: list[tuple[tuple[str, ...], int, tuple[str, ...]]] = []
-
-    async def snapshot(self) -> ObsidianGraphProjection:
-        self.calls += 1
-        return self.projection
 
     async def neighborhood_snapshot(
         self,
@@ -106,7 +101,6 @@ class _ProjectionSource:
         max_depth: int,
         extra_note_ids: tuple[str, ...] = (),
     ) -> ObsidianGraphProjection:
-        self.calls += 1
         self.neighborhood_calls.append((seed_note_ids, max_depth, extra_note_ids))
         return self.projection
 
@@ -237,7 +231,8 @@ def test_expansion_uses_measured_profile_and_reranks_bounded_union() -> None:
         2,
     )
 
-    assert projection_source.calls == 1
+    primary = ("primary-a", "primary-b")
+    assert projection_source.neighborhood_calls == [(primary, 2, primary)]
     assert len(selector.calls) == 1
     requests, primary_ids, query, max_candidates, min_shared = selector.calls[0]
     assert primary_ids == ("primary-a", "primary-b")
