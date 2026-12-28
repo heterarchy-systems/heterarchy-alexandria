@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
-from time import perf_counter
 
 import anyio
 import pytest
@@ -35,8 +33,6 @@ from app.obsidian.domain.contracts.obsidian_graph_issue_contracts import (
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphProjection,
     ObsidianGraphProjectionIssueCount,
-    ObsidianGraphProjectionState,
-    ObsidianGraphRelatedNote,
 )
 from app.obsidian.domain.contracts.obsidian_relation_contracts import (
     ObsidianRelateRequest,
@@ -63,9 +59,6 @@ from app.obsidian.infrastructure.graph.postgresql_obsidian_graph_projection_repo
 from app.obsidian.infrastructure.graph.sqlalchemy_obsidian_graph_projection_source import (
     SqlAlchemyObsidianGraphProjectionSource,
 )
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
 from app.obsidian.infrastructure.obsidian_vault_config_store import (
     ObsidianVaultConfigStore,
 )
@@ -86,12 +79,6 @@ from app.shared.exceptions.obsidian_relation_exceptions import (
     ObsidianRelateTargetNotFoundError,
 )
 from app.shared.infrastructure.database import Database
-
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
-
-
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"]
 
 
 class _FailingActivationGraphRepository(FakeObsidianGraphProjectionRepository):
@@ -219,37 +206,13 @@ async def _seed_hierarchy(obsidian: ObsidianRuntime) -> tuple[str, ...]:
     return (source_id, target_id, *package_ids)
 
 
-async def _timed_relate(
-    service: ObsidianRelateService,
-    request: ObsidianRelateRequest,
-    latencies_ms: list[float],
-) -> ObsidianRelateResult:
-    """Record one end-to-end relation latency for the bounded fixture."""
-    started = perf_counter()
-    result = await service.relate(request)
-    latencies_ms.append((perf_counter() - started) * 1000.0)
-    return result
-
-
 def test_relate_replays_and_converges_harness_hierarchy_through_production_graph(
     tmp_path: Path,
 ) -> None:
     """One relation must converge through canonical source and native graph reads."""
 
-    async def scenario() -> tuple[
-        ObsidianRelateResult,
-        ObsidianRelateResult,
-        tuple[ObsidianRelateResult, ...],
-        ObsidianNote,
-        ObsidianGraphProjectionState,
-        tuple[
-            tuple[ObsidianGraphRelatedNote, ...],
-            tuple[ObsidianGraphRelatedNote, ...],
-        ],
-        tuple[float, ...],
-        float,
-    ]:
-        database = Database(database_url=_database_url())
+    async def scenario() -> None:
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             graph_repositories = create_postgresql_obsidian_graph_projection_repositories(
@@ -274,27 +237,21 @@ def test_relate_replays_and_converges_harness_hierarchy_through_production_graph
                     await obsidian.notes.reader.read_note(source_id)
                 ).content_hash,
             )
-            edge_latencies_ms: list[float] = []
-            started = perf_counter()
             first = await relate.relate(request)
-            edge_latencies_ms.append((perf_counter() - started) * 1000.0)
-            child_results: list[ObsidianRelateResult] = [
-                await _timed_relate(
-                    relate,
+            for package_id in package_ids:
+                child = await relate.relate(
                     ObsidianRelateRequest(
                         source_note_id=target_id,
                         target_note_id=package_id,
                         relation=ObsidianRelationType.CONTAINS,
                         idempotency_key=f"engineering-harness:{package_id}",
                         expected_source_hash=None,
-                    ),
-                    edge_latencies_ms,
+                    )
                 )
-                for package_id in package_ids
-            ]
-            replay_started = perf_counter()
+                assert (
+                    child.completion_status is ObsidianRelateCompletionStatus.COMPLETED
+                )
             replay = await relate.relate(request)
-            replay_latency_ms = (perf_counter() - replay_started) * 1000.0
             source = await obsidian.notes.reader.read_note(source_id)
             state = await graph_repositories.reader.state()
             outgoing = await graph_repositories.reader.related_notes(
@@ -305,116 +262,35 @@ def test_relate_replays_and_converges_harness_hierarchy_through_production_graph
                 note_id=target_id,
                 limit=10,
             )
+            assert first.completion_status is ObsidianRelateCompletionStatus.COMPLETED
+            assert first.operation is ObsidianWriteOperation.UPDATED
+            assert first.source_link_verified and first.target_backlink_verified
+            assert first.related_notes_verified and first.graph_edge_id
+            assert replay.completion_status is ObsidianRelateCompletionStatus.REPLAYED
+            assert replay.replayed
+            contains = source.frontmatter["contains"]
+            assert isinstance(contains, list) and len(contains) == 1
+            assert target_id in str(contains[0])
+            assert "[[Alexandria/Indexes/Engineering Harness]]" in source.body
+            assert [item.note_id for item in outgoing] == [target_id]
+            assert {item.note_id for item in incoming} == {source_id, *package_ids}
+            edges = {
+                (edge.source_note_id, edge.target_note_id, edge.relation)
+                for edge in state.projection.edges
+            }
+            assert (source_id, target_id, ObsidianRelationType.CONTAINS) in edges
+            for relation in (
+                ObsidianRelationType.CONTAINS,
+                ObsidianRelationType.WIKILINK,
+            ):
+                assert {
+                    b for a, b, r in edges if a == target_id and r is relation
+                } == set(package_ids)
         finally:
             await session.close()
             await database.shutdown()
-        return (
-            first,
-            replay,
-            tuple(child_results),
-            source,
-            state,
-            (outgoing, incoming),
-            tuple(edge_latencies_ms),
-            replay_latency_ms,
-        )
 
-    (
-        first,
-        replay,
-        child_results,
-        source,
-        state,
-        related,
-        edge_latencies_ms,
-        replay_latency_ms,
-    ) = anyio.run(scenario)
-    outgoing, incoming = related
-    assert first.completion_status is ObsidianRelateCompletionStatus.COMPLETED
-    assert first.operation is ObsidianWriteOperation.UPDATED
-    assert all(
-        item.completion_status is ObsidianRelateCompletionStatus.COMPLETED
-        for item in child_results
-    )
-    assert first.source_link_verified is True
-    assert first.target_backlink_verified is True
-    assert first.related_notes_verified is True
-    assert first.graph_edge_id is not None
-    assert replay.completion_status is ObsidianRelateCompletionStatus.REPLAYED
-    assert replay.replayed is True
-    contains = source.frontmatter["contains"]
-    assert isinstance(contains, list)
-    assert len(contains) == 1
-    assert "engineering-harness" in str(contains[0])
-    assert "[[Alexandria/Indexes/Engineering Harness]]" in source.body
-    assert any(
-        edge.source_note_id == "harness"
-        and edge.target_note_id == "engineering-harness"
-        and edge.relation is ObsidianRelationType.CONTAINS
-        for edge in state.projection.edges
-    )
-    assert [item.note_id for item in outgoing] == ["engineering-harness"]
-    assert {item.note_id for item in incoming} == {
-        "harness",
-        "python-package",
-        "rust-package",
-        "typescript-package",
-        "python-rust-package",
-    }
-    child_edges = {
-        (edge.source_note_id, edge.target_note_id, edge.relation)
-        for edge in state.projection.edges
-        if edge.source_note_id == "engineering-harness"
-    }
-    expected_child_edges = {
-        ("engineering-harness", package_id, ObsidianRelationType.CONTAINS)
-        for package_id in (
-            "python-package",
-            "rust-package",
-            "typescript-package",
-            "python-rust-package",
-        )
-    }
-    assert expected_child_edges <= child_edges
-    assert {
-        (edge.source_note_id, edge.target_note_id, edge.relation)
-        for edge in state.projection.edges
-        if edge.source_note_id == "engineering-harness"
-        and edge.relation is ObsidianRelationType.WIKILINK
-    } == {
-        ("engineering-harness", package_id, ObsidianRelationType.WIKILINK)
-        for package_id in (
-            "python-package",
-            "rust-package",
-            "typescript-package",
-            "python-rust-package",
-        )
-    }
-    sorted_latencies = sorted(edge_latencies_ms)
-    p50 = sorted_latencies[len(sorted_latencies) // 2]
-    p95 = sorted_latencies[
-        min(len(sorted_latencies) - 1, 95 * len(sorted_latencies) // 100)
-    ]
-    Path("/tmp/alexandria-relate-performance.json").write_text(
-        json.dumps(
-            {
-                "operation": "relate_harness_hierarchy",
-                "storage": "PostgreSQL",
-                "compute": "Rust native graph projection",
-                "edge_count": len(edge_latencies_ms),
-                "end_to_end_latency_ms": {
-                    "p50": round(p50, 3),
-                    "p95": round(p95, 3),
-                    "max": round(max(edge_latencies_ms), 3),
-                },
-                "replay_latency_ms": round(replay_latency_ms, 3),
-                "query_count": "not instrumented",
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    anyio.run(scenario)
 
 
 def test_relate_replay_rejects_source_body_drift_after_completed_checkpoint(
@@ -423,7 +299,7 @@ def test_relate_replay_rejects_source_body_drift_after_completed_checkpoint(
     """A completed relation checkpoint cannot replay over a changed Markdown body."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             graph_repository = FakeObsidianGraphProjectionRepository()
@@ -469,7 +345,7 @@ def test_relate_rejects_invalid_targets_and_idempotency_or_cas_drift(
     """Validation and replay fences must fail before source mutation."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             graph_repository = FakeObsidianGraphProjectionRepository()
@@ -563,7 +439,7 @@ def test_relate_returns_projection_warning_and_replay_resumes_after_activation_f
         ObsidianNote,
         ObsidianRelateResult,
     ]:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             graph_repository = _FailingActivationGraphRepository()

@@ -14,9 +14,6 @@ from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianEdgeORM
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
@@ -24,17 +21,11 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.infrastructure.database import Database
 
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
-
-
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"]
-
 
 async def _services(
     tmp_path: Path,
 ) -> tuple[Database, AsyncSession, ObsidianRuntime]:
-    database = Database(database_url=_database_url())
+    database = Database(database_url=os.environ["DATABASE_URL"])
     session = database.session()
     repository = create_obsidian_index_repositories(session=session)
     obsidian = create_test_obsidian_runtime(

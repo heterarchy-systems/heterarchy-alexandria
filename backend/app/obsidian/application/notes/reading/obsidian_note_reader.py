@@ -6,8 +6,8 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 import anyio
 import anyio.to_thread
@@ -117,31 +117,42 @@ class ObsidianNoteReader(ObsidianReadPort):
         """Read one managed note by stable id and reload its Markdown body."""
         config = self._vault_config_store.current()
         metadata = await best_effort_index_lookup(
-            lambda: self._repository.get_by_id(note_id)
+            lambda: self._repository.get_by_id(note_id, include_body=False)
         )
         indexed = metadata.note
-        metadata_unavailable = metadata.unavailable
-        if indexed is None:
-            return await self._read_note_from_source_snapshot(
-                note_id=note_id,
-                indexed=None,
-                metadata_unavailable=metadata_unavailable,
+        if indexed is not None:
+            try:
+                return await authoritative_note_from_path_async(
+                    vault_path=config.vault_path,
+                    relative_path=indexed.relative_path,
+                    alexandria_root=config.alexandria_root,
+                    indexed=indexed,
+                    expected_note_id=note_id,
+                    index_error=None,
+                )
+            except ObsidianNotFoundError:
+                # A moved file can still be found by its stable id below.
+                pass
+
+        snapshot = await self._source_snapshot(self._source_scan_limit, note_id)
+        if not snapshot.complete or snapshot.errors:
+            raise ObsidianValidationError(
+                "SOURCE_SCAN_INCOMPLETE: cannot prove requested note id is absent or unique"
             )
-        try:
-            return await authoritative_note_from_path_async(
-                vault_path=config.vault_path,
-                relative_path=indexed.relative_path,
-                alexandria_root=config.alexandria_root,
-                indexed=indexed,
-                expected_note_id=note_id,
-                index_error=None,
+        matches = [payload for payload in snapshot.notes if payload.note_id == note_id]
+        if len(matches) > 1:
+            raise ObsidianValidationError(
+                "AMBIGUOUS_SOURCE_NOTE_ID: multiple canonical Markdown notes "
+                "match the requested id"
             )
-        except ObsidianNotFoundError:
-            return await self._read_note_from_source_snapshot(
-                note_id=note_id,
-                indexed=indexed,
-                metadata_unavailable=False,
-            )
+        if not matches:
+            raise ObsidianNotFoundError(f"Obsidian note not found: {note_id}")
+        return authoritative_note_from_index(
+            payload=matches[0],
+            indexed=indexed,
+            index_error="INDEX_METADATA_UNAVAILABLE" if metadata.unavailable else None,
+            expected_note_id=note_id,
+        )
 
     async def verified_indexed_sources(
         self,
@@ -201,74 +212,23 @@ class ObsidianNoteReader(ObsidianReadPort):
         if path is not None:
             safe_path = str(safe_relative_path(path))
         elif note_id is not None:
-            indexed = await self._repository.get_by_id(note_id)
+            indexed = await self._repository.get_by_id(note_id, include_body=False)
             if indexed is None:
                 raise ObsidianNotFoundError(f"Obsidian note not found: {note_id}")
             safe_path = indexed.relative_path
         else:
             raise ObsidianValidationError("path or note_id is required")
         config = self._vault_config_store.current()
-        absolute = resolve_note_path(
-            vault_path=config.vault_path, relative_path=safe_path
+        raw = await anyio.to_thread.run_sync(_read_raw, config.vault_path, safe_path)
+        indexed = await best_effort_index_lookup(
+            lambda: self._repository.get_by_path(safe_path, include_body=False)
         )
-        if not absolute.exists():
-            raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
-        try:
-            text = await anyio.to_thread.run_sync(
-                func=partial(read_source_text, path=absolute, max_source_bytes=None),
-                limiter=anyio.to_thread.current_default_thread_limiter(),
-            )
-        except (OSError, UnicodeError) as exc:
-            raise ObsidianValidationError("SOURCE_READ_FAILED") from exc
-        indexed_metadata = await best_effort_index_lookup(
-            lambda: self._repository.get_by_path(safe_path)
-        )
-        indexed_row = indexed_metadata.note
-        if frontmatter_contains_secret_field(text):
-            return ObsidianNoteRawRead(
-                relative_path=safe_path,
-                raw_text="",
-                content_hash=None,
-                byte_exact=False,
-                byte_length=len(text.encode("utf-8")),
-                parse_status="FRONTMATTER_SECRET_DETECTED",
-                parse_error=None,
-                frontmatter=None,
-                body=None,
-                note_id=None if indexed_row is None else indexed_row.note_id,
-                index_status=(
-                    None if indexed_row is None else indexed_row.index_status.value
-                ),
-            )
-        content_hash = hash_text(text)
-        frontmatter: JSONObject | None = None
-        body: str | None = None
-        parse_error: str | None = None
-        try:
-            document = parse_markdown_document(text)
-        except ValueError as exc:
-            parse_status = _source_parse_error_code(exc)
-            parse_error = _bounded_raw_read_error_message(
-                message=str(exc), mapped_code=parse_status
-            )
-        else:
-            parse_status = "OK"
-            frontmatter = frontmatter_json(document.frontmatter)
-            body = document.body
-        return ObsidianNoteRawRead(
-            relative_path=safe_path,
-            raw_text=text,
-            content_hash=content_hash,
-            byte_exact=True,
-            byte_length=len(text.encode("utf-8")),
-            parse_status=parse_status,
-            parse_error=parse_error,
-            frontmatter=frontmatter,
-            body=body,
-            note_id=None if indexed_row is None else indexed_row.note_id,
-            index_status=(
-                None if indexed_row is None else indexed_row.index_status.value
-            ),
+        if indexed.note is None:
+            return raw
+        return replace(
+            raw,
+            note_id=indexed.note.note_id,
+            index_status=indexed.note.index_status.value,
         )
 
     async def read_note_by_path(self, relative_path: str) -> ObsidianNote:
@@ -276,7 +236,7 @@ class ObsidianNoteReader(ObsidianReadPort):
         config = self._vault_config_store.current()
         safe_path = str(safe_relative_path(relative_path))
         metadata = await best_effort_index_lookup(
-            lambda: self._repository.get_by_path(safe_path)
+            lambda: self._repository.get_by_path(safe_path, include_body=False)
         )
         return await authoritative_note_from_path_async(
             vault_path=config.vault_path,
@@ -308,30 +268,42 @@ class ObsidianNoteReader(ObsidianReadPort):
             )
             return None
 
-    async def _read_note_from_source_snapshot(
-        self,
-        *,
-        note_id: str,
-        indexed: ObsidianNote | None,
-        metadata_unavailable: bool,
-    ) -> ObsidianNote:
-        """Resolve an exact id from one complete bounded source snapshot."""
-        snapshot = await self._source_snapshot(self._source_scan_limit, note_id)
-        if not snapshot.complete or snapshot.errors:
-            raise ObsidianValidationError(
-                "SOURCE_SCAN_INCOMPLETE: cannot prove requested note id is absent or unique"
-            )
-        matches = [payload for payload in snapshot.notes if payload.note_id == note_id]
-        if len(matches) > 1:
-            raise ObsidianValidationError(
-                "AMBIGUOUS_SOURCE_NOTE_ID: multiple canonical Markdown notes "
-                "match the requested id"
-            )
-        if not matches:
-            raise ObsidianNotFoundError(f"Obsidian note not found: {note_id}")
-        return authoritative_note_from_index(
-            payload=matches[0],
-            indexed=indexed,
-            index_error="INDEX_METADATA_UNAVAILABLE" if metadata_unavailable else None,
-            expected_note_id=note_id,
-        )
+
+def _read_raw(vault_path: Path, safe_path: str) -> ObsidianNoteRawRead:
+    """Keep source I/O, secret checks, hashing and parsing on the same worker."""
+    absolute = resolve_note_path(vault_path=vault_path, relative_path=safe_path)
+    if not absolute.exists():
+        raise ObsidianNotFoundError(f"Obsidian note not found: {safe_path}")
+    try:
+        text = read_source_text(absolute, max_source_bytes=None)
+    except (OSError, UnicodeError) as exc:
+        raise ObsidianValidationError("SOURCE_READ_FAILED") from exc
+    redacted = frontmatter_contains_secret_field(text)
+    frontmatter: JSONObject | None = None
+    body: str | None = None
+    parse_error: str | None = None
+    if redacted:
+        parse_status = "FRONTMATTER_SECRET_DETECTED"
+    else:
+        try:
+            document = parse_markdown_document(text)
+        except ValueError as exc:
+            parse_status = _source_parse_error_code(exc)
+            parse_error = _bounded_raw_read_error_message(str(exc), parse_status)
+        else:
+            parse_status = "OK"
+            frontmatter = frontmatter_json(document.frontmatter)
+            body = document.body
+    return ObsidianNoteRawRead(
+        relative_path=safe_path,
+        raw_text="" if redacted else text,
+        content_hash=None if redacted else hash_text(text),
+        byte_exact=not redacted,
+        byte_length=len(text.encode("utf-8")),
+        parse_status=parse_status,
+        parse_error=parse_error,
+        frontmatter=frontmatter,
+        body=body,
+        note_id=None,
+        index_status=None,
+    )

@@ -25,6 +25,10 @@ from app.obsidian.domain.contracts.obsidian_verified_upsert import (
     ObsidianVerifiedUpsertRequest,
     ObsidianVerifiedUpsertResult,
 )
+from app.obsidian.domain.entities.obsidian_note import (
+    ObsidianNote,
+    ObsidianNoteWriteResult,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexErrorCode
 from app.obsidian.domain.verified_upsert_exceptions import (
     ObsidianVerifiedUpsertRecoveryRequiredError,
@@ -167,7 +171,7 @@ class VerifiedUpsertRecovery:
         error: Exception,
     ) -> ObsidianVerifiedUpsertResult:
         """Read exact source state after a low-level write failure."""
-        await self.rollback_projection_safely()
+        await self._rollback_projection_safely()
         try:
             note = await self._readback.read_path_if_present(intent.canonical_path)
         except (OSError, ObsidianDomainError) as read_error:
@@ -230,7 +234,52 @@ class VerifiedUpsertRecovery:
             "durable recovery readback"
         ) from error
 
-    async def rollback_projection_safely(self) -> None:
+    async def projection_commit_failed(
+        self,
+        request: ObsidianVerifiedUpsertRequest,
+        write_result: ObsidianNoteWriteResult,
+        intent: ObsidianVerifiedUpsertCheckpoint,
+        store: ObsidianCheckpointRunStore,
+        checkpoint_key: str,
+        error: Exception,
+    ) -> ObsidianVerifiedUpsertResult:
+        """Record an unknown outcome: the file may be written, its projection is not."""
+        await self._rollback_projection_safely()
+        source_readback: ObsidianNote | None = None
+        try:
+            candidate = await self._readback.read_path_if_present(
+                write_result.note.relative_path
+            )
+            if candidate is not None and verified_request_matches_note(
+                request=request,
+                note=candidate,
+            ):
+                source_readback = candidate
+        except OSError, ObsidianDomainError:
+            source_readback = None
+        evidence_note = source_readback or write_result.note
+        await self._checkpoints.save_unknown(
+            store=store,
+            checkpoint_key=checkpoint_key,
+            intent=intent,
+            note=evidence_note,
+            warning="projection_commit_failed",
+        )
+        return self._mapper.projection_failed(
+            self._mapper.from_note(
+                request=request,
+                note=evidence_note,
+                operation=self._mapper.operation_from_write_result(
+                    write_result.operation
+                ),
+                warnings=("projection_commit_failed", str(error)),
+            ),
+            error_code="PROJECTION_COMMIT_FAILED",
+            storage_status=ObsidianVerifiedProjectionStatus.VERIFIED,
+            readback_verified=source_readback is not None,
+        )
+
+    async def _rollback_projection_safely(self) -> None:
         """Rollback projection after a failure without masking its root cause."""
         try:
             await self._rollback_projection()

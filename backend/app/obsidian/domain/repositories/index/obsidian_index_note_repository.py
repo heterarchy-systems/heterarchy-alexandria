@@ -16,7 +16,9 @@ class IObsidianIndexNoteRepository(ABC):
     """Indexed note lookup and Context duplicate detection."""
 
     @abstractmethod
-    async def get_by_id(self, note_id: str) -> ObsidianNote | None:
+    async def get_by_id(
+        self, note_id: str, *, include_body: bool = True
+    ) -> ObsidianNote | None:
         """Read one indexed note by stable id.
 
         Returns:
@@ -30,7 +32,9 @@ class IObsidianIndexNoteRepository(ABC):
         """Read found indexed notes for one bounded set of stable ids."""
 
     @abstractmethod
-    async def get_by_path(self, relative_path: str) -> ObsidianNote | None:
+    async def get_by_path(
+        self, relative_path: str, *, include_body: bool = True
+    ) -> ObsidianNote | None:
         """Read one indexed note by vault-relative path.
 
         Returns:

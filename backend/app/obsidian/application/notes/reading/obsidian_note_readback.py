@@ -75,7 +75,7 @@ class ObsidianNoteReadback:
         if not source_matches:
             return None
         metadata = await best_effort_index_lookup(
-            lambda: self._repository.get_by_path(safe_path)
+            lambda: self._repository.get_by_path(safe_path, include_body=False)
         )
         if metadata.unavailable:
             return None
