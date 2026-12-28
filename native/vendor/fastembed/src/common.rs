@@ -1,19 +1,13 @@
+//! Alexandria's offline tokenizer and CPU session initialization.
+
 use anyhow::Result;
-#[cfg(feature = "hf-hub")]
-use hf_hub::api::sync::{ApiBuilder, ApiRepo};
 use ort::{
     execution_providers::ExecutionProviderDispatch,
     session::builder::{GraphOptimizationLevel, SessionBuilder},
 };
-#[cfg(feature = "hf-hub")]
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex, Weak};
 use tokenizers::{AddedToken, PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
-
-const DEFAULT_CACHE_DIR: &str = ".fastembed_cache";
-
-pub fn get_cache_dir() -> String {
-    std::env::var("FASTEMBED_CACHE_DIR").unwrap_or(DEFAULT_CACHE_DIR.into())
-}
 
 /// Type alias for the embedding vector
 pub type Embedding = Vec<f32>;
@@ -30,25 +24,35 @@ pub struct TokenizerFiles {
     pub tokenizer_config_file: Vec<u8>,
 }
 
-/// The procedure for loading tokenizer files from the hugging face hub is separated
-/// from the main load_tokenizer function (which is expecting bytes, from any source).
-#[cfg(feature = "hf-hub")]
-pub fn load_tokenizer_hf_hub(model_repo: ApiRepo, max_length: usize) -> Result<Tokenizer> {
-    let tokenizer_files: TokenizerFiles = TokenizerFiles {
-        tokenizer_file: std::fs::read(model_repo.get("tokenizer.json")?)?,
-        config_file: std::fs::read(&model_repo.get("config.json")?)?,
-        special_tokens_map_file: std::fs::read(&model_repo.get("special_tokens_map.json")?)?,
-
-        tokenizer_config_file: std::fs::read(&model_repo.get("tokenizer_config.json")?)?,
-    };
-
-    load_tokenizer(tokenizer_files, max_length)
+/// Share only live tokenizers built from the same four assets and truncation limit.
+pub fn load_tokenizer(files: TokenizerFiles, max_length: usize) -> Result<Arc<Tokenizer>> {
+    static LIVE: Mutex<([u8; 32], Weak<Tokenizer>)> = Mutex::new(([0; 32], Weak::new()));
+    let mut hash = Sha256::new();
+    hash.update(max_length.to_le_bytes());
+    for part in [
+        &files.tokenizer_file,
+        &files.config_file,
+        &files.special_tokens_map_file,
+        &files.tokenizer_config_file,
+    ] {
+        hash.update(part.len().to_le_bytes());
+        hash.update(part);
+    }
+    let key = hash.finalize().into();
+    let mut slot = LIVE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("tokenizer lock poisoned"))?;
+    if slot.0 == key {
+        if let Some(tokenizer) = slot.1.upgrade() {
+            return Ok(tokenizer);
+        }
+    }
+    let tokenizer = Arc::new(parse_tokenizer(files, max_length)?);
+    *slot = (key, Arc::downgrade(&tokenizer));
+    Ok(tokenizer)
 }
 
-/// Function can be called directly from the try_new_from_user_defined function (providing file bytes)
-///
-/// Or indirectly from the try_new function via load_tokenizer_hf_hub (converting HF files to bytes)
-pub fn load_tokenizer(tokenizer_files: TokenizerFiles, max_length: usize) -> Result<Tokenizer> {
+fn parse_tokenizer(tokenizer_files: TokenizerFiles, max_length: usize) -> Result<Tokenizer> {
     let base_error_message =
         "Error building TokenizerFiles for UserDefinedEmbeddingModel. Could not read {} file.";
 
@@ -157,33 +161,6 @@ pub fn normalize(v: &[f32]) -> Vec<f32> {
     v.iter().map(|&val| val / (norm + epsilon)).collect()
 }
 
-/// Pulls a model repo from HuggingFace..
-/// HF_HOME decides the location of the cache folder
-/// HF_ENDPOINT modifies the URL for the HuggingFace location.
-#[cfg(feature = "hf-hub")]
-pub fn pull_from_hf(
-    model_name: String,
-    default_cache_dir: PathBuf,
-    show_download_progress: bool,
-) -> anyhow::Result<ApiRepo> {
-    use std::env;
-
-    let cache_dir = env::var("HF_HOME")
-        .map(PathBuf::from)
-        .unwrap_or(default_cache_dir);
-
-    let endpoint = env::var("HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".to_string());
-
-    let api = ApiBuilder::new()
-        .with_cache_dir(cache_dir)
-        .with_endpoint(endpoint)
-        .with_progress(show_download_progress)
-        .build()?;
-
-    let repo = api.model(model_name);
-    Ok(repo)
-}
-
 pub(crate) fn init_session_builder(
     execution_providers: Vec<ExecutionProviderDispatch>,
     intra_threads: Option<usize>,
@@ -259,28 +236,23 @@ mod tests {
     }
 
     #[test]
-    fn load_tokenizer_ok_with_complete_config() {
+    fn tokenizer_reuse_requires_live_matching_files_and_length() -> anyhow::Result<()> {
         let files = tokenizer_files(r#"{"model_max_length": 512, "pad_token": "[PAD]"}"#);
-        assert!(load_tokenizer(files, 512).is_ok());
-    }
-
-    #[test]
-    fn load_tokenizer_errors_on_missing_pad_token() {
-        let files = tokenizer_files(r#"{"model_max_length": 512}"#);
-        let err = load_tokenizer(files, 512).unwrap_err();
-        assert!(
-            err.to_string().contains("pad_token"),
-            "error message was: {err}"
-        );
-    }
-
-    #[test]
-    fn load_tokenizer_errors_on_missing_model_max_length() {
-        let files = tokenizer_files(r#"{"pad_token": "[PAD]"}"#);
-        let err = load_tokenizer(files, 512).unwrap_err();
-        assert!(
-            err.to_string().contains("model_max_length"),
-            "error message was: {err}"
-        );
+        let first = load_tokenizer(files.clone(), 512)?;
+        let same = load_tokenizer(files.clone(), 512)?;
+        assert!(Arc::ptr_eq(&first, &same));
+        let shorter = load_tokenizer(files, 10)?;
+        assert!(!Arc::ptr_eq(&first, &shorter));
+        for (invalid, field) in [
+            (r#"{"model_max_length": 512}"#, "pad_token"),
+            (r#"{"pad_token": "[PAD]"}"#, "model_max_length"),
+        ] {
+            let error = load_tokenizer(tokenizer_files(invalid), 10).unwrap_err();
+            assert!(error.to_string().contains(field));
+        }
+        let live = Arc::downgrade(&shorter);
+        drop(shorter);
+        assert!(live.upgrade().is_none());
+        Ok(())
     }
 }

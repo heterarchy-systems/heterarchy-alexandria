@@ -1,4 +1,4 @@
-use ndarray::{s, Array2, ArrayView, Dim, Dimension, IxDynImpl};
+use ndarray::{Array2, ArrayView, Dim, Dimension, IxDynImpl, s};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pooling {
@@ -33,7 +33,7 @@ pub fn cls(tensor: &ArrayView<f32, Dim<IxDynImpl>>) -> anyhow::Result<Array2<f32
 // https://github.com/UKPLab/sentence-transformers/blob/c0fc0e8238f7f48a1e92dc90f6f96c86f69f1e02/sentence_transformers/models/Pooling.py#L151
 pub fn mean(
     token_embeddings: &ArrayView<f32, Dim<IxDynImpl>>,
-    attention_mask_array: Array2<i64>,
+    attention_mask_array: &Array2<i64>,
 ) -> anyhow::Result<Array2<f32>> {
     let attention_mask_original_dim = attention_mask_array.dim();
 
@@ -49,28 +49,50 @@ pub fn mean(
         )));
     }
 
-    let token_embeddings =
-        // If the token_embeddings is 3D, return the whole thing.
-        // Using `slice` here to assert the dimension.
-        token_embeddings
-            .slice(s![.., .., ..]);
-
-    // Compute attention mask
-    let attention_mask = attention_mask_array
-        .insert_axis(ndarray::Axis(2))
-        .broadcast(token_embeddings.dim())
+    // Alexandria accumulates per sentence instead of allocating two [B, T, D] arrays.
+    let tokens = token_embeddings.slice(s![.., .., ..]);
+    let (batch, length, width) = tokens.dim();
+    let mask = attention_mask_array
+        .broadcast((batch, length))
         .ok_or_else(|| {
-            anyhow::Error::msg(format!(
+            anyhow::anyhow!(
                 "Could not broadcast attention mask from {:?} to {:?}",
                 attention_mask_original_dim,
-                token_embeddings.dim()
-            ))
-        })?
-        .mapv(|x| x as f32);
+                tokens.dim()
+            )
+        })?;
+    let mut output = Array2::<f32>::zeros((batch, width));
+    for ((mut row, sentence), weights) in output
+        .outer_iter_mut()
+        .zip(tokens.outer_iter())
+        .zip(mask.rows())
+    {
+        let mut count = 0.0;
+        for (token, &weight) in sentence.outer_iter().zip(weights) {
+            row.scaled_add(weight as f32, &token);
+            count += weight as f32;
+        }
+        if count != 0.0 {
+            row /= count;
+        }
+    }
+    Ok(output)
+}
 
-    let masked_tensor = &attention_mask * &token_embeddings;
-    let sum = masked_tensor.sum_axis(ndarray::Axis(1));
-    let mask_sum = attention_mask.sum_axis(ndarray::Axis(1));
-    let mask_sum = mask_sum.mapv(|x| if x == 0f32 { 1.0 } else { x });
-    Ok(&sum / &mask_sum)
+#[cfg(test)]
+mod tests {
+    use super::mean;
+    use ndarray::array;
+
+    #[test]
+    fn mean_excludes_padding_and_handles_fully_masked_rows() -> anyhow::Result<()> {
+        let values = array![
+            [[1., 3.], [3., 7.], [99., 99.]],
+            [[2., 2.], [4., 4.], [6., 6.]]
+        ];
+        let pooled = mean(&values.view().into_dyn(), &array![[1, 1, 0], [0, 0, 0]])?;
+        assert_eq!(pooled, array![[2., 5.], [0., 0.]]);
+        assert!(mean(&values.view().into_dyn(), &array![[1, 1]]).is_err());
+        Ok(())
+    }
 }

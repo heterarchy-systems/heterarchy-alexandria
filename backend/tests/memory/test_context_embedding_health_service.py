@@ -38,6 +38,7 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
     state = [RagHealthState.REINDEX_REQUIRED]
     probes = 0
     invalidate_during_probe = [False]
+    replacement_started = asyncio.Event()
 
     class _IndexSource(StubContextSearchSource):
         async def embedding_index_status(
@@ -54,6 +55,10 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
                 invalidate_during_probe[0] = False
                 state[0] = RagHealthState.REINDEX_REQUIRED
                 cache.invalidate()
+                # A waiting request must start the fresh probe before this one returns.
+                await replacement_started.wait()
+            else:
+                replacement_started.set()
             return observed
 
     source = _IndexSource()
@@ -98,10 +103,12 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
 
         # A probe that an update overtook must not be cached.
         now[0] = 120.0
+        replacement_started.clear()
         invalidate_during_probe[0] = True
-        refreshed = await asyncio.gather(
-            embedding_service.recall_health(), embedding_service.recall_health()
-        )
+        async with asyncio.timeout(3):
+            refreshed = await asyncio.gather(
+                embedding_service.recall_health(), embedding_service.recall_health()
+            )
         assert all(
             item.embedding is RagHealthState.REINDEX_REQUIRED for item in refreshed
         )

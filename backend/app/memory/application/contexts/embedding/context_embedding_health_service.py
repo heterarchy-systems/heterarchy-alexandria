@@ -32,6 +32,11 @@ RECALL_HEALTH_CACHE_TTL_SECONDS: Final[float] = 5.0
 type _ProbeKey = tuple[bool, str | None]
 
 
+def _retry_probe(pending: asyncio.Future[RagDependencyHealth | None]) -> None:
+    if not pending.done():
+        pending.set_result(None)
+
+
 class RecallHealthTtlCache:
     """Share a probe result, never its request-bound SQLAlchemy session."""
 
@@ -48,7 +53,9 @@ class RecallHealthTtlCache:
         """Detach in-flight probes. Their owners and waiters retry in the new generation."""
         self._entry = None
         self._generation = object()
-        self._pending.clear()
+        retired, self._pending = self._pending, {}
+        for (loop, _), pending in retired.items():
+            loop.call_soon_threadsafe(_retry_probe, pending)
 
     async def get_or_probe(
         self, key: _ProbeKey, probe: Callable[[], Awaitable[RagDependencyHealth]]
@@ -87,8 +94,7 @@ class RecallHealthTtlCache:
                     self._entry = key, monotonic() + self._ttl, result
                 pending.set_result(result)
             finally:
-                if not pending.done():
-                    pending.set_result(None)
+                _retry_probe(pending)
                 if self._pending.get(slot) is pending:
                     del self._pending[slot]
             break

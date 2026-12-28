@@ -10,6 +10,8 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
+# Alexandria ships this offline subset only inside its native adapter.
+publish = false
 edition = "2021"
 name = "fastembed"
 version = "5.17.4"
@@ -45,25 +47,8 @@ rustdoc-args = [
 ]
 
 [features]
-default = [
-    "ort-download-binaries-native-tls",
-    "hf-hub-native-tls",
-]
+default = ["ort-download-binaries-rustls-tls"]
 directml = ["ort/directml"]
-hf-hub = [
-    "dep:hf-hub",
-    "hf-hub?/ureq",
-]
-hf-hub-native-tls = [
-    "hf-hub",
-    "hf-hub?/native-tls",
-]
-hf-hub-rustls-tls = [
-    "hf-hub",
-    "hf-hub?/rustls-tls",
-]
-online = ["hf-hub-native-tls"]
-optimum-cli = []
 ort-download-binaries = ["ort-download-binaries-native-tls"]
 ort-download-binaries-native-tls = [
     "ort/download-binaries",
@@ -82,11 +67,6 @@ path = "src/lib.rs"
 [dependencies.anyhow]
 version = "1"
 
-[dependencies.hf-hub]
-version = "0.5.0"
-optional = true
-default-features = false
-
 [dependencies.ndarray]
 version = "0.17.2"
 default-features = false
@@ -100,12 +80,8 @@ features = [
 ]
 default-features = false
 
-[dependencies.safetensors]
-version = "0.8.0"
-
-[dependencies.serde]
-version = "1"
-features = ["derive"]
+[dependencies.sha2]
+version = "0.10"
 
 [dependencies.serde_json]
 version = "1"
