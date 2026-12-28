@@ -93,9 +93,6 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_s
     ObsidianContextSiblingChunkReader,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianChunkORM
-from app.obsidian.infrastructure.repositories.obsidian_fts import (
-    build_obsidian_fts_query,
-)
 from app.shared.exceptions.memory_context_exceptions import (
     MemoryContextBriefBudgetError,
 )
@@ -638,22 +635,6 @@ def test_d5_real_postgres_original_query_exact_boost_and_alias_reason(
                 include_daily_compacts=False,
             )
             store = ObsidianContextQueryStore(session=session)
-
-            fts_sql = build_obsidian_fts_query(
-                "alpha beta",
-                limit=5,
-                original_query_text="alpha beta epsilon zeta",
-                alexandria_type=None,
-                excluded_alexandria_types=None,
-                included_statuses=None,
-                excluded_path_prefixes=None,
-                project=None,
-                tags=None,
-                extra_file_predicate=None,
-            )
-            assert fts_sql is not None
-            assert fts_sql.parameters["exact_title"] == "alpha beta epsilon zeta"
-            assert fts_sql.parameters["exact_alias"] == "alpha beta epsilon zeta"
 
             reduced_title_matches = await store.search_fts(
                 ContextFtsRecall(

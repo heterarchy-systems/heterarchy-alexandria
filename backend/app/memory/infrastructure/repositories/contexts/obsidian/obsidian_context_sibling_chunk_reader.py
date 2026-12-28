@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from functools import lru_cache
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import Select, bindparam, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.memory.application.integration.obsidian_context_read_mapper import (
@@ -31,15 +32,34 @@ from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_m
     raw_obsidian_chunk_id,
 )
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
-    _recall_visibility_conditions,
-    obsidian_scope_recall_clause,
-    recall_note_clause,
+    RecallConditions,
+    recall_conditions,
 )
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
 )
 from app.shared.types.types_convert_utils import aware_utc_datetime
+
+
+@lru_cache(maxsize=16)
+def _sibling_statement(
+    conditions: RecallConditions,
+) -> Select[ObsidianChunkORM, ObsidianFileORM]:
+    return (
+        select(ObsidianChunkORM, ObsidianFileORM)
+        .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
+        .options(
+            obsidian_chunk_metadata_load_only(),
+            obsidian_file_metadata_load_only(),
+        )
+        .where(
+            tuple_(ObsidianChunkORM.note_id, ObsidianChunkORM.chunk_index).in_(
+                bindparam("pairs", expanding=True)
+            ),
+            *conditions,
+        )
+    )
 
 
 class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
@@ -67,39 +87,19 @@ class ObsidianContextSiblingChunkReader(IContextSiblingChunkReader):
         if not obsidian_targets:
             return {}
 
-        candidate_pairs_list: list[tuple[str, int]] = []
-        for match, note_id in obsidian_targets:
-            seed_index = match.chunk.chunk_index
-            if seed_index > 0:
-                candidate_pairs_list.append((note_id, seed_index - 1))
-            candidate_pairs_list.append((note_id, seed_index))
-            candidate_pairs_list.append((note_id, seed_index + 1))
-        candidate_pairs = tuple(dict.fromkeys(candidate_pairs_list))
-
-        scope_filter = recall_filter.scope_identity
-        statement = (
-            select(ObsidianChunkORM, ObsidianFileORM)
-            .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
-            .options(
-                obsidian_chunk_metadata_load_only(),
-                obsidian_file_metadata_load_only(),
+        candidate_pairs = tuple(
+            dict.fromkeys(
+                (note_id, index)
+                for match, note_id in obsidian_targets
+                for index in range(
+                    max(0, match.chunk.chunk_index - 1), match.chunk.chunk_index + 2
+                )
             )
-            .where(
-                tuple_(ObsidianChunkORM.note_id, ObsidianChunkORM.chunk_index).in_(
-                    candidate_pairs
-                ),
-                *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
-                recall_note_clause(recall_filter),
-            )
-            .where(obsidian_scope_recall_clause(scope_filter))
         )
-        rows = (
-            await self._session.execute(
-                statement,
-                scope_filter.sql_parameters(),
-            )
-        ).all()
-
+        rows = await self._session.execute(
+            _sibling_statement(recall_conditions(recall_filter)),
+            {**recall_filter.sql_parameters(), "pairs": candidate_pairs},
+        )
         rows_by_key: dict[
             tuple[str, int], list[tuple[ObsidianChunkORM, ObsidianFileORM]]
         ] = {}

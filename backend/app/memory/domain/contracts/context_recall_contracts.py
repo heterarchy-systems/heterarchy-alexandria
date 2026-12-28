@@ -37,9 +37,7 @@ class ScopeIdentity:
         """
         candidates = ContextCandidate(
             workspace_id=self.workspace_id,
-            project=(
-                self.project if ContextScope.PROJECT in self.include_scopes else None
-            ),
+            project=self.project,
             agent_id=(
                 self.agent_id if ContextScope.AGENT in self.include_scopes else None
             ),
@@ -73,6 +71,23 @@ class ContextRecallFilter:
     include_vector_candidates: bool = False
     known_at: datetime | None = None
     entity: str | None = None
+
+    def sql_parameters(self) -> dict[str, str | datetime]:
+        """Bind this request's values separately from the reusable query shape."""
+        return {
+            **self.scope_identity.sql_parameters(),
+            **{
+                key: value
+                for key, value in (
+                    ("recall_known_at", self.known_at),
+                    ("recall_entity", self.entity),
+                    ("recall_period", self.report_period),
+                    ("recall_after", self.created_after),
+                    ("recall_before", self.created_before),
+                )
+                if value is not None
+            },
+        }
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

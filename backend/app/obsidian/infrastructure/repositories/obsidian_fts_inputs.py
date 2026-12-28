@@ -9,7 +9,8 @@ from sqlalchemy import Text, bindparam, cast as sql_cast, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, array as pg_array
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
+from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSearchQuery
+from app.obsidian.domain.event_enum.obsidian_enums import ObsidianIndexStatus
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 from app.shared.search.retrieval_query_variants import bounded_fts_tokens
 
@@ -24,7 +25,7 @@ EXACT_MATCH_FTS_TOKENS = frozenset({
 })
 # fmt: on
 
-type ObsidianFtsParameter = str | int | list[str]
+type ObsidianFtsParameter = str | int | list[str] | list[int]
 
 
 def normalized_tsquery_text(query_text: str) -> str | None:
@@ -40,55 +41,23 @@ def normalized_tsquery_text(query_text: str) -> str | None:
     )
 
 
-def build_file_conditions(
-    parameters: dict[str, ObsidianFtsParameter],
-    alexandria_type: AlexandriaNoteType | None,
-    excluded_alexandria_types: Sequence[AlexandriaNoteType] | None,
-    included_statuses: list[str] | None,
-    excluded_path_prefixes: list[str] | None,
-    project: str | None,
-    tags: Sequence[str] | None,
-    extra_file_predicate: ColumnElement[bool] | None,
-) -> list[ColumnElement[bool]]:
-    """Build reusable file-level predicates and bind parameter values."""
-    conds: list[ColumnElement[bool]] = [
-        ObsidianFileORM.index_status == bindparam("indexed_status")
-    ]
-    if alexandria_type is not None:
-        conds.append(ObsidianFileORM.alexandria_type == bindparam("alexandria_type"))
-        parameters["alexandria_type"] = alexandria_type.value
-    if excluded_alexandria_types:
-        param = bindparam("excluded_alexandria_types", expanding=True)
-        conds.append(ObsidianFileORM.alexandria_type.not_in(param))
-        parameters["excluded_alexandria_types"] = [
-            t.value for t in excluded_alexandria_types
-        ]
-    if included_statuses:
-        param = bindparam("included_statuses", expanding=True)
-        conds.append(ObsidianFileORM.recall_status.in_(param))
-        parameters["included_statuses"] = [s.strip().lower() for s in included_statuses]
-    if excluded_path_prefixes:
-        for index, prefix in enumerate(excluded_path_prefixes):
-            name = f"excluded_path_prefix_{index}"
-            conds.append(
-                ~ObsidianFileORM.relative_path.like(bindparam(name), escape="\\")
+def note_search_conditions(query: ObsidianSearchQuery) -> list[ColumnElement[bool]]:
+    """Use identical metadata filters for recent and full-text note search."""
+    file = ObsidianFileORM
+    conditions = [file.index_status == ObsidianIndexStatus.INDEXED.value]
+    if query.alexandria_type is not None:
+        conditions.append(file.alexandria_type == query.alexandria_type.value)
+    if query.excluded_alexandria_types:
+        conditions.append(
+            file.alexandria_type.not_in(
+                [t.value for t in query.excluded_alexandria_types]
             )
-            parameters[name] = f"{_escape_like_pattern(prefix)}%"
-    if project is not None:
-        conds.append(ObsidianFileORM.project == bindparam("project"))
-        parameters["project"] = project
-    if tags:
-        tags_jsonb = sql_cast(ObsidianFileORM.tags, JSONB)
-        conds.append(tags_jsonb.contains(bindparam("required_tags", type_=JSONB)))
-        parameters["required_tags"] = list(tags)
-    if extra_file_predicate is not None:
-        conds.append(extra_file_predicate)
-    return conds
-
-
-def _escape_like_pattern(value: str) -> str:
-    """Escape SQL LIKE wildcards in a literal path prefix."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+    if query.project is not None:
+        conditions.append(file.project == query.project)
+    if query.tags:
+        conditions.append(sql_cast(file.tags, JSONB).contains(list(query.tags)))
+    return conditions
 
 
 def exact_alias_match() -> ColumnElement[bool]:
@@ -105,3 +74,40 @@ def exact_alias_match() -> ColumnElement[bool]:
 def normalized_alias(value: str) -> str:
     """Normalize one alias lookup using canonical whitespace and case rules."""
     return " ".join(value.casefold().split())
+
+
+def fts_parameters(
+    query_texts: Sequence[str], original_query_text: str | None, limit: int
+) -> dict[str, ObsidianFtsParameter] | None:
+    """Bind normalized tsqueries along with their first original positions."""
+    deduped: dict[str, int] = {}
+    for order, raw_variant in enumerate(query_texts):
+        normalized = normalized_tsquery_text(raw_variant)
+        if normalized is not None:
+            deduped.setdefault(normalized, order)
+    if not deduped:
+        return None
+    exact_text = (
+        original_query_text
+        if original_query_text is not None
+        else query_texts[next(iter(deduped.values()))]
+    )
+    parameters: dict[str, ObsidianFtsParameter] = {
+        "exact_title": exact_text.strip().lower(),
+        "exact_alias": normalized_alias(exact_text),
+        "limit": limit,
+    }
+    if len(query_texts) == 1:
+        parameters["query"] = next(iter(deduped))
+        return parameters
+    # A & B already covers A & B & C in the OR prefilter. Keep every original
+    # variant for first-match selection and ranking.
+    groups = {frozenset(tsq.split(" & ")): tsq for tsq in deduped}
+    parameters["combined_query"] = " | ".join(
+        f"({tsq})"
+        for terms, tsq in groups.items()
+        if not any(other < terms for other in groups)
+    )
+    parameters["variant_orders"] = list(deduped.values())
+    parameters["variant_queries"] = list(deduped)
+    return parameters

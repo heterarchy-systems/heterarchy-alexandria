@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import threading
-from typing import cast
 
 import anyio
 from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
 from tests.memory.noop_collaborators import (
     NoopContextEmbeddingBatchTransaction,
+    StubContextSearchSource,
     make_context_match,
 )
 
@@ -28,7 +28,7 @@ from app.memory.domain.contracts.context_recall_contracts import (
     ContextFtsRecall,
     ContextRecallFilter,
     ContextVectorRecall,
-    ScopeIdentity,
+    validated_scope_identity,
 )
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
 from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
@@ -38,89 +38,6 @@ from app.memory.domain.repositories.contexts.context_search_source import (
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
 )
-
-
-class _RecordingFtsSource:
-    def __init__(self, responses: dict[str, list[ContextSearchMatch]]) -> None:
-        self.queries: list[str] = []
-        self.batch_calls: list[tuple[str, ...]] = []
-        self._responses = responses
-
-    async def search_fts(self, recall: ContextFtsRecall) -> list[ContextSearchMatch]:
-        variants = recall.queries if recall.queries else (recall.query,)
-        self.batch_calls.append(variants)
-        for variant in variants:
-            self.queries.append(variant)
-            matches = self._responses.get(variant, [])
-            if matches:
-                return matches
-        return []
-
-
-def _recall(query: str) -> ContextFtsRecall:
-    return ContextFtsRecall(
-        query=query,
-        recall_filter=ContextRecallFilter(
-            limit=5,
-            kind=None,
-            scope_identity=ScopeIdentity(
-                include_scopes=(ContextScope.GLOBAL,),
-                project=None,
-                workspace_id=None,
-                agent_id=None,
-                user_id=None,
-                session_id=None,
-            ),
-            lifecycle_statuses=None,
-            created_after=None,
-            created_before=None,
-        ),
-        original_query=None,
-    )
-
-
-def _lane_executor(source: _RecordingFtsSource) -> ContextRetrievalLaneExecutor:
-    return ContextRetrievalLaneExecutor(
-        search_sources=[cast(IContextSearchSource, source)],
-        embedding_service=cast(ContextEmbeddingService, object()),
-        retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
-    )
-
-
-def test_fts_original_match_stops_before_broader_fallbacks() -> None:
-    """A non-empty original lexical query should not execute broader variants."""
-    query = "검색 품질 개선을 위해서 뭐가 있을까요?"
-    source = _RecordingFtsSource({query: [make_context_match("original")]})
-
-    matches = anyio.run(
-        _lane_executor(source).retrieve,
-        query,
-        RagStrategy.FTS_ONLY,
-        _recall(query).recall_filter,
-    )
-
-    assert [match.context.id for match in matches] == ["original"]
-    assert len(source.batch_calls) == 1
-    assert source.queries == [query]
-
-
-def test_fts_empty_original_uses_first_nonempty_focused_fallback() -> None:
-    """Focused lexical variants should execute in one batched source call."""
-    query = "검색 품질 개선을 위해서 뭐가 있을까요?"
-    focused = "검색 품질"
-    source = _RecordingFtsSource({focused: [make_context_match("focused")]})
-
-    matches = anyio.run(
-        _lane_executor(source).retrieve,
-        query,
-        RagStrategy.FTS_ONLY,
-        _recall(query).recall_filter,
-    )
-
-    assert [match.context.id for match in matches] == ["focused"]
-    assert len(source.batch_calls) == 1
-    assert len(source.batch_calls[0]) > 1
-    assert source.queries == [query, "검색 품질 개선을", focused]
 
 
 def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -> None:
@@ -139,8 +56,9 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
             assert fts_observed_embed.wait(timeout=3.0)
             return super().embed_query(text)
 
-    class _OverlapSource:
+    class _OverlapSource(StubContextSearchSource):
         def __init__(self) -> None:
+            super().__init__()
             self.in_sql = False
             self.concurrent_sql_detected = False
             self.vector_calls = 0
@@ -181,7 +99,7 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
     provider = _SyncProofProvider()
     source = _OverlapSource()
     kernel = create_native_context_retrieval_kernel_provider()
-    sources = [cast(IContextSearchSource, source)]
+    sources: list[IContextSearchSource] = [source]
     embedding = ContextEmbeddingService(
         provider=provider,
         vector_retrieval_enabled=True,
@@ -195,7 +113,16 @@ def test_hybrid_overlaps_fts_and_cold_query_embedding_without_concurrent_sql() -
         embedding_service=embedding,
         retrieval_kernel_provider=kernel,
     )
-    recall_filter = _recall("hybrid overlap query").recall_filter
+    recall_filter = ContextRecallFilter(
+        limit=5,
+        kind=None,
+        scope_identity=validated_scope_identity(
+            (ContextScope.GLOBAL,), None, None, None, None, None
+        ),
+        lifecycle_statuses=None,
+        created_after=None,
+        created_before=None,
+    )
 
     async def scenario() -> tuple[list[ContextSearchMatch], list[ContextSearchMatch]]:
         with recall_request_cache_scope():

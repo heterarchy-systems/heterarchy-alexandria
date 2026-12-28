@@ -24,7 +24,7 @@ from app.memory.domain.contracts.context_recall_contracts import (
 )
 from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.infrastructure.repositories.contexts.search.obsidian_recall_policy import (
-    recall_note_clause,
+    recall_conditions,
 )
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
 from app.obsidian.domain.contracts.obsidian_contracts import (
@@ -159,7 +159,8 @@ def test_lost_root_and_later_mtime_cannot_erase_an_observed_revision(
             )
             assert (
                 await session.scalar(
-                    select(ObsidianFileORM.note_id).where(recall_note_clause(window))
+                    select(ObsidianFileORM.note_id).where(*recall_conditions(window)),
+                    window.sql_parameters(),
                 )
                 == "published"
             )

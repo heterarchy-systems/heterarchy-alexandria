@@ -15,6 +15,9 @@ from tests.memory.noop_collaborators import noop_session_rollback
 from tests.obsidian.note_seed import save_note
 from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
+from app.memory.application.retrieval.planning.context_query_planning import (
+    context_query_variants,
+)
 from app.memory.application.retrieval.recall.recall_service import RecallService
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
     MemoryTemporalRecallService,
@@ -34,14 +37,23 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 from app.memory.infrastructure.repositories.contexts.obsidian.obsidian_context_query_store import (
     ObsidianContextQueryStore,
 )
-from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
+from app.obsidian.domain.contracts.obsidian_contracts import (
+    ObsidianSaveNote,
+    ObsidianSearchQuery,
+)
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
-    build_obsidian_fts_query,
+    single_fts_statement,
+    variant_fts_statement,
+)
+from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
+    fts_parameters,
+    normalized_tsquery_text,
+    note_search_conditions,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
@@ -178,6 +190,21 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
     }
 
 
+def test_fts_bounds_variants_and_avoids_prefix_scans_for_function_words() -> None:
+    """Long questions must not flood PostgreSQL with variants or broad posting lists."""
+    query = (
+        "검색 품질 개선을 위해서 뭐가 있을까요? "
+        "어떤 색인과 어휘 검색 전략을 적용할지 확인해 주세요 다음 업무와 정책도 검토해 주세요"
+    )
+    variants = context_query_variants(query)
+    assert variants[0] == query and "검색 품질" in variants
+    assert len(variants) <= 16
+    assert (
+        normalized_tsquery_text("How to rebuild the graph")
+        == "How & to & rebuild:* & the & graph:*"
+    )
+
+
 def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
     """Reuse note scores without losing chunk-only or note-wide matches."""
 
@@ -253,28 +280,51 @@ def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:
                         )
                 await session.commit()
                 for filtered in (False, True):
-                    query = build_obsidian_fts_query(
-                        "Evidence Intelligence",
+                    query = ObsidianSearchQuery(
+                        query="Evidence Intelligence",
                         limit=100,
                         project="project-a" if filtered else None,
                         alexandria_type=AlexandriaNoteType.CONTEXT
                         if filtered
                         else None,
-                        tags=("evidence",) if filtered else None,
-                        included_statuses=["current"] if filtered else None,
-                        excluded_alexandria_types=None,
-                        excluded_path_prefixes=None,
-                        extra_file_predicate=(
-                            ObsidianFileORM.note_id != "policy-excluded"
-                            if filtered
-                            else None
-                        ),
-                        original_query_text=None,
+                        tags=("evidence",) if filtered else (),
                     )
-                    assert query is not None
+                    conditions = note_search_conditions(query)
+                    if filtered:
+                        conditions.extend(
+                            (
+                                ObsidianFileORM.recall_status == "current",
+                                ObsidianFileORM.note_id != "policy-excluded",
+                            )
+                        )
+                    bindings = fts_parameters((query.query,), None, query.limit)
+                    assert bindings
                     actual = (
-                        await session.execute(query.statement, dict(query.parameters))
+                        await session.execute(
+                            single_fts_statement(conditions), bindings
+                        )
                     ).all()
+                    # Reuse one statement with different input counts and gaps in the original order.
+                    multi = variant_fts_statement(conditions, True)
+                    for variants, expected_order in (
+                        (("Evidence Intelligence", "Unrelated"), 0),
+                        (
+                            (
+                                "",
+                                "unknownword",
+                                "unknownword",
+                                "Evidence Intelligence",
+                                "Unrelated",
+                            ),
+                            3,
+                        ),
+                    ):
+                        params = fts_parameters(variants, "no exact boost", query.limit)
+                        assert params
+                        batch = (await session.execute(multi, params)).all()
+                        assert {row[3] for row in batch} == {expected_order}
+                        assert "chunk" in {row.note_id for row in batch}
+                        assert all(row.note_id != "miss" for row in batch)
                     # Independent direct scoring reference over this fixture's known candidates.
                     expected = (
                         await session.execute(

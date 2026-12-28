@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from functools import lru_cache
 
 from sqlalchemy import (
     DateTime,
@@ -44,17 +44,27 @@ def obsidian_scope_recall_clause(
     scope_filter: ScopeIdentity,
 ) -> ColumnElement[bool]:
     """Build a scope recall predicate backed by stored Obsidian recall columns."""
+    return _scope_clause(
+        scope_filter.include_scopes,
+        scope_filter.project is not None,
+        scope_filter.workspace_id is not None,
+    )
+
+
+@lru_cache(maxsize=32)
+def _scope_clause(
+    scopes: tuple[ContextScope, ...], by_project: bool, by_workspace: bool
+) -> ColumnElement[bool]:
     file = ObsidianFileORM
-    project = scope_filter.project
     private_project = (
-        true()
-        if project is None
-        else or_(file.recall_project.is_(None), file.recall_project == project)
+        or_(file.recall_project.is_(None), file.recall_project == bindparam("project"))
+        if by_project
+        else true()
     )
     identities = {
         ContextScope.GLOBAL: true(),
         ContextScope.PROJECT: file.recall_project.is_not(None)
-        if project is None
+        if not by_project
         else file.recall_project == bindparam("project"),
         ContextScope.AGENT: and_(
             private_project, file.recall_agent_id == bindparam("agent_id")
@@ -66,7 +76,7 @@ def obsidian_scope_recall_clause(
             private_project, file.recall_session_id == bindparam("session_id")
         ),
     }
-    allowed = {scope.value: identities[scope] for scope in scope_filter.include_scopes}
+    allowed = {scope.value: identities[scope] for scope in scopes}
     owner = or_(
         false(),
         *(and_(file.recall_scope == key, match) for key, match in allowed.items()),
@@ -79,71 +89,73 @@ def obsidian_scope_recall_clause(
     )
     return and_(
         file.recall_workspace_id.is_(None)
-        if scope_filter.workspace_id is None
+        if not by_workspace
         else file.recall_workspace_id == bindparam("workspace_id"),
         owner,
         visible,
     )
 
 
-def recall_note_clause(recall_filter: ContextRecallFilter) -> ColumnElement[bool]:
-    """Build query-time note predicates for entity, period, and created window.
+type RecallConditions = tuple[ColumnElement[bool], ...]
 
-    Kept out of ``_recall_visibility_conditions`` because embedding maintenance
-    shares that helper and must keep embedding daily compacts.
-    """
-    frontmatter = ObsidianFileORM.frontmatter_json
-    conditions: list[ColumnElement[bool]] = []
-    if recall_filter.known_at is not None:
-        # Later revisions must not exhaust the candidate budget before time validation.
-        seen = func.coalesce(
-            ObsidianFileORM.revision_seen_at,
-            func.greatest(ObsidianFileORM.indexed_at, ObsidianFileORM.modified_at),
-        )
-        conditions.extend(
-            (
-                ObsidianFileORM.alexandria_type == "context",
-                seen <= recall_filter.known_at,
-                cast(
-                    func.nullif(frontmatter["available_at"].as_string(), ""),
-                    DateTime(timezone=True),
-                )
-                <= recall_filter.known_at,
-                frontmatter["superseded_by_context_id"].as_string().is_(None),
-                frontmatter["compact_granularity"].as_string().is_(None),
-            )
-        )
-    if recall_filter.entity is not None:
-        # Fixed JSON keys let generic prepared plans use the expression indexes.
-        entity = frontmatter[literal_column("'entity'")]
-        conditions.extend(
-            (
-                func.json_typeof(entity) == "string",
-                func.btrim(entity.as_string()) == recall_filter.entity,
-            )
-        )
-    if recall_filter.report_period is not None:
-        key = literal_column(
-            "'week'" if "-W" in recall_filter.report_period else "'date'"
-        )
-        conditions.append(frontmatter[key].as_string() == recall_filter.report_period)
-    if not recall_filter.include_daily_compacts:
-        conditions.append(ObsidianFileORM.recall_is_daily.is_(False))
-    # Keep the same fallback as ContextRecord when a dated file is only touched.
-    created_at = func.coalesce(
-        cast(ObsidianFileORM.recall_created_at, DateTime(timezone=True)),
-        ObsidianFileORM.revision_seen_at,
-        ObsidianFileORM.modified_at,
+# Only fixed SQL and named binds are shared. No note, identity or date values live here.
+_file = ObsidianFileORM
+_frontmatter = _file.frontmatter_json
+_created = func.coalesce(
+    cast(_file.recall_created_at, DateTime(timezone=True)),
+    _file.revision_seen_at,
+    _file.modified_at,
+)
+_entity = _frontmatter[literal_column("'entity'")]
+_ENTITY = and_(
+    func.json_typeof(_entity) == "string",
+    func.btrim(_entity.as_string()) == bindparam("recall_entity"),
+)
+_BEFORE = _created < bindparam("recall_before")
+_AFTER = _created >= bindparam("recall_after")
+_NOT_DAILY = _file.recall_is_daily.is_(False)
+_WEEK = _frontmatter[literal_column("'week'")].as_string() == bindparam("recall_period")
+_DAY = _frontmatter[literal_column("'date'")].as_string() == bindparam("recall_period")
+_KNOWN = and_(
+    _file.alexandria_type == "context",
+    func.coalesce(
+        _file.revision_seen_at, func.greatest(_file.indexed_at, _file.modified_at)
     )
+    <= bindparam("recall_known_at"),
+    cast(
+        func.nullif(_frontmatter["available_at"].as_string(), ""),
+        DateTime(timezone=True),
+    )
+    <= bindparam("recall_known_at"),
+    _frontmatter["superseded_by_context_id"].as_string().is_(None),
+    _frontmatter["compact_granularity"].as_string().is_(None),
+)
+
+
+def recall_conditions(recall_filter: ContextRecallFilter) -> RecallConditions:
+    """Build cacheable predicates for ranked candidates and their fenced readback."""
+    clauses = [
+        *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
+        obsidian_scope_recall_clause(recall_filter.scope_identity),
+    ]
+    if recall_filter.known_at is not None:
+        clauses.append(_KNOWN)
+    if recall_filter.entity is not None:
+        clauses.append(_ENTITY)
+    if recall_filter.report_period is not None:
+        clauses.append(_WEEK if "-W" in recall_filter.report_period else _DAY)
+    if not recall_filter.include_daily_compacts:
+        clauses.append(_NOT_DAILY)
     if recall_filter.created_after is not None:
-        conditions.append(created_at >= recall_filter.created_after)
+        clauses.append(_AFTER)
     if recall_filter.created_before is not None:
-        conditions.append(created_at < recall_filter.created_before)
-    return and_(true(), *conditions)
+        clauses.append(_BEFORE)
+    return tuple(clauses)
 
 
+@lru_cache(maxsize=16)
 def _recall_visibility_conditions(
-    include_lifecycle_statuses: Sequence[ContextRecallLifecycleStatus] | None,
+    include_lifecycle_statuses: tuple[ContextRecallLifecycleStatus, ...] | None,
 ) -> tuple[ColumnElement[bool], ...]:
     return (
         ObsidianFileORM.index_status == ObsidianIndexStatus.INDEXED.value,

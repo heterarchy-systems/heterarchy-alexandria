@@ -414,6 +414,7 @@ def test_late_report_uses_declared_period_without_matching_another_issue(
             ).retrieval
             for period, entity, expected in (
                 ("2026-12-W02", "NVDA", "late"),
+                ("2026-12-W01", "NVDA", "neighbor"),
                 ("2026-12-12", "TSLA", "daily"),
             ):
                 pack = await _search(
