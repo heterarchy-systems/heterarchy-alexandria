@@ -150,7 +150,6 @@ fn run_tests(repository_root: &Path) -> TaskResult<()> {
             "-p",
             "fastembed",
             "--lib",
-            "owned_initializer_",
         ],
     )?;
     run_document_analysis_ffi_parity(repository_root, &python)?;

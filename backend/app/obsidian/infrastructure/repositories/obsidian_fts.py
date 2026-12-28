@@ -231,7 +231,6 @@ def build_obsidian_fts_batch_query(
     note_scores = (
         select(
             ObsidianFileORM.note_id,
-            winning.c.variant_order,
             *_note_score_columns(winning.c.ts_query, alias_notes),
         )
         .select_from(winning)
@@ -244,7 +243,8 @@ def build_obsidian_fts_batch_query(
     )
     ranked = _ranked_chunks(note_scores, chunk_matches)
     return ObsidianFtsQuery(
-        statement=ranked.add_columns(note_scores.c.variant_order), parameters=parameters
+        statement=ranked.add_columns(select(winning.c.variant_order).scalar_subquery()),
+        parameters=parameters,
     )
 
 
@@ -396,34 +396,31 @@ def _note_score_columns(
 def _ranked_chunks(note_scores: CTE, chunk_matches: CTE) -> ObsidianFtsStatement:
     """Only a file or alias hit needs chunks outside the GIN matches."""
     chunk = ObsidianChunkORM
+    hit = chunk_matches.c
+    score = note_scores.c
+    hits = select(
+        hit.chunk_id.label("id"),
+        hit.note_id,
+        hit.chunk_index,
+        (
+            hit.chunk_rank + score.note_rank + score.title_boost + score.alias_boost
+        ).label("rank"),
+    ).join(note_scores, score.note_id == hit.note_id)
     extras = (
         select(
             chunk.id,
             chunk.note_id,
             chunk.chunk_index,
-            literal_column("0.0::real").label("chunk_rank"),
+            score.note_rank + score.title_boost + score.alias_boost,
         )
-        .join(note_scores, note_scores.c.note_id == chunk.note_id)
-        .outerjoin(chunk_matches, chunk_matches.c.chunk_id == chunk.id)
-        .where(
-            note_scores.c.include_all_chunks.is_(True),
-            chunk_matches.c.chunk_id.is_(None),
-        )
-        .cte("obsidian_fts_extra_chunks")
-        .prefix_with("MATERIALIZED")
+        .join(note_scores, score.note_id == chunk.note_id)
+        .outerjoin(chunk_matches, hit.chunk_id == chunk.id)
+        .where(score.include_all_chunks.is_(True), hit.chunk_id.is_(None))
     )
-    candidates = union_all(select(chunk_matches), select(extras)).subquery(
-        "obsidian_fts_candidates"
-    )
-    rank = (
-        func.coalesce(candidates.c.chunk_rank, literal_column("0.0::real"))
-        + note_scores.c.note_rank
-        + note_scores.c.title_boost
-        + note_scores.c.alias_boost
-    ).label("rank")
+    # Stream disjoint rows into the top-K sort without materializing all siblings.
+    candidates = union_all(hits, extras).subquery("obsidian_fts_candidates").c
     return (
-        select(candidates.c.chunk_id.label("id"), candidates.c.note_id, rank)
-        .join(note_scores, note_scores.c.note_id == candidates.c.note_id)
-        .order_by(rank.desc(), candidates.c.chunk_index, candidates.c.note_id)
+        select(candidates.id, candidates.note_id, candidates.rank)
+        .order_by(candidates.rank.desc(), candidates.chunk_index, candidates.note_id)
         .limit(bindparam("limit"))
     )

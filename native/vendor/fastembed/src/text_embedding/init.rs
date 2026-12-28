@@ -1,12 +1,6 @@
-//! Initialization options for the text embedding models.
-//!
+//! Alexandria's in-memory session and immutable initializer ownership.
 
-use crate::{
-    EmbeddingModel, OutputKey, QuantizationMode,
-    common::TokenizerFiles,
-    init::{HasMaxLength, InitOptionsWithLength},
-    pooling::Pooling,
-};
+use crate::{OutputKey, QuantizationMode, common::TokenizerFiles, pooling::Pooling};
 use anyhow::{Result, anyhow};
 use ort::{
     execution_providers::ExecutionProviderDispatch,
@@ -16,18 +10,10 @@ use ort::{
     },
     value::{DynValue, Tensor},
 };
-use std::sync::Arc;
-use tokenizers::Tokenizer;
+use std::sync::{Arc, Mutex, Weak};
 use zerocopy::{FromZeros, IntoBytes};
 
 use super::DEFAULT_MAX_LENGTH;
-
-impl HasMaxLength for EmbeddingModel {
-    const MAX_LENGTH: usize = DEFAULT_MAX_LENGTH;
-}
-
-/// Options for initializing the TextEmbedding model
-pub type TextInitOptions = InitOptionsWithLength<EmbeddingModel>;
 
 /// Options for initializing UserDefinedEmbeddingModel
 ///
@@ -82,19 +68,6 @@ impl Default for InitOptionsUserDefined {
     }
 }
 
-/// Convert InitOptions to InitOptionsUserDefined
-///
-/// This is useful for when the user wants to use the same options for both the default and user-defined models
-impl From<TextInitOptions> for InitOptionsUserDefined {
-    fn from(options: TextInitOptions) -> Self {
-        InitOptionsUserDefined {
-            execution_providers: options.execution_providers,
-            max_length: options.max_length,
-            intra_threads: options.intra_threads,
-        }
-    }
-}
-
 /// Struct for "bring your own" embedding models
 ///
 /// The onnx_file and tokenizer_files are expecting the files' bytes
@@ -119,7 +92,7 @@ pub struct OwnedFloatTensorInitializer {
 }
 
 impl OwnedFloatTensorInitializer {
-    /// Copy little-endian ONNX FLOAT raw data into initialized caller-owned f32 storage.
+    /// Share identical live CPU weights after checking shape and little-endian bytes.
     pub fn from_raw_data(name: &str, dimensions: &[i64], raw_data: &[u8]) -> Result<Self> {
         if name.is_empty() || name.as_bytes().contains(&0) {
             return Err(anyhow!("initializer name is empty or invalid"));
@@ -134,10 +107,43 @@ impl OwnedFloatTensorInitializer {
             ));
         }
 
+        // Keep one weak slot for the largest table. No live session means no pinned weights.
+        static LARGEST: Mutex<Weak<DynValue>> = Mutex::new(Weak::new());
+        let mut slot = LARGEST
+            .lock()
+            .map_err(|_| anyhow!("initializer lock poisoned"))?;
+        if let Some(value) = slot.upgrade() {
+            let (shape, elements) = value.try_extract_tensor::<f32>()?;
+            if cfg!(target_endian = "little")
+                && shape.iter().eq(dimensions.iter())
+                && elements.as_bytes() == raw_data
+            {
+                return Ok(Self {
+                    name: name.to_owned(),
+                    dimensions: dimensions.to_vec(),
+                    value,
+                });
+            }
+            if elements.len() > element_count {
+                drop(slot);
+                return Self::allocate(name, dimensions, raw_data, element_count);
+            }
+        }
+        let tensor = Self::allocate(name, dimensions, raw_data, element_count)?;
+        *slot = Arc::downgrade(&tensor.value);
+        Ok(tensor)
+    }
+
+    fn allocate(
+        name: &str,
+        dimensions: &[i64],
+        raw_data: &[u8],
+        element_count: usize,
+    ) -> Result<Self> {
         let mut elements = f32::new_vec_zeroed(element_count)
             .map_err(|_| anyhow!("cannot allocate FLOAT initializer storage"))?;
         let target_bytes = elements.as_mut_slice().as_mut_bytes();
-        if target_bytes.len() != expected_bytes || target_bytes.len() != raw_data.len() {
+        if target_bytes.len() != raw_data.len() {
             return Err(anyhow!("FLOAT initializer destination length mismatch"));
         }
         #[cfg(target_endian = "little")]
@@ -258,7 +264,7 @@ impl UserDefinedEmbeddingModel {
 
 /// Rust representation of the TextEmbedding model
 pub struct TextEmbedding {
-    pub tokenizer: Tokenizer,
+    pub tokenizer: Arc<tokenizers::Tokenizer>,
     pub(crate) pooling: Option<Pooling>,
     pub(crate) session: Session,
     pub(crate) need_token_type_ids: bool,
@@ -269,22 +275,35 @@ pub struct TextEmbedding {
 #[cfg(test)]
 mod tests {
     use super::OwnedFloatTensorInitializer;
+    use std::sync::Arc;
 
     #[test]
     fn owned_initializer_preserves_little_endian_float_bits() -> anyhow::Result<()> {
         let raw_data = [
             0x00, 0x00, 0x00, 0x80, // Negative zero.
             0x01, 0x00, 0xc0, 0x7f, // A quiet NaN payload.
+            0x00, 0x00, 0x80, 0x3f, // One.
         ];
         let initializer =
-            OwnedFloatTensorInitializer::from_raw_data("word_embeddings", &[2], &raw_data)?;
+            OwnedFloatTensorInitializer::from_raw_data("word_embeddings", &[3], &raw_data)?;
         assert_eq!(initializer.name(), "word_embeddings");
-        assert_eq!(initializer.dimensions(), [2]);
+        assert_eq!(initializer.dimensions(), [3]);
         assert_eq!(initializer.data_type(), 1);
 
         let (_, elements) = initializer.value.try_extract_tensor::<f32>()?;
         assert_eq!(elements[0].to_bits(), 0x8000_0000);
         assert_eq!(elements[1].to_bits(), 0x7fc0_0001);
+        let tensor = OwnedFloatTensorInitializer::from_raw_data;
+        let duplicate = tensor("word_embeddings", &[3], &raw_data)?;
+        #[cfg(target_endian = "little")]
+        assert!(Arc::ptr_eq(&initializer.value, &duplicate.value));
+        let reshaped = tensor("word_embeddings", &[1, 3], &raw_data)?;
+        assert!(!Arc::ptr_eq(&initializer.value, &reshaped.value));
+        let different = tensor("word_embeddings", &[1, 3], &[0; 12])?;
+        assert!(!Arc::ptr_eq(&reshaped.value, &different.value));
+        let live = Arc::downgrade(&different.value);
+        drop(different);
+        assert!(live.upgrade().is_none());
         Ok(())
     }
 

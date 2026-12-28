@@ -58,17 +58,10 @@ impl SingleBatchOutput {
         pooling_opt: Option<pooling::Pooling>,
     ) -> anyhow::Result<Array2<f32>> {
         let tensor = self.select_output(precedence)?;
-
-        // If there is none pooling, default to cls so as not to break the existing implementations
-        // TODO: Consider return output as is to support custom model that has built-in pooling layer:
-        // - [] Add model with built-in pooling to the list of supported model in ``models::text_embedding::models_list``
-        // - [] Write unit test for new model
-        // - [] Update ``pooling::Pooling`` to include None type
-        // - [] Change the line below to return output as is
-        // - [] Release major version because of breaking changes
+        // Alexandria shares this batch's mask with the pooling step.
         match pooling_opt.unwrap_or_default() {
             pooling::Pooling::Cls => pooling::cls(&tensor),
-            pooling::Pooling::Mean => pooling::mean(&tensor, self.attention_mask_array.clone()),
+            pooling::Pooling::Mean => pooling::mean(&tensor, &self.attention_mask_array),
         }
     }
 }
