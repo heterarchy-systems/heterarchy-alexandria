@@ -49,10 +49,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 from app.shared.serialization.orjson_codec import dumps_json
 
 
-def _temporary_database(_unused: Path | None = None):
-    return temporary_database()
-
-
 async def _search(
     retrieval: ContextSearchService,
     *,
@@ -120,7 +116,7 @@ def test_explicit_archived_recall_preserves_default_and_scope_safety(
 ) -> None:
     async def scenario() -> tuple[list[str], list[str], list[str]]:
         async with (
-            _temporary_database(tmp_path / "lifecycle.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             service = create_context_services(
@@ -187,7 +183,7 @@ def test_explicit_pending_review_recall_keeps_saved_default_compatibility(
 ) -> None:
     async def scenario() -> tuple[list[str], list[str], str, str]:
         async with (
-            _temporary_database(tmp_path / "pending.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             service = create_context_services(
@@ -322,7 +318,7 @@ def test_daily_compacts_hidden_by_default_and_created_window_filters(
 ) -> None:
     async def scenario() -> tuple[list[str], list[str], list[str]]:
         async with (
-            _temporary_database(tmp_path / "daily.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             service = create_context_services(
@@ -519,7 +515,7 @@ def test_project_less_recall_covers_every_project_but_named_project_stays_isolat
 ) -> None:
     async def scenario() -> tuple[list[str], list[str], list[str]]:
         async with (
-            _temporary_database(tmp_path / "projects.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             service = create_context_services(

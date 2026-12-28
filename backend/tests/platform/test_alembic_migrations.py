@@ -118,7 +118,7 @@ def test_alembic_head_has_hnsw_stored_fts_and_normalized_alias_indexes() -> None
                 assert "m='24'" in hnsw_def
                 assert "ef_construction='128'" in hnsw_def
                 assert (
-                    "(note_id, id)"
+                    "(note_id, chunk_index)"
                     in chunk_indexes["ix_obsidian_chunks_note_id"].lower()
                 )
                 assert (

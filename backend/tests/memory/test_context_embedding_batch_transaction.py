@@ -9,6 +9,9 @@ from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
 from tests.memory.context_services import create_context_services, temporary_database
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
+from app.memory.application.retrieval.embeddings.embedding_contract import (
+    EmbeddingDocument,
+)
 from app.memory.infrastructure.context_embedding_batch_transaction import (
     SqlAlchemyContextEmbeddingBatchTransaction,
 )
@@ -24,10 +27,12 @@ def test_reindex_releases_reads_and_commits_pending_before_forced_inference(
     events: list[str] = []
 
     class Provider(FakeEmbeddingProvider):
-        def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-            (document,) = texts
-            events.append(document.splitlines()[0])
-            return super().embed_documents(texts)
+        def embed_documents(
+            self, documents: Sequence[EmbeddingDocument]
+        ) -> list[list[float]]:
+            (document,) = documents
+            events.append(document.title)
+            return super().embed_documents(documents)
 
     async def scenario() -> None:
         async with temporary_database() as database, database.session() as session:
@@ -60,9 +65,9 @@ def test_reindex_releases_reads_and_commits_pending_before_forced_inference(
 
             assert events == [
                 "release",
-                "Title: pending",
+                "pending",
                 "commit",
-                "Title: existing",
+                "existing",
                 "commit",
             ]
             assert result.scanned == result.updated == 2

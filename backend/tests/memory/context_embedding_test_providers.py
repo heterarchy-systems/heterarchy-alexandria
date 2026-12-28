@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from app.memory.application.retrieval.embeddings.embedding_contract import (
+    EmbeddingDocument,
     EmbeddingProvider,
 )
 
@@ -42,8 +43,10 @@ class FakeEmbeddingProvider(EmbeddingProvider):
     def dimensions(self) -> int:
         return self._dimensions
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self._embed(text) for text in texts]
+    def embed_documents(
+        self, documents: Sequence[EmbeddingDocument]
+    ) -> list[list[float]]:
+        return [self._embed(doc.content) for doc in documents]
 
     def embed_query(self, text: str) -> list[float]:
         return self._embed(text)
@@ -71,8 +74,10 @@ class KeywordEmbeddingProvider(EmbeddingProvider):
     def dimensions(self) -> int:
         return TEST_EMBEDDING_DIMENSIONS
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self._embed(text) for text in texts]
+    def embed_documents(
+        self, documents: Sequence[EmbeddingDocument]
+    ) -> list[list[float]]:
+        return [self._embed(doc.content) for doc in documents]
 
     def embed_query(self, text: str) -> list[float]:
         return self._embed(text)

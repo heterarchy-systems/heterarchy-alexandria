@@ -130,9 +130,18 @@ back, stop writers and downgrade to `202612280400_pending_order` before
 restarting the earlier application. The downgrade restores the timestamps
 from their parent rows and rebuilds the indexes.
 
-Use the matching Python package, native library contract v3 and compile-plan
-contract v4 together. Earlier libraries fail the import check. A vault scan
-sends the complete identity manifest to Rust in every run. Only reparsed
+Revision `202612281520_chunk_order` replaces the chunk lookup index with
+`(note_id, chunk_index)`. It briefly locks the table, so apply it while
+writers are stopped. Downgrade to `202612281130_slim_edges_pairing` to
+restore the previous index. Neither direction changes chunk data.
+
+Use the matching Python package, native library and embedding runtime
+contracts v5, and compile-plan contract v4 together. Rust formats each
+passage from the original title, heading and text. The E5 fingerprint
+stays unchanged. Existing vectors need no rebuild.
+
+A vault scan sends the complete identity manifest to Rust in every run.
+Only reparsed
 documents need the previous chunk hashes and edge IDs. A model change on
 an unchanged source requests whole-document embedding recovery. A missing
 search projection is rebuilt from Markdown, except for intentionally

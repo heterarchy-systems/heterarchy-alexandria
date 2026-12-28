@@ -54,7 +54,7 @@ fn run_json_payload(
 ///
 /// Raise it with every payload version change, so an older library is refused at
 /// load instead of failing its first request.
-const NATIVE_LIBRARY_CONTRACT_VERSION: u16 = 3;
+const NATIVE_LIBRARY_CONTRACT_VERSION: u16 = 5;
 
 #[pyfunction]
 fn compute_contract_version() -> u16 {

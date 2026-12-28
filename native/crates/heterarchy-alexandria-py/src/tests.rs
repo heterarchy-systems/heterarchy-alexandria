@@ -17,12 +17,12 @@ fn rust_embedding_keeps_the_module_definition_available() -> PyResult<()> {
             .getattr("compute_contract_version")?
             .call0()?
             .extract()?;
-        assert_eq!(version, 3);
+        assert_eq!(version, 5);
         let embedding_runtime_version: u16 = module
             .getattr("embedding_runtime_contract_version")?
             .call0()?
             .extract()?;
-        assert_eq!(embedding_runtime_version, 4);
+        assert_eq!(embedding_runtime_version, 5);
         let _builder_type = module.getattr("MultilingualE5RuntimeBuilder")?;
         let _session_type = module.getattr("MultilingualE5Session")?;
         let builder = module

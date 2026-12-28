@@ -39,9 +39,6 @@ from app.memory.infrastructure.repositories.contexts.search.obsidian_search_sour
 )
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
 )
@@ -49,17 +46,11 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
 )
 
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
-
 _FIXED_STRATEGIES = (
     RagStrategy.FTS_ONLY,
     RagStrategy.VECTOR_ONLY,
     RagStrategy.HYBRID,
 )
-
-
-def _temporary_database(_unused: Path | None = None):
-    return temporary_database()
 
 
 async def _search(
@@ -98,7 +89,7 @@ def test_obsidian_fts_exact_title_outranks_body_frequency(tmp_path: Path) -> Non
 
     async def scenario() -> list[tuple[str, float | None]]:
         async with (
-            _temporary_database(tmp_path / "obsidian-rag-title-rank.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -155,7 +146,7 @@ def test_obsidian_fts_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None:
     """FTS candidate hydration must use bounded queries instead of N+1 gets."""
 
     async def scenario() -> tuple[int, int, int]:
-        async with _temporary_database(tmp_path / "obsidian-rag-bulk.db") as database:
+        async with temporary_database() as database:
             async with database.session() as write_session:
                 obsidian_service = create_test_obsidian_runtime(
                     repository=create_obsidian_index_repositories(
@@ -240,9 +231,7 @@ def test_obsidian_vector_bulk_hydrates_ranked_candidates(tmp_path: Path) -> None
     """Rank and load vector evidence from a single PostgreSQL snapshot."""
 
     async def scenario() -> tuple[int, int]:
-        async with _temporary_database(
-            tmp_path / "obsidian-vector-bulk.db"
-        ) as database:
+        async with temporary_database() as database:
             async with database.session() as write_session:
                 obsidian_service = create_test_obsidian_runtime(
                     repository=create_obsidian_index_repositories(
@@ -334,7 +323,7 @@ def test_context_rag_excludes_ops_and_noncurrent_notes_by_default(
 
     async def scenario() -> list[str]:
         async with (
-            _temporary_database(tmp_path / "obsidian-rag-visibility.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -419,7 +408,7 @@ def test_obsidian_scope_filter_runs_before_candidate_limit(
 
     async def scenario() -> dict[RagStrategy, list[str]]:
         async with (
-            _temporary_database(tmp_path / "obsidian-scope-candidates.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -491,7 +480,7 @@ def test_obsidian_context_duplicate_and_supersede_lifecycle(
 
     async def scenario() -> tuple[str, str, str, str, list[str], list[str]]:
         async with (
-            _temporary_database(tmp_path / "obsidian-context-lifecycle.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             service = create_test_obsidian_runtime(
@@ -590,7 +579,7 @@ def test_context_rag_returns_one_best_chunk_per_obsidian_note(
 
     async def scenario() -> list[str]:
         async with (
-            _temporary_database(tmp_path / "obsidian-rag-dedupe.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -652,7 +641,7 @@ def test_context_rag_status_detects_obsidian_embedding_fingerprint_mismatch(
 
     async def scenario() -> tuple[str, str, int, list[str], list[str | None]]:
         async with (
-            _temporary_database(tmp_path / "obsidian-fingerprint-rag.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -736,9 +725,7 @@ def test_pending_unembedded_note_keeps_hybrid_and_vector_recall_active(
 
     async def scenario() -> None:
         async with (
-            _temporary_database(
-                tmp_path / "obsidian-pending-hybrid-rag.db"
-            ) as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -828,7 +815,7 @@ def test_postgres_multi_variant_fts_single_query_and_ops_embedding_exclusion(
         provider = KeywordEmbeddingProvider()
         fingerprint_key = provider.fingerprint().key()
         async with (
-            _temporary_database(tmp_path / "batch-fts-ops.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(
@@ -991,7 +978,7 @@ def test_obsidian_vector_recall_drops_evidence_below_the_relevance_floor(
 
     async def scenario() -> list[str]:
         async with (
-            _temporary_database(tmp_path / "vector-floor.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             obsidian_service = create_test_obsidian_runtime(

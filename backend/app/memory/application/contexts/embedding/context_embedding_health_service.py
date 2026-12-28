@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import time
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from time import monotonic
 from typing import Final
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -27,61 +29,72 @@ from app.memory.domain.repositories.contexts.context_search_source import (
 RECALL_HEALTH_CACHE_TTL_SECONDS: Final[float] = 5.0
 
 
+type _ProbeKey = tuple[bool, str | None]
+
+
 class RecallHealthTtlCache:
-    """Short-lived monotonic TTL cache for lightweight recall health probes."""
+    """Share a probe result, never its request-bound SQLAlchemy session."""
 
-    def __init__(
-        self,
-        ttl_seconds: float = RECALL_HEALTH_CACHE_TTL_SECONDS,
-    ) -> None:
-        """Initialize an empty monotonic TTL cache."""
-        self._ttl_seconds = ttl_seconds
-        self._entry: (
-            tuple[tuple[bool, str | None], float, RagDependencyHealth] | None
-        ) = None
-        self._generation = 0
-
-    @property
-    def generation(self) -> int:
-        """Return the invalidation count a probe must read before it starts."""
-        return self._generation
-
-    def get(self, key: tuple[bool, str | None]) -> RagDependencyHealth | None:
-        """Return a cached health snapshot when unexpired for the active key.
-
-        Args:
-            key: Tuple of `(vector_retrieval_enabled, fingerprint_key)`.
-
-        Returns:
-            Cached `RagDependencyHealth` when fresh, otherwise None.
-        """
-        if self._entry is None:
-            return None
-        cached_key, expires_at, health = self._entry
-        if cached_key != key or time.monotonic() >= expires_at:
-            return None
-        return health
-
-    def set(
-        self,
-        key: tuple[bool, str | None],
-        health: RagDependencyHealth,
-        generation: int,
-    ) -> None:
-        """Store a health snapshot unless the cache was invalidated during its probe.
-
-        Args:
-            key: Tuple of `(vector_retrieval_enabled, fingerprint_key)`.
-            generation: Value of `generation` read before the probe started.
-        """
-        if generation != self._generation:
-            return
-        self._entry = (key, time.monotonic() + self._ttl_seconds, health)
+    def __init__(self, ttl_seconds: float = RECALL_HEALTH_CACHE_TTL_SECONDS) -> None:
+        self._ttl = ttl_seconds
+        self._entry: tuple[_ProbeKey, float, RagDependencyHealth] | None = None
+        self._pending: dict[
+            tuple[asyncio.AbstractEventLoop, _ProbeKey],
+            asyncio.Future[RagDependencyHealth | None],
+        ] = {}
+        self._generation = object()
 
     def invalidate(self) -> None:
-        """Clear any cached recall health snapshot immediately."""
+        """Detach in-flight probes. Their owners and waiters retry in the new generation."""
         self._entry = None
-        self._generation += 1
+        self._generation = object()
+        self._pending.clear()
+
+    async def get_or_probe(
+        self, key: _ProbeKey, probe: Callable[[], Awaitable[RagDependencyHealth]]
+    ) -> RagDependencyHealth:
+        """Keep SQL on the owner's task and cancellation local to each waiter."""
+        request = current_recall_request_cache()
+        while True:
+            generation = self._generation
+            if request is not None and request.recall_health is not None:
+                token, cached_key, cached = request.recall_health
+                if token is generation and cached_key == key:
+                    return cached
+            if self._entry is not None:
+                cached_key, expires, cached = self._entry
+                if cached_key == key and monotonic() < expires:
+                    result = cached
+                    break
+            if self._ttl <= 0:
+                result = await probe()
+                break
+            loop = asyncio.get_running_loop()
+            slot = (loop, key)
+            if (pending := self._pending.get(slot)) is not None:
+                shared = await asyncio.shield(pending)
+                if shared is None or generation is not self._generation:
+                    continue
+                result = shared
+                break
+            pending = loop.create_future()
+            self._pending[slot] = pending
+            try:
+                result = await probe()
+                if generation is not self._generation:
+                    continue
+                if result.embedding is not RagHealthState.DEGRADED:
+                    self._entry = key, monotonic() + self._ttl, result
+                pending.set_result(result)
+            finally:
+                if not pending.done():
+                    pending.set_result(None)
+                if self._pending.get(slot) is pending:
+                    del self._pending[slot]
+            break
+        if request is not None and generation is self._generation:
+            request.recall_health = generation, key, result
+        return result
 
 
 class ContextEmbeddingHealthService:
@@ -107,9 +120,6 @@ class ContextEmbeddingHealthService:
     def invalidate_cache(self) -> None:
         """Invalidate cached recall health snapshots after embedding updates."""
         self._health_cache.invalidate()
-        cache = current_recall_request_cache()
-        if cache is not None:
-            cache.recall_health = None
 
     def health(self) -> RagDependencyHealth:
         """Return current embedding and vector dependency health."""
@@ -120,48 +130,26 @@ class ContextEmbeddingHealthService:
 
     async def recall_health(self) -> RagDependencyHealth:
         """Return the lightweight dependency health required by one recall request."""
-        cache = current_recall_request_cache()
-        if cache is not None and cache.recall_health is not None:
-            return cache.recall_health
         provider = self._provider
-        ttl_key = (
+        key = (
             self._vector_retrieval_enabled,
             provider.fingerprint().key() if provider is not None else None,
         )
-        ttl_cached = self._health_cache.get(ttl_key)
-        if ttl_cached is not None:
-            if cache is not None:
-                cache.recall_health = ttl_cached
-            return ttl_cached
-        generation = self._health_cache.generation
+        return await self._health_cache.get_or_probe(key, self._probe)
+
+    async def _probe(self) -> RagDependencyHealth:
+        provider = self._provider
         health = self.health()
         if provider is None or not _requires_embedding_index_probe(
             health=health,
             vector_retrieval_enabled=self._vector_retrieval_enabled,
         ):
-            self._health_cache.set(ttl_key, health, generation)
-            if cache is not None:
-                cache.recall_health = health
             return health
         try:
-            index_status = await _embedding_index_status(
-                provider=provider,
-                sources=self._search_sources,
-            )
+            index_status = await _embedding_index_status(provider, self._search_sources)
         except SQLAlchemyError as exc:
-            failed = _embedding_index_status_probe_failed_health(health, exc)
-            if cache is not None:
-                cache.recall_health = failed
-            return failed
-        result = _health_with_embedding_index_status(
-            health=health,
-            index_status=index_status,
-            source_statuses=(),
-        )
-        self._health_cache.set(ttl_key, result, generation)
-        if cache is not None:
-            cache.recall_health = result
-        return result
+            return _embedding_index_status_probe_failed_health(health, exc)
+        return _health_with_embedding_index_status(health, index_status, ())
 
     async def health_with_index_status(self) -> RagDependencyHealth:
         """Return dependency health including persisted fingerprint diagnostics."""

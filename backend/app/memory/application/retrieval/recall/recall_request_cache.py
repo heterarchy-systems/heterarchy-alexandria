@@ -30,7 +30,9 @@ class RecallRequestCache:
     """Mutable per-request cache scoped to one RecallService cascade."""
 
     query_vectors: dict[QueryVectorKey, tuple[float, ...]] = field(default_factory=dict)
-    recall_health: RagDependencyHealth | None = None
+    recall_health: (
+        tuple[object, tuple[bool, str | None], RagDependencyHealth] | None
+    ) = None
     scope_identities: dict[ScopeIdentityCacheKey, ScopeIdentity] = field(
         default_factory=dict
     )

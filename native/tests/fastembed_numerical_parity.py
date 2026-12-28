@@ -9,6 +9,7 @@ import os
 import shutil
 import sysconfig
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
@@ -127,52 +128,42 @@ def _native_document_vectors(
     provider: dict[str, JsonValue],
     runtime: FastEmbedRuntimeBootstrap,
 ) -> list[list[float]]:
-    if native_module.compute_contract_version() != 3:
-        raise AssertionError("native compute contract version must be 3")
-    request: dict[str, JsonValue] = {
-        "contract_version": 1,
-        "embedding_version": 1,
-        "runtime": {
-            "version": 4,
-        },
-        "request": {
-            "model": {
-                "provider": EXPECTED_PROVIDER,
-                "model": EXPECTED_MODEL,
-                "provider_version": RUST_FASTEMBED_VERSION,
-                "pooling_mode": "mean",
-                "normalize": True,
-                "dimensions": EXPECTED_DIMENSIONS,
-                "document_input_format": _require_string(
-                    provider, "document_input_format"
-                ),
-                "input_kind": "e5_passage",
-            },
-            "batch_size": BATCH_SIZE,
-            "documents": [
-                {
-                    "item_id": _require_string(case, "case_id"),
-                    "content": _require_string(case, "content"),
-                    "title": _optional_string(case, "title"),
-                    "heading": _optional_string(case, "heading"),
-                }
-                for case in documents
-            ],
-        },
-    }
-    response = _load_json_bytes(
-        runtime.session.run_bulk_embedding_batch_json(_encode(request))
+    if native_module.compute_contract_version() != 5:
+        raise AssertionError("native compute contract version must be 5")
+    from app.memory.application.retrieval.embeddings.embedding_contract import EmbeddingDocument
+    from app.memory.application.retrieval.embeddings.embedding_fingerprint import EmbeddingFingerprint
+
+    model = EmbeddingFingerprint(
+        provider=EXPECTED_PROVIDER,
+        model=EXPECTED_MODEL,
+        provider_version=RUST_FASTEMBED_VERSION,
+        pooling_mode="mean",
+        normalize=True,
+        dimensions=EXPECTED_DIMENSIONS,
+        document_input_format=_require_string(provider, "document_input_format"),
     )
-    records = _require_list(response, "records")
-    if len(records) != len(documents):
-        raise AssertionError("native embedding record cardinality mismatch")
-    vectors: list[list[float]] = []
-    for expected_index, raw_record in enumerate(records):
-        record = _require_object_value(raw_record)
-        if _require_int(record, "input_index") != expected_index:
-            raise AssertionError("native embedding record order drift")
-        vectors.append(_require_float_list(record.get("vector")))
-    return vectors
+    inputs = [
+        EmbeddingDocument(
+            item_id=_require_string(case, "case_id"),
+            content=_require_string(case, "content"),
+            title=_optional_string(case, "title"),
+            heading=_optional_string(case, "heading"),
+        )
+        for case in documents
+    ]
+    # Count rejection must precede item validation and model inference.
+    oversized = [replace(inputs[0], item_id="")] * 100_001
+    try:
+        runtime.session.embed_documents(model, oversized, BATCH_SIZE)
+    except ValueError as error:
+        if "item limit" not in str(error):
+            raise
+    else:
+        raise AssertionError("oversized embedding input reached inference")
+    records = runtime.session.embed_documents(model, inputs, BATCH_SIZE)
+    if [row[0] for row in records] != [doc.item_id for doc in inputs]:
+        raise AssertionError("native embedding record identity or order drift")
+    return [_require_float_list(vector) for _, vector in records]
 
 
 def _native_query_vectors(
@@ -282,17 +273,9 @@ def _native_library_path() -> Path:
     raise FileNotFoundError(f"native extension artifact is missing under {target}")
 
 
-def _encode(value: dict[str, JsonValue]) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-
-
 def _load_json_object(path: Path) -> dict[str, JsonValue]:
     value = cast(JsonValue, json.loads(path.read_text(encoding="utf-8")))
     return _require_object_value(value)
-
-
-def _load_json_bytes(value: bytes) -> dict[str, JsonValue]:
-    return _require_object_value(cast(JsonValue, json.loads(value)))
 
 
 def _require_object(

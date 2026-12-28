@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime
+from itertools import islice
 
 import anyio
 from pydantic import TypeAdapter, ValidationError
@@ -320,9 +321,19 @@ def temporal_candidate_limit(limit: int) -> int:
     return min(max(limit, 1) * 3, 100)
 
 
-def context_is_current(context: ContextRecord) -> bool:
-    """Admit a current title or graph node through the same temporal policy."""
+def current_matches(pack: ContextPack, limit: int) -> list[ContextSearchMatch]:
+    """Apply CURRENT once per candidate without building historical response metadata."""
+    _validate_request(pack.query.strip(), limit)
     now = now_utc()
+    current = (
+        item for item in pack.matches if context_is_current(item.context, now=now)
+    )
+    return list(islice(current, limit))
+
+
+def context_is_current(context: ContextRecord, *, now: datetime | None = None) -> bool:
+    """Admit a current title or graph node through the same temporal policy."""
+    now = now or now_utc()
     return state_is_current(
         state=temporal_state_from_context_metadata(context, now=now),
         context=context,

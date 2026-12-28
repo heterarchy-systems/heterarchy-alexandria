@@ -54,7 +54,7 @@ COPY --from=native-builder \
 RUN uv sync --locked --no-dev \
     && native_site="$('/app/.venv/bin/python' -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" \
     && mv /tmp/heterarchy_alexandria_native.so "${native_site}/heterarchy_alexandria_native.so" \
-    && /app/.venv/bin/python -c "import heterarchy_alexandria_native as native; assert native.compute_contract_version() == 3"
+    && /app/.venv/bin/python -c "import heterarchy_alexandria_native as native; assert native.compute_contract_version() == 5"
 
 # Seal after installing dependencies so a new revision can reuse unchanged layers.
 ARG ALEXANDRIA_BUILD_REVISION

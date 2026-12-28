@@ -48,8 +48,8 @@ def main() -> int:
     calls = 0
     with tempfile.TemporaryDirectory(prefix="heterarchy-alexandria-native-") as directory:
         module = _load_native_module(Path(directory))
-        if module.compute_contract_version() != 3:
-            raise AssertionError("native compute contract version must be 3")
+        if module.compute_contract_version() != 5:
+            raise AssertionError("native compute contract version must be 5")
         grouped = _group_by_policy(cases)
         for (max_chars, overlap_chars), policy_cases in grouped.items():
             request = {

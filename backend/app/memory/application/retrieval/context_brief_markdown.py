@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 _SECTION_HEADING_PATTERN = re.compile(r"^##\s+(.+?)\s*$")
@@ -53,25 +52,11 @@ class BudgetedMarkdown:
         """
         return 1 if self._lines else 0
 
-    def fits(self, text: str) -> bool:
-        """Return whether one appended line would stay within budget."""
-        cost = len(text.encode("utf-8")) + self.append_overhead()
-        return cost <= self.remaining()
-
-    def fits_all(self, lines: Sequence[str]) -> bool:
-        """Return whether a block of appended lines would stay within budget."""
-        if not lines:
-            return True
-        cost = sum(len(line.encode("utf-8")) + 1 for line in lines)
-        if not self._lines:
-            cost -= 1
-        return cost <= self.remaining()
-
     def append(self, text: str) -> None:
         """Append one line to the render.
 
         Args:
-            text: Line to append; callers must check ``fits`` first.
+            text: Line or block sized to fit the remaining budget.
         """
         self._joined_bytes += len(text.encode("utf-8")) + self.append_overhead()
         self._lines.append(text)
@@ -82,7 +67,7 @@ class BudgetedMarkdown:
 
 
 def parse_sections(content: str) -> list[BriefSection]:
-    """Parse chunk content into HANDOFF-style markdown sections."""
+    """Parse non-empty HANDOFF sections in stable, core-first delivery order."""
     sections: list[BriefSection] = []
     heading = ""
     body_lines: list[str] = []
@@ -99,30 +84,17 @@ def parse_sections(content: str) -> list[BriefSection]:
     text = "\n".join(body_lines).strip()
     if heading or text:
         sections.append(BriefSection(heading=heading, text=text))
+    sections.sort(key=_core_rank)
     return sections
 
 
-def delivery_order(sections: list[BriefSection]) -> list[BriefSection]:
-    """Order sections core-first while preserving source order otherwise."""
-    ranked = [
-        (_core_rank(section.heading), index, section)
-        for index, section in enumerate(sections)
-    ]
-    ranked.sort(key=lambda item: (item[0] is None, item[0] or 0, item[1]))
-    return [section for _, _, section in ranked]
-
-
-def _core_rank(heading: str) -> int | None:
-    """Return the core-priority rank of one section heading.
-
-    Returns:
-        Core rank, or None when the section is supplementary.
-    """
-    normalized = heading.strip().lower()
+def _core_rank(section: BriefSection) -> int:
+    """Stable sorting keeps equal-rank sections in their original order."""
+    normalized = section.heading.lower()
     for rank, tokens in enumerate(_CORE_SECTION_RANKS):
         if any(token in normalized for token in tokens):
             return rank
-    return None
+    return len(_CORE_SECTION_RANKS)
 
 
 def append_frame(render: BudgetedMarkdown, text: str) -> None:
@@ -131,34 +103,21 @@ def append_frame(render: BudgetedMarkdown, text: str) -> None:
     Args:
         render: Budgeted renderer shared by the whole brief.
     """
-    if render.fits(text):
-        render.append(text)
+    room = render.remaining() - render.append_overhead()
+    if room < 0:
         return
-    rendered = truncate_to_bytes(text, render.remaining() - render.append_overhead())
-    if rendered:
+    rendered = truncate_to_bytes(text, room)
+    if rendered or not text:
         render.append(rendered)
 
 
 def truncate_to_bytes(text: str, max_bytes: int) -> str:
-    """Return the longest utf-8-safe prefix of one text.
-
-    Args:
-        max_bytes: Maximum utf-8 byte count of the prefix.
-
-    Returns:
-        Longest prefix within the byte limit; empty when the limit is not
-        positive.
-    """
+    """Return the longest complete UTF-8 prefix within the byte budget."""
     if max_bytes <= 0:
         return ""
-    if len(text.encode("utf-8")) <= max_bytes:
-        return text
-    low = 0
-    high = len(text)
-    while low < high:
-        midpoint = (low + high + 1) // 2
-        if len(text[:midpoint].encode("utf-8")) <= max_bytes:
-            low = midpoint
-        else:
-            high = midpoint - 1
-    return text[:low]
+    prefix = text[:max_bytes]
+    encoded = prefix.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return prefix
+    # The only incomplete code point can be at the cut.
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")

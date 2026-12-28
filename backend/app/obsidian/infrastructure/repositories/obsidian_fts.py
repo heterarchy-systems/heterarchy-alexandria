@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import cast
 
 from sqlalchemy import (
     CTE,
@@ -44,22 +43,10 @@ type ObsidianFtsBatchStatement = Select[str, str, float, int]
 
 
 @dataclass(slots=True)
-class ObsidianFtsQuery:
+class ObsidianFtsQuery[Statement: ObsidianFtsStatement | ObsidianFtsBatchStatement]:
     """SQL statement and parameters for one Obsidian PostgreSQL FTS query."""
 
-    statement: ObsidianFtsStatement
-    parameters: Mapping[str, ObsidianFtsParameter]
-
-    def __post_init__(self) -> None:
-        """Freeze SQL bind parameters after query construction."""
-        self.parameters = MappingProxyType(dict(self.parameters))
-
-
-@dataclass(slots=True)
-class ObsidianFtsBatchQuery:
-    """SQL statement and parameters for a multi-variant Obsidian FTS batch query."""
-
-    statement: ObsidianFtsBatchStatement
+    statement: Statement
     parameters: Mapping[str, ObsidianFtsParameter]
 
     def __post_init__(self) -> None:
@@ -79,7 +66,7 @@ def build_obsidian_fts_query(
     *,
     extra_file_predicate: ColumnElement[bool] | None,
     original_query_text: str | None,
-) -> ObsidianFtsQuery | None:
+) -> ObsidianFtsQuery[ObsidianFtsStatement] | None:
     """Build a bound PostgreSQL full-text query from validated search input.
 
     Args:
@@ -115,13 +102,25 @@ def build_obsidian_fts_query(
     )
     alias_notes = _alias_notes_cte(file_conditions)
     # Gate and score each distinct note once, even when many chunks match.
-    chunk_hit = ObsidianChunkORM.search_document.op("@@")(query)
+    chunk = ObsidianChunkORM
+    chunk_matches = (
+        select(
+            chunk.id.label("chunk_id"),
+            chunk.note_id,
+            chunk.chunk_index,
+            func.ts_rank_cd(chunk.search_document, query).label("chunk_rank"),
+        )
+        .join(ObsidianFileORM, ObsidianFileORM.note_id == chunk.note_id)
+        .where(chunk.search_document.op("@@")(query), *file_conditions)
+        .cte("obsidian_fts_chunk_matches")
+        .prefix_with("MATERIALIZED")
+    )
     candidate_notes = union(
         select(ObsidianFileORM.note_id).where(
             ObsidianFileORM.search_document.op("@@")(query)
         ),
         select(alias_notes.c.note_id),
-        select(ObsidianChunkORM.note_id).where(chunk_hit),
+        select(chunk_matches.c.note_id).distinct(),
     ).subquery("obsidian_fts_candidate_notes")
     note_scores = (
         select(ObsidianFileORM.note_id, *_note_score_columns(query, alias_notes))
@@ -131,17 +130,9 @@ def build_obsidian_fts_query(
         .cte("obsidian_fts_note_scores")
         .prefix_with("MATERIALIZED")
     )
-    rank = _combined_fts_rank(
-        func.ts_rank_cd(ObsidianChunkORM.search_document, query), note_scores
+    return ObsidianFtsQuery(
+        statement=_ranked_chunks(note_scores, chunk_matches), parameters=parameters
     )
-    ranked_chunks = (
-        select(ObsidianChunkORM.id, ObsidianChunkORM.note_id, rank)
-        .join(note_scores, note_scores.c.note_id == ObsidianChunkORM.note_id)
-        .where(or_(note_scores.c.include_all_chunks.is_(True), chunk_hit))
-        .order_by(rank.desc(), ObsidianChunkORM.chunk_index, ObsidianChunkORM.note_id)
-        .limit(bindparam("limit"))
-    )
-    return ObsidianFtsQuery(statement=ranked_chunks, parameters=parameters)
 
 
 def build_obsidian_fts_batch_query(
@@ -151,7 +142,7 @@ def build_obsidian_fts_batch_query(
     excluded_path_prefixes: list[str],
     extra_file_predicate: ColumnElement[bool],
     original_query_text: str | None,
-) -> ObsidianFtsBatchQuery | None:
+) -> ObsidianFtsQuery[ObsidianFtsBatchStatement] | None:
     """Build a single parameterized PostgreSQL FTS query over ordered variants.
 
     Args:
@@ -212,6 +203,7 @@ def build_obsidian_fts_batch_query(
         select(
             prefiltered_chunks.c.chunk_id,
             prefiltered_chunks.c.note_id,
+            prefiltered_chunks.c.chunk_index,
             func.ts_rank_cd(
                 prefiltered_chunks.c.search_document, winning.c.ts_query
             ).label("chunk_rank"),
@@ -234,7 +226,7 @@ def build_obsidian_fts_batch_query(
         select(alias_notes.c.note_id)
         .select_from(winning)
         .join(alias_notes, literal_column("TRUE")),
-        select(chunk_matches.c.note_id),
+        select(chunk_matches.c.note_id).distinct(),
     ).subquery("obsidian_fts_candidate_notes")
     note_scores = (
         select(
@@ -250,21 +242,10 @@ def build_obsidian_fts_batch_query(
         .cte("obsidian_fts_note_scores")
         .prefix_with("MATERIALIZED")
     )
-    rank = _combined_fts_rank(chunk_matches.c.chunk_rank, note_scores)
-    ranked_chunks = (
-        select(
-            ObsidianChunkORM.id,
-            ObsidianChunkORM.note_id,
-            rank,
-            note_scores.c.variant_order,
-        )
-        .join(note_scores, note_scores.c.note_id == ObsidianChunkORM.note_id)
-        .outerjoin(chunk_matches, chunk_matches.c.chunk_id == ObsidianChunkORM.id)
-        .where(_chunk_eligible_clause(note_scores, chunk_matches))
-        .order_by(rank.desc(), ObsidianChunkORM.chunk_index, ObsidianChunkORM.note_id)
-        .limit(bindparam("limit"))
+    ranked = _ranked_chunks(note_scores, chunk_matches)
+    return ObsidianFtsQuery(
+        statement=ranked.add_columns(note_scores.c.variant_order), parameters=parameters
     )
-    return ObsidianFtsBatchQuery(statement=ranked_chunks, parameters=parameters)
 
 
 def _alias_notes_cte(file_conditions: Sequence[ColumnElement[bool]]) -> CTE:
@@ -310,6 +291,7 @@ def _prefiltered_chunks_cte(
         select(
             ObsidianChunkORM.id.label("chunk_id"),
             ObsidianChunkORM.note_id.label("note_id"),
+            ObsidianChunkORM.chunk_index,
             ObsidianChunkORM.search_document.label("search_document"),
         )
         .join(ObsidianFileORM, ObsidianFileORM.note_id == ObsidianChunkORM.note_id)
@@ -411,23 +393,37 @@ def _note_score_columns(
     return note_rank, title_boost, alias_boost, include_all.label("include_all_chunks")
 
 
-def _chunk_eligible_clause(note_scores: CTE, chunk_matches: CTE) -> ColumnElement[bool]:
-    """Return the predicate selecting all chunks of matched notes or matched chunks."""
-    return or_(
-        note_scores.c.include_all_chunks.is_(True),
-        chunk_matches.c.chunk_id.is_not(None),
+def _ranked_chunks(note_scores: CTE, chunk_matches: CTE) -> ObsidianFtsStatement:
+    """Only a file or alias hit needs chunks outside the GIN matches."""
+    chunk = ObsidianChunkORM
+    extras = (
+        select(
+            chunk.id,
+            chunk.note_id,
+            chunk.chunk_index,
+            literal_column("0.0::real").label("chunk_rank"),
+        )
+        .join(note_scores, note_scores.c.note_id == chunk.note_id)
+        .outerjoin(chunk_matches, chunk_matches.c.chunk_id == chunk.id)
+        .where(
+            note_scores.c.include_all_chunks.is_(True),
+            chunk_matches.c.chunk_id.is_(None),
+        )
+        .cte("obsidian_fts_extra_chunks")
+        .prefix_with("MATERIALIZED")
     )
-
-
-def _combined_fts_rank(
-    chunk_rank: ColumnElement[float],
-    note_scores: CTE,
-) -> ColumnElement[float]:
-    """Build the combined chunk, note, title, and alias FTS rank expression."""
-    total = (
-        func.coalesce(chunk_rank, literal_column("0.0::real"))
+    candidates = union_all(select(chunk_matches), select(extras)).subquery(
+        "obsidian_fts_candidates"
+    )
+    rank = (
+        func.coalesce(candidates.c.chunk_rank, literal_column("0.0::real"))
         + note_scores.c.note_rank
         + note_scores.c.title_boost
         + note_scores.c.alias_boost
+    ).label("rank")
+    return (
+        select(candidates.c.chunk_id.label("id"), candidates.c.note_id, rank)
+        .join(note_scores, note_scores.c.note_id == candidates.c.note_id)
+        .order_by(rank.desc(), candidates.c.chunk_index, candidates.c.note_id)
+        .limit(bindparam("limit"))
     )
-    return cast(ColumnElement[float], total.label("rank"))

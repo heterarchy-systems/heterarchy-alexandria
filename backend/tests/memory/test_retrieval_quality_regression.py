@@ -19,10 +19,6 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 )
 
 
-def _temporary_database(_unused: Path | None = None):
-    return temporary_database()
-
-
 def test_personal_memory_golden_queries_recall_expected_contexts(
     tmp_path: Path,
 ) -> None:
@@ -30,7 +26,7 @@ def test_personal_memory_golden_queries_recall_expected_contexts(
 
     async def scenario() -> tuple[GoldenRetrievalResult, ...]:
         async with (
-            _temporary_database(tmp_path / "retrieval-quality.db") as database,
+            temporary_database() as database,
             database.session() as session,
         ):
             service = create_context_services(

@@ -157,6 +157,7 @@ pub struct BulkEmbeddingRequest {
     pub(super) model: EmbeddingModelContract,
     pub(super) policy: BulkEmbeddingPolicy,
     pub(super) documents: Vec<EmbeddingDocumentInput>,
+    pub(super) source_bytes: usize,
 }
 
 impl BulkEmbeddingRequest {
@@ -171,26 +172,36 @@ impl BulkEmbeddingRequest {
         documents: Vec<EmbeddingDocumentInput>,
     ) -> Result<Self, BulkEmbeddingError> {
         model.validate()?;
-        if documents.len() > MAX_ITEMS_PER_REQUEST {
-            return Err(BulkEmbeddingError::invalid_input(format!(
-                "embedding request exceeds the {MAX_ITEMS_PER_REQUEST} item limit"
-            )));
-        }
-        let total_bytes = documents.iter().try_fold(0_usize, |total, document| {
+        let source_bytes = documents.iter().try_fold(0_usize, |total, document| {
             total.checked_add(document.byte_count()).ok_or_else(|| {
                 BulkEmbeddingError::invalid_input("embedding request byte count overflow")
             })
         })?;
-        if total_bytes > MAX_REQUEST_BYTES {
-            return Err(BulkEmbeddingError::invalid_input(format!(
-                "embedding request exceeds the {MAX_REQUEST_BYTES} byte limit"
-            )));
-        }
+        Self::validate_size(documents.len(), source_bytes)?;
         Ok(Self {
             model,
             policy,
             documents,
+            source_bytes,
         })
+    }
+
+    /// Check the same request bounds before a binding allocates owned inputs.
+    ///
+    /// # Errors
+    /// Rejects too many documents or a payload over the aggregate byte budget.
+    pub fn validate_size(count: usize, bytes: usize) -> Result<(), BulkEmbeddingError> {
+        if count > MAX_ITEMS_PER_REQUEST {
+            return Err(BulkEmbeddingError::invalid_input(format!(
+                "embedding request exceeds the {MAX_ITEMS_PER_REQUEST} item limit"
+            )));
+        }
+        if bytes > MAX_REQUEST_BYTES {
+            return Err(BulkEmbeddingError::invalid_input(format!(
+                "embedding request exceeds the {MAX_REQUEST_BYTES} byte limit"
+            )));
+        }
+        Ok(())
     }
 }
 

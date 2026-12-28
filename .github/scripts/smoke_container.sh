@@ -43,7 +43,7 @@ from app.shared.compute.native_text_hashing import hash_text
 expected_version, expected_revision = sys.argv[1:]
 assert importlib.metadata.version("heterarchy-alexandria") == expected_version
 assert os.environ.get("SERVICE_RUNTIME_REVISION") == expected_revision
-assert heterarchy_alexandria_native.compute_contract_version() == 3
+assert heterarchy_alexandria_native.compute_contract_version() == 5
 
 sample = "heterarchy-alexandria-ghcr-release-smoke"
 expected_hash = hashlib.sha256(sample.encode("utf-8")).hexdigest()
