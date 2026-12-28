@@ -4,9 +4,9 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
-import anyio.to_thread
 from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -83,6 +83,7 @@ from app.platform.middleware.public_surface_access import (
 from app.platform.middleware.request_logging import install_request_logging_middleware
 from app.platform.middleware.status_cache import install_status_cache_middleware
 from app.shared.exceptions.obsidian_exceptions import ObsidianGraphUnavailableError
+from app.shared.infrastructure.critical_task import run_critical_sync
 from app.shared.infrastructure.database import Database
 
 logger = logging.getLogger(__name__)
@@ -187,11 +188,8 @@ async def _warm_embedding_provider(
 ) -> None:
     """Load the ONNX session off the event loop."""
     try:
-        warmed = await anyio.to_thread.run_sync(
-            _warmup_embedding_provider_sync,
-            container,
-            embedding_config,
-            abandon_on_cancel=True,
+        warmed = await run_critical_sync(
+            partial(_warmup_embedding_provider_sync, container, embedding_config)
         )
         if warmed:
             logger.info(

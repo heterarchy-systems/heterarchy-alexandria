@@ -161,8 +161,16 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
                 "NATIVE_EMBEDDING_CONFIG_ERROR: expected runtime contract version 4"
             )
         self._native_module = native_module
-        self._model_name = model_name
-        self._dimensions = dimensions
+        self._model = _ModelWire(
+            provider=self.provider_name,
+            model=model_name,
+            provider_version=self.provider_version,
+            pooling_mode=self.pooling_mode,
+            normalize=self.normalize,
+            dimensions=dimensions,
+            document_input_format=self.document_input_format,
+            input_kind="e5_passage",
+        )
         self._cache_dir = cache_dir
         self._threads = threads
         # Query inference is 18-36 ms of a 40-90 ms recall and agents repeat
@@ -182,12 +190,12 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
     @property
     def model_name(self) -> str:
         """Return the multilingual E5 model identifier."""
-        return self._model_name
+        return self._model["model"]
 
     @property
     def dimensions(self) -> int:
         """Return the validated embedding dimensions."""
-        return self._dimensions
+        return self._model["dimensions"]
 
     @property
     def provider_version(self) -> str:
@@ -235,7 +243,7 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
             embedding_version=_NATIVE_EMBEDDING_VERSION,
             runtime=_RuntimeWire(version=_NATIVE_EMBEDDING_RUNTIME_VERSION),
             request=_RequestWire(
-                model=self._model_wire(),
+                model=self._model,
                 batch_size=_NATIVE_BATCH_SIZE,
                 documents=[
                     _DocumentWire(
@@ -254,7 +262,7 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         return _decode_document_vectors(
             loads_json(encoded),
             expected_count=len(texts),
-            expected_dimensions=self._dimensions,
+            expected_dimensions=self.dimensions,
         )
 
     def embed_query(self, text: str) -> list[float]:
@@ -271,7 +279,7 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
         A packed array keeps the cache a quarter of the size of boxed floats.
         """
         vector = self._runtime_session().embed_query(f"{_E5_QUERY_PREFIX}{text}")
-        return array("d", _validated_vector(vector, self._dimensions, "query"))
+        return array("d", _validated_vector(vector, self.dimensions, "query"))
 
     def _runtime_session(self) -> NativeFastEmbedSession:
         """Publish a session only after acquisition and native initialization finish."""
@@ -293,18 +301,6 @@ class NativeFastEmbedEmbeddingProvider(EmbeddingProvider):
                     builder.close()
                 self._session = session
             return session
-
-    def _model_wire(self) -> _ModelWire:
-        return _ModelWire(
-            provider=self.provider_name,
-            model=self.model_name,
-            provider_version=self.provider_version,
-            pooling_mode=self.pooling_mode,
-            normalize=self.normalize,
-            dimensions=self.dimensions,
-            document_input_format=self.document_input_format,
-            input_kind="e5_passage",
-        )
 
 
 def create_native_fastembed_embedding_provider(

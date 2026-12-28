@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, event, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.operations.application.maintenance_job_queue import (
     MaintenanceQueueUnavailableError,
@@ -29,6 +32,34 @@ _CLAIMABLE_WAIT_STATUSES: tuple[str, ...] = (
     MaintenanceJobStatus.QUEUED.value,
     MaintenanceJobStatus.RETRYING.value,
 )
+
+
+class MaintenanceLeaseLostError(RuntimeError):
+    """The batch no longer belongs to this worker and must roll back."""
+
+
+def _live_claim(job_id: str, attempt: int, owner: str) -> ColumnElement[bool]:
+    return and_(
+        MaintenanceJobORM.job_id == job_id,
+        MaintenanceJobORM.status == MaintenanceJobStatus.RUNNING.value,
+        MaintenanceJobORM.attempt == attempt,
+        MaintenanceJobORM.lease_owner == owner,
+        MaintenanceJobORM.lease_expires_at > func.clock_timestamp(),
+    )
+
+
+def fence_batch_commits(session: AsyncSession, claim: ClaimedMaintenanceJob) -> None:
+    """Lock the live claim just before each commit on this job's private session."""
+    check = (
+        select(MaintenanceJobORM.job_id)
+        .where(_live_claim(claim.job.job_id, claim.attempt, claim.lease_owner))
+        .with_for_update()
+    )
+
+    @event.listens_for(session.sync_session, "before_commit")
+    def verify_ownership(transaction: Session) -> None:
+        if transaction.scalar(check) is None:
+            raise MaintenanceLeaseLostError("maintenance batch lost its lease")
 
 
 class PostgresMaintenanceJobWorkerStore:
@@ -57,38 +88,33 @@ class PostgresMaintenanceJobWorkerStore:
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL claim fails.
         """
+        job = MaintenanceJobORM
+        due = func.statement_timestamp()
+        claim = (
+            select(job, func.clock_timestamp())
+            .where(
+                or_(
+                    and_(
+                        job.status.in_(_CLAIMABLE_WAIT_STATUSES),
+                        job.available_at <= due,
+                    ),
+                    and_(
+                        job.status == MaintenanceJobStatus.RUNNING.value,
+                        job.lease_expires_at <= due,
+                    ),
+                )
+            )
+            .order_by(job.created_at, job.job_id)
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        )
         try:
             while True:
-                now = datetime.now(UTC)
-                async with (
-                    self._database.session_factory()() as session,
-                    session.begin(),
-                ):
-                    row = await session.scalar(
-                        select(MaintenanceJobORM)
-                        .where(
-                            or_(
-                                (
-                                    MaintenanceJobORM.status.in_(
-                                        _CLAIMABLE_WAIT_STATUSES
-                                    )
-                                    & (MaintenanceJobORM.available_at <= now)
-                                ),
-                                (
-                                    (
-                                        MaintenanceJobORM.status
-                                        == MaintenanceJobStatus.RUNNING.value
-                                    )
-                                    & (MaintenanceJobORM.lease_expires_at <= now)
-                                ),
-                            )
-                        )
-                        .order_by(MaintenanceJobORM.created_at.asc())
-                        .with_for_update(skip_locked=True)
-                        .limit(1)
-                    )
-                    if row is None:
+                async with self._database.session_factory().begin() as session:
+                    claimed = (await session.execute(claim)).one_or_none()
+                    if claimed is None:
                         return None
+                    row, now = claimed
                     if (
                         row.status == MaintenanceJobStatus.RUNNING.value
                         and row.attempt >= row.max_attempts
@@ -142,24 +168,15 @@ class PostgresMaintenanceJobWorkerStore:
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL renewal fails.
         """
-        now = datetime.now(UTC)
-        new_expiry = now + timedelta(seconds=self._config.lease_seconds)
         try:
-            async with (
-                self._database.session_factory()() as session,
-                session.begin(),
-            ):
+            async with self._database.session_factory().begin() as session:
                 renewed_id = await session.scalar(
                     update(MaintenanceJobORM)
-                    .where(
-                        MaintenanceJobORM.job_id == job_id,
-                        MaintenanceJobORM.status == MaintenanceJobStatus.RUNNING.value,
-                        MaintenanceJobORM.attempt == attempt,
-                        MaintenanceJobORM.lease_owner == lease_owner,
-                    )
+                    .where(_live_claim(job_id, attempt, lease_owner))
                     .values(
-                        lease_expires_at=new_expiry,
-                        updated_at=now,
+                        lease_expires_at=func.clock_timestamp()
+                        + timedelta(seconds=self._config.lease_seconds),
+                        updated_at=func.clock_timestamp(),
                     )
                     .returning(MaintenanceJobORM.job_id)
                 )
@@ -187,7 +204,6 @@ class PostgresMaintenanceJobWorkerStore:
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL update fails.
         """
-        now = datetime.now(UTC)
         result_payload: JSONObject = {
             "scanned": result.scanned,
             "updated": result.updated,
@@ -195,26 +211,18 @@ class PostgresMaintenanceJobWorkerStore:
             "warnings": list(result.warnings),
         }
         try:
-            async with (
-                self._database.session_factory()() as session,
-                session.begin(),
-            ):
+            async with self._database.session_factory().begin() as session:
                 completed_id = await session.scalar(
                     update(MaintenanceJobORM)
-                    .where(
-                        MaintenanceJobORM.job_id == job_id,
-                        MaintenanceJobORM.status == MaintenanceJobStatus.RUNNING.value,
-                        MaintenanceJobORM.attempt == attempt,
-                        MaintenanceJobORM.lease_owner == lease_owner,
-                    )
+                    .where(_live_claim(job_id, attempt, lease_owner))
                     .values(
                         status=MaintenanceJobStatus.SUCCEEDED.value,
                         lease_owner=None,
                         lease_expires_at=None,
-                        finished_at=now,
+                        finished_at=func.clock_timestamp(),
                         result_json=result_payload,
                         last_error=None,
-                        updated_at=now,
+                        updated_at=func.clock_timestamp(),
                     )
                     .returning(MaintenanceJobORM.job_id)
                 )
@@ -242,24 +250,18 @@ class PostgresMaintenanceJobWorkerStore:
         Raises:
             MaintenanceQueueUnavailableError: When PostgreSQL update fails.
         """
-        now = datetime.now(UTC)
         try:
-            async with (
-                self._database.session_factory()() as session,
-                session.begin(),
-            ):
-                row = await session.scalar(
-                    select(MaintenanceJobORM)
-                    .where(
-                        MaintenanceJobORM.job_id == job_id,
-                        MaintenanceJobORM.status == MaintenanceJobStatus.RUNNING.value,
-                        MaintenanceJobORM.attempt == attempt,
-                        MaintenanceJobORM.lease_owner == lease_owner,
+            async with self._database.session_factory().begin() as session:
+                owned = (
+                    await session.execute(
+                        select(MaintenanceJobORM, func.clock_timestamp())
+                        .where(_live_claim(job_id, attempt, lease_owner))
+                        .with_for_update()
                     )
-                    .with_for_update()
-                )
-                if row is None:
+                ).one_or_none()
+                if owned is None:
                     return None
+                row, now = owned
                 row.lease_owner = None
                 row.lease_expires_at = None
                 row.last_error = error_summary
