@@ -192,9 +192,12 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
 
 def test_fts_bounds_variants_and_avoids_prefix_scans_for_function_words() -> None:
     """Long questions must not flood PostgreSQL with variants or broad posting lists."""
-    variants = context_query_variants(
-        "검색 품질 개선을 위해서 어떤 색인과 어휘 검색 전략을 적용할지 확인해 주세요 다음 업무와 정책도 검토해 주세요"
+    query = (
+        "검색 품질 개선을 위해서 뭐가 있을까요? "
+        "어떤 색인과 어휘 검색 전략을 적용할지 확인해 주세요 다음 업무와 정책도 검토해 주세요"
     )
+    variants = context_query_variants(query)
+    assert variants[0] == query and "검색 품질" in variants
     assert len(variants) <= 16
     assert (
         normalized_tsquery_text("How to rebuild the graph")
