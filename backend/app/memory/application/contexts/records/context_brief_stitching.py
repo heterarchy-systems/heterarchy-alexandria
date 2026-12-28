@@ -27,7 +27,7 @@ def apply_brief_stitching(
     retrieval_kernel_provider: IContextRetrievalKernelProvider,
     byte_budget: int,
     record_budget: int,
-) -> tuple[list[ContextSearchMatch], dict[str, frozenset[str]]]:
+) -> tuple[list[ContextSearchMatch], set[str]]:
     """Plan and assemble ±1 stitched chunks for unsuppressed brief candidates.
 
     Args:
@@ -36,10 +36,12 @@ def apply_brief_stitching(
         byte_budget: Maximum UTF-8 byte budget for the brief.
 
     Returns:
-        Updated matches with stitched chunks and per-context valid hash sets.
+        Stitched matches and IDs of unchanged deliveries excluded from planning.
     """
+    if not neighbors_by_chunk_id:
+        return selected, set()
     delivered_hashes = dict(previously_delivered)
-    suppression_hashes: dict[str, frozenset[str]] = {}
+    unchanged: set[str] = set()
     unsuppressed_indices: list[int] = []
     stitch_inputs: list[ContextStitchCandidateInput] = []
 
@@ -47,18 +49,13 @@ def apply_brief_stitching(
         neighbors = neighbors_by_chunk_id.get(match.chunk.id)
         prev_chunk = neighbors.prev_chunk if neighbors is not None else None
         next_chunk = neighbors.next_chunk if neighbors is not None else None
-        valid_hashes = _valid_suppression_hashes(
-            seed=match.chunk,
-            prev_chunk=prev_chunk,
-            next_chunk=next_chunk,
-        )
-        suppression_hashes[match.context.id] = valid_hashes
         previous_hash = delivered_hashes.get(match.context.id)
         if (
             previous_hash is not None
             and not previous_hash.startswith("partial:")
-            and previous_hash in valid_hashes
+            and _matches_delivery(previous_hash, match.chunk, prev_chunk, next_chunk)
         ):
+            unchanged.add(match.context.id)
             continue
         seed_heading = (match.chunk.heading or "").strip()
         unsuppressed_indices.append(index)
@@ -86,11 +83,11 @@ def apply_brief_stitching(
             )
         )
 
-    if not stitch_inputs or not any(
+    if not any(
         item.prev_bytes is not None or item.next_bytes is not None
         for item in stitch_inputs
     ):
-        return selected, suppression_hashes
+        return selected, unchanged
 
     plans = retrieval_kernel_provider.plan_stitched_chunks(
         stitch_inputs,
@@ -129,30 +126,31 @@ def apply_brief_stitching(
                 token_count=sum(chunk.token_count for chunk in ordered_chunks),
             ),
         )
-    return updated, suppression_hashes
+    return updated, unchanged
 
 
-def _valid_suppression_hashes(
-    *,
+def _matches_delivery(
+    previous_hash: str,
     seed: ContextChunkRecord,
     prev_chunk: ContextChunkRecord | None,
     next_chunk: ContextChunkRecord | None,
-) -> frozenset[str]:
-    """Return every full (non-partial) hash equivalent to one seed and its neighbors."""
-    hashes = {seed.content_hash}
-    if prev_chunk is not None:
-        hashes.add(_composite_chunk_hash((prev_chunk, seed)))
-    if next_chunk is not None:
-        hashes.add(_composite_chunk_hash((seed, next_chunk)))
-    if prev_chunk is not None and next_chunk is not None:
-        hashes.add(_composite_chunk_hash((prev_chunk, seed, next_chunk)))
-    return frozenset(hashes)
+) -> bool:
+    """Check full deliveries under any prior neighbor budget, stopping on a match."""
+    if previous_hash == seed.content_hash:
+        return True
+    if prev_chunk and previous_hash == _composite_chunk_hash((prev_chunk, seed)):
+        return True
+    if next_chunk and previous_hash == _composite_chunk_hash((seed, next_chunk)):
+        return True
+    return (
+        prev_chunk is not None
+        and next_chunk is not None
+        and previous_hash == _composite_chunk_hash((prev_chunk, seed, next_chunk))
+    )
 
 
 def _composite_chunk_hash(chunks: Sequence[ContextChunkRecord]) -> str:
     """Compute the deterministic composite hash across ordered stitched chunks."""
-    if len(chunks) == 1:
-        return chunks[0].content_hash
     joined = ":".join(chunk.content_hash for chunk in chunks).encode("utf-8")
     return hashlib.sha256(joined).hexdigest()
 

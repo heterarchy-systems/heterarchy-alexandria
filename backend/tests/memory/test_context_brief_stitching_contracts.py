@@ -215,14 +215,12 @@ def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_e
             query=query,
             matches=[first],
             byte_budget=header_only_budget,
-            suppression_hashes_by_context_id=None,
         )
 
     full_first = build_context_brief(
         query=query,
         matches=[first],
         byte_budget=10_000,
-        suppression_hashes_by_context_id=None,
     )
     second_header_lines = (
         "### 2. Second",
@@ -241,7 +239,6 @@ def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_e
         query=query,
         matches=[first, second],
         byte_budget=two_entry_tight_budget,
-        suppression_hashes_by_context_id=None,
     )
     entries_section = payload["context_brief"].split("## Omitted", maxsplit=1)[0]
     assert [entry["context_id"] for entry in payload["entries"]] == ["ctx-1"]
@@ -262,7 +259,6 @@ def test_c1_d2_brief_zero_section_rollback_prevents_ghost_headers_and_dangling_e
             query=query,
             matches=[empty_body],
             byte_budget=2_000,
-            suppression_hashes_by_context_id=None,
         )
 
 
@@ -278,7 +274,6 @@ def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
         query="partial check",
         matches=[match],
         byte_budget=420,
-        suppression_hashes_by_context_id=None,
     )
     assert len(partial_brief["entries"]) == 1
     partial_entry = partial_brief["entries"][0]
@@ -294,7 +289,6 @@ def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
         matches=[match],
         byte_budget=4_000,
         previously_delivered=[("ctx-partial", partial_hash)],
-        suppression_hashes_by_context_id=None,
     )
     assert full_after_partial["already_delivered"] == []
     assert len(full_after_partial["entries"]) == 1
@@ -312,7 +306,6 @@ def test_c1_d2_brief_partial_hash_and_edit_cycle_reversion() -> None:
             ("ctx-partial", "h1-full-hash"),
             ("ctx-partial", "h2-edited-hash"),
         ],
-        suppression_hashes_by_context_id=None,
     )
     assert reverted["already_delivered"] == []
     assert len(reverted["entries"]) == 1

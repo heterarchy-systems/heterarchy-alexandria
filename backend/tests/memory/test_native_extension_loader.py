@@ -14,7 +14,7 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 
 class _IncompatibleModule(ModuleType):
     def compute_contract_version(self) -> int:
-        return 2
+        return 4
 
 
 def test_loader_rejects_incompatible_compute_contract(

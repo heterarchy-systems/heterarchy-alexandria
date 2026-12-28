@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from pathlib import Path
 
 import anyio
@@ -15,13 +13,14 @@ from tests.memory.context_embedding_test_providers import (
     KeywordEmbeddingProvider,
     unit_vector,
 )
-from tests.memory.context_services import create_context_services
+from tests.memory.context_services import create_context_services, temporary_database
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.memory.application.contexts.records.context_search_service import (
     ContextSearchService,
 )
 from app.memory.application.retrieval.embeddings.embedding_contract import (
+    EmbeddingDocument,
     EmbeddingProvider,
 )
 from app.memory.domain.entities.context_read_models import (
@@ -39,7 +38,6 @@ from app.memory.infrastructure.providers.native_extension_loader import (
 from app.memory.infrastructure.repositories.contexts.search.obsidian_search_source import (
     SqlAlchemyObsidianContextSearchSource,
 )
-from app.shared.infrastructure.database import Database
 from app.shared.types.extra_types import JSONObject
 
 _FIXED_STRATEGIES = (
@@ -64,8 +62,10 @@ class NativeQualityEmbeddingProvider(EmbeddingProvider):
     def dimensions(self) -> int:
         return TEST_EMBEDDING_DIMENSIONS
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self._document_vector(text) for text in texts]
+    def embed_documents(
+        self, documents: Sequence[EmbeddingDocument]
+    ) -> list[list[float]]:
+        return [self._document_vector(doc.content) for doc in documents]
 
     def embed_query(self, text: str) -> list[float]:
         if text in {"needle", "semantic-alias"}:
@@ -81,15 +81,6 @@ class NativeQualityEmbeddingProvider(EmbeddingProvider):
         if "lexical-only" in text:
             return unit_vector(1)
         return unit_vector(2)
-
-
-@asynccontextmanager
-async def _temporary_database() -> AsyncIterator[Database]:
-    database = Database(database_url=os.environ["DATABASE_URL"])
-    try:
-        yield database
-    finally:
-        await database.shutdown()
 
 
 async def _search(
@@ -128,7 +119,7 @@ def test_hybrid_retrieval_degrades_to_fts_only_when_vector_provider_is_unavailab
     """Hybrid and vector-only retrieval should continue with FTS without vectors."""
 
     async def scenario() -> None:
-        async with _temporary_database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             service = create_context_services(
                 session=session,
                 retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
@@ -186,7 +177,7 @@ def test_hybrid_fusion_ranks_the_expected_context_first(
     """Real PyO3 fusion must preserve PostgreSQL FTS/pgvector retrieval quality."""
 
     async def scenario() -> None:
-        async with _temporary_database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             notes = {
                 "dual": (
                     "Dual target",
@@ -238,7 +229,7 @@ def test_concurrent_agents_preserve_scope_isolation_across_all_strategies(
     """Parallel agents with separate sessions must never observe each other."""
 
     async def scenario() -> dict[str, list[set[str]]]:
-        async with _temporary_database() as database:
+        async with temporary_database() as database:
             async with database.session() as seed_session:
                 expected = {
                     agent_id: await seed_obsidian_context(
@@ -311,7 +302,7 @@ def test_recall_isolates_no_workspace_and_named_workspaces(tmp_path: Path) -> No
         dict[str | None, str],
         dict[tuple[RagStrategy, str | None], set[str]],
     ]:
-        async with _temporary_database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             provider = KeywordEmbeddingProvider()
             service = create_context_services(
                 session=session,
@@ -366,7 +357,7 @@ def test_retrieval_binds_sql_looking_filters_and_operator_words_as_data(
     """SQL-looking filters and FTS operator words must be literal query data."""
 
     async def scenario() -> tuple[set[str], set[str], set[str], set[str], str]:
-        async with _temporary_database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             service = create_context_services(
                 session=session,
                 retrieval_kernel_provider=create_native_context_retrieval_kernel_provider(),
@@ -443,7 +434,7 @@ def test_rag_health_degrades_when_embedding_status_probe_hits_storage_error(
     """RAG status should not 500 when detailed embedding diagnostics fail."""
 
     async def scenario() -> None:
-        async with _temporary_database() as database, database.session() as session:
+        async with temporary_database() as database, database.session() as session:
             source = SqlAlchemyObsidianContextSearchSource(session=session)
 
             async def failing_embedding_source_status(

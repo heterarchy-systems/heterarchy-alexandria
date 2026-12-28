@@ -22,7 +22,7 @@ def normalize_embedding_vector(
     Raises:
         ValueError: If the vector is empty, non-finite, or has the wrong size.
     """
-    values = tuple(float(value) for value in vector)
+    values = tuple(map(float, vector))
     if not values:
         raise ValueError("Embedding vector is empty")
     if expected_dimensions is not None and len(values) != expected_dimensions:
@@ -30,6 +30,6 @@ def normalize_embedding_vector(
             "Embedding vector has unexpected dimensions: "
             f"expected {expected_dimensions}, received {len(values)}"
         )
-    if any(not math.isfinite(value) for value in values):
+    if not all(map(math.isfinite, values)):
         raise ValueError("Embedding vector contains a non-finite value")
     return values

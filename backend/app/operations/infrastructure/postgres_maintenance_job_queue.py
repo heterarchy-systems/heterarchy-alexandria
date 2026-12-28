@@ -6,10 +6,12 @@ import asyncio
 import hashlib
 import math
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.operations.application.maintenance_job_queue import (
     MaintenanceDeadLetterLifecycleConflictError,
@@ -67,6 +69,19 @@ def _build_dedup_key(request: MaintenanceJobRequest) -> str:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+async def _lock_and_get_database_time(
+    session: AsyncSession,
+    lock_key: str,
+) -> datetime:
+    result = await session.execute(
+        text(
+            "SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtext(:lock_key))"
+        ),
+        {"lock_key": lock_key},
+    )
+    return result.scalar_one()
+
+
 class PostgresMaintenanceJobQueue(
     PostgresMaintenanceJobReader, MaintenanceJobSubmitter
 ):
@@ -100,17 +115,14 @@ class PostgresMaintenanceJobQueue(
         """
         dedup = _build_dedup_key(request)
         rate_lock_key = f"maint-rate:{request.kind.value}:{request.requested_by}"
-        now = datetime.now(UTC)
-        cooldown_cutoff = now - timedelta(seconds=self._config.dedup_cooldown_seconds)
-        window_cutoff = now - timedelta(seconds=self._config.submission_window_seconds)
         try:
             async with (
                 self._database.session_factory()() as session,
                 session.begin(),
             ):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": dedup},
+                now = await _lock_and_get_database_time(session, dedup)
+                cooldown_cutoff = now - timedelta(
+                    seconds=self._config.dedup_cooldown_seconds
                 )
                 dedup_clause = (
                     or_(
@@ -138,9 +150,9 @@ class PostgresMaintenanceJobQueue(
                 if existing is not None:
                     return row_to_maintenance_snapshot(existing, deduplicated=True)
 
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:rate_key))"),
-                    {"rate_key": rate_lock_key},
+                now = await _lock_and_get_database_time(session, rate_lock_key)
+                window_cutoff = now - timedelta(
+                    seconds=self._config.submission_window_seconds
                 )
                 rate_row = (
                     await session.execute(
@@ -230,10 +242,7 @@ class PostgresMaintenanceJobQueue(
                 self._database.session_factory()() as session,
                 session.begin(),
             ):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": dedup},
-                )
+                now = await _lock_and_get_database_time(session, dedup)
                 existing = await session.scalar(
                     select(MaintenanceJobORM)
                     .where(
@@ -246,7 +255,6 @@ class PostgresMaintenanceJobQueue(
                 if existing is not None:
                     snapshot = row_to_maintenance_snapshot(existing, deduplicated=True)
                 else:
-                    now = datetime.now(UTC)
                     row = self._queued_row(
                         request,
                         dedup,
@@ -259,13 +267,11 @@ class PostgresMaintenanceJobQueue(
             raise MaintenanceQueueUnavailableError(
                 "PostgreSQL auto maintenance enqueue failed"
             ) from exc
-        now_after = datetime.now(UTC)
-        if snapshot.available_at <= now_after:
+        if snapshot.available_at <= now:
             self._wakeup_event.set()
         elif not snapshot.deduplicated:
-            remaining_seconds = (snapshot.available_at - now_after).total_seconds()
             asyncio.get_running_loop().call_later(
-                max(0.25, remaining_seconds + 0.005),
+                (snapshot.available_at - now).total_seconds(),
                 self._wakeup_event.set,
             )
         return snapshot
@@ -287,21 +293,28 @@ class PostgresMaintenanceJobQueue(
             MaintenanceDeadLetterLifecycleConflictError: When job is not DEAD_LETTER.
             MaintenanceQueueUnavailableError: When PostgreSQL update fails.
         """
-        now = datetime.now(UTC)
         try:
             async with (
                 self._database.session_factory()() as session,
                 session.begin(),
             ):
-                row = await session.scalar(
+                # Read the clock outside the locked query so time spent waiting counts.
+                locked = (
                     select(MaintenanceJobORM)
                     .where(MaintenanceJobORM.job_id == job_id)
                     .with_for_update()
+                    .cte("locked_job")
+                    .prefix_with("MATERIALIZED")
                 )
-                if row is None:
+                result = await session.execute(
+                    select(aliased(MaintenanceJobORM, locked), func.clock_timestamp())
+                )
+                found = result.one_or_none()
+                if found is None:
                     raise MaintenanceDeadLetterNotFoundError(
                         f"Dead-letter job {job_id!r} was not found"
                     )
+                row, now = found
                 if row.status != MaintenanceJobStatus.DEAD_LETTER.value:
                     raise MaintenanceDeadLetterLifecycleConflictError(
                         f"Maintenance job {job_id!r} has status {row.status}, not DEAD_LETTER"

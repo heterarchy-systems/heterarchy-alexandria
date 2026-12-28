@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from app.memory.application.retrieval.context_retrieval_metadata import (
     canonical_context_id,
@@ -15,7 +15,7 @@ _PACK_LIFECYCLE_STATUSES = frozenset({"active", "current"})
 
 
 def select_pack_matches(
-    matches: list[ContextSearchMatch],
+    matches: Sequence[ContextSearchMatch],
 ) -> list[ContextSearchMatch]:
     """Deduplicate active retrieval matches by canonical context in input order.
 
@@ -42,40 +42,31 @@ def select_pack_matches(
     return selected
 
 
-def evidence_references(matches: list[ContextSearchMatch]) -> list[str]:
-    """Collect deduplicated artifact, provenance, and graph evidence references.
-
-    Returns:
-        Up to 20 deduplicated and length-bounded evidence reference strings.
-    """
-    references: list[str] = []
-    for match in matches:
-        metadata = match.context.context_metadata
-        references.extend(_reference_values(metadata.get("artifact_refs")))
-        references.extend(_reference_values(metadata.get("evidence_refs")))
-        provenance = metadata.get("provenance")
-        if isinstance(provenance, dict):
-            references.extend(_reference_values(provenance.get("artifact_refs")))
-            references.extend(_reference_values(provenance.get("evidence_refs")))
-        references.extend(item.evidence_ref for item in match.graph_evidence)
-    return list(dict.fromkeys(_trim_text(reference, 300) for reference in references))[
-        :20
-    ]
+def evidence_references(match: ContextSearchMatch) -> list[str]:
+    """Keep the first twenty distinct, bounded references in source order."""
+    references: dict[str, None] = {}
+    for reference in _references(match):
+        key = reference if len(reference) <= 300 else reference[:299] + "…"
+        references[key] = None
+        if len(references) == 20:
+            break
+    return list(references)
 
 
-def _reference_values(value: JSONValue | None) -> list[str]:
-    """Extract non-empty string items from a metadata reference sequence."""
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        return []
-    return [item for item in value if isinstance(item, str) and item.strip()]
+def _references(match: ContextSearchMatch) -> Iterator[str]:
+    metadata = match.context.context_metadata
+    yield from _reference_values(metadata.get("artifact_refs"))
+    yield from _reference_values(metadata.get("evidence_refs"))
+    provenance = metadata.get("provenance")
+    if isinstance(provenance, dict):
+        yield from _reference_values(provenance.get("artifact_refs"))
+        yield from _reference_values(provenance.get("evidence_refs"))
+    for item in match.graph_evidence:
+        yield item.evidence_ref
 
 
-def _trim_text(value: str, limit: int) -> str:
-    """Truncate text to at most limit characters with an ellipsis suffix."""
-    if limit <= 0:
-        return ""
-    if len(value) <= limit:
-        return value
-    if limit == 1:
-        return "…"
-    return f"{value[: limit - 1]}…"
+def _reference_values(value: JSONValue | None) -> Iterator[str]:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                yield item

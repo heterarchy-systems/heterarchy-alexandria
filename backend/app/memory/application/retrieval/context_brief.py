@@ -8,20 +8,16 @@ truncated is listed in ``omitted`` with the reference that re-fetches it.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence, Set
 
 from app.memory.application.retrieval.context_brief_markdown import (
     BriefSection,
     BudgetedMarkdown,
     append_frame,
-    delivery_order,
     parse_sections,
     truncate_to_bytes,
 )
-from app.memory.application.retrieval.context_pack import (
-    evidence_references,
-    select_pack_matches,
-)
+from app.memory.application.retrieval.context_pack import evidence_references
 from app.memory.application.retrieval.context_retrieval_metadata import (
     retrieval_metadata,
 )
@@ -58,11 +54,11 @@ def build_context_brief(
     byte_budget: int = MAX_CONTEXT_BRIEF_BYTES,
     record_budget: int = MAX_CONTEXTS_PER_BRIEF,
     previously_delivered: Sequence[tuple[str, str]] = (),
-    suppression_hashes_by_context_id: Mapping[str, frozenset[str]] | None,
+    unchanged_context_ids: Set[str] = frozenset(),
 ) -> ContextBriefPayload:
     """Build a budgeted model-delivery brief from retrieval matches.
 
-    Reuses Context Pack dedupe/ordering, suppresses unchanged
+    Consumes ranked, deduplicated matches, suppresses unchanged
     ``(context_id, content_hash)`` pairs, and delivers core HANDOFF sections first.
 
     Args:
@@ -70,8 +66,7 @@ def build_context_brief(
         byte_budget: Maximum rendered utf-8 byte count.
         previously_delivered: ``(context_id, content_hash)`` pairs delivered
             to the same consumer by earlier briefs.
-        suppression_hashes_by_context_id: Optional map from ``context_id`` to
-            full (non-partial) hashes eligible for unchanged suppression.
+        unchanged_context_ids: Entries matching a previous stitched delivery.
 
     Raises:
         ValueError: If either budget is negative.
@@ -83,7 +78,6 @@ def build_context_brief(
     if byte_budget < 0 or record_budget < 0:
         raise ValueError("brief budgets must be non-negative")
     delivered_hashes = dict(previously_delivered)
-    selected = select_pack_matches(matches)
     render = BudgetedMarkdown(byte_budget)
     entries: list[ContextBriefEntryPayload] = []
     already_delivered: list[ContextBriefAlreadyDeliveredPayload] = []
@@ -93,20 +87,15 @@ def build_context_brief(
     append_frame(render, "")
     append_frame(render, f"Query: {truncate_to_bytes(query, 500)}")
 
-    for match in selected:
+    for match in matches:
         refetch = _refetch_reference(match, query)
         context_id = match.context.id
         content_hash = match.chunk.content_hash
         previous_hash = delivered_hashes.get(context_id)
-        valid_hashes = (
-            suppression_hashes_by_context_id.get(context_id, frozenset({content_hash}))
-            if suppression_hashes_by_context_id is not None
-            else frozenset({content_hash})
-        )
         if (
             previous_hash is not None
             and not previous_hash.startswith("partial:")
-            and previous_hash in valid_hashes
+            and (previous_hash == content_hash or context_id in unchanged_context_ids)
         ):
             marker = ContextBriefAlreadyDeliveredPayload(
                 context_id=context_id,
@@ -189,34 +178,7 @@ def _enforce_budget_contract(payload: ContextBriefPayload) -> None:
         )
 
 
-_PARTIAL_HASH_PLACEHOLDER = f"partial:{'0' * 64}"
-
-
-def _entry_header_lines(
-    *,
-    heading: str,
-    context_id: str,
-    delivery_status: ContextBriefDeliveryStatus,
-    content_hash: str,
-    score: float,
-) -> list[str]:
-    """Build the rendered metadata header lines for one brief entry."""
-    return [
-        heading,
-        f"- context_id: {context_id}",
-        f"- delivery_status: {delivery_status}",
-        f"- content_hash: {content_hash}",
-        f"- score: {score:.4f}",
-    ]
-
-
-def _lines_byte_cost(render: BudgetedMarkdown, lines: Sequence[str]) -> int:
-    """Return the exact UTF-8 byte cost of appending a sequence of lines."""
-    if not lines:
-        return 0
-    return sum(len(line.encode("utf-8")) + 1 for line in lines) - (
-        0 if render.append_overhead() else 1
-    )
+_PARTIAL_HASH_BYTES = len("partial:") + 64
 
 
 def _partial_content_hash(sections: Sequence[ContextBriefSectionPayload]) -> str:
@@ -248,49 +210,45 @@ def _build_entry(
     context_id = match.context.id
     heading = f"### {entry_number}. {truncate_to_bytes(match.context.title, 200)}"
 
-    def prefix(content_hash: str) -> list[str]:
-        """Return the entry header, preceded by the list heading for the first entry."""
-        return [
-            *(("", "## Entries") if entry_number == 1 else ()),
-            *_entry_header_lines(
-                heading=heading,
-                context_id=context_id,
-                delivery_status=delivery_status,
-                content_hash=content_hash,
-                score=match.score,
-            ),
-            "",
-        ]
+    def prefix(content_hash: str) -> str:
+        label = "\n## Entries\n" if entry_number == 1 else ""
+        return (
+            f"{label}{heading}\n- context_id: {context_id}\n"
+            f"- delivery_status: {delivery_status}\n- content_hash: {content_hash}\n"
+            f"- score: {match.score:.4f}\n"
+        )
 
-    sections = [
-        section
-        for section in delivery_order(parse_sections(match.chunk.content))
-        if section.heading or section.text
-    ]
     content_hash = match.chunk.content_hash
+    header = prefix(content_hash)
+    available = render.remaining() - render.append_overhead()
+    header_bytes = len(header.encode("utf-8"))
+    partial_bytes = (
+        header_bytes - len(content_hash.encode("utf-8")) + _PARTIAL_HASH_BYTES
+    )
+    if min(header_bytes, partial_bytes) > available:
+        omitted.append(_omission(refetch, ContextBriefOmissionReason.BYTE_BUDGET, None))
+        return None
+
+    sections = parse_sections(match.chunk.content)
     lines = [_section_frame(section) + section.text for section in sections]
-    delivered = [
-        _delivered_section(section, section.text, truncated=False)
-        for section in sections
-    ]
     section_omissions: list[ContextBriefOmissionPayload] = []
-    if sections and not render.fits_all([*prefix(content_hash), *lines]):
-        # The digest depends on what fits, so size the header with a placeholder.
-        placeholder = prefix(_PARTIAL_HASH_PLACEHOLDER)
-        if render.fits_all(placeholder):
-            lines, delivered, section_omissions = _fit_sections(
-                sections,
-                room=render.remaining() - _lines_byte_cost(render, placeholder),
-                refetch=refetch,
-            )
-            content_hash = _partial_content_hash(delivered)
-        else:
-            delivered = []
+    if header_bytes + sum(len(line.encode("utf-8")) + 1 for line in lines) <= available:
+        delivered = [
+            _delivered_section(section, section.text, truncated=False)
+            for section in sections
+        ]
+    else:
+        lines, delivered, section_omissions = _fit_sections(
+            sections, room=available - partial_bytes, refetch=refetch
+        )
+        content_hash = _partial_content_hash(delivered)
+        header = prefix(content_hash)
     if not delivered:
         omitted.append(_omission(refetch, ContextBriefOmissionReason.BYTE_BUDGET, None))
         return None
 
-    for line in (*prefix(content_hash), *lines):
+    render.append(header)
+    for line in lines:
         render.append(line)
     omitted.extend(section_omissions)
     return ContextBriefEntryPayload(
@@ -377,7 +335,7 @@ def _refetch_reference(
         query=query,
         retrieval_strategy=metadata.retrieval_strategy,
         chunk_id=match.chunk.id,
-        evidence_refs=evidence_references([match]),
+        evidence_refs=evidence_references(match),
     )
 
 

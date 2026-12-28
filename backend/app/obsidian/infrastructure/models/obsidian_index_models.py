@@ -315,7 +315,7 @@ class ObsidianChunkORM(Base):
     )
 
     __table_args__ = (
-        Index("ix_obsidian_chunks_note_id", "note_id", "id"),
+        Index("ix_obsidian_chunks_note_id", "note_id", "chunk_index"),
         Index(
             "ix_obsidian_chunks_active_fp_key",
             "embedding_fingerprint_key",

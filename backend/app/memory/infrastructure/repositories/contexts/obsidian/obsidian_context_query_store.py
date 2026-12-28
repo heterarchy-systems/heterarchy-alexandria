@@ -7,8 +7,7 @@ from itertools import batched, islice
 from typing import cast
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Float, and_, bindparam, select
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy import ARRAY, REAL, Float, and_, bindparam, cast as sql_cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -72,9 +71,18 @@ async def representative_chunks(
 ) -> dict[str, tuple[ObsidianFileORM, ObsidianChunkORM]]:
     """Read one meaningful chunk per eligible title or graph candidate."""
     scope = recall_filter.scope_identity
+    chunk = ObsidianChunkORM
+    first_id = (
+        select(chunk.id)
+        .where(chunk.note_id == ObsidianFileORM.note_id, chunk.text.regexp_match(r"\S"))
+        .order_by(chunk.chunk_index, chunk.id)
+        .limit(1)
+        .correlate(ObsidianFileORM)
+        .scalar_subquery()
+    )
     statement = (
-        select(ObsidianFileORM, ObsidianChunkORM)
-        .join(ObsidianChunkORM, ObsidianChunkORM.note_id == ObsidianFileORM.note_id)
+        select(ObsidianFileORM, chunk)
+        .join(chunk, chunk.id == first_id)
         .options(
             obsidian_file_metadata_load_only(), obsidian_chunk_metadata_load_only()
         )
@@ -83,12 +91,8 @@ async def representative_chunks(
             *_recall_visibility_conditions(recall_filter.lifecycle_statuses),
             obsidian_scope_recall_clause(scope),
             recall_note_clause(recall_filter),
-            ObsidianChunkORM.text.regexp_match(r"\S"),
         )
-        .ext(distinct_on(ObsidianChunkORM.note_id))
-        .order_by(
-            ObsidianChunkORM.note_id, ObsidianChunkORM.chunk_index, ObsidianChunkORM.id
-        )
+        .order_by(ObsidianFileORM.note_id)
         .limit(limit)
     )
     rows = await session.execute(statement, scope.sql_parameters())
@@ -216,7 +220,10 @@ class ObsidianContextQueryStore:
         distance = cast(
             ColumnElement[float],
             ObsidianChunkORM.embedding.op("<=>", return_type=Float)(
-                bindparam("query_embedding", type_=Vector(recall.dimensions))
+                sql_cast(
+                    bindparam("query_embedding", type_=ARRAY(REAL, dimensions=1)),
+                    Vector(recall.dimensions),
+                )
             ).label("distance"),
         )
         ranked = (
@@ -239,9 +246,9 @@ class ObsidianContextQueryStore:
             .cte("nearest_chunks")
             .prefix_with("MATERIALIZED")
         )
-        parameters: dict[str, str | int | list[float]] = {
+        parameters: dict[str, str | int | tuple[float, ...]] = {
             **scope_filter.sql_parameters(),
-            "query_embedding": list(recall.query_embedding),
+            "query_embedding": recall.query_embedding,
             "fingerprint_key": recall.fingerprint_key,
             # The Rust lane budget already accounts for vector over-fetch except for kind.
             "limit": recall_filter.limit

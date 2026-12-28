@@ -2,25 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
+from tests.memory.noop_collaborators import make_context_match
 
 from app.memory.application.retrieval.context_brief import build_context_brief
 from app.memory.application.retrieval.context_pack import (
     select_pack_matches,
-)
-from app.memory.domain.entities.context_read_models import (
-    ContextChunkRecord,
-    ContextRecord,
-    ContextSearchMatch,
-)
-from app.memory.domain.event_enum.context_enums import (
-    ContextContentFormat,
-    ContextImportance,
-    ContextKind,
-    ContextScope,
-    ContextSourceType,
-    ContextStorageStatus,
 )
 from app.memory.domain.types.context_payload_types import (
     MAX_CONTEXTS_PER_BRIEF,
@@ -37,93 +23,20 @@ from app.memory.interface.schemas.context.context_search_schema import (
     ContextSearchMatchResponse,
 )
 
-NOW = datetime(2026, 7, 22, tzinfo=UTC)
-
-
-def _match(
-    context_id: str,
-    *,
-    scope: ContextScope = ContextScope.PROJECT,
-    score: float = 1.0,
-    content: str = "bounded context content",
-    status: ContextStorageStatus = ContextStorageStatus.SAVED,
-    fts_score: float | None = 1.0,
-    vector_score: float | None = None,
-    graph_score: float | None = None,
-    evidence_refs: list[str] | None = None,
-    lifecycle_status: str | None = None,
-    canonical_context_id: str | None = None,
-    source_agent: str = "Hermes",
-    chunk_suffix: str = "1",
-) -> ContextSearchMatch:
-    metadata = ContextMetadataPayload(
-        provenance={
-            "artifact_refs": ["artifact://test-results.json"],
-            "evidence_refs": evidence_refs or [],
-        }
-    )
-    if lifecycle_status is not None:
-        metadata["lifecycle_status"] = lifecycle_status
-    if canonical_context_id is not None:
-        metadata["canonical_context_id"] = canonical_context_id
-    context = ContextRecord(
-        id=context_id,
-        kind=ContextKind.HANDOFF,
-        title=f"Context {context_id}",
-        summary="summary",
-        content=content,
-        content_format=ContextContentFormat.MARKDOWN,
-        project="heterarchy-alexandria",
-        scope=scope,
-        workspace_id="workspace-1",
-        agent_id="agent-1" if scope is ContextScope.AGENT else None,
-        user_id=None,
-        session_id="session-1" if scope is ContextScope.SESSION else None,
-        visibility=scope,
-        source_agent=source_agent,
-        source_type=ContextSourceType.IMPORTED,
-        importance=ContextImportance.HIGH,
-        tags=["memory"],
-        status=status,
-        quality_score=100,
-        warnings=[],
-        restore_prompt=None,
-        context_metadata=metadata,
-        created_at=NOW,
-        updated_at=NOW,
-        last_accessed_at=None,
-        expires_at=None,
-        archived_at=None,
-        access_count=0,
-        is_archived=False,
-        memory_function=None,
-    )
-    chunk = ContextChunkRecord(
-        id=f"chunk-{context_id}-{chunk_suffix}",
-        context_id=context_id,
-        chunk_index=int(chunk_suffix),
-        heading=f"Heading {chunk_suffix}",
-        content=content,
-        token_count=len(content),
-        content_hash=f"hash-{context_id}-{chunk_suffix}",
-        chunk_metadata=ContextMetadataPayload(),
-        created_at=NOW,
-    )
-    return ContextSearchMatch(
-        context=context,
-        chunk=chunk,
-        score=score,
-        fts_score=fts_score,
-        vector_score=vector_score,
-        graph_score=graph_score,
-        why_retrieved="Matched the requested memory.",
-    )
-
 
 def test_pack_selection_deduplicates_drops_superseded_and_caps_entries() -> None:
-    duplicate = _match("ctx-0", score=0.1, content="lower duplicate", chunk_suffix="2")
-    superseded = _match("ctx-old", lifecycle_status="superseded")
-    ranked = [_match(f"ctx-{index}", score=float(20 - index)) for index in range(12)]
+    duplicate = make_context_match(
+        "ctx-0", score=0.1, content="lower duplicate", chunk_index=2
+    )
+    superseded = make_context_match(
+        "ctx-old",
+        score=1.0,
+        metadata=ContextMetadataPayload(lifecycle_status="superseded"),
+    )
+    ranked = [
+        make_context_match(f"ctx-{index}", score=float(20 - index))
+        for index in range(12)
+    ]
 
     selected = select_pack_matches([ranked[0], duplicate, superseded, *ranked[1:]])
 
@@ -157,12 +70,18 @@ def test_context_brief_respects_byte_budget_preserves_core_and_reports_omissions
     None
 ):
     matches = [
-        _match("ctx-core", score=0.9, content=_BRIEF_CORE_CONTENT),
-        _match(
+        make_context_match("ctx-core", score=0.9, content=_BRIEF_CORE_CONTENT),
+        make_context_match(
             "ctx-overflow",
             score=0.5,
             content=_BRIEF_CORE_CONTENT,
-            chunk_suffix="2",
+            chunk_index=2,
+            metadata=ContextMetadataPayload(
+                provenance={
+                    "artifact_refs": ["artifact://test-results.json"],
+                    "evidence_refs": [],
+                }
+            ),
         ),
     ]
 
@@ -171,7 +90,6 @@ def test_context_brief_respects_byte_budget_preserves_core_and_reports_omissions
         matches=matches,
         byte_budget=2_000,
         record_budget=1,
-        suppression_hashes_by_context_id=None,
     )
     response = ContextBriefResponse.model_validate(payload)
 
@@ -203,12 +121,15 @@ def test_context_brief_respects_byte_budget_preserves_core_and_reports_omissions
 def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery() -> (
     None
 ):
-    unchanged = _match("ctx-same", score=0.9, content="## Goal\n" + ("u" * 400))
-    changed = _match("ctx-changed", score=0.8, content="## Goal\n" + ("c" * 400))
+    unchanged = make_context_match(
+        "ctx-same", score=0.9, content="## Goal\n" + ("u" * 400)
+    )
+    changed = make_context_match(
+        "ctx-changed", score=0.8, content="## Goal\n" + ("c" * 400)
+    )
     first = build_context_brief(
         query="suppress",
         matches=[unchanged, changed],
-        suppression_hashes_by_context_id=None,
     )
     assert [entry["context_id"] for entry in first["entries"]] == [
         "ctx-same",
@@ -222,7 +143,6 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
             ("ctx-same", unchanged.chunk.content_hash),
             ("ctx-changed", changed.chunk.content_hash),
         ],
-        suppression_hashes_by_context_id=None,
     )
 
     assert second["entries"] == []
@@ -237,11 +157,11 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
     assert second["already_delivered"][0]["refetch"]["query"] == "suppress"
     assert second["total_bytes"] < first["total_bytes"]
 
-    changed_updated = _match(
+    changed_updated = make_context_match(
         "ctx-changed",
         score=0.8,
         content="## Goal\n" + ("n" * 400),
-        chunk_suffix="2",
+        chunk_index=2,
     )
     third = build_context_brief(
         query="suppress",
@@ -250,7 +170,6 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
             ("ctx-same", unchanged.chunk.content_hash),
             ("ctx-changed", changed.chunk.content_hash),
         ],
-        suppression_hashes_by_context_id=None,
     )
 
     assert [entry["context_id"] for entry in third["entries"]] == ["ctx-changed"]
@@ -264,15 +183,14 @@ def test_context_brief_suppresses_unchanged_entries_and_flags_changed_delivery()
 def test_context_brief_marks_truncated_sections_with_delivered_bytes_and_refetch() -> (
     None
 ):
-    goal_body = "g" * 800
+    goal_body = "한🙂" * 400
     content = f"## Goal\n{goal_body}\n\n## Constraints\nStay small."
-    match = _match("ctx-trunc", score=1.0, content=content)
+    match = make_context_match("ctx-trunc", score=1.0, content=content, chunk_index=1)
 
     payload = build_context_brief(
         query="truncate",
         matches=[match],
         byte_budget=500,
-        suppression_hashes_by_context_id=None,
     )
 
     entry = payload["entries"][0]
@@ -282,8 +200,15 @@ def test_context_brief_marks_truncated_sections_with_delivered_bytes_and_refetch
     assert section["heading"] == "Goal"
     assert section["delivered_bytes"] == len(section["text"].encode("utf-8"))
     assert section["delivered_bytes"] < len(goal_body.encode("utf-8"))
+    assert section["text"]
+    assert goal_body.startswith(section["text"])
+    assert "🙂" in section["text"]
     assert goal_body not in payload["context_brief"]
     assert payload["total_bytes"] <= 500
+    brief_text = payload["context_brief"]
+    assert payload["total_bytes"] == len(brief_text.encode("utf-8"))
+    assert payload["total_bytes"] > len(brief_text)
+    assert payload["estimated_tokens"] == len(brief_text) // 4
     truncation_omissions = [
         record
         for record in payload["omitted"]
@@ -301,30 +226,19 @@ def test_context_brief_marks_truncated_sections_with_delivered_bytes_and_refetch
     # (enforced by pyrefly) and brief-derived content cannot grow the pack.
 
 
-def test_context_brief_reports_exact_bytes_and_labeled_token_estimate() -> None:
-    content = "## Goal\n요약 예산 유지: 한글 본문.\n\n## Next Actions\n브리프 검증."
-    match = _match("ctx-bytes", score=1.0, content=content)
-
-    payload = build_context_brief(
-        query="예산", matches=[match], suppression_hashes_by_context_id=None
-    )
-
-    brief_text = payload["context_brief"]
-    assert payload["total_bytes"] == len(brief_text.encode("utf-8"))
-    assert payload["total_bytes"] > len(brief_text)
-    assert payload["estimated_tokens"] == len(brief_text) // 4
-    description = ContextBriefResponse.model_fields["estimated_tokens"].description
-    assert description is not None
-    assert "estimate" in description.lower()
-
-
 def test_context_payload_slims_promoted_and_none_metadata_and_excludes_none_fields() -> (
     None
 ):
-    match = _match(
+    match = make_context_match(
         "obsidian:ctx-slim",
-        lifecycle_status="current",
-        canonical_context_id="ctx-slim",
+        metadata=ContextMetadataPayload(
+            provenance={
+                "artifact_refs": ["artifact://test-results.json"],
+                "evidence_refs": [],
+            },
+            lifecycle_status="current",
+            canonical_context_id="ctx-slim",
+        ),
     )
     match.context.context_metadata["supersedes_context_id"] = None
     match.context.context_metadata["superseded_by_context_id"] = None

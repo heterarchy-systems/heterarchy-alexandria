@@ -6,20 +6,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
 from time import monotonic
-from typing import cast
 
 import pytest
 
 from app.memory.application.retrieval.embeddings.embedding_contract import (
     DEFAULT_EMBEDDING_DIMENSIONS,
+    EmbeddingDocument,
 )
 from app.memory.infrastructure.providers import native_fastembed_embedding_provider
 from app.memory.infrastructure.providers.native_fastembed_embedding_provider import (
     NativeFastEmbedEmbeddingProvider,
 )
 from app.platform.config.memory_config import EmbeddingModelArtifactConfig
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
-from app.shared.types.extra_types import JSONObject, JSONValue
 
 
 def _artifact_config() -> EmbeddingModelArtifactConfig:
@@ -89,16 +87,17 @@ class _FakeBuilder:
 
 class _FakeNativeFastEmbedModule:
     def __init__(self) -> None:
-        self.document_requests: list[JSONObject] = []
+        self.document_requests: list[list[EmbeddingDocument]] = []
         self.document_session_ids: list[int] = []
         self.query_calls: list[tuple[int, str]] = []
         self.bootstrap_calls: list[tuple[bytes, bytes, bytes, bytes, bytes, int]] = []
         self.bootstrap_failures = 0
         self.builders: list[_FakeBuilder] = []
         self.sessions: list[_FakeFastEmbedSession] = []
-        self.runtime_version = 4
+        self.runtime_version = 5
         self.record_count_offset = 0
-        self.query_dimensions = DEFAULT_EMBEDDING_DIMENSIONS
+        self.reverse = False
+        self.query_vector = [0.25] * DEFAULT_EMBEDDING_DIMENSIONS
 
     def compute_contract_version(self) -> int:
         return 1
@@ -130,61 +129,28 @@ class _FakeNativeFastEmbedModule:
         self.sessions.append(session)
         return session
 
-    def _run_bulk_embedding_batch_json(
-        self,
-        session_id: int,
-        payload: bytes,
-    ) -> bytes:
-        decoded = loads_json(payload)
-        if not isinstance(decoded, dict):
-            raise AssertionError("test request must be an object")
-        self.document_requests.append(decoded)
-        request = decoded.get("request")
-        if not isinstance(request, dict):
-            raise AssertionError("test request envelope must contain request")
-        documents = request.get("documents")
-        if not isinstance(documents, list):
-            raise AssertionError("test request must contain documents")
-        self.document_session_ids.append(session_id)
-        output_count = max(0, len(documents) + self.record_count_offset)
-        records: list[JSONValue] = [
-            {
-                "input_index": index,
-                "item_id": f"embedding-{index}",
-                "dimensions": DEFAULT_EMBEDDING_DIMENSIONS,
-                "vector": _vector(float(index + 1)),
-            }
-            for index in range(output_count)
-        ]
-        response: JSONObject = {
-            "contract_version": 1,
-            "embedding_version": 1,
-            "model": request.get("model"),
-            "records": records,
-            "metrics": {
-                "item_count": output_count,
-                "batch_count": 1,
-                "dimensions": DEFAULT_EMBEDDING_DIMENSIONS,
-                "vector_value_count": output_count * DEFAULT_EMBEDDING_DIMENSIONS,
-            },
-        }
-        return dumps_json(cast(JSONValue, response))
-
 
 class _FakeFastEmbedSession:
     def __init__(self, module: _FakeNativeFastEmbedModule, session_id: int) -> None:
         self.module = module
         self.session_id = session_id
 
-    def run_bulk_embedding_batch_json(self, payload: bytes) -> bytes:
-        return self.module._run_bulk_embedding_batch_json(self.session_id, payload)
+    def embed_documents(self, model, documents, batch_size):
+        self.module.document_requests.append(list(documents))
+        self.module.document_session_ids.append(self.session_id)
+        records = [
+            (doc.item_id, _vector(float(i + 1))) for i, doc in enumerate(documents)
+        ]
+        if self.module.reverse:
+            records.reverse()
+        return records[: len(records) + self.module.record_count_offset]
 
     def embed_query(
         self,
         query_input: str,
     ) -> list[float]:
         self.module.query_calls.append((self.session_id, query_input))
-        return [0.25] * self.module.query_dimensions
+        return self.module.query_vector
 
 
 @pytest.fixture(autouse=True)
@@ -219,7 +185,11 @@ def test_native_provider_delegates_documents_and_query_without_python_fallback(
         threads=3,
     )
 
-    vectors = provider.embed_documents([" first document ", "두 번째 문서"])
+    docs = [
+        EmbeddingDocument("one", " first document ", "Title", "Specific"),
+        EmbeddingDocument("two", "두 번째 문서", None, None),
+    ]
+    vectors = provider.embed_documents(docs)
     query_vector = provider.embed_query("  관계의 의미  ")
 
     assert len(vectors) == 2
@@ -232,33 +202,7 @@ def test_native_provider_delegates_documents_and_query_without_python_fallback(
         '"model":"intfloat/multilingual-e5-small","normalize":true,'
         '"pooling_mode":"mean","provider":"FASTEMBED_LOCAL","provider_version":"5.17.4"}'
     )
-    request = native_module.document_requests[0]
-    runtime = request.get("runtime")
-    request_body = request.get("request")
-    assert isinstance(runtime, dict)
-    assert isinstance(request_body, dict)
-    assert runtime == {"version": 4}
-    assert request_body.get("batch_size") == 16
-    model = request_body.get("model")
-    documents = request_body.get("documents")
-    assert isinstance(model, dict)
-    assert isinstance(documents, list)
-    assert model.get("model") == "intfloat/multilingual-e5-small"
-    assert model.get("input_kind") == "e5_passage"
-    assert documents == [
-        {
-            "item_id": "embedding-0",
-            "content": " first document ",
-            "title": None,
-            "heading": None,
-        },
-        {
-            "item_id": "embedding-1",
-            "content": "두 번째 문서",
-            "title": None,
-            "heading": None,
-        },
-    ]
+    assert native_module.document_requests == [docs]
     assert native_module.query_calls == [(0, "query: 관계의 의미")]
     assert native_module.document_session_ids == [0]
     assert len(artifact_reads) == 1
@@ -304,19 +248,34 @@ def test_native_provider_rejects_document_cardinality_drift() -> None:
         artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
     )
 
+    docs = [
+        EmbeddingDocument("one", "A", None, None),
+        EmbeddingDocument("two", "B", None, None),
+    ]
     with pytest.raises(ValueError, match="unexpected record cardinality"):
-        provider.embed_documents(["one", "two"])
+        provider.embed_documents(docs)
+    native_module.record_count_offset = 0
+    native_module.reverse = True
+    with pytest.raises(ValueError, match="identity drift"):
+        provider.embed_documents(docs)
 
 
-def test_native_provider_rejects_query_dimension_drift() -> None:
+def test_invalid_native_outputs_never_enter_the_query_cache() -> None:
     native_module = _FakeNativeFastEmbedModule()
-    native_module.query_dimensions = DEFAULT_EMBEDDING_DIMENSIONS - 1
+    native_module.query_vector.pop()
     provider = NativeFastEmbedEmbeddingProvider(
         artifact_config=_artifact_config(), native_module=native_module, cache_dir=None
     )
 
     with pytest.raises(ValueError, match="query vector has unexpected dimensions"):
         provider.embed_query("query")
+    native_module.query_vector.append(0.25)
+    for invalid in (True, float("nan"), 1e40):
+        native_module.query_vector[0] = invalid
+        with pytest.raises(ValueError, match="NATIVE_EMBEDDING_OUTPUT_ERROR"):
+            provider.embed_query("query")
+    native_module.query_vector[0] = 0.125
+    assert provider.embed_query("query")[0] == 0.125
 
 
 def test_repeated_query_replays_cached_vector_without_leaking_caller_mutation(
@@ -372,12 +331,12 @@ def test_idle_worker_releases_only_its_model_and_rejects_stale_eviction(
 
     first.embed_query("online")
     cutoff = monotonic()
-    second.embed_documents(["maintenance"])
+    second.embed_documents([EmbeddingDocument("job", "maintenance", None, None)])
     second.release_idle_session(cutoff)
-    second.embed_documents(["still active"])
+    second.embed_documents([EmbeddingDocument("job", "still active", None, None)])
     second.release_idle_session(monotonic())
     first.embed_query("online again")
-    second.embed_documents(["new job"])
+    second.embed_documents([EmbeddingDocument("job", "new job", None, None)])
     assert native_module.document_session_ids == [1, 1, 2]
     assert native_module.query_calls == [
         (0, "query: online"),

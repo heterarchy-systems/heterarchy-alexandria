@@ -4,21 +4,30 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
-from app.memory.application.retrieval.embeddings.embedding_document import (
-    EMBEDDING_DOCUMENT_INPUT_FORMAT,
-)
 from app.memory.application.retrieval.embeddings.embedding_fingerprint import (
     EmbeddingFingerprint,
 )
 from app.shared.types.embedding_types import EMBEDDING_VECTOR_DIMENSIONS
 
+EMBEDDING_DOCUMENT_INPUT_FORMAT = "context-title-heading-content-v1"
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 DEFAULT_EMBEDDING_DIMENSIONS = EMBEDDING_VECTOR_DIMENSIONS
 DEFAULT_EMBEDDING_THREADS = 4
 
 EmbeddingProviderName = Literal["fastembed", "disabled"]
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingDocument:
+    """One uncomposed document with a stable id for batch correlation."""
+
+    item_id: str
+    content: str
+    title: str | None
+    heading: str | None
 
 
 class EmbeddingProvider(ABC):
@@ -81,11 +90,13 @@ class EmbeddingProvider(ABC):
         )
 
     @abstractmethod
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+    def embed_documents(
+        self, documents: Sequence[EmbeddingDocument]
+    ) -> list[list[float]]:
         """Embed document chunks.
 
         Returns:
-            One embedding vector per input text.
+            One embedding vector per document, in input order.
         """
 
     @abstractmethod

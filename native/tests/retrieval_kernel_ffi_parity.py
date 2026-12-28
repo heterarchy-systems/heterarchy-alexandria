@@ -63,8 +63,8 @@ def main() -> int:
         prefix="heterarchy-alexandria-native-"
     ) as directory:
         native = _load_native_module(Path(directory))
-        if native.compute_contract_version() != 3:
-            raise AssertionError("native compute contract version must be 3")
+        if native.compute_contract_version() != 5:
+            raise AssertionError("native compute contract version must be 5")
         if hasattr(native, "compute_retrieval_kernel_json"):
             raise AssertionError(
                 "superseded compute_retrieval_kernel_json is still exposed"

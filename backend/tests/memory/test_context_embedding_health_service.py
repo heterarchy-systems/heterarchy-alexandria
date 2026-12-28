@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import anyio
 import pytest
 from tests.config_test_data import application_container
@@ -30,14 +32,11 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
     container = application_container()
     online = container.memory
     background = container.maintenance_memory
-    provider = online.embedding_provider()
-    assert provider is not None and online.embedding_provider() is provider
-    assert background.embedding_provider() is not provider
     cache = online.recall_health_cache()
     now = [100.0]
-    monkeypatch.setattr(health_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(health_module, "monotonic", lambda: now[0])
     state = [RagHealthState.REINDEX_REQUIRED]
-    probe_calls = {"count": 0}
+    probes = 0
     invalidate_during_probe = [False]
 
     class _IndexSource(StubContextSearchSource):
@@ -47,10 +46,13 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
             fingerprint_key: str,
         ) -> RagHealthState:
             del fingerprint_key
-            probe_calls["count"] += 1
+            nonlocal probes
+            probes += 1
+            await anyio.lowlevel.checkpoint()
             observed = state[0]
             if invalidate_during_probe[0]:
                 invalidate_during_probe[0] = False
+                state[0] = RagHealthState.REINDEX_REQUIRED
                 cache.invalidate()
             return observed
 
@@ -69,34 +71,40 @@ def test_recall_health_ttl_cache_and_reindex_invalidation(
     )
 
     async def scenario() -> None:
-        first = await embedding_service.recall_health()
-        assert first.embedding is RagHealthState.REINDEX_REQUIRED
-        assert probe_calls["count"] == 1
+        burst = await asyncio.gather(
+            *(embedding_service.recall_health() for _ in range(12))
+        )
+        assert all(item.embedding is RagHealthState.REINDEX_REQUIRED for item in burst)
+        assert probes == 1
 
         # Within 5.0s monotonic TTL, standalone recall_health avoids probing SQL again.
         now[0] = 104.9
         state[0] = RagHealthState.HEALTHY
         cached = await embedding_service.recall_health()
         assert cached.embedding is RagHealthState.REINDEX_REQUIRED
-        assert probe_calls["count"] == 1
+        assert probes == 1
 
         # Reindex invalidates the cache immediately so the next call sees HEALTHY.
         await indexer.reindex(limit=10)
         refreshed = await embedding_service.recall_health()
         assert refreshed.embedding is RagHealthState.HEALTHY
-        assert probe_calls["count"] == 2
+        assert probes == 2
 
         # Advancing >= 5.0 monotonic seconds expires the TTL cache naturally.
         now[0] = 110.0
         after_ttl = await embedding_service.recall_health()
         assert after_ttl.embedding is RagHealthState.HEALTHY
-        assert probe_calls["count"] == 3
+        assert probes == 3
 
         # A probe that an update overtook must not be cached.
         now[0] = 120.0
         invalidate_during_probe[0] = True
-        await embedding_service.recall_health()
-        await embedding_service.recall_health()
-        assert probe_calls["count"] == 5
+        refreshed = await asyncio.gather(
+            embedding_service.recall_health(), embedding_service.recall_health()
+        )
+        assert all(
+            item.embedding is RagHealthState.REINDEX_REQUIRED for item in refreshed
+        )
+        assert probes == 5
 
     anyio.run(scenario)

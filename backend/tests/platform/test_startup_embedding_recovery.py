@@ -15,6 +15,9 @@ from tests.memory.context_services import temporary_database
 from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.main import _enqueue_embedding_recovery, _warm_embedding_provider, create_app
+from app.memory.application.retrieval.embeddings.embedding_contract import (
+    EmbeddingDocument,
+)
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianChunkORM
 from app.operations.domain.event_enum.maintenance_job_enums import MaintenanceJobStatus
 from app.operations.infrastructure.maintenance_models import MaintenanceJobORM
@@ -36,9 +39,11 @@ class _GatedProvider(FakeEmbeddingProvider):
             raise TimeoutError("warmup gate was not released")
         return super().embed_query(text)
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+    def embed_documents(
+        self, documents: Sequence[EmbeddingDocument]
+    ) -> list[list[float]]:
         self.indexing_started.set()
-        return super().embed_documents(texts)
+        return super().embed_documents(documents)
 
 
 def test_startup_embedding_warmup_cancellation_waits_for_provider_work() -> None:

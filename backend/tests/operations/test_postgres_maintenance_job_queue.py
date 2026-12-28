@@ -11,7 +11,7 @@ import anyio
 import pytest
 from dependency_injector import providers
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from tests.config_test_data import (
     application_container,
     maintenance_queue_config_values,
@@ -81,8 +81,9 @@ def _request(
     )
 
 
+@pytest.mark.usefixtures("ahead_queue_clock")
 def test_postgres_queue_enqueue_dedup_and_window_rate_limit() -> None:
-    """Enqueue deduplicates active and recent SUCCEEDED jobs and enforces DB rate limits."""
+    """Enqueue timing stays on PostgreSQL when the application clock leads by two minutes."""
 
     async def scenario() -> None:
         database = Database(database_url=os.environ["DATABASE_URL"])
@@ -136,6 +137,29 @@ def test_postgres_queue_enqueue_dedup_and_window_rate_limit() -> None:
             await database.shutdown()
 
     anyio.run(scenario)
+
+
+async def _retry_after_lock(
+    database: Database, queue: PostgresMaintenanceJobQueue, job_id: str
+) -> None:
+    """Retry must sample the database clock after a competing writer releases the job."""
+    blocked = text(
+        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+    )
+    async with (
+        asyncio.timeout(5),
+        asyncio.TaskGroup() as group,
+        database.session_factory().begin() as locker,
+    ):
+        await locker.get(MaintenanceJobORM, job_id, with_for_update=True)
+        retry = group.create_task(
+            queue.retry_dead_letter(job_id=job_id, dry_run=False, reason="recovered")
+        )
+        while not await locker.scalar(blocked):
+            await asyncio.sleep(0.01)
+        release_time = await locker.scalar(select(func.clock_timestamp()))
+    assert retry.result().snapshot.available_at >= release_time
 
 
 def test_postgres_worker_skip_locked_claim_and_fenced_lease_renewal() -> None:
@@ -343,6 +367,7 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
             assert dead_lettered.status is MaintenanceJobStatus.DEAD_LETTER
             assert dead_lettered.finished_at is not None
             assert dead_lettered.error_summary is not None
+            await _retry_after_lock(database, queue, enqueued.job_id)
         finally:
             await database.shutdown()
 
@@ -454,6 +479,7 @@ def test_postgres_worker_waits_for_note_write_and_fences_batch_commits(
     anyio.run(scenario)
 
 
+@pytest.mark.usefixtures("ahead_queue_clock")
 def test_postgres_three_attempt_dead_letter_http_retry_and_in_process_worker(
     tmp_path: Path,
 ) -> None:

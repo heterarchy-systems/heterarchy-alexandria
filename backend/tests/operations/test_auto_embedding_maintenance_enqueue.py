@@ -9,6 +9,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import anyio
+import pytest
+from sqlalchemy import func, select
 from tests.config_test_data import maintenance_queue_config_values
 from tests.contract_builder import build
 from tests.obsidian.note_seed import save_note
@@ -40,6 +42,7 @@ from app.operations.domain.entities.maintenance_job import (
 from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceJobStatus,
 )
+from app.operations.infrastructure.maintenance_models import MaintenanceJobORM
 from app.operations.infrastructure.postgres_maintenance_job_queue import (
     PostgresMaintenanceJobQueue,
 )
@@ -67,6 +70,7 @@ class _FailingAutoSubmitter(PostgresMaintenanceJobQueue):
         raise MaintenanceQueueUnavailableError("queue offline")
 
 
+@pytest.mark.usefixtures("ahead_queue_clock")
 def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
     """Auto-enqueue coalesces QUEUED bursts, queues follow-ups on RUNNING/SUCCEEDED, and wakes delayed."""
 
@@ -77,6 +81,7 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
             **maintenance_queue_config_values(batch_limit=120, submission_limit=1),
         )
         queue = PostgresMaintenanceJobQueue(database=database, config=config)
+        duplicate_queue = PostgresMaintenanceJobQueue(database=database, config=config)
         worker_store = PostgresMaintenanceJobWorkerStore(
             database=database, config=config
         )
@@ -90,13 +95,25 @@ def test_auto_embedding_enqueue_coalesces_bursts_and_queues_followups() -> None:
             assert first.limit == 120
             assert first.force is False
             assert first.status is MaintenanceJobStatus.QUEUED
-            assert first.available_at - first.submitted_at >= timedelta(
-                milliseconds=240
+            assert first.available_at - first.submitted_at == timedelta(
+                milliseconds=250
             )
 
-            # Before the 250ms commit window elapses, wakeup_event is unset and claim skips it.
-            assert queue.wakeup_event.is_set() is False
-            assert await worker_store.claim_next("worker-auto") is None
+            for delay, ready in (
+                (timedelta(minutes=1), False),
+                (timedelta(seconds=-1), True),
+            ):
+                async with database.session_factory().begin() as session:
+                    row = await session.get(MaintenanceJobORM, first.job_id)
+                    assert row is not None
+                    row.available_at = (
+                        await session.scalar(select(func.clock_timestamp())) + delay
+                    )
+                duplicate = await duplicate_queue.enqueue_auto_embedding_reindex()
+                assert duplicate.deduplicated
+                assert duplicate_queue.wakeup_event.is_set() is ready
+                if not ready:
+                    assert await worker_store.claim_next("worker-auto") is None
 
             await asyncio.wait_for(queue.wakeup_event.wait(), timeout=3)
 

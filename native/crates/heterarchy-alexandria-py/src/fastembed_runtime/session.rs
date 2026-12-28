@@ -4,12 +4,15 @@ use std::env;
 use std::ffi::OsStr;
 use std::sync::{Condvar, Mutex};
 
+use crate::bulk_embedding_runtime_wire::{
+    EmbeddingModelWire, extract_documents, prepare_documents,
+};
 use fastembed::{
     InitOptionsUserDefined, OwnedFloatTensorInitializer, Pooling, PreparedTextEmbedding,
     QuantizationMode, TextEmbedding, TokenizerFiles,
 };
 use heterarchy_alexandria_core::bulk_embedding::{
-    BulkEmbeddingPreparation, EmbeddingInputKind, InferenceBatchOutput,
+    BulkEmbeddingPreparation, EmbeddingInputKind, InferenceBatchOutput, finalize_embedding_batch,
 };
 use heterarchy_alexandria_core::onnx_initializer_projection::{
     InitializerRegistration, project_embedded_float_initializers,
@@ -17,8 +20,6 @@ use heterarchy_alexandria_core::onnx_initializer_projection::{
 use heterarchy_alexandria_model_buffer::ModelBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::PyBytes;
 
 const PROVIDER_NAME: &str = "FASTEMBED_LOCAL";
 const MODEL_NAME: &str = "intfloat/multilingual-e5-small";
@@ -184,28 +185,35 @@ impl MultilingualE5Session {
             .map_err(PyValueError::new_err)
     }
 
-    /// Run one coarse bulk-embedding request against this provider-owned session.
-    fn run_bulk_embedding_batch_json<'python>(
+    /// Return owned document IDs and vectors in validated input order.
+    fn embed_documents(
         &self,
-        python: Python<'python>,
-        payload: PyBackedBytes,
-    ) -> PyResult<Bound<'python, PyBytes>> {
-        let encoded = python
+        python: Python<'_>,
+        model: EmbeddingModelWire,
+        documents: &Bound<'_, pyo3::types::PySequence>,
+        batch_size: usize,
+    ) -> PyResult<Vec<(String, Vec<f32>)>> {
+        let documents = extract_documents(documents)?;
+        python
             .detach(move || {
-                crate::bulk_embedding_runtime_wire::run_bulk_embedding_payload_with(
-                    &payload,
-                    |preparation, batch_size| {
-                        infer_prepared_batches_with_gate(
-                            preparation,
-                            self.gate()?,
-                            batch_size,
-                            |model, inputs, size| model.embed(inputs, Some(size)).map_err(|_| ()),
-                        )
-                    },
+                let preparation = prepare_documents(model, documents, batch_size)?;
+                let outputs = infer_prepared_batches_with_gate(
+                    &preparation,
+                    self.gate()?,
+                    batch_size,
+                    |model, inputs, size| model.embed(inputs, Some(size)).map_err(|_| ()),
+                )?;
+                let result = finalize_embedding_batch(preparation, outputs)
+                    .map_err(|error| format!("NATIVE_BULK_EMBEDDING_RESULT_ERROR: {error}"))?;
+                Ok::<_, String>(
+                    result
+                        .records
+                        .into_iter()
+                        .map(|row| (row.item_id, row.vector))
+                        .collect(),
                 )
             })
-            .map_err(PyValueError::new_err)?;
-        Ok(PyBytes::new(python, &encoded))
+            .map_err(PyValueError::new_err)
     }
 }
 

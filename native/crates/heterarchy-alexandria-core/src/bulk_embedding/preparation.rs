@@ -19,14 +19,11 @@ pub fn prepare_embedding_batch(
         model,
         policy,
         documents,
+        source_bytes,
     } = request;
-    let source_bytes = documents.iter().try_fold(0_usize, |total, document| {
-        total.checked_add(document.byte_count()).ok_or_else(|| {
-            BulkEmbeddingError::invalid_input("embedding preparation source byte overflow")
-        })
-    })?;
     let mut document_text_bytes = 0_usize;
     let mut model_input_bytes = 0_usize;
+    let item_count = documents.len();
     let mut batches = Vec::new();
     let mut current_items = Vec::with_capacity(policy.batch_size.min(documents.len()));
 
@@ -52,7 +49,7 @@ pub fn prepare_embedding_batch(
     }
 
     let metrics = BulkEmbeddingPreparationMetrics {
-        item_count: batches.iter().map(|batch| batch.items.len()).sum(),
+        item_count,
         batch_count: batches.len(),
         source_bytes,
         document_text_bytes,

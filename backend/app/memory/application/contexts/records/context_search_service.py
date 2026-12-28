@@ -31,11 +31,8 @@ from app.memory.application.retrieval.recall.recall_request_cache import (
 )
 from app.memory.application.retrieval.session_recovery import safe_session_rollback
 from app.memory.application.retrieval.temporal.memory_temporal_recall_service import (
-    MemoryTemporalRecallService,
+    current_matches,
     temporal_candidate_limit,
-)
-from app.memory.domain.contracts.temporal_recall_contracts import (
-    MemoryTemporalRecallRequest,
 )
 from app.memory.domain.entities.context_read_models import ContextPack
 from app.memory.domain.event_enum.context_enums import (
@@ -45,7 +42,6 @@ from app.memory.domain.event_enum.context_enums import (
     MemoryFunction,
     RagStrategy,
 )
-from app.memory.domain.event_enum.temporal_recall_enums import MemoryTemporalRecallMode
 from app.memory.domain.repositories.contexts.context_retrieval_kernel_provider import (
     IContextRetrievalKernelProvider,
 )
@@ -211,43 +207,16 @@ class ContextSearchService(ContextTemporalSearchPort):
         )
         with recall_request_cache_scope():
             pack = await search(limit=limit)
-            if not include_lifecycle_statuses:
-                temporal_service = MemoryTemporalRecallService(self)
-                temporal_request = MemoryTemporalRecallRequest(
-                    query=query,
-                    mode=MemoryTemporalRecallMode.CURRENT,
-                    strategy=strategy,
-                    limit=limit,
-                    project=project,
-                    kind=kind,
-                    include_scopes=tuple(include_scopes or ()),
-                    workspace_id=workspace_id,
-                    agent_id=agent_id,
-                    user_id=user_id,
-                    session_id=session_id,
-                    as_of=None,
-                    known_at=None,
-                )
-                temporal_pack = await temporal_service.apply_view(
-                    pack,
-                    temporal_request,
-                )
-                backfill_limit = temporal_candidate_limit(limit)
-                if (
-                    len(temporal_pack.matches) < len(pack.matches)
-                    and backfill_limit > limit
-                ):
-                    backfill_pack = await search(limit=backfill_limit)
-                    temporal_pack = await temporal_service.apply_view(
-                        backfill_pack,
-                        temporal_request,
-                    )
-                matches = [item.match for item in temporal_pack.matches]
+            if include_lifecycle_statuses:
+                matches = pack.matches
             else:
-                matches = list(pack.matches)
+                matches = current_matches(pack, limit)
+                backfill_limit = temporal_candidate_limit(limit)
+                if len(matches) < len(pack.matches) and backfill_limit > limit:
+                    matches = current_matches(await search(limit=backfill_limit), limit)
 
         selected = select_pack_matches(matches)
-        suppression_hashes: dict[str, frozenset[str]] | None = None
+        unchanged: set[str] = set()
         if selected and byte_budget > 0 and record_budget > 0:
             recall_filter = build_context_recall_filter(
                 limit=limit,
@@ -277,7 +246,7 @@ class ContextSearchService(ContextTemporalSearchPort):
             except Exception:
                 await safe_session_rollback(self._session_rollback)
                 neighbors_by_chunk_id = {}
-            selected, suppression_hashes = apply_brief_stitching(
+            selected, unchanged = apply_brief_stitching(
                 selected=selected,
                 neighbors_by_chunk_id=neighbors_by_chunk_id,
                 previously_delivered=previously_delivered,
@@ -292,5 +261,5 @@ class ContextSearchService(ContextTemporalSearchPort):
             byte_budget=byte_budget,
             record_budget=record_budget,
             previously_delivered=previously_delivered,
-            suppression_hashes_by_context_id=suppression_hashes,
+            unchanged_context_ids=unchanged,
         )

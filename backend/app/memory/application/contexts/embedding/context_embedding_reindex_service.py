@@ -10,10 +10,8 @@ from app.memory.application.contexts.embedding.context_embedding_health_service 
     ContextEmbeddingHealthService,
 )
 from app.memory.application.retrieval.embeddings.embedding_contract import (
+    EmbeddingDocument,
     EmbeddingProvider,
-)
-from app.memory.application.retrieval.embeddings.embedding_document import (
-    build_embedding_document_text,
 )
 from app.memory.domain.contracts.context_contracts import (
     ContextChunkEmbeddingUpdate,
@@ -163,15 +161,16 @@ def _embedding_updates(
     Raises:
         MemoryContextValidationError: Vector count, dimensions, or norm failed validation.
     """
-    document_texts = [
-        build_embedding_document_text(
+    documents = [
+        EmbeddingDocument(
+            item_id=chunk.id,
             content=chunk.content,
             title=_chunk_title(chunk),
             heading=chunk.heading,
         )
         for chunk in chunks
     ]
-    embeddings = provider.embed_documents(document_texts)
+    embeddings = provider.embed_documents(documents)
     if len(embeddings) != len(chunks):
         raise MemoryContextValidationError(
             "Embedding provider returned an unexpected vector count"
