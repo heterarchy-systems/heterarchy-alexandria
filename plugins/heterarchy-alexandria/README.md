@@ -41,8 +41,8 @@ the connected server advertises each required input before using it. Installing
 a skill archive does not update a running server or its clients.
 
 Version 0.3.6 documents target filtering, retained historical editions,
-hash-bound corrections and operator reviews. Use the matching backend,
-native compile contract v3, database migration and CLI together.
+hash-bound corrections and operator reviews. Install the backend and CLI
+from the same revision and follow the [native and database upgrade steps](../../docs/agent-memory-platform.md#retention-and-upgrades).
 
 ## Build
 

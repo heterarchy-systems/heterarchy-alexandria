@@ -365,7 +365,6 @@ class ObsidianEdgeORM(Base):
     relation: Mapped[str] = mapped_column(String(64), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
     source_kind: Mapped[str] = mapped_column(String(64), nullable=False)
-    indexed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
 event.listen(

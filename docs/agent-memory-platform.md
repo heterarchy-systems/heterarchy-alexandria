@@ -120,10 +120,24 @@ index for nonempty chunks missing a vector or its fingerprint. It can
 briefly block writes to the chunk table. Revision `202612280400_pending_order`
 replaces that index with one ordered by embedding time, creation time and
 chunk ID. Apply both when writes are quiet. Existing vectors remain valid.
-Deploy the matching Python package and native compile-plan contract v3
-together. Run the standard Alembic upgrade before starting the new backend.
-A mixed-version compiler must reject the wire payload. The identity used
-for duplicate detection now includes publication fields and visibility.
+
+Stop previous writers before applying `202612281130_slim_edges_pairing`.
+It locks files and edges, verifies that each edge has its source file's
+index time, then removes `obsidian_edges.indexed_at` and two secondary
+indexes on the single-use pairing code. A mismatch aborts the transaction.
+Read the timestamp from `obsidian_files` using `source_note_id`. To roll
+back, stop writers and downgrade to `202612280400_pending_order` before
+restarting the earlier application. The downgrade restores the timestamps
+from their parent rows and rebuilds the indexes.
+
+Use the matching Python package, native library contract v3 and compile-plan
+contract v4 together. Earlier libraries fail the import check. A vault scan
+sends the complete identity manifest to Rust in every run. Only reparsed
+documents need the previous chunk hashes and edge IDs. A model change on
+an unchanged source requests whole-document embedding recovery. A missing
+search projection is rebuilt from Markdown, except for intentionally
+chunk-free `_Ops` notes. Duplicate detection includes publication fields
+and visibility.
 
 Only eligible shared, explicitly dated Contexts are retained. The initial
 migration does not manufacture historical versions. Each subsequent
@@ -310,10 +324,12 @@ over 64 KiB bypass storage. Check for a matching vector and fingerprint
 when investigating reindex status. A pending chunk can coexist with healthy
 coverage from other current chunks.
 
-Workers renew ownership while a batch runs. If PostgreSQL confirms a
-different claim owns the job, the old attempt stops, drains dispatched
-inference and skips publishing a queue result. Earlier committed batches
-remain durable.
+PostgreSQL supplies the clock for lease acquisition, renewal and expiry.
+Each batch locks its live job, owner and attempt in the same transaction
+before commit. Losing the lease rolls back pending updates. If renewals
+remain unavailable for a lease period, the worker cancels and drains the
+attempt. A new attempt can reclaim the expired job. Earlier committed
+batches remain durable. Shutdown also waits for admitted model warmup.
 
 Use the bounded recovery and maintenance operations referenced by diagnostics
 (`heterarchy-alexandria ops recover` and `heterarchy-alexandria ops reindex`).
