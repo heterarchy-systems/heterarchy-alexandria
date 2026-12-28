@@ -124,7 +124,7 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         if is_new_note:
             await self._session.flush()
         await self._replace_chunks(payload=payload, now=now, is_new_note=is_new_note)
-        await self._replace_edges(payload=payload, now=now)
+        await self._replace_edges(payload)
         await self._session.flush()
         return note_from_model(model)
 
@@ -236,16 +236,8 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
         if new_chunk_models:
             self._session.add_all(new_chunk_models)
 
-    async def _replace_edges(
-        self,
-        payload: ObsidianNoteIndex,
-        now: datetime,
-    ) -> None:
-        """Replace outbound graph edges for one indexed note using batched target lookup.
-
-        Args:
-            now: Shared UTC index timestamp for the write transaction.
-        """
+    async def _replace_edges(self, payload: ObsidianNoteIndex) -> None:
+        """Replace outgoing edges in the same transaction as their source note."""
         await self._session.execute(
             delete(ObsidianEdgeORM).where(
                 ObsidianEdgeORM.source_note_id == payload.note_id
@@ -282,7 +274,6 @@ class ObsidianIndexWriteStore(IObsidianIndexWriteRepository):
                     relation=edge.relation.value,
                     confidence=edge.confidence,
                     source_kind=edge.source_kind.value,
-                    indexed_at=now,
                 )
             )
         self._session.add_all(edge_models)

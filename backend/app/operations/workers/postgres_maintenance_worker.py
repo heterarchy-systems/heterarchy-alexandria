@@ -30,7 +30,9 @@ from app.operations.domain.event_enum.maintenance_job_enums import (
     MaintenanceJobStatus,
 )
 from app.operations.infrastructure.postgres_maintenance_worker_store import (
+    MaintenanceLeaseLostError,
     PostgresMaintenanceJobWorkerStore,
+    fence_batch_commits,
 )
 from app.platform.composition.operations import (
     DisabledMaintenanceQueue,
@@ -191,41 +193,43 @@ async def _process_claimed_job(
         name=f"postgres-maint-exec-{claimed.job.job_id}",
     )
     interval = min(config.lease_seconds / 3.0, 30.0)
+    loop = asyncio.get_running_loop()
+    identity = {"job_id": claimed.job.job_id, "attempt": claimed.attempt}
     try:
-        while True:
-            done, _ = await asyncio.wait({execution_task}, timeout=interval)
-            if done:
-                break
-            try:
-                still_owned = await worker_store.renew_lease(
-                    job_id=claimed.job.job_id,
-                    attempt=claimed.attempt,
-                    lease_owner=claimed.lease_owner,
-                )
-            except MaintenanceQueueUnavailableError:
-                logger.warning(
-                    "maintenance job lease renewal encountered transient DB error",
-                    extra={"job_id": claimed.job.job_id, "attempt": claimed.attempt},
-                )
-                continue
-            if not still_owned:
-                logger.warning(
-                    "maintenance job lease was lost during execution",
-                    extra={
-                        "job_id": claimed.job.job_id,
-                        "attempt": claimed.attempt,
-                    },
-                )
-                execution_task.cancel()
-                await asyncio.gather(execution_task, return_exceptions=True)
-                return
-    except BaseException:
-        execution_task.cancel()
+        async with asyncio.timeout(config.lease_seconds) as lease:
+            while not execution_task.done():
+                await asyncio.wait({execution_task}, timeout=interval)
+                if execution_task.done():
+                    break
+                next_deadline = loop.time() + config.lease_seconds
+                try:
+                    owned = await worker_store.renew_lease(
+                        job_id=claimed.job.job_id,
+                        attempt=claimed.attempt,
+                        lease_owner=claimed.lease_owner,
+                    )
+                except MaintenanceQueueUnavailableError:
+                    logger.warning(
+                        "maintenance lease renewal unavailable", extra=identity
+                    )
+                    continue
+                if not owned:
+                    logger.warning("maintenance job lease lost", extra=identity)
+                    return
+                lease.reschedule(next_deadline)
+    except TimeoutError:
+        logger.warning("maintenance job lease timed out", extra=identity)
+        return
+    finally:
+        if not execution_task.done():
+            execution_task.cancel()
         await asyncio.gather(execution_task, return_exceptions=True)
-        raise
 
     try:
         result = execution_task.result()
+    except MaintenanceLeaseLostError:
+        logger.warning("maintenance batch rolled back after lease loss", extra=identity)
+        return
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -304,7 +308,8 @@ async def _execute_job(
     """
     if claimed.job.kind is not MaintenanceJobKind.EMBEDDING_REINDEX:
         raise RuntimeError(f"unsupported maintenance job kind: {claimed.job.kind}")
-    async with database.request_session():
+    async with database.request_session() as session:
+        fence_batch_commits(session, claimed)
         service: ContextEmbeddingMaintenanceService = await resolve_provider(
             container.maintenance_memory.context_maintenance_service
         )

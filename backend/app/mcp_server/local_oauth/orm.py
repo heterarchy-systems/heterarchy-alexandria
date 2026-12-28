@@ -55,8 +55,8 @@ class McpOAuthPairingCodeORM(Base):
     __tablename__ = "mcp_oauth_pairing_codes"
 
     code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    expires_at: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
-    consumed_at: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    expires_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    consumed_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[int] = mapped_column(Integer, nullable=False)
 
 

@@ -12,11 +12,16 @@ import pytest
 from dependency_injector import providers
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from tests.config_test_data import application_container
+from tests.config_test_data import (
+    application_container,
+    maintenance_queue_config_values,
+)
 from tests.memory.context_embedding_test_providers import FakeEmbeddingProvider
+from tests.memory.obsidian_context_seed import seed_obsidian_context
 
 from app.main import create_app
 from app.memory.domain.entities.context_read_models import ContextReindexResult
+from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianChunkORM
 from app.operations.application.maintenance_job_queue import (
     MaintenanceSubmissionRateLimitError,
 )
@@ -51,19 +56,12 @@ pytestmark = pytest.mark.usefixtures("restore_default_app_wiring")
 
 
 def _queue_config(**overrides: object) -> MaintenanceQueueConfig:
-    defaults: dict[str, object] = {
-        "queue_enabled": True,
-        "embedding_threads": 1,
-        "worker_concurrency": 1,
-        "batch_limit": 100,
-        "max_attempts": 3,
-        "lease_seconds": 30.0,
-        "retry_delay_seconds": 0.0,
-        "poll_interval_seconds": 0.05,
-        "dedup_cooldown_seconds": 60,
-        "submission_limit": 6,
-        "submission_window_seconds": 60,
-    }
+    defaults = maintenance_queue_config_values(
+        batch_limit=100,
+        lease_seconds=30.0,
+        retry_delay_seconds=0.0,
+        poll_interval_seconds=0.05,
+    )
     return MaintenanceQueueConfig(_env_file=None, **(defaults | overrides))
 
 
@@ -276,6 +274,11 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
                     row.lease_expires_at = row.created_at
 
             await expire()
+            assert not await worker_store.renew_lease(
+                job_id=enqueued.job_id,
+                attempt=claim_a.attempt,
+                lease_owner=claim_a.lease_owner,
+            )
             claim_b = await worker_store.claim_next("worker-b")
             assert claim_b is not None
             assert claim_b.job.job_id == enqueued.job_id
@@ -346,22 +349,25 @@ def test_postgres_worker_crash_lease_expiry_reclaim_fencing_and_dead_letter() ->
     anyio.run(scenario)
 
 
-def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
+@pytest.mark.parametrize("expire", [False, True])
+def test_postgres_worker_waits_for_note_write_and_fences_batch_commits(
     tmp_path: Path,
+    expire: bool,
 ) -> None:
-    """An admitted job waits for the current write and finishes once even at shutdown."""
+    """Only a still-owned job may publish vectors after it waits for a note writer."""
 
     async def scenario() -> None:
         config = _queue_config(max_attempts=3, lease_seconds=10.0)
         container = application_container(
             queue_enabled=True,
+            rag_vector_enabled=True,
             obsidian_vault_path=str(tmp_path / "vault"),
             obsidian_vault_config_path=str(tmp_path / "vault-config.json"),
         )
         container.maintenance_memory.context_maintenance_service.enable_async_mode()
         container.maintenance_memory.embedding_provider.override(
             providers.Object(
-                FakeEmbeddingProvider(model_name="worker-wait-test", dimensions=3)
+                FakeEmbeddingProvider(model_name="worker-wait-test", dimensions=384)
             )
         )
         await resolve_provider(container.init_resources)
@@ -371,6 +377,14 @@ def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
                 container.index_maintenance_coordinator
             )
             queue = PostgresMaintenanceJobQueue(database=database, config=config)
+            async with database.session() as session:
+                await seed_obsidian_context(
+                    session,
+                    tmp_path / "vault",
+                    note_id="waiting",
+                    title="Pending",
+                    body="Waiting for the writer.",
+                )
             enqueued = await queue.enqueue(_request(source_id="concurrent-note-write"))
             write_entered = asyncio.Event()
             release_write = asyncio.Event()
@@ -413,11 +427,25 @@ def test_postgres_worker_waits_for_active_obsidian_note_write_lease(
                 assert while_blocked.status is MaintenanceJobStatus.RUNNING
                 assert while_blocked.attempts == 1
                 assert not worker.done()
+                if expire:
+                    async with database.session_factory().begin() as session:
+                        row = await session.get(MaintenanceJobORM, enqueued.job_id)
+                        assert row is not None
+                        row.lease_expires_at = row.created_at
                 release_write.set()
 
             completed = await queue.get(enqueued.job_id)
             assert completed is not None
-            assert completed.status is MaintenanceJobStatus.SUCCEEDED
+            async with database.session() as session:
+                stored = await session.scalar(
+                    select(ObsidianChunkORM.embedding_indexed_at)
+                )
+            assert (stored is None) == expire
+            assert completed.status is (
+                MaintenanceJobStatus.RUNNING
+                if expire
+                else MaintenanceJobStatus.SUCCEEDED
+            )
             assert completed.attempts == 1
             assert completed.error_summary is None
         finally:
@@ -432,15 +460,11 @@ def test_postgres_three_attempt_dead_letter_http_retry_and_in_process_worker(
     """3 failures transition to DEAD_LETTER; HTTP dry-run/retry requeues and worker completes SUCCEEDED."""
 
     class _FakeMaintenanceService:
-        def __init__(self) -> None:
-            self.calls = 0
-
         async def reindex_embeddings(
             self,
             limit: int = 100,
             force: bool = False,
         ) -> ContextReindexResult:
-            self.calls += 1
             return ContextReindexResult(
                 scanned=limit,
                 updated=3,

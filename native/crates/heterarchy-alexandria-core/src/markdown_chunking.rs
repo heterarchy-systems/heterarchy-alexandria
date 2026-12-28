@@ -75,16 +75,7 @@ impl<'text> ChunkDocumentInput<'text> {
         title: &'text str,
         content: &'text str,
     ) -> Result<Self, ChunkBatchError> {
-        let combined_bytes = title
-            .len()
-            .checked_add(content.len())
-            .ok_or_else(|| ChunkBatchError::new("chunk document byte count overflow"))?;
-        if combined_bytes > MAX_DOCUMENT_BYTES {
-            return Err(ChunkBatchError::new(format!(
-                "document {} exceeds the {MAX_DOCUMENT_BYTES} byte chunking limit",
-                document_id.as_str()
-            )));
-        }
+        validate_size(title, content, document_id.as_str())?;
         Ok(Self {
             document_id,
             relative_path,
@@ -260,11 +251,8 @@ pub struct ChunkBatchResult {
 /// Returns an error only when the repository-owned constant regex cannot be
 /// compiled, which indicates a build-time invariant defect rather than user data.
 pub fn chunk_batch(batch: ChunkBatch<'_>) -> Result<ChunkBatchResult, ChunkBatchError> {
-    let heading_pattern = HEADING_PATTERN.get_or_init(|| Regex::new(HEADING_PATTERN_TEXT));
-    let heading_pattern = heading_pattern.as_ref().map_err(|error| {
-        ChunkBatchError::new(format!("invalid canonical heading regex: {error}"))
-    })?;
-    let policy = batch.policy;
+    let heading_pattern = heading_regex()?;
+    let policy = ChunkPolicy::new(batch.policy.max_chars, batch.policy.overlap_chars)?;
     let results = batch
         .documents
         .into_iter()
@@ -289,8 +277,7 @@ fn chunk_document(
         title,
         content,
     } = document;
-    let source = SelectedSource::select(title, content);
-    match split_selected_source(&source, title, policy, heading_pattern) {
+    match split_document(title, content, policy, heading_pattern, false) {
         Ok(chunks) => ChunkDocumentOutcome::Success {
             document_id,
             relative_path,
@@ -304,345 +291,206 @@ fn chunk_document(
     }
 }
 
-#[derive(Debug)]
-struct IndexedText<'text> {
-    text: &'text str,
-    characters: Vec<char>,
-    byte_offsets: Option<Vec<usize>>,
-}
-
-impl<'text> IndexedText<'text> {
-    fn new(text: &'text str) -> Self {
-        if text.is_ascii() {
-            return Self {
-                text,
-                characters: text.bytes().map(char::from).collect(),
-                byte_offsets: None,
-            };
-        }
-        let count = text.chars().count();
-        let mut characters = Vec::with_capacity(count);
-        let mut offsets = Vec::with_capacity(count.saturating_add(1));
-        for (offset, character) in text.char_indices() {
-            offsets.push(offset);
-            characters.push(character);
-        }
-        offsets.push(text.len());
-        Self {
-            text,
-            characters,
-            byte_offsets: Some(offsets),
-        }
-    }
-
-    fn byte_offset(&self, char_offset: usize) -> usize {
-        self.byte_offsets
-            .as_ref()
-            .map_or(char_offset, |byte_offsets| byte_offsets[char_offset])
-    }
-
-    fn byte_to_char(&self, byte_offset: usize) -> Result<usize, ChunkBatchError> {
-        let char_offset = match &self.byte_offsets {
-            Some(byte_offsets) => byte_offsets.binary_search(&byte_offset).ok(),
-            None => (byte_offset <= self.text.len()).then_some(byte_offset),
-        };
-        char_offset.ok_or_else(|| {
-            ChunkBatchError::new(format!(
-                "regex returned a non-character-boundary byte offset: {byte_offset}"
-            ))
-        })
-    }
-
-    fn slice(&self, char_start: usize, char_end: usize) -> &str {
-        &self.text[self.byte_offset(char_start)..self.byte_offset(char_end)]
-    }
-}
-
-#[derive(Debug)]
-struct SelectedSource<'text> {
-    source_kind: ChunkSourceKind,
-    normalized: IndexedText<'text>,
-    source_char_start: usize,
-    source_byte_start: usize,
-}
-
-impl<'text> SelectedSource<'text> {
-    fn select(title: &'text str, content: &'text str) -> Self {
-        let content_start = content.trim_start_matches(is_python_whitespace);
-        let (source_kind, original, start) = if content_start.is_empty() {
-            (
-                ChunkSourceKind::TitleFallback,
-                title,
-                title.trim_start_matches(is_python_whitespace),
-            )
-        } else {
-            (ChunkSourceKind::Content, content, content_start)
-        };
-        let source_byte_start = original.len() - start.len();
-        Self {
-            source_kind,
-            normalized: IndexedText::new(start.trim_end_matches(is_python_whitespace)),
-            source_char_start: original[..source_byte_start].chars().count(),
-            source_byte_start,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct HeadingMatch<'text> {
-    start_char: usize,
-    level: usize,
-    heading: &'text str,
-}
-
-#[derive(Debug)]
-struct Section<'text> {
-    heading: &'text str,
-    heading_path: Vec<&'text str>,
-    char_start: usize,
-    char_end: usize,
-}
-
-fn split_selected_source(
-    source: &SelectedSource<'_>,
+/// Read only the initial search hit, using the same section and overlap rules as indexing.
+///
+/// # Errors
+/// Returns an error for an invalid policy, oversized document or unavailable pattern.
+pub fn first_chunk(
     title: &str,
-    policy: ChunkPolicy,
-    heading_pattern: &Regex,
-) -> Result<Vec<ChunkRecord>, ChunkingFailure> {
-    let normalized = &source.normalized;
-    let sections =
-        sections_for_text(normalized, title, heading_pattern).map_err(|error| ChunkingFailure {
-            code: ChunkingErrorCode::CapacityExceeded,
-            message: error.to_string(),
-            recoverable: false,
-        })?;
-    let mut chunks = Vec::new();
-    for section in sections {
-        split_section(source, &section, policy, &mut chunks)?;
-    }
-    Ok(chunks)
+    content: &str,
+    max_chars: usize,
+) -> Result<Option<ChunkRecord>, ChunkBatchError> {
+    validate_size(title, content, "shared-markdown-chunk")?;
+    let policy = ChunkPolicy::new(max_chars, 0)?;
+    let mut chunks = split_document(title, content, policy, heading_regex()?, true)
+        .map_err(|error| ChunkBatchError::new(error.message))?;
+    Ok(chunks.pop())
 }
 
-fn sections_for_text<'text>(
-    normalized: &IndexedText<'text>,
-    title: &'text str,
-    heading_pattern: &Regex,
-) -> Result<Vec<Section<'text>>, ChunkBatchError> {
-    let mut matches = Vec::new();
-    for captures in heading_pattern.captures_iter(normalized.text) {
-        let complete = captures
-            .get(0)
-            .ok_or_else(|| ChunkBatchError::new("heading regex omitted the complete match"))?;
-        let markers = captures
-            .get(1)
-            .ok_or_else(|| ChunkBatchError::new("heading regex omitted marker capture"))?;
-        let heading = captures
-            .get(2)
-            .ok_or_else(|| ChunkBatchError::new("heading regex omitted text capture"))?;
-        let start_char = normalized.byte_to_char(complete.start())?;
-        matches.push(HeadingMatch {
-            start_char,
-            level: markers.as_str().chars().count(),
-            heading: trim_python_whitespace(heading.as_str()),
-        });
-    }
-
-    if matches.is_empty() {
-        return Ok(vec![Section {
-            heading: title,
-            heading_path: fallback_heading_path(title),
-            char_start: 0,
-            char_end: normalized.characters.len(),
-        }]);
-    }
-
-    let mut sections = Vec::with_capacity(matches.len().saturating_add(1));
-    if matches[0].start_char > 0 {
-        let (char_start, char_end) =
-            trimmed_bounds(&normalized.characters, 0, matches[0].start_char);
-        sections.push(Section {
-            heading: title,
-            heading_path: fallback_heading_path(title),
-            char_start,
-            char_end,
-        });
-    }
-
-    let mut hierarchy = Vec::<&str>::new();
-    for (index, heading_match) in matches.iter().enumerate() {
-        let target_parent_depth = heading_match.level.saturating_sub(1);
-        hierarchy.truncate(target_parent_depth.min(hierarchy.len()));
-        hierarchy.push(heading_match.heading);
-        let section_end = matches
-            .get(index.saturating_add(1))
-            .map_or(normalized.characters.len(), |next| next.start_char);
-        let (char_start, char_end) = trimmed_bounds(
-            &normalized.characters,
-            heading_match.start_char,
-            section_end,
-        );
-        sections.push(Section {
-            heading: heading_match.heading,
-            heading_path: hierarchy.clone(),
-            char_start,
-            char_end,
-        });
-    }
-    Ok(sections)
+/// Count Python word runs without materializing a vector of matched strings.
+///
+/// # Errors
+/// Returns an error if the built-in Unicode expression cannot be compiled.
+pub fn count_word_tokens(text: &str) -> Result<usize, ChunkBatchError> {
+    // Python 3.14 \w is letters, numbers and underscore, excluding combining marks.
+    static WORDS: OnceLock<Result<Regex, regex::Error>> = OnceLock::new();
+    let pattern = WORDS.get_or_init(|| Regex::new(r"[\p{L}\p{N}_]+"));
+    pattern
+        .as_ref()
+        .map(|words| words.find_iter(text).count())
+        .map_err(|error| ChunkBatchError::new(format!("invalid token regex: {error}")))
 }
 
-fn fallback_heading_path(title: &str) -> Vec<&str> {
-    if title.is_empty() {
-        Vec::new()
-    } else {
-        vec![title]
-    }
+fn heading_regex() -> Result<&'static Regex, ChunkBatchError> {
+    HEADING_PATTERN
+        .get_or_init(|| Regex::new(HEADING_PATTERN_TEXT))
+        .as_ref()
+        .map_err(|error| ChunkBatchError::new(format!("invalid canonical heading regex: {error}")))
 }
 
-fn split_section(
-    source: &SelectedSource<'_>,
-    section: &Section<'_>,
-    policy: ChunkPolicy,
-    chunks: &mut Vec<ChunkRecord>,
-) -> Result<(), ChunkingFailure> {
-    if section.char_start >= section.char_end {
-        return Ok(());
-    }
-    let normalized = &source.normalized;
-    let section_characters = &normalized.characters[section.char_start..section.char_end];
-    let mut start = 0_usize;
-    while start < section_characters.len() {
-        let hard_end = start
-            .checked_add(policy.max_chars)
-            .map_or(section_characters.len(), |candidate| {
-                candidate.min(section_characters.len())
-            });
-        let end = preferred_chunk_end(section_characters, start, hard_end);
-        let (trimmed_start, trimmed_end) = trimmed_bounds(section_characters, start, end);
-        if trimmed_start < trimmed_end {
-            if chunks.len() >= MAX_CHUNKS_PER_DOCUMENT {
-                return Err(ChunkingFailure {
-                    code: ChunkingErrorCode::CapacityExceeded,
-                    message: format!(
-                        "document exceeds the {MAX_CHUNKS_PER_DOCUMENT} chunk output limit"
-                    ),
-                    recoverable: true,
-                });
-            }
-            let normalized_char_start = section
-                .char_start
-                .checked_add(trimmed_start)
-                .ok_or_else(chunk_range_failure)?;
-            let normalized_char_end = section
-                .char_start
-                .checked_add(trimmed_end)
-                .ok_or_else(chunk_range_failure)?;
-            let source_char_start = source
-                .source_char_start
-                .checked_add(normalized_char_start)
-                .ok_or_else(chunk_range_failure)?;
-            let source_char_end = source
-                .source_char_start
-                .checked_add(normalized_char_end)
-                .ok_or_else(chunk_range_failure)?;
-            let source_byte_start = source
-                .source_byte_start
-                .checked_add(normalized.byte_offset(normalized_char_start))
-                .ok_or_else(chunk_range_failure)?;
-            let source_byte_end = source
-                .source_byte_start
-                .checked_add(normalized.byte_offset(normalized_char_end))
-                .ok_or_else(chunk_range_failure)?;
-            chunks.push(ChunkRecord {
-                chunk_index: chunks.len(),
-                heading: Some(section.heading.to_owned()),
-                heading_path: section
-                    .heading_path
-                    .iter()
-                    .map(|heading| (*heading).to_owned())
-                    .collect(),
-                content: normalized
-                    .slice(normalized_char_start, normalized_char_end)
-                    .to_owned(),
-                source_kind: source.source_kind,
-                source_range: ChunkSourceRange {
-                    char_start: source_char_start,
-                    char_end: source_char_end,
-                    byte_start: source_byte_start,
-                    byte_end: source_byte_end,
-                },
-            });
-        }
-        if end >= section_characters.len() {
-            break;
-        }
-        let overlap_start = end.saturating_sub(policy.overlap_chars);
-        let mut next_start = start.saturating_add(1).max(overlap_start);
-        while next_start < end
-            && next_start > start
-            && !is_python_whitespace(section_characters[next_start - 1])
-        {
-            next_start = next_start.saturating_add(1);
-        }
-        start = next_start;
+fn validate_size(title: &str, content: &str, id: &str) -> Result<(), ChunkBatchError> {
+    if title.len().saturating_add(content.len()) > MAX_DOCUMENT_BYTES {
+        return Err(ChunkBatchError::new(format!(
+            "document {id} exceeds the {MAX_DOCUMENT_BYTES} byte chunking limit"
+        )));
     }
     Ok(())
 }
 
-fn chunk_range_failure() -> ChunkingFailure {
-    ChunkingFailure {
-        code: ChunkingErrorCode::CapacityExceeded,
-        message: "chunk source range overflow".to_owned(),
-        recoverable: false,
+struct ChunkStream {
+    policy: ChunkPolicy,
+    kind: ChunkSourceKind,
+    first_only: bool,
+    chunks: Vec<ChunkRecord>,
+}
+
+fn split_document(
+    title: &str,
+    content: &str,
+    policy: ChunkPolicy,
+    heading_pattern: &Regex,
+    first_only: bool,
+) -> Result<Vec<ChunkRecord>, ChunkingFailure> {
+    let (kind, original) = if trim_python_whitespace(content).is_empty() {
+        (ChunkSourceKind::TitleFallback, title)
+    } else {
+        (ChunkSourceKind::Content, content)
+    };
+    let start = original.trim_start_matches(is_python_whitespace);
+    let text = start.trim_end_matches(is_python_whitespace);
+    let offset = original.len() - start.len();
+    let mut stream = ChunkStream {
+        policy,
+        kind,
+        first_only,
+        chunks: Vec::new(),
+    };
+    let mut hierarchy = Vec::new();
+    let mut from = 0;
+    let mut char_start = original[..offset].chars().count();
+    let mut headings = heading_pattern.captures_iter(text);
+    loop {
+        let next = headings.next();
+        let end = next
+            .as_ref()
+            .and_then(|h| h.get(0))
+            .map_or(text.len(), |m| m.start());
+        let span = &text[from..end];
+        if !span.is_empty() {
+            let fallback = [title];
+            let path = if hierarchy.is_empty() && !title.is_empty() {
+                &fallback[..]
+            } else {
+                &hierarchy
+            };
+            stream.split_section(span, path, offset + from, char_start)?;
+            if first_only && !stream.chunks.is_empty() {
+                break;
+            }
+        }
+        let Some(captures) = next else { break };
+        let (_, [markers, heading]) = captures.extract::<2>();
+        hierarchy.truncate(markers.len() - 1);
+        hierarchy.push(trim_python_whitespace(heading));
+        char_start += span.chars().count();
+        from = end;
+    }
+    Ok(stream.chunks)
+}
+
+impl ChunkStream {
+    fn split_section(
+        &mut self,
+        span: &str,
+        path: &[&str],
+        mut byte_start: usize,
+        mut char_start: usize,
+    ) -> Result<(), ChunkingFailure> {
+        let mut rest = span.trim_end_matches(is_python_whitespace);
+        let ascii = rest.is_ascii();
+        while !rest.is_empty() {
+            let end = preferred_chunk_end(rest, self.policy.max_chars, ascii);
+            let window = &rest[..end];
+            let start = window.trim_start_matches(is_python_whitespace);
+            let content = start.trim_end_matches(is_python_whitespace);
+            if !content.is_empty() {
+                if self.chunks.len() >= MAX_CHUNKS_PER_DOCUMENT {
+                    return Err(ChunkingFailure {
+                        code: ChunkingErrorCode::CapacityExceeded,
+                        message: format!(
+                            "document exceeds the {MAX_CHUNKS_PER_DOCUMENT} chunk output limit"
+                        ),
+                        recoverable: true,
+                    });
+                }
+                let left = window.len() - start.len();
+                let first = char_start + window[..left].chars().count();
+                self.chunks.push(ChunkRecord {
+                    chunk_index: self.chunks.len(),
+                    heading: Some(path.last().copied().unwrap_or_default().to_owned()),
+                    heading_path: path.iter().map(|s| (*s).to_owned()).collect(),
+                    content: content.to_owned(),
+                    source_kind: self.kind,
+                    source_range: ChunkSourceRange {
+                        char_start: first,
+                        char_end: first + content.chars().count(),
+                        byte_start: byte_start + left,
+                        byte_end: byte_start + left + content.len(),
+                    },
+                });
+                if self.first_only {
+                    break;
+                }
+            }
+            if end == rest.len() {
+                break;
+            }
+            // Seek the separator just before the overlap, advancing at least one scalar.
+            let before = if ascii {
+                end.saturating_sub(self.policy.overlap_chars.saturating_add(1))
+            } else {
+                let mut chars = window.chars();
+                chars.nth_back(self.policy.overlap_chars);
+                chars.as_str().len()
+            };
+            let advance = window[before..]
+                .char_indices()
+                .find(|(_, c)| is_python_whitespace(*c))
+                .map_or(end, |(i, c)| before + i + c.len_utf8());
+            char_start += window[..advance].chars().count();
+            byte_start += advance;
+            rest = &rest[advance..];
+        }
+        Ok(())
     }
 }
 
-fn preferred_chunk_end(section: &[char], start: usize, hard_end: usize) -> usize {
-    if hard_end >= section.len() {
-        return section.len();
+fn preferred_chunk_end(text: &str, max_chars: usize, ascii: bool) -> usize {
+    if max_chars >= text.len() {
+        return text.len();
     }
-    let minimum_end = start + ((hard_end - start) / 2);
-    for (separator, adjustment) in [
-        (&['\n', '\n'][..], 2_usize),
-        (&['\n'][..], 1_usize),
-        (&['.', ' '][..], 1_usize),
-        (&[' '][..], 1_usize),
-    ] {
-        if let Some(boundary) = rfind_separator(section, separator, minimum_end, hard_end) {
-            return boundary + adjustment;
+    let half = max_chars / 2;
+    let (start, end) = if ascii {
+        (half, max_chars)
+    } else {
+        // Advance one UTF-8 iterator through both boundaries instead of rescanning.
+        let mut rest = text.chars();
+        if half > 0 {
+            rest.nth(half - 1);
+        }
+        let start = text.len() - rest.as_str().len();
+        rest.nth(max_chars - half - 1);
+        if rest.as_str().is_empty() {
+            return text.len();
+        }
+        (start, text.len() - rest.as_str().len())
+    };
+    for (separator, adjustment) in [("\n\n", 2), ("\n", 1), (". ", 1), (" ", 1)] {
+        if let Some(index) = text[start..end].rfind(separator) {
+            return start + index + adjustment;
         }
     }
-    hard_end
-}
-
-fn rfind_separator(
-    section: &[char],
-    separator: &[char],
-    minimum_start: usize,
-    exclusive_end: usize,
-) -> Option<usize> {
-    if separator.is_empty() || exclusive_end < separator.len() {
-        return None;
-    }
-    let latest_start = exclusive_end - separator.len();
-    if latest_start < minimum_start {
-        return None;
-    }
-    (minimum_start..=latest_start)
-        .rev()
-        .find(|start| section[*start..*start + separator.len()] == *separator)
-}
-
-fn trimmed_bounds(characters: &[char], start: usize, end: usize) -> (usize, usize) {
-    let mut trimmed_start = start;
-    while trimmed_start < end && is_python_whitespace(characters[trimmed_start]) {
-        trimmed_start += 1;
-    }
-    let mut trimmed_end = end;
-    while trimmed_end > trimmed_start && is_python_whitespace(characters[trimmed_end - 1]) {
-        trimmed_end -= 1;
-    }
-    (trimmed_start, trimmed_end)
+    end
 }
 
 #[cfg(test)]

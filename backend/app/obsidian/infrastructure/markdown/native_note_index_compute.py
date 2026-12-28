@@ -18,6 +18,7 @@ from app.shared.infrastructure.native_compute.native_compute_extension import (
 )
 from app.shared.infrastructure.native_compute.native_wire_values import (
     wire_array,
+    wire_integer,
     wire_object,
     wire_required_text,
 )
@@ -27,7 +28,6 @@ from app.shared.search.markdown_text_chunking import (
 )
 from app.shared.serialization.orjson_codec import dumps_json, loads_json
 from app.shared.types.extra_types import JSONObject, JSONValue
-from app.shared.utils.text_metrics import count_word_tokens
 
 _DOCUMENT_INDEX_CONTRACT_VERSION = 1
 _DOCUMENT_ANALYSIS_VERSION = 1
@@ -174,7 +174,9 @@ def _chunk(value: JSONValue, expected_index: int) -> ObsidianChunkIndex:
         heading_path=heading,
         text=content,
         content_hash=_sha256_hex(chunk, "content_hash"),
-        token_count=count_word_tokens(content),
+        token_count=wire_integer(
+            chunk, "token_count", "NATIVE_DOCUMENT_INDEX_OUTPUT_ERROR"
+        ),
     )
 
 

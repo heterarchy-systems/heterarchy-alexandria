@@ -9,20 +9,14 @@ from typing import cast
 import anyio
 import pytest
 from dependency_injector import providers
-from sqlalchemy.dialects import postgresql
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Select
+from sqlalchemy import event
 from tests.config_test_data import application_container
 from tests.in_process_index_lock import create_test_index_maintenance_coordinator
 
 from app.obsidian.application.graph.obsidian_graph_service import ObsidianGraphService
-from app.obsidian.domain.contracts.obsidian_contracts import (
-    ObsidianContextDuplicateQuery,
-)
 from app.obsidian.domain.contracts.obsidian_graph_projection_contracts import (
     ObsidianGraphRelatedNote,
 )
-from app.obsidian.domain.entities.obsidian_note import ObsidianNote, ObsidianRelatedNote
 from app.obsidian.domain.event_enum.obsidian_enums import (
     AlexandriaNoteType,
     ObsidianEdgeSourceKind,
@@ -30,9 +24,6 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianRelationType,
 )
 from app.obsidian.domain.event_enum.obsidian_graph_enums import ObsidianGraphDirection
-from app.obsidian.domain.repositories.index.obsidian_index_note_repository import (
-    IObsidianIndexNoteRepository,
-)
 from app.obsidian.domain.repositories.obsidian_graph_projection_repository import (
     IObsidianGraphProjectionReader,
 )
@@ -45,69 +36,6 @@ from app.obsidian.infrastructure.repositories.reading.obsidian_index_note_store 
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianGraphUnavailableError
 from app.shared.infrastructure.database import Database
-
-
-class _IndexNotes(IObsidianIndexNoteRepository):
-    def __init__(self, notes: tuple[ObsidianNote, ...]) -> None:
-        self._by_id = {note.note_id: note for note in notes}
-        self._by_path = {note.relative_path: note for note in notes}
-
-    async def get_by_id(self, note_id: str) -> ObsidianNote | None:
-        return self._by_id.get(note_id)
-
-    async def get_by_ids(
-        self, note_ids: tuple[str, ...], include_body: bool = True
-    ) -> tuple[ObsidianNote, ...]:
-        return tuple(
-            self._by_id[note_id] for note_id in note_ids if note_id in self._by_id
-        )
-
-    async def get_by_path(self, relative_path: str) -> ObsidianNote | None:
-        return self._by_path.get(relative_path)
-
-    async def find_context_duplicate(
-        self,
-        query: ObsidianContextDuplicateQuery,
-    ) -> ObsidianNote | None:
-        return None
-
-
-class _ScalarRows:
-    def __init__(self, rows: tuple[ObsidianFileORM, ...]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[ObsidianFileORM]:
-        return list(self._rows)
-
-
-class _CountingSession:
-    """Persistence-boundary fake that records point reads and SQL round trips."""
-
-    def __init__(
-        self,
-        point_rows: dict[str, ObsidianFileORM],
-        bulk_rows: tuple[ObsidianFileORM, ...],
-    ) -> None:
-        self._point_rows = point_rows
-        self._bulk_rows = bulk_rows
-        self.point_reads: list[str] = []
-        self.bulk_statements: list[Select[tuple[ObsidianFileORM]]] = []
-
-    async def get(
-        self,
-        entity: type[ObsidianFileORM],
-        ident: str,
-    ) -> ObsidianFileORM | None:
-        assert entity is ObsidianFileORM
-        self.point_reads.append(ident)
-        return self._point_rows.get(ident)
-
-    async def scalars(
-        self,
-        statement: Select[tuple[ObsidianFileORM]],
-    ) -> _ScalarRows:
-        self.bulk_statements.append(statement)
-        return _ScalarRows(self._bulk_rows)
 
 
 class _GraphRelatedNotes:
@@ -124,72 +52,30 @@ class _GraphRelatedNotes:
         return self._results
 
 
-def _note(note_id: str) -> ObsidianNote:
-    now = datetime(2026, 8, 3, tzinfo=UTC)
-    return ObsidianNote(
+def _row(note_id: str) -> ObsidianFileORM:
+    now = datetime.now(UTC)
+    return ObsidianFileORM(
         note_id=note_id,
         relative_path=f"Alexandria/{note_id}.md",
-        alexandria_type=AlexandriaNoteType.CONTEXT,
+        alexandria_type=AlexandriaNoteType.CONTEXT.value,
         title=note_id,
         status="active",
-        tags=(),
+        tags=[],
         project="heterarchy-alexandria",
-        source=None,
         content_hash=note_id,
-        frontmatter={},
+        frontmatter_json={},
         body=f"# {note_id}",
-        index_status=ObsidianIndexStatus.INDEXED,
-        error_message=None,
+        index_status=ObsidianIndexStatus.INDEXED.value,
         size_bytes=10,
         modified_at=now,
         indexed_at=now,
-        source_hash=None,
     )
-
-
-def _row(note: ObsidianNote) -> ObsidianFileORM:
-    return ObsidianFileORM(
-        note_id=note.note_id,
-        relative_path=note.relative_path,
-        alexandria_type=note.alexandria_type.value,
-        title=note.title,
-        status=note.status,
-        tags=list(note.tags),
-        project=note.project,
-        source=note.source,
-        content_hash=note.content_hash,
-        source_hash=note.source_hash,
-        frontmatter_json=dict(note.frontmatter),
-        body=note.body,
-        index_status=note.index_status.value,
-        error_message=note.error_message,
-        size_bytes=note.size_bytes,
-        modified_at=note.modified_at,
-        indexed_at=note.indexed_at,
-    )
-
-
-def test_disabled_service_raises_explicit_graph_unavailable_error() -> None:
-    service = ObsidianGraphService(
-        repository=_IndexNotes((_note("source"),)),
-        graph_reader=None,
-    )
-
-    with pytest.raises(ObsidianGraphUnavailableError):
-        anyio.run(service.related_notes, "source")
 
 
 def test_related_hydration_batches_ids_and_preserves_graph_results() -> None:
-    async def scenario() -> tuple[list[ObsidianRelatedNote], _CountingSession]:
-        source = _note("source")
-        target_a = _note("target-a")
-        target_b = _note("target-b")
-        session = _CountingSession(
-            point_rows={"source": _row(source)},
-            # Deliberately return rows in an order different from graph results;
-            # the missing graph target is intentionally absent from persistence.
-            bulk_rows=(_row(target_a), _row(target_b)),
-        )
+    """Repeated and missing targets keep graph order in one metadata and one bulk read."""
+
+    async def scenario() -> None:
         graph_repository = _GraphRelatedNotes(
             (
                 ObsidianGraphRelatedNote(
@@ -226,61 +112,59 @@ def test_related_hydration_batches_ids_and_preserves_graph_results() -> None:
                 ),
             )
         )
-        service = ObsidianGraphService(
-            repository=ObsidianIndexNoteStore(cast(AsyncSession, session)),
-            graph_reader=cast(IObsidianGraphProjectionReader, graph_repository),
-        )
-        related = await service.related_notes("source", limit=4)
-        return related, session
+        database = Database(database_url=os.environ["DATABASE_URL"])
+        try:
+            async with database.session() as session:
+                session.add_all([_row("source"), _row("target-a"), _row("target-b")])
+                await session.commit()
+                store = ObsidianIndexNoteStore(session)
+                with pytest.raises(ObsidianGraphUnavailableError):
+                    await ObsidianGraphService(store, None).related_notes("source")
+                reads: list[str] = []
 
-    related, session = anyio.run(scenario)
+                @event.listens_for(database.engine.sync_engine, "before_cursor_execute")
+                def capture(conn, cursor, sql, params, ctx, many):
+                    if "obsidian_files" in sql:
+                        reads.append(sql)
 
-    assert [item.note.note_id for item in related] == [
-        "target-b",
-        "target-a",
-        "target-b",
-    ]
-    assert [
-        (
-            item.relation,
-            item.source_kind,
-            item.direction,
-            item.score,
-            item.edge_id,
-        )
-        for item in related
-    ] == [
-        (
-            ObsidianRelationType.CITES,
-            ObsidianEdgeSourceKind.FRONTMATTER,
-            ObsidianGraphDirection.OUTGOING.value,
-            0.91,
-            "edge-b-first",
-        ),
-        (
-            ObsidianRelationType.DERIVED_FROM,
-            ObsidianEdgeSourceKind.WIKILINK,
-            ObsidianGraphDirection.INCOMING.value,
-            0.73,
-            "edge-a",
-        ),
-        (
-            ObsidianRelationType.SUPERSEDES,
-            ObsidianEdgeSourceKind.INFERRED,
-            ObsidianGraphDirection.OUTGOING.value,
-            0.64,
-            "edge-b-second",
-        ),
-    ]
-    assert session.point_reads == ["source"]
-    assert len(session.bulk_statements) == 1
-    compiled = session.bulk_statements[0].compile(dialect=postgresql.dialect())
-    assert "obsidian_files.note_id IN" in str(compiled)
-    assert tuple(compiled.params["note_id_1"]) == (
-        "target-b",
-        "missing",
-        "target-a",
-    )
+                service = ObsidianGraphService(
+                    repository=store,
+                    graph_reader=cast(IObsidianGraphProjectionReader, graph_repository),
+                )
+                related = await service.related_notes("source", limit=4)
+                assert len(reads) == 2
+                assert "obsidian_files.body" not in reads[0]
+                assert [r.note.body for r in related] == [
+                    "# target-b",
+                    "# target-a",
+                    "# target-b",
+                ]
+                assert [
+                    (
+                        r.note.note_id,
+                        r.edge_id,
+                        r.relation,
+                        r.direction,
+                        r.source_kind,
+                        r.score,
+                    )
+                    for r in related
+                ] == [
+                    (
+                        r.note_id,
+                        r.edge_id,
+                        r.relation,
+                        r.direction.value,
+                        r.source_kind,
+                        r.score,
+                    )
+                    for r in graph_repository._results
+                    if r.note_id != "missing"
+                ]
+        finally:
+            await database.shutdown()
+
+    anyio.run(scenario)
 
 
 def test_root_container_projection_capabilities_share_rebuild_publication() -> None:

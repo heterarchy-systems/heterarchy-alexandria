@@ -6,7 +6,7 @@ from app.memory.application.contexts.embedding.context_embedding_service import 
     ContextEmbeddingService,
 )
 from app.memory.application.contexts.records.context_service_ports import (
-    ContextRecoveryPort,
+    ContextReadinessPort,
 )
 from app.memory.domain.entities.context_read_models import (
     ContextReindexResult,
@@ -17,7 +17,7 @@ from app.shared.application.index_maintenance_coordinator import (
 )
 
 
-class ContextEmbeddingMaintenanceService(ContextRecoveryPort):
+class ContextEmbeddingMaintenanceService(ContextReadinessPort):
     """Own atomic operator mutations and their embedding readiness view."""
 
     def __init__(

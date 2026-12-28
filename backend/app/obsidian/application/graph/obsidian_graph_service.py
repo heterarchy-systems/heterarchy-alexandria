@@ -32,31 +32,14 @@ class ObsidianGraphService:
         limit: int = 10,
     ) -> list[ObsidianRelatedNote]:
         """Return graph-related notes for one stable note id."""
-        graph_reader = self._require_graph_reader()
-        note = await self._repository.get_by_id(note_id)
-        if note is None:
-            raise ObsidianNotFoundError(f"Obsidian note not found: {note_id}")
-        return await self._hydrate_related(
-            graph_reader=graph_reader,
-            note_id=note_id,
-            limit=limit,
-        )
-
-    def _require_graph_reader(self) -> IObsidianGraphProjectionReader:
-        """Return the configured active graph projection reader."""
-        if self._graph_reader is None:
+        graph_reader = self._graph_reader
+        if graph_reader is None:
             raise ObsidianGraphUnavailableError(
                 "Obsidian graph projection is unavailable; rebuild the PostgreSQL/Rust "
                 "projection before using related-note traversal"
             )
-        return self._graph_reader
-
-    async def _hydrate_related(
-        self,
-        graph_reader: IObsidianGraphProjectionReader,
-        note_id: str,
-        limit: int,
-    ) -> list[ObsidianRelatedNote]:
+        if await self._repository.get_by_id(note_id, include_body=False) is None:
+            raise ObsidianNotFoundError(f"Obsidian note not found: {note_id}")
         graph_results = await graph_reader.related_notes(
             note_id=note_id,
             limit=limit,

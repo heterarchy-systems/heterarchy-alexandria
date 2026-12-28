@@ -14,9 +14,6 @@ from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianSaveNote
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianEdgeORM
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
@@ -24,17 +21,11 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 from app.platform.composition.obsidian import ObsidianRuntime
 from app.shared.infrastructure.database import Database
 
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
-
-
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"]
-
 
 async def _services(
     tmp_path: Path,
 ) -> tuple[Database, AsyncSession, ObsidianRuntime]:
-    database = Database(database_url=_database_url())
+    database = Database(database_url=os.environ["DATABASE_URL"])
     session = database.session()
     repository = create_obsidian_index_repositories(session=session)
     obsidian = create_test_obsidian_runtime(
@@ -63,7 +54,7 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
             "title: Source\n"
             "status: active\n"
             "---\n"
-            "# Source\n\nSee [[Z Target]].\n",
+            "# Source\n\nSee [[Z Target]] and [[Missing]].\n",
             encoding="utf-8",
         )
         target_path.write_text(
@@ -77,7 +68,8 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
             encoding="utf-8",
         )
         try:
-            await obsidian.vault.reindex()
+            report = await obsidian.vault.reindex()
+            assert report.errors == ()
             rows = await session.execute(
                 select(ObsidianEdgeORM.target_path, ObsidianEdgeORM.target_note_id)
             )
@@ -89,7 +81,10 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
 
     indexed_edges = anyio.run(scenario)
 
-    assert indexed_edges == [("Alexandria/Z Target.md", "ctx_z_target")]
+    assert sorted(indexed_edges) == [
+        ("Alexandria/Missing.md", ""),
+        ("Alexandria/Z Target.md", "ctx_z_target"),
+    ]
 
 
 def test_postgres_edge_source_cache_persists_and_replaces_stale_source_edges(

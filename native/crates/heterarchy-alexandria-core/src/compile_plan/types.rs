@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::context_reindex_manifest::ContextReindexManifestCandidate;
 
 /// Version of the compile-plan contract and invalidation semantics.
-pub const COMPILE_PLAN_VERSION: u16 = 3;
+pub const COMPILE_PLAN_VERSION: u16 = 4;
 
 /// Deterministic compile policy supplied by the application boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,10 +25,6 @@ pub struct CompileDocumentInput {
     pub note_id: String,
     /// Note title.
     pub title: String,
-    /// Alexandria note type tag.
-    pub alexandria_type: String,
-    /// Note lifecycle status used by graph authority filtering.
-    pub status: String,
     /// Python-decoded aliases used by the graph link-name authority.
     pub aliases: Vec<String>,
     /// Hash of the raw source text.
@@ -68,8 +64,8 @@ pub struct PreviousDocumentState {
     pub relative_path: String,
     /// Rust-computed raw source hash of the compiled content.
     pub source_hash: String,
-    /// Chunk content hashes in chunk-index order.
-    pub chunk_hashes: Vec<String>,
+    /// Ordered chunk hashes. Unchanged sources may omit details, even for whole-note re-embedding.
+    pub chunk_hashes: Option<Vec<String>>,
     /// Canonical edge identifiers of the compiled document.
     pub edge_ids: Vec<String>,
 }
@@ -218,16 +214,8 @@ pub struct CompileDocumentRemoval {
     pub relative_path: String,
 }
 
-/// One deterministic compile diagnostic (manifest authority output).
-#[derive(Debug, Clone, Serialize)]
-pub struct CompileDiagnostic {
-    /// Candidate relative path.
-    pub relative_path: String,
-    /// Candidate context identity.
-    pub context_id: String,
-    /// Exact validator message (Python-compatible contract).
-    pub message: String,
-}
+/// Only manifest failures reject a document. Link failures stay on the graph edges.
+pub type CompileDiagnostic = crate::context_reindex_manifest::ContextReindexManifestIssue;
 
 /// Typed deterministic plan produced by [`super::compile_plan`].
 #[derive(Debug, Clone, Serialize)]

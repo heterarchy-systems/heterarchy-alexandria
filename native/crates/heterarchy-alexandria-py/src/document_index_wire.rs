@@ -15,7 +15,7 @@ use heterarchy_alexandria_core::document_analysis::{
 use heterarchy_alexandria_core::hash_fingerprint::{HASH_FINGERPRINT_VERSION, sha256_text};
 use heterarchy_alexandria_core::markdown_chunking::{
     ChunkBatch, ChunkDocumentInput, ChunkDocumentOutcome, ChunkPolicy, MARKDOWN_CHUNKING_VERSION,
-    chunk_batch,
+    chunk_batch, count_word_tokens,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,7 @@ struct DocumentIndexAnalysis {
 
 #[derive(Debug, Serialize)]
 struct DocumentIndexChunk {
+    token_count: usize,
     chunk_index: usize,
     heading: Option<String>,
     content: String,
@@ -221,6 +222,7 @@ fn indexed_chunks(
 ) -> Result<Vec<DocumentIndexChunk>, String> {
     if body.trim().is_empty() {
         return Ok(vec![DocumentIndexChunk {
+            token_count: 0,
             chunk_index: 0,
             heading: None,
             content: String::new(),
@@ -239,15 +241,20 @@ fn indexed_chunks(
         .next()
         .ok_or_else(|| "NATIVE_DOCUMENT_INDEX_INVARIANT_ERROR: missing chunk result".to_owned())?
     {
-        ChunkDocumentOutcome::Success { chunks, .. } => Ok(chunks
+        ChunkDocumentOutcome::Success { chunks, .. } => chunks
             .into_iter()
-            .map(|chunk| DocumentIndexChunk {
-                chunk_index: chunk.chunk_index,
-                heading: chunk.heading,
-                content_hash: sha256_text(&chunk.content),
-                content: chunk.content,
+            .map(|chunk| {
+                Ok(DocumentIndexChunk {
+                    chunk_index: chunk.chunk_index,
+                    heading: chunk.heading,
+                    token_count: count_word_tokens(&chunk.content).map_err(|error| {
+                        format!("NATIVE_DOCUMENT_INDEX_INVARIANT_ERROR: {error}")
+                    })?,
+                    content_hash: sha256_text(&chunk.content),
+                    content: chunk.content,
+                })
             })
-            .collect()),
+            .collect(),
         ChunkDocumentOutcome::Error { error, .. } => Err(format!(
             "NATIVE_DOCUMENT_INDEX_CHUNK_ERROR: {}",
             error.message

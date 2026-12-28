@@ -26,9 +26,6 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
     note_from_model,
 )
-from app.obsidian.infrastructure.repositories.obsidian_index_row_cleanup import (
-    get_obsidian_file_by_path,
-)
 
 
 class ObsidianIndexNoteStore(IObsidianIndexNoteRepository):
@@ -37,14 +34,32 @@ class ObsidianIndexNoteStore(IObsidianIndexNoteRepository):
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_by_id(self, note_id: str) -> ObsidianNote | None:
-        """Read one indexed note by id.
+    async def get_by_id(
+        self, note_id: str, *, include_body: bool = True
+    ) -> ObsidianNote | None:
+        """Only fetch the stored body if it will be used."""
+        return await self._one(ObsidianFileORM.note_id == note_id, include_body)
 
-        Returns:
-            Note entity when found.
-        """
-        model = await self._session.get(entity=ObsidianFileORM, ident=note_id)
-        return None if model is None else note_from_model(model)
+    async def get_by_path(
+        self, relative_path: str, *, include_body: bool = True
+    ) -> ObsidianNote | None:
+        """Read by unique path, allowing metadata-only canonical reloads."""
+        return await self._one(
+            ObsidianFileORM.relative_path == relative_path, include_body
+        )
+
+    async def _one(
+        self, condition: ColumnElement[bool], include_body: bool
+    ) -> ObsidianNote | None:
+        query = select(ObsidianFileORM).where(condition)
+        if not include_body:
+            query = query.options(defer(ObsidianFileORM.body, raiseload=True))
+        model = await self._session.scalar(query)
+        return (
+            note_from_model(model, include_body=include_body)
+            if model is not None
+            else None
+        )
 
     async def get_by_ids(
         self, note_ids: tuple[str, ...], include_body: bool = True
@@ -59,17 +74,6 @@ class ObsidianIndexNoteStore(IObsidianIndexNoteRepository):
         return tuple(
             note_from_model(model, include_body=include_body) for model in rows.all()
         )
-
-    async def get_by_path(self, relative_path: str) -> ObsidianNote | None:
-        """Read one indexed note by vault-relative path.
-
-        Returns:
-            Note entity when found.
-        """
-        model = await get_obsidian_file_by_path(
-            session=self._session, relative_path=relative_path
-        )
-        return None if model is None else note_from_model(model)
 
     async def find_context_duplicate(
         self,

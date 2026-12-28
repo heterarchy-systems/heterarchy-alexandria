@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import anyio
-from sqlalchemy import select
 from tests.contract_builder import build
 from tests.obsidian.note_seed import save_note
 from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
@@ -16,9 +16,6 @@ from app.obsidian.domain.contracts.obsidian_contracts import (
     ObsidianSearchQuery,
 )
 from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
 from app.obsidian.infrastructure.models.obsidian_index_models import ObsidianFileORM
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
     create_obsidian_index_repositories,
@@ -29,15 +26,13 @@ from app.obsidian.interface.schemas.obsidian.notes.obsidian_note_schema import (
 from app.shared.infrastructure.database import Database
 from app.shared.types.extra_types import JSONObject
 
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
-
 
 def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
     tmp_path: Path,
 ) -> None:
     """Typed metadata should survive canonical save, search, and full reindex."""
 
-    async def scenario() -> tuple[str, JSONObject, JSONObject, int, int]:
+    async def scenario() -> tuple[str, JSONObject, JSONObject]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
         )
@@ -81,9 +76,7 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
             )
             raw_path = tmp_path / "vault" / saved.relative_path
             raw_markdown = raw_path.read_text(encoding="utf-8")
-            indexed = await session.scalar(
-                select(ObsidianFileORM).where(ObsidianFileORM.note_id == saved.note_id)
-            )
+            indexed = await session.get(ObsidianFileORM, saved.note_id)
             assert indexed is not None
             indexed_metadata = dict(indexed.frontmatter_json)
 
@@ -104,25 +97,48 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
                 ),
                 refresh=False,
             )
+            newer = await save_note(
+                service.notes,
+                build(
+                    ObsidianSaveNote,
+                    title="Recent Untagged Note",
+                    body="# Recent Untagged Note\n",
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                    note_id="dogfood_metadata_recent_untagged",
+                    project="Evidence Intelligence",
+                    tags=("Evidence Intelligence",),
+                    frontmatter={"scope": "PROJECT"},
+                ),
+            )
+            untagged = await session.get(ObsidianFileORM, newer.note_id)
+            assert untagged is not None
+            untagged.modified_at = indexed.modified_at + timedelta(seconds=1)
+            await session.flush()
+            recent_tag_hits = await service.notes.search(
+                ObsidianSearchQuery(
+                    query="",
+                    limit=1,
+                    project="Evidence Intelligence",
+                    tags=("Evidence Intelligence", "2026-07-29"),
+                    alexandria_type=AlexandriaNoteType.CONTEXT,
+                ),
+                refresh=False,
+            )
+
+            for results in (tag_hits, project_hits, recent_tag_hits):
+                assert [note.note_id for note in results] == [saved.note_id]
 
             await service.vault.reindex()
             read_back = await service.notes.reader.read_note(saved.note_id)
             response_metadata = ObsidianNoteResponse.from_entity(
                 read_back
             ).model_dump()["frontmatter"]
-            return (
-                raw_markdown,
-                indexed_metadata,
-                response_metadata,
-                len(tag_hits),
-                len(project_hits),
-            )
+            return raw_markdown, indexed_metadata, response_metadata
         finally:
             await session.close()
             await database.shutdown()
 
-    raw, indexed, response, tag_hit_count, project_hit_count = anyio.run(scenario)
-
+    raw, indexed, response = anyio.run(scenario)
     assert "tags:\n  - Evidence Intelligence" in raw
     assert "\ntags: '(" not in raw
     assert "\nsource_of_truth: true\n" in raw
@@ -143,5 +159,3 @@ def test_dogfood_metadata_round_trips_through_markdown_index_and_search(
             "KRX",
             "2026-07-29",
         ]
-    assert tag_hit_count == 1
-    assert project_hit_count == 1

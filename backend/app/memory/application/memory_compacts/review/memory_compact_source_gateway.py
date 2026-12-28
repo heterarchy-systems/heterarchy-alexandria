@@ -87,7 +87,10 @@ class CanonicalMemoryCompactSourceReader:
         self, compact: MemoryCompact, checked: _CheckedCompacts
     ) -> tuple[MemoryCompactSourceObservation, ...]:
         if compact.source_count > _MAX_SOURCE_REFS:
-            return tuple(self._unavailable(ref) for ref in compact.source_refs)
+            return tuple(
+                MemoryCompactSourceObservation.unavailable(ref)
+                for ref in compact.source_refs
+            )
         ids = tuple(
             dict.fromkeys(
                 note_id
@@ -118,7 +121,7 @@ class CanonicalMemoryCompactSourceReader:
         if (note_id := source.obsidian_note_id) is not None:
             note = notes.get(note_id)
             if note is None:
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             allowed = {
                 note.relative_path,
                 f"/obsidian/notes/{note_id}",
@@ -126,7 +129,7 @@ class CanonicalMemoryCompactSourceReader:
                 f"context:obsidian:{note_id}",
             }
             if source.detail_path not in allowed:
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             scope = "PROJECT" if note.project is not None else "GLOBAL"
             visibility = str(note.frontmatter.get("visibility", scope)).strip().upper()
             if (
@@ -140,7 +143,7 @@ class CanonicalMemoryCompactSourceReader:
                     )
                 )
             ):
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             return self._observed(
                 source,
                 note.content_hash,
@@ -150,11 +153,13 @@ class CanonicalMemoryCompactSourceReader:
             )
         if kind == "memory_compact":
             if source.detail_path != f"/memory/compacts/{source.source_id}":
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             if source.source_id in checked:
-                return checked[source.source_id] or self._unavailable(source)
+                return checked[
+                    source.source_id
+                ] or MemoryCompactSourceObservation.unavailable(source)
             if len(checked) >= _MAX_REVIEW_COMPACTS:
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             # An in-progress entry breaks cycles, including a reference to the root.
             checked[source.source_id] = None
             previous = await self._compacts.get(source.source_id)
@@ -166,10 +171,10 @@ class CanonicalMemoryCompactSourceReader:
                 or not previous.source_refs
                 or previous.reviewed_body_hash != body_hash(previous.markdown_body)
             ):
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             children = await self._read_sources(previous, checked)
             if stale_reasons(previous.source_refs, children):
-                return self._unavailable(source)
+                return MemoryCompactSourceObservation.unavailable(source)
             observed = self._compact_observation(source, previous, children)
             checked[source.source_id] = observed
             return observed
@@ -182,7 +187,7 @@ class CanonicalMemoryCompactSourceReader:
             return self._observed(
                 source, fingerprint, fingerprint, scope=None, visibility=None
             )
-        return self._unavailable(source)
+        return MemoryCompactSourceObservation.unavailable(source)
 
     def _compact_observation(
         self,
@@ -229,24 +234,4 @@ class CanonicalMemoryCompactSourceReader:
             source_scope=scope,
             source_visibility=visibility,
             unavailable_reason=None,
-        )
-
-    @staticmethod
-    def _unavailable(
-        source: MemoryCompactSourceRef,
-    ) -> MemoryCompactSourceObservation:
-        """Build an unavailable source observation with an explicit reason code.
-
-        Args:
-            source: Declared source reference that could not be verified.
-        """
-        return MemoryCompactSourceObservation(
-            source_id=source.source_id,
-            detail_path=source.detail_path,
-            available=False,
-            unavailable_reason="source_unavailable",
-            current_source_hash=None,
-            source_revision=None,
-            source_scope=None,
-            source_visibility=None,
         )

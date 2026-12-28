@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 _NATIVE_MODULE_NAME = "heterarchy_alexandria_native"
-_NATIVE_COMPUTE_CONTRACT_VERSION = 2
+_NATIVE_COMPUTE_CONTRACT_VERSION = 3
 # CI/test-only dynamic library override used before wheel installation; leave
 # unset in deployed environments so import_module loads the installed extension.
 _NATIVE_LIBRARY_ENV = "HETERARCHY_ALEXANDRIA_NATIVE_LIBRARY"

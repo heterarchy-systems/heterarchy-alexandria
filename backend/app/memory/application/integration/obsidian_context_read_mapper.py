@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from app.memory.domain.entities.context_read_models import ContextRecord
 from app.memory.domain.event_enum.context_enums import (
     ContextContentFormat,
@@ -391,18 +393,21 @@ def _summary_from_note(note: ObsidianNote, fallback_summary: str = "") -> str:
         Trimmed frontmatter summary or a 240-character excerpt.
     """
     value = note.frontmatter.get("summary")
-    if isinstance(value, str) and value.strip():
-        return value.strip()
+    if isinstance(value, str) and (summary := value.strip()):
+        return summary
     return _excerpt(note.body or fallback_summary)
 
 
 def _excerpt(text: str, limit: int = 240) -> str:
-    """Normalize whitespace and truncate text to a character limit.
-
-    Returns:
-        Normalized text truncated to at most ``limit`` characters.
-    """
-    normalized = " ".join(text.split())
-    if len(normalized) <= limit:
-        return normalized
-    return f"{normalized[: limit - 1]}…"
+    """Collapse whitespace without splitting an entire source for a short excerpt."""
+    if len(text) <= limit:
+        return " ".join(text.split())
+    words: list[str] = []
+    length = 0
+    for match in re.finditer(r"\S+", text):
+        start, end = match.span()
+        length += int(bool(words)) + end - start
+        words.append(text[start : min(end, start + limit)])
+        if length > limit:
+            return " ".join(words)[: limit - 1] + "…"
+    return " ".join(words)

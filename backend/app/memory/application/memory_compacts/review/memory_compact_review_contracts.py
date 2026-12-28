@@ -8,6 +8,7 @@ from typing import Protocol
 
 from app.memory.domain.entities.memory_compact import (
     MemoryCompact,
+    MemoryCompactSourceRef,
 )
 from app.memory.domain.event_enum.memory_compact_enums import (
     MemoryCompactReviewVerdict,
@@ -26,6 +27,22 @@ class MemoryCompactSourceObservation:
     source_revision: str | None
     source_scope: str | None
     source_visibility: str | None
+
+    @classmethod
+    def unavailable(
+        cls, source: MemoryCompactSourceRef, reason: str = "source_unavailable"
+    ) -> MemoryCompactSourceObservation:
+        """Reject a missing source without inventing revision or access evidence."""
+        return cls(
+            source_id=source.source_id,
+            detail_path=source.detail_path,
+            available=False,
+            unavailable_reason=reason,
+            current_source_hash=None,
+            source_revision=None,
+            source_scope=None,
+            source_visibility=None,
+        )
 
 
 type MemoryCompactFreshnessReader = Callable[[MemoryCompact], Awaitable[str | None]]

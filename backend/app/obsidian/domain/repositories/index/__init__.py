@@ -2,8 +2,8 @@
 
 from app.obsidian.domain.repositories.index.obsidian_index_compilation_repository import (
     IObsidianIndexCompilationRepository,
+    ObsidianCompilationDetails,
     ObsidianIncrementalDocumentState,
-    ObsidianStoredEdgeMetadata,
 )
 from app.obsidian.domain.repositories.index.obsidian_index_error_repository import (
     IObsidianIndexErrorRepository,
@@ -30,7 +30,7 @@ __all__ = [
     "IObsidianIndexSearchRepository",
     "IObsidianIndexStateRepository",
     "IObsidianIndexWriteRepository",
+    "ObsidianCompilationDetails",
     "ObsidianIncrementalDocumentState",
     "ObsidianIndexRepositories",
-    "ObsidianStoredEdgeMetadata",
 ]

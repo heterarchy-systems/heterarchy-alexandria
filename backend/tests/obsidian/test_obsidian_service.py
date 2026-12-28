@@ -55,11 +55,9 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianWriteMode,
     ObsidianWriteOperation,
 )
-from app.obsidian.infrastructure.models import (
-    obsidian_index_models as _obsidian_index_models,
-)
 from app.obsidian.infrastructure.models.obsidian_index_models import (
     ObsidianChunkORM,
+    ObsidianEdgeORM,
     ObsidianFileORM,
 )
 from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
@@ -83,12 +81,6 @@ from app.shared.exceptions.obsidian_exceptions import (
 from app.shared.infrastructure.database import Database
 from app.shared.serialization.orjson_codec import loads_json
 
-_OBSIDIAN_MODELS_LOADED = _obsidian_index_models
-
-
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"]
-
 
 async def _service(
     tmp_path: Path,
@@ -96,7 +88,7 @@ async def _service(
     coordinator: IndexMaintenanceCoordinator | None = None,
     alexandria_root: str = "Alexandria",
 ) -> tuple[Database, AsyncSession, ObsidianRuntime]:
-    database = Database(database_url=_database_url())
+    database = Database(database_url=os.environ["DATABASE_URL"])
     session = database.session()
     service = create_test_obsidian_runtime(
         repository=create_obsidian_index_repositories(session=session),
@@ -487,7 +479,7 @@ def test_obsidian_reindex_continues_after_one_index_write_failure(
     """One PostgreSQL write failure must not hide later valid canonical notes."""
 
     async def scenario() -> tuple[int, list[str], str]:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         repository = create_obsidian_index_repositories(session=session)
         service = create_test_obsidian_runtime(
@@ -1018,7 +1010,7 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
         )
 
         first_database = Database(
-            database_url=_database_url(),
+            database_url=os.environ["DATABASE_URL"],
         )
         first_session = first_database.session()
         try:
@@ -1071,7 +1063,7 @@ def test_obsidian_roundtrips_memory_skill_prompt_after_postgres_rebuild(
             await first_database.shutdown()
 
         rebuild_database = Database(
-            database_url=_database_url(),
+            database_url=os.environ["DATABASE_URL"],
         )
         rebuild_session = rebuild_database.session()
         try:
@@ -1983,108 +1975,48 @@ def test_obsidian_vault_apply_preflights_report_before_moves(
     assert destination_exists is False
 
 
-def test_obsidian_indexer_skips_ops_chunks_while_indexing_files_and_edges(
-    tmp_path: Path,
+@pytest.mark.parametrize("root", ["Alexandria", "."])
+def test_ops_notes_retain_links_without_chunks_on_reindex(
+    tmp_path: Path, root: str
 ) -> None:
-    """Operational _Ops notes must index file metadata and graph edges with zero chunks."""
-    from app.obsidian.infrastructure.models.obsidian_index_models import (
-        ObsidianEdgeORM,
-        ObsidianFileORM,
-    )
+    """Intentional zero-chunk notes are not mistaken for a damaged projection."""
 
-    async def scenario() -> tuple[int, int, int, int]:
-        database, session, prefixed_service = await _service(
-            tmp_path / "prefixed",
-            alexandria_root="Alexandria",
-        )
+    async def scenario() -> None:
+        database, session, service = await _service(tmp_path, alexandria_root=root)
+        target = (Path(root) / "Indexes/Target Note").as_posix()
         try:
             await save_note(
-                prefixed_service.notes,
+                service.notes,
                 build(
                     ObsidianSaveNote,
                     title="Target Note",
                     body="# Target Note\n\nRecallable target.",
                     alexandria_type=AlexandriaNoteType.JOB_PLAN,
-                    note_id="ops_target_note",
-                    relative_path="Alexandria/Indexes/Target Note.md",
+                    note_id="target",
+                    relative_path=target + ".md",
                 ),
             )
             await save_note(
-                prefixed_service.notes,
+                service.notes,
                 build(
                     ObsidianSaveNote,
                     title="Ops Report",
-                    body="# Ops Report\n\nLinks to [[Alexandria/Indexes/Target Note]].",
+                    body=f"# Ops Report\n\nLinks to [[{target}]].",
                     alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
-                    note_id="ops_prefixed_report",
-                    relative_path="Alexandria/_Ops/Reports/ops-report.md",
+                    note_id="report",
+                    relative_path=(Path(root) / "_Ops/Reports/report.md").as_posix(),
                 ),
             )
-            prefixed_file = await session.get(ObsidianFileORM, "ops_prefixed_report")
-            prefixed_chunks = (
-                await session.scalars(
-                    select(ObsidianChunkORM).where(
-                        ObsidianChunkORM.note_id == "ops_prefixed_report"
-                    )
-                )
-            ).all()
-            prefixed_edges = (
-                await session.scalars(
-                    select(ObsidianEdgeORM).where(
-                        ObsidianEdgeORM.source_note_id == "ops_prefixed_report"
-                    )
-                )
-            ).all()
-            target_chunks = (
-                await session.scalars(
-                    select(ObsidianChunkORM).where(
-                        ObsidianChunkORM.note_id == "ops_target_note"
-                    )
-                )
-            ).all()
-            assert prefixed_file is not None
+            result = await service.vault.reindex()
+            assert (result.files_indexed, result.errors) == (0, ())
+            assert await session.get(ObsidianFileORM, "report") is not None
+            assert set(await session.scalars(select(ObsidianChunkORM.note_id))) == {
+                "target"
+            }
+            edges = await session.scalars(select(ObsidianEdgeORM.source_note_id))
+            assert edges.all() == ["report"]
         finally:
             await session.close()
             await database.shutdown()
 
-        root_db, root_session, root_service = await _service(
-            tmp_path / "root",
-            alexandria_root=".",
-        )
-        try:
-            await save_note(
-                root_service.notes,
-                build(
-                    ObsidianSaveNote,
-                    title="Root Ops Report",
-                    body="# Root Ops Report\n\nVault-root operational transcript.",
-                    alexandria_type=AlexandriaNoteType.IMPLEMENTATION_HISTORY,
-                    note_id="ops_root_report",
-                    relative_path="_Ops/Transcripts/root-report.md",
-                ),
-            )
-            root_chunks = (
-                await root_session.scalars(
-                    select(ObsidianChunkORM).where(
-                        ObsidianChunkORM.note_id == "ops_root_report"
-                    )
-                )
-            ).all()
-        finally:
-            await root_session.close()
-            await root_db.shutdown()
-
-        return (
-            len(prefixed_chunks),
-            len(prefixed_edges),
-            len(target_chunks),
-            len(root_chunks),
-        )
-
-    prefixed_chunk_count, prefixed_edge_count, target_chunk_count, root_chunk_count = (
-        anyio.run(scenario)
-    )
-    assert prefixed_chunk_count == 0
-    assert prefixed_edge_count == 1
-    assert target_chunk_count >= 1
-    assert root_chunk_count == 0
+    anyio.run(scenario)

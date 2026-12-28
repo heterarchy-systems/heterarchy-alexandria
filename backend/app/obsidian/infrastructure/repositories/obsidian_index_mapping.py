@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import datetime
 
 import anyio
@@ -67,15 +66,3 @@ async def displaced_revision(
         replaced_at=replaced_at,
         snapshot=snapshot.decode("utf-8"),
     )
-
-
-def matches_tags(tags: Sequence[str], required: Sequence[str]) -> bool:
-    """Return whether note tags satisfy the requested filters.
-
-    Returns:
-        True when the requested filters match; otherwise False.
-    """
-    if not required:
-        return True
-    tag_set = set(tags)
-    return all(tag in tag_set for tag in required)

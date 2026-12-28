@@ -7,7 +7,6 @@ from datetime import datetime
 
 from app.memory.domain.entities.context_read_models import (
     ContextPack,
-    ContextReindexResult,
     RagDependencyHealth,
 )
 from app.memory.domain.event_enum.context_enums import (
@@ -25,22 +24,6 @@ class ContextReadinessPort(ABC):
     @abstractmethod
     async def rag_health_with_index_status(self) -> RagDependencyHealth:
         """Return retrieval health including persisted index status."""
-
-
-class ContextEmbeddingReindexPort(ABC):
-    """Expose bounded Context embedding reindex capability."""
-
-    @abstractmethod
-    async def reindex_embeddings(
-        self,
-        limit: int = 100,
-        force: bool = False,
-    ) -> ContextReindexResult:
-        """Reindex one bounded batch of Context embeddings."""
-
-
-class ContextRecoveryPort(ContextReadinessPort, ContextEmbeddingReindexPort, ABC):
-    """Expose the Context capabilities required by operational recovery."""
 
 
 class ContextTemporalSearchPort(ABC):

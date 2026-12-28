@@ -12,11 +12,11 @@ from app.shared.infrastructure.native_compute.native_compute_extension import (
     NativeComputeContractModule,
     load_native_compute_module,
 )
-from app.shared.serialization.orjson_codec import dumps_json, loads_json
+from app.shared.serialization.orjson_codec import dumps_json
 from app.shared.types.extra_types import JSONValue
 
-COMPILE_PLAN_CONTRACT_VERSION = 3
-COMPILE_PLAN_COMPILER_VERSION = 3
+COMPILE_PLAN_CONTRACT_VERSION = 4
+COMPILE_PLAN_COMPILER_VERSION = 4
 
 
 class NativeCompilePlanModule(NativeComputeContractModule, Protocol):
@@ -58,8 +58,6 @@ class CompileDocumentWire(ClosedTypedDict, closed=True):
     relative_path: str
     note_id: str
     title: str
-    alexandria_type: str
-    status: str
     aliases: list[str]
     source_hash: str
     chunk_hashes: list[str]
@@ -81,7 +79,7 @@ class PreviousDocumentStateWire(ClosedTypedDict, closed=True):
     note_id: str
     relative_path: str
     source_hash: str
-    chunk_hashes: list[str]
+    chunk_hashes: list[str] | None
     edge_ids: list[str]
 
 
@@ -171,17 +169,16 @@ class NativeCompilePlanProvider:
         Raises:
             ValueError: If the native output fails the strict wire contract.
         """
-        request: _CompilePlanRequestWire = {
-            "contract_version": COMPILE_PLAN_CONTRACT_VERSION,
-            "policy": policy,
-            "current": {"documents": current_documents},
-            "previous": previous,
-        }
+        request = _CompilePlanRequestWire(
+            contract_version=COMPILE_PLAN_CONTRACT_VERSION,
+            policy=policy,
+            current=_CurrentSourceSnapshotWire(documents=current_documents),
+            previous=previous,
+        )
         encoded = self.native_module.compile_plan_json(
             dumps_json(cast(JSONValue, request))
         )
-        decoded = loads_json(encoded)
-        result = _PLAN_RESULT_ADAPTER.validate_python(decoded)
+        result = _PLAN_RESULT_ADAPTER.validate_json(encoded, strict=True)
         _validate_plan_invariants(result)
         return result
 

@@ -70,12 +70,16 @@ class _Repository(IObsidianIndexNoteRepository):
         self._by_path = by_path
         self._failure = failure
 
-    async def get_by_id(self, _note_id: str) -> ObsidianNote | None:
+    async def get_by_id(
+        self, _note_id: str, *, include_body: bool = True
+    ) -> ObsidianNote | None:
         if self._failure is not None:
             raise self._failure
         return self._by_id
 
-    async def get_by_path(self, _relative_path: str) -> ObsidianNote | None:
+    async def get_by_path(
+        self, _relative_path: str, *, include_body: bool = True
+    ) -> ObsidianNote | None:
         if self._failure is not None:
             raise self._failure
         return self._by_path
@@ -106,6 +110,12 @@ class _UnusedIndexCapabilities(
 
     async def count_by_status(self) -> tuple[int, int, int]:
         raise AssertionError("exact source reads must not count index state")
+
+    async def list_incremental_document_states(self):
+        raise AssertionError("exact source reads must not scan the vault index")
+
+    async def compilation_details(self, note_ids):
+        raise AssertionError("exact source reads must not fetch compilation details")
 
     async def read_compiled_embedding_fingerprint_key(self) -> str | None:
         raise AssertionError("exact source reads must not compile embedding state")

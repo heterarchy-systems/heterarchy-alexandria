@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy import bindparam, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.obsidian.domain.contracts.obsidian_contracts import (
@@ -24,8 +23,11 @@ from app.obsidian.infrastructure.models.obsidian_index_models import (
 from app.obsidian.infrastructure.repositories.obsidian_fts import (
     build_obsidian_fts_query,
 )
+from app.obsidian.infrastructure.repositories.obsidian_fts_inputs import (
+    ObsidianFtsParameter,
+    build_file_conditions,
+)
 from app.obsidian.infrastructure.repositories.obsidian_index_mapping import (
-    matches_tags,
     note_from_model,
 )
 
@@ -52,68 +54,48 @@ class ObsidianIndexSearchStore(IObsidianIndexSearchRepository):
         )
         if fts_query is None:
             return await _recent_notes(session=self._session, query=query)
-        candidate_statement = fts_query.statement.limit(None).subquery()
-        best_chunk_per_note = (
-            select(candidate_statement.c.note_id, candidate_statement.c.rank)
-            .ext(distinct_on(candidate_statement.c.note_id))
-            .order_by(candidate_statement.c.note_id, candidate_statement.c.rank.desc())
+        # One score per note avoids sorting and hydrating every matching chunk.
+        candidates = fts_query.statement.order_by(None).limit(None).subquery()
+        rank = func.max(candidates.c.rank).label("best_rank")
+        hits = (
+            select(candidates.c.note_id, rank)
+            .group_by(candidates.c.note_id)
+            .order_by(rank.desc(), candidates.c.note_id)
+            .limit(bindparam("limit"))
             .subquery()
         )
         statement = (
-            select(best_chunk_per_note.c.note_id)
-            .order_by(best_chunk_per_note.c.rank.desc())
-            .limit(query.limit)
+            select(ObsidianFileORM)
+            .join(hits, hits.c.note_id == ObsidianFileORM.note_id)
+            .order_by(hits.c.best_rank.desc(), hits.c.note_id)
         )
-        rows = await self._session.execute(
-            statement=statement,
-            params={
-                key: value
-                for key, value in fts_query.parameters.items()
-                if key != "limit"
-            },
-        )
-        note_ids = [str(note_id) for note_id in rows.scalars().all()]
-        if not note_ids:
-            return []
-        note_models = (
-            await self._session.scalars(
-                select(ObsidianFileORM).where(ObsidianFileORM.note_id.in_(note_ids))
-            )
-        ).all()
-        notes = {model.note_id: note_from_model(model) for model in note_models}
-        return [
-            note
-            for note_id in note_ids
-            if (note := notes.get(note_id)) is not None
-            and note.index_status == ObsidianIndexStatus.INDEXED
-        ]
+        notes = await self._session.scalars(statement, fts_query.parameters)
+        return [note_from_model(note) for note in notes]
 
 
 async def _recent_notes(
     session: AsyncSession,
     query: ObsidianSearchQuery,
 ) -> list[ObsidianNote]:
-    statement = select(ObsidianFileORM).where(
-        ObsidianFileORM.index_status == ObsidianIndexStatus.INDEXED.value
-    )
-    if query.alexandria_type is not None:
-        statement = statement.where(
-            ObsidianFileORM.alexandria_type == query.alexandria_type.value
-        )
-    if query.excluded_alexandria_types:
-        statement = statement.where(
-            ObsidianFileORM.alexandria_type.not_in(
-                [note_type.value for note_type in query.excluded_alexandria_types]
+    parameters: dict[str, ObsidianFtsParameter] = {
+        "indexed_status": ObsidianIndexStatus.INDEXED.value
+    }
+    statement = (
+        select(ObsidianFileORM)
+        .where(
+            *build_file_conditions(
+                parameters=parameters,
+                alexandria_type=query.alexandria_type,
+                excluded_alexandria_types=query.excluded_alexandria_types,
+                included_statuses=None,
+                excluded_path_prefixes=None,
+                project=query.project,
+                tags=query.tags,
+                extra_file_predicate=None,
             )
         )
-    if query.project is not None:
-        statement = statement.where(ObsidianFileORM.project == query.project)
-    statement = statement.order_by(ObsidianFileORM.modified_at.desc()).limit(
-        query.limit
+        .order_by(ObsidianFileORM.modified_at.desc(), ObsidianFileORM.note_id)
+        .limit(query.limit)
     )
-    rows = await session.execute(statement)
-    return [
-        note_from_model(model)
-        for model in rows.scalars().all()
-        if matches_tags(tags=model.tags, required=query.tags)
-    ]
+    notes = await session.scalars(statement, parameters)
+    return [note_from_model(note) for note in notes]

@@ -79,10 +79,8 @@ def build_file_conditions(
         parameters["project"] = project
     if tags:
         tags_jsonb = sql_cast(ObsidianFileORM.tags, JSONB)
-        for index, tag in enumerate(tags):
-            name = f"required_tag_{index}"
-            conds.append(tags_jsonb.contains(bindparam(name, type_=JSONB)))
-            parameters[name] = [tag]
+        conds.append(tags_jsonb.contains(bindparam("required_tags", type_=JSONB)))
+        parameters["required_tags"] = list(tags)
     if extra_file_predicate is not None:
         conds.append(extra_file_predicate)
     return conds

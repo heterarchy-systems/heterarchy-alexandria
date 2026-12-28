@@ -29,6 +29,7 @@ use graph_traversal_wire::{
 };
 use heterarchy_alexandria_core::ComputeContractVersion;
 use heterarchy_alexandria_core::hash_fingerprint::sha256_text;
+use heterarchy_alexandria_core::markdown_chunking::{count_word_tokens, first_chunk};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
@@ -53,7 +54,7 @@ fn run_json_payload(
 ///
 /// Raise it with every payload version change, so an older library is refused at
 /// load instead of failing its first request.
-const NATIVE_LIBRARY_CONTRACT_VERSION: u16 = 2;
+const NATIVE_LIBRARY_CONTRACT_VERSION: u16 = 3;
 
 #[pyfunction]
 fn compute_contract_version() -> u16 {
@@ -79,6 +80,34 @@ fn compute_document_index_batch_json(
     payload: PyBackedBytes,
 ) -> PyResult<Bound<'_, PyBytes>> {
     run_json_payload(python, payload, compute_document_index_batch_payload)
+}
+
+type FirstChunk = (String, String, usize, String);
+
+#[pyfunction]
+fn first_markdown_chunk(
+    python: Python<'_>,
+    title: PyBackedStr,
+    content: PyBackedStr,
+    max_chars: usize,
+) -> PyResult<Option<FirstChunk>> {
+    python.detach(move || {
+        let chunk = first_chunk(&title, &content, max_chars)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        chunk
+            .map(|chunk| {
+                let count = count_word_tokens(&chunk.content)
+                    .map_err(|error| PyValueError::new_err(error.to_string()))?;
+                let digest = sha256_text(&chunk.content);
+                Ok((
+                    chunk.heading.unwrap_or_default(),
+                    chunk.content,
+                    count,
+                    digest,
+                ))
+            })
+            .transpose()
+    })
 }
 
 #[pyfunction]
@@ -157,8 +186,9 @@ pub mod heterarchy_alexandria_native {
         chunk_markdown_batch_json, compile_plan_json, compute_contract_version,
         compute_document_index_batch_json, compute_graph_json,
         create_multilingual_e5_runtime_builder, embedding_runtime_contract_version,
-        extract_reference_batch_json, read_graph_projection_json, retrieval_hybrid_candidate_limit,
-        retrieval_merge_hybrid_indices, retrieval_plan_stitched_chunks,
-        retrieval_rank_best_indices, select_graph_projection_candidates_json, sha256_texts,
+        extract_reference_batch_json, first_markdown_chunk, read_graph_projection_json,
+        retrieval_hybrid_candidate_limit, retrieval_merge_hybrid_indices,
+        retrieval_plan_stitched_chunks, retrieval_rank_best_indices,
+        select_graph_projection_candidates_json, sha256_texts,
     };
 }

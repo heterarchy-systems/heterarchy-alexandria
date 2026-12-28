@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import median
-from time import perf_counter_ns
 
 import anyio
 from sqlalchemy import event, text
@@ -29,7 +26,7 @@ from app.memory.domain.contracts.context_recall_contracts import (
 )
 from app.memory.domain.contracts.recall_contracts import RecallRequest
 from app.memory.domain.entities.context_read_models import ContextSearchMatch
-from app.memory.domain.event_enum.context_enums import ContextScope, RagStrategy
+from app.memory.domain.event_enum.context_enums import ContextScope
 from app.memory.domain.event_enum.recall_enums import RecallOutcome, RecallScopeMode
 from app.memory.infrastructure.providers.native_extension_loader import (
     create_native_context_retrieval_kernel_provider,
@@ -94,11 +91,7 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> tuple[
-        RecallOutcome,
-        str | None,
-        tuple[str, ...],
-        RecallOutcome,
-        dict[str, dict[str, object]],
+        RecallOutcome, str | None, tuple[str, ...], RecallOutcome
     ]:
         database = Database(
             database_url=os.environ["DATABASE_URL"],
@@ -163,81 +156,6 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     )
                 )
 
-                async def measure_fts(query: str) -> dict[str, object]:
-                    for _ in range(2):
-                        await context_service.retrieval.search(
-                            query=query,
-                            strategy=RagStrategy.FTS_ONLY,
-                            limit=3,
-                            project="alias-primary",
-                            include_scopes=[ContextScope.PROJECT],
-                            kind=None,
-                            workspace_id=None,
-                            agent_id=None,
-                            user_id=None,
-                            session_id=None,
-                            include_lifecycle_statuses=None,
-                            prefer_memory_functions=None,
-                            created_after=None,
-                            created_before=None,
-                        )
-                    sql_statements = 0
-                    elapsed_ms: list[float] = []
-
-                    def count_sql(
-                        _connection: object,
-                        _cursor: object,
-                        statement: str,
-                        _parameters: object,
-                        _context: object,
-                        _executemany: bool,
-                    ) -> None:
-                        nonlocal sql_statements
-                        if "obsidian_files" in statement.casefold():
-                            sql_statements += 1
-
-                    event.listen(
-                        database.engine.sync_engine,
-                        "before_cursor_execute",
-                        count_sql,
-                    )
-                    try:
-                        for _ in range(20):
-                            started = perf_counter_ns()
-                            await context_service.retrieval.search(
-                                query=query,
-                                strategy=RagStrategy.FTS_ONLY,
-                                limit=3,
-                                project="alias-primary",
-                                include_scopes=[ContextScope.PROJECT],
-                                kind=None,
-                                workspace_id=None,
-                                agent_id=None,
-                                user_id=None,
-                                session_id=None,
-                                include_lifecycle_statuses=None,
-                                prefer_memory_functions=None,
-                                created_after=None,
-                                created_before=None,
-                            )
-                            elapsed_ms.append((perf_counter_ns() - started) / 1_000_000)
-                    finally:
-                        event.remove(
-                            database.engine.sync_engine,
-                            "before_cursor_execute",
-                            count_sql,
-                        )
-                    return {
-                        "samples": 20,
-                        "sql_statements": sql_statements,
-                        "p50_ms": median(elapsed_ms),
-                        "p95_ms": sorted(elapsed_ms)[18],
-                    }
-
-                metrics = {
-                    "alias": await measure_fts("rare alias"),
-                    "control": await measure_fts("unmatched alias token"),
-                }
                 return (
                     recalled.outcome,
                     recalled.matches[0].provenance.title_alias_contribution
@@ -245,12 +163,11 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
                     else None,
                     tuple(item.match.context.id for item in recalled.matches),
                     malformed.outcome,
-                    metrics,
                 )
         finally:
             await database.shutdown()
 
-    outcome, contribution, ids, malformed_outcome, metrics = anyio.run(scenario)
+    outcome, contribution, ids, malformed_outcome = anyio.run(scenario)
     assert outcome is RecallOutcome.MATCHED
     assert contribution == "ALIAS"
     assert ids == ("obsidian:alias-primary",)
@@ -259,10 +176,6 @@ def test_real_postgres_alias_recall_scope_and_malformed_alias_safety(
         RecallOutcome.NO_CONFIDENT_MATCH,
         RecallOutcome.DEGRADED_SEARCH,
     }
-    Path("/tmp/alexandria-alias-after-fixture.json").write_text(
-        json.dumps(metrics, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
 
 
 def test_postgres_fts_preserves_candidate_chunks_ranks_and_filters() -> None:

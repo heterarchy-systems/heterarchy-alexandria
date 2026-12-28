@@ -127,8 +127,8 @@ def _native_document_vectors(
     provider: dict[str, JsonValue],
     runtime: FastEmbedRuntimeBootstrap,
 ) -> list[list[float]]:
-    if native_module.compute_contract_version() != 2:
-        raise AssertionError("native compute contract version must be 2")
+    if native_module.compute_contract_version() != 3:
+        raise AssertionError("native compute contract version must be 3")
     request: dict[str, JsonValue] = {
         "contract_version": 1,
         "embedding_version": 1,

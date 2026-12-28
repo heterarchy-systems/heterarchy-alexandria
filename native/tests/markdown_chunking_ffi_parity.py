@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import re
 import json
 import os
 import shutil
@@ -35,6 +37,10 @@ class NativeModule(Protocol):
 
     def chunk_markdown_batch_json(self, payload: bytes) -> bytes: ...
 
+    def first_markdown_chunk(
+        self, title: str, content: str, max_chars: int
+    ) -> tuple[str, str, int, str] | None: ...
+
 
 def main() -> int:
     corpus = _load_json_object(CORPUS_PATH)
@@ -42,8 +48,8 @@ def main() -> int:
     calls = 0
     with tempfile.TemporaryDirectory(prefix="heterarchy-alexandria-native-") as directory:
         module = _load_native_module(Path(directory))
-        if module.compute_contract_version() != 2:
-            raise AssertionError("native compute contract version must be 2")
+        if module.compute_contract_version() != 3:
+            raise AssertionError("native compute contract version must be 3")
         grouped = _group_by_policy(cases)
         for (max_chars, overlap_chars), policy_cases in grouped.items():
             request = {
@@ -72,6 +78,21 @@ def main() -> int:
                 overlap_chars=overlap_chars,
             )
             calls += 1
+            for case in policy_cases:
+                head = module.first_markdown_chunk(
+                    _require_string(case, "title"), _require_string(case, "content"), max_chars
+                )
+                expected = _require_list(case, "expected")
+                first = _require_object(expected[0]) if expected else None
+                if first is None:
+                    assert head is None
+                else:
+                    text = _require_string(first, "content")
+                    assert head == (
+                        first["heading"], text, len(re.findall(r"\w+", text)),
+                        hashlib.sha256(text.encode()).hexdigest(),
+                    ), case["case_id"]
+                calls += 1
     print(f"chunk-ffi-parity: PASS cases={len(cases)} call_count={calls}")
     return 0
 
