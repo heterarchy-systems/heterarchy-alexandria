@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::types::{
-    CompileChunkAction, CompileChunkPlan, CompileDiagnostic, CompileDocumentAction,
-    CompileDocumentInput, CompileDocumentUpsert, CompileEdgeAction, CompileEdgePlan,
-    CompileEdgeResolution, CompilePolicy, EmbeddingAction, EmbeddingDocumentDelta, EmbeddingReason,
+    CompileChunkAction, CompileChunkPlan, CompileDocumentAction, CompileDocumentInput,
+    CompileDocumentUpsert, CompileEdgeAction, CompileEdgePlan, CompileEdgeResolution,
+    CompilePolicy, EmbeddingAction, EmbeddingDocumentDelta, EmbeddingReason,
     PreviousCompilationSnapshot, PreviousDocumentState,
 };
 use crate::context_reindex_manifest::{
@@ -49,9 +49,8 @@ pub(super) fn build_upserts(
     policy: &CompilePolicy,
     manifest: &ManifestValidation<'_>,
     links: &LinkIndex<'_>,
-) -> (Vec<CompileDocumentUpsert>, Vec<CompileDiagnostic>) {
+) -> Vec<CompileDocumentUpsert> {
     let mut upserts = Vec::new();
-    let mut diagnostics = Vec::new();
     for (relative_path, document) in &document_indexes.current_by_path {
         let previous_state = document_indexes
             .previous_by_path
@@ -68,12 +67,12 @@ pub(super) fn build_upserts(
             action,
             manifest_accepted: document_manifest_accepted(document, manifest),
             chunks,
-            edges: build_edge_plans(document, previous_state, links, &mut diagnostics),
+            edges: build_edge_plans(document, previous_state, links),
             removed_edge_ids: removed_edge_ids(document, previous_state),
             embedding: embedding_for_action(action, changed_chunk_indexes),
         });
     }
-    (upserts, diagnostics)
+    upserts
 }
 
 fn document_action(
@@ -145,7 +144,6 @@ fn build_edge_plans(
     document: &CompileDocumentInput,
     previous_state: Option<&PreviousDocumentState>,
     links: &LinkIndex<'_>,
-    diagnostics: &mut Vec<CompileDiagnostic>,
 ) -> Vec<CompileEdgePlan> {
     let previous_edge_ids: HashSet<&str> = previous_state
         .into_iter()
@@ -165,16 +163,6 @@ fn build_edge_plans(
             TargetResolution::Ambiguous => (CompileEdgeResolution::Ambiguous, None),
             TargetResolution::Missing => (CompileEdgeResolution::Missing, None),
         };
-        if resolution != CompileEdgeResolution::Resolved {
-            diagnostics.push(CompileDiagnostic {
-                relative_path: document.relative_path.clone(),
-                context_id: document.note_id.clone(),
-                message: format!(
-                    "{resolution:?}: edge target {} was not uniquely resolved by the graph authority",
-                    edge.target_path
-                ),
-            });
-        }
         edges.push(CompileEdgePlan {
             edge_id: edge.edge_id.clone(),
             action: if previous_edge_ids.contains(edge.edge_id.as_str()) {

@@ -18,7 +18,7 @@ pub use types::{
     EmbeddingDocumentDelta, EmbeddingReason, PreviousCompilationSnapshot, PreviousDocumentState,
 };
 
-use crate::context_reindex_manifest::{ContextReindexManifestIssue, ManifestCandidateKind};
+use crate::context_reindex_manifest::ManifestCandidateKind;
 use crate::document_analysis::validate_identity;
 use crate::graph_compute::projection::{LinkIndex, LinkTarget};
 use crate::hash_fingerprint::sha256_text;
@@ -41,11 +41,8 @@ pub fn compile_plan(
     let document_indexes = build_document_indexes(current, previous)?;
     let links = build_link_index(&current.documents)?;
     let manifest = validate_manifest(&document_indexes);
-    let (upserts, mut resolution_diagnostics) =
-        build_upserts(&document_indexes, previous, policy, &manifest, &links);
+    let upserts = build_upserts(&document_indexes, previous, policy, &manifest, &links);
     let removals = build_removals(&document_indexes);
-    let mut diagnostics = manifest_diagnostics(manifest.issues);
-    diagnostics.append(&mut resolution_diagnostics);
 
     let policy_version = sha256_text(&serde_json::to_string(policy).map_err(|error| {
         CompilePlanError::new(format!("COMPILE_PLAN_SERIALIZE_FAILED: {error}"))
@@ -56,7 +53,7 @@ pub fn compile_plan(
         policy_version,
         upserts,
         removals,
-        diagnostics,
+        diagnostics: manifest.issues,
         plan_fingerprint: String::new(),
     };
     let plan_fingerprint = fingerprint_plan(&plan)?;
@@ -167,56 +164,11 @@ fn build_removals(document_indexes: &DocumentIndexes<'_, '_>) -> Vec<CompileDocu
         .collect()
 }
 
-fn manifest_diagnostics(issues: Vec<ContextReindexManifestIssue>) -> Vec<CompileDiagnostic> {
-    issues
-        .into_iter()
-        .map(|issue| CompileDiagnostic {
-            relative_path: issue.relative_path,
-            context_id: issue.context_id,
-            message: issue.message,
-        })
-        .collect()
-}
-
 fn fingerprint_plan(plan: &CompilePlan) -> Result<String, CompilePlanError> {
+    // The fingerprint field is still empty here. Include edge resolutions as well as IDs.
     let mut digest = Sha256::new();
-    digest.update(&plan.policy_version);
-    digest.update("\u{1f}");
-    for upsert in &plan.upserts {
-        digest.update(&upsert.relative_path);
-        digest.update("\u{1e}");
-        digest.update(&upsert.note_id);
-        digest.update("\u{1e}");
-        digest.update(&upsert.source_hash);
-        digest.update("\u{1e}");
-        for chunk in &upsert.chunks {
-            digest.update(&chunk.content_hash);
-            digest.update("\u{1d}");
-        }
-        digest.update("\u{1e}");
-        for edge in &upsert.edges {
-            digest.update(&edge.edge_id);
-            digest.update("\u{1d}");
-        }
-        digest.update("\u{1e}");
-        for edge_id in &upsert.removed_edge_ids {
-            digest.update(edge_id);
-            digest.update("\u{1d}");
-        }
-        digest.update("\u{1e}");
-        let embedding_json = serde_json::to_string(&upsert.embedding).map_err(|error| {
-            CompilePlanError::new(format!("COMPILE_PLAN_SERIALIZE_FAILED: {error}"))
-        })?;
-        digest.update(&embedding_json);
-        digest.update("\u{1f}");
-    }
-    for removal in &plan.removals {
-        digest.update(&removal.relative_path);
-        digest.update("\u{1f}");
-    }
-    for diagnostic in &plan.diagnostics {
-        digest.update(&diagnostic.message);
-        digest.update("\u{1f}");
-    }
+    serde_json::to_writer(&mut digest, plan).map_err(|error| {
+        CompilePlanError::new(format!("COMPILE_PLAN_SERIALIZE_FAILED: {error}"))
+    })?;
     Ok(format!("{:x}", digest.finalize()))
 }

@@ -214,16 +214,8 @@ pub struct CompileDocumentRemoval {
     pub relative_path: String,
 }
 
-/// One deterministic compile diagnostic (manifest authority output).
-#[derive(Debug, Clone, Serialize)]
-pub struct CompileDiagnostic {
-    /// Candidate relative path.
-    pub relative_path: String,
-    /// Candidate context identity.
-    pub context_id: String,
-    /// Exact validator message (Python-compatible contract).
-    pub message: String,
-}
+/// Only manifest failures reject a document. Link failures stay on the graph edges.
+pub type CompileDiagnostic = crate::context_reindex_manifest::ContextReindexManifestIssue;
 
 /// Typed deterministic plan produced by [`super::compile_plan`].
 #[derive(Debug, Clone, Serialize)]

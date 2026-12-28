@@ -136,8 +136,10 @@ sends the complete identity manifest to Rust in every run. Only reparsed
 documents need the previous chunk hashes and edge IDs. A model change on
 an unchanged source requests whole-document embedding recovery. A missing
 search projection is rebuilt from Markdown, except for intentionally
-chunk-free `_Ops` notes. Duplicate detection includes publication fields
-and visibility.
+chunk-free `_Ops` notes. Missing or ambiguous wikilinks remain graph
+issues. They do not turn valid source files into failed notes. The plan
+fingerprint includes link resolutions. Duplicate detection includes
+publication fields and visibility.
 
 Only eligible shared, explicitly dated Contexts are retained. The initial
 migration does not manufacture historical versions. Each subsequent

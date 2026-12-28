@@ -188,12 +188,8 @@ fn changed_content_reembeds_only_changed_chunks_and_diffs_edges() -> Result<(), 
     assert_eq!(upsert.edges[1].action, CompileEdgeAction::Add);
     assert_eq!(upsert.edges[1].resolution, CompileEdgeResolution::Resolved);
     assert_eq!(upsert.edges[1].target_note_id.as_deref(), Some("note-b"));
-    assert_eq!(plan.diagnostics.len(), 1);
-    assert!(
-        plan.diagnostics[0]
-            .message
-            .starts_with("Missing: edge target")
-    );
+    assert!(upsert.manifest_accepted);
+    assert!(plan.diagnostics.is_empty());
     Ok(())
 }
 

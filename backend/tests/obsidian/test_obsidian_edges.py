@@ -54,7 +54,7 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
             "title: Source\n"
             "status: active\n"
             "---\n"
-            "# Source\n\nSee [[Z Target]].\n",
+            "# Source\n\nSee [[Z Target]] and [[Missing]].\n",
             encoding="utf-8",
         )
         target_path.write_text(
@@ -68,7 +68,8 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
             encoding="utf-8",
         )
         try:
-            await obsidian.vault.reindex()
+            report = await obsidian.vault.reindex()
+            assert report.errors == ()
             rows = await session.execute(
                 select(ObsidianEdgeORM.target_path, ObsidianEdgeORM.target_note_id)
             )
@@ -80,7 +81,10 @@ def test_reindex_resolves_relative_wikilinks_from_source_folder(
 
     indexed_edges = anyio.run(scenario)
 
-    assert indexed_edges == [("Alexandria/Z Target.md", "ctx_z_target")]
+    assert sorted(indexed_edges) == [
+        ("Alexandria/Missing.md", ""),
+        ("Alexandria/Z Target.md", "ctx_z_target"),
+    ]
 
 
 def test_postgres_edge_source_cache_persists_and_replaces_stale_source_edges(
