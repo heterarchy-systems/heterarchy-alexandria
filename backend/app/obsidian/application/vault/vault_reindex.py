@@ -9,10 +9,6 @@ from pathlib import Path
 
 import anyio.to_thread
 
-from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest import (
-    ContextReindexCandidate,
-    supersedes_context_id,
-)
 from app.obsidian.application.notes.obsidian_note_indexer import note_index_from_path
 from app.obsidian.application.vault.compile_inputs import VaultCompileInputMapper
 from app.obsidian.application.vault.index_errors import VaultIndexDiagnostics
@@ -20,10 +16,12 @@ from app.obsidian.application.vault.vault_lifecycle_contracts import (
     ObsidianMarkSupersededHook,
 )
 from app.obsidian.application.vault.vault_reindex_scanner import VaultReindexScanner
+from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.entities.obsidian_note import (
     ObsidianIndexError,
     ObsidianReindexResult,
 )
+from app.obsidian.domain.event_enum.obsidian_enums import AlexandriaNoteType
 from app.obsidian.domain.repositories.index import (
     ObsidianIndexRepositories,
 )
@@ -37,7 +35,6 @@ from app.shared.exceptions.obsidian_exceptions import (
 )
 from app.shared.infrastructure.native_compute.native_compile_plan import (
     CompilePlanResult,
-    create_native_compile_plan_provider,
 )
 
 
@@ -90,7 +87,6 @@ class VaultReindexExecutor:
         self._context_reindex_hook = context_reindex_hook
         self._embedding_fingerprint_policy = embedding_fingerprint_policy
         self._root_path = root_path
-        self._compile_inputs = VaultCompileInputMapper()
         self._index_diagnostics = VaultIndexDiagnostics(repository.errors)
 
     async def run(self) -> ObsidianReindexResult:
@@ -145,6 +141,21 @@ class VaultReindexExecutor:
             raise ObsidianValidationError(
                 "Empty vault root cannot establish deletion of dated evidence"
             )
+        detail_ids = tuple(
+            prior.note_id
+            for candidate in scan.parsed_candidates
+            if (prior := previous_by_path.get(candidate.relative_path)) is not None
+        )
+        details = await self._repository.compilation.compilation_details(detail_ids)
+        plan = await anyio.to_thread.run_sync(
+            VaultCompileInputMapper.compile,
+            scan,
+            incremental_states,
+            details,
+            current_embedding_fingerprint_key,
+            previous_embedding_fingerprint_key,
+            limiter=limiter,
+        )
         diagnostics = _ReindexDiagnostics()
         for scan_error in scan.errors:
             await self._index_diagnostics.record(
@@ -159,36 +170,6 @@ class VaultReindexExecutor:
         if scan.unmanaged_paths:
             await self._repository.errors.clear_index_errors(scan.unmanaged_paths)
             skip_reasons["missing_alexandria_frontmatter"] = files_skipped
-        embedding_policy_changed = (
-            previous_embedding_fingerprint_key != current_embedding_fingerprint_key
-        )
-        policy = self._compile_inputs.policy(current_embedding_fingerprint_key)
-        current_documents = [
-            self._compile_inputs.document(candidate)
-            for candidate in scan.parsed_candidates
-        ]
-        current_documents.extend(
-            self._compile_inputs.unchanged_document(
-                state,
-                include_details=embedding_policy_changed,
-            )
-            for state in scan.unchanged_states
-        )
-        current_documents.sort(key=lambda document: document["relative_path"])
-        compile_provider = create_native_compile_plan_provider()
-        previous_snapshot = self._compile_inputs.previous_snapshot(
-            states=incremental_states,
-            embedding_fingerprint_key=previous_embedding_fingerprint_key,
-        )
-        plan: CompilePlanResult = await anyio.to_thread.run_sync(
-            partial(
-                compile_provider.compile,
-                policy=policy,
-                current_documents=current_documents,
-                previous=previous_snapshot,
-            ),
-            limiter=limiter,
-        )
         for diagnostic in plan["diagnostics"]:
             await self._index_diagnostics.record(
                 relative_path=diagnostic["relative_path"],
@@ -226,14 +207,14 @@ class VaultReindexExecutor:
     async def _upsert_planned(
         self,
         plan: CompilePlanResult,
-        candidates: Sequence[ContextReindexCandidate],
+        candidates: Sequence[ObsidianNoteIndex],
         diagnostics: _ReindexDiagnostics,
-    ) -> tuple[list[ContextReindexCandidate], int]:
+    ) -> tuple[list[ObsidianNoteIndex], int]:
         """Index accepted upserts and count the edge targets the plan resolved."""
         candidate_by_path = {
-            candidate.payload.relative_path: candidate for candidate in candidates
+            candidate.relative_path: candidate for candidate in candidates
         }
-        indexed: list[ContextReindexCandidate] = []
+        indexed: list[ObsidianNoteIndex] = []
         edge_targets_resolved = 0
         for upsert in plan["upserts"]:
             candidate = candidate_by_path.get(upsert["relative_path"])
@@ -250,14 +231,14 @@ class VaultReindexExecutor:
             }
             edge_targets_resolved += len(edge_targets)
             payload = replace(
-                candidate.payload,
+                candidate,
                 edges=tuple(
                     replace(
                         edge,
                         target_note_id=edge_targets.get(edge.edge_id)
                         or edge.target_note_id,
                     )
-                    for edge in candidate.payload.edges
+                    for edge in candidate.edges
                 ),
             )
             try:
@@ -265,23 +246,25 @@ class VaultReindexExecutor:
             except ObsidianIndexWriteError as exc:
                 await self._record_candidate_error(candidate, exc, diagnostics)
             else:
-                indexed.append(replace(candidate, payload=payload))
+                indexed.append(payload)
         return indexed, edge_targets_resolved
 
     async def _reconcile_supersedes(
         self,
-        indexed: Sequence[ContextReindexCandidate],
+        indexed: Sequence[ObsidianNoteIndex],
         diagnostics: _ReindexDiagnostics,
     ) -> int:
         """Mark superseded Contexts and count the fully reconciled notes."""
         reconciled = 0
         for candidate in indexed:
-            superseded_context_id = supersedes_context_id(candidate.payload)
-            if superseded_context_id is not None:
+            superseded_context_id = candidate.frontmatter.get("supersedes_context_id")
+            if candidate.alexandria_type is AlexandriaNoteType.CONTEXT and isinstance(
+                superseded_context_id, str
+            ):
                 try:
                     await self._mark_context_superseded(
                         superseded_context_id=superseded_context_id,
-                        replacement_context_id=candidate.payload.note_id,
+                        replacement_context_id=candidate.note_id,
                     )
                 except (OSError, ObsidianValidationError) as exc:
                     await self._record_candidate_error(candidate, exc, diagnostics)
@@ -291,13 +274,13 @@ class VaultReindexExecutor:
 
     async def _record_candidate_error(
         self,
-        candidate: ContextReindexCandidate,
+        candidate: ObsidianNoteIndex,
         error: OSError | ObsidianIndexWriteError | ObsidianValidationError,
         diagnostics: _ReindexDiagnostics,
     ) -> None:
         await self._index_diagnostics.record(
-            relative_path=candidate.payload.relative_path,
-            context_id=candidate.payload.note_id,
+            relative_path=candidate.relative_path,
+            context_id=candidate.note_id,
             error=error,
             errors=diagnostics.errors,
             details=diagnostics.details,

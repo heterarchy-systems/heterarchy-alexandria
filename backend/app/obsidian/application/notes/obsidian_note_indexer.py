@@ -101,7 +101,7 @@ def _note_payload_from_path(
         relative_path,
         include_chunks=(
             alexandria_root is not None
-            and not _is_ops_path(relative_path, alexandria_root)
+            and not is_ops_path(relative_path, alexandria_root)
         ),
     )
     note_type = _note_type_from_frontmatter(computed.frontmatter)
@@ -183,7 +183,7 @@ def read_source_text(path: Path, max_source_bytes: int | None) -> str:
     return content.decode("utf-8")
 
 
-def _is_ops_path(relative_path: str, alexandria_root: str | None) -> bool:
+def is_ops_path(relative_path: str, alexandria_root: str | None) -> bool:
     """Return whether a vault-relative path lives inside operational ``_Ops/``.
 
     Args:

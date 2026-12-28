@@ -17,7 +17,7 @@ fn rust_embedding_keeps_the_module_definition_available() -> PyResult<()> {
             .getattr("compute_contract_version")?
             .call0()?
             .extract()?;
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let embedding_runtime_version: u16 = module
             .getattr("embedding_runtime_contract_version")?
             .call0()?
@@ -30,21 +30,6 @@ fn rust_embedding_keeps_the_module_definition_available() -> PyResult<()> {
             .call1((4,))?;
         builder.call_method0("close")?;
         builder.call_method0("close")?;
-        assert!(module.getattr("embed_multilingual_e5_query").is_err());
-        assert!(module.getattr("run_bulk_embedding_batch_json").is_err());
-        assert!(module.getattr("prepare_bulk_embedding_batch_json").is_err());
-        assert!(
-            module
-                .getattr("finalize_bulk_embedding_batch_json")
-                .is_err()
-        );
-        assert!(module.getattr("compute_retrieval_kernel_json").is_err());
-        assert!(
-            module
-                .getattr("compute_context_reindex_manifest_json")
-                .is_err()
-        );
-        assert!(module.getattr("resolve_note_targets_json").is_err());
         Ok(())
     })
 }
@@ -114,9 +99,9 @@ fn adapter_rejects_unknown_contract_and_domain_versions() {
             "expected graph compute version 2, found 1",
         ),
         (
-            br#"{"contract_version": 2, "policy": {"chunk_max_chars": 600, "chunk_overlap_chars": 80, "embedding_fingerprint_key": "embed-v1"}, "current": {"documents": []}, "previous": {"embedding_fingerprint_key": "embed-v1", "documents": []}}"#,
+            br#"{"contract_version": 3, "policy": {"chunk_max_chars": 600, "chunk_overlap_chars": 80, "embedding_fingerprint_key": "embed-v1"}, "current": {"documents": []}, "previous": {"embedding_fingerprint_key": "embed-v1", "documents": []}}"#,
             compile_plan_payload,
-            "expected contract version 3, found 2",
+            "expected contract version 4, found 3",
         ),
     ];
     for (payload, handler, expected_message) in cases {

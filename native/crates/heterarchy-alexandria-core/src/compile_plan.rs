@@ -40,7 +40,7 @@ pub fn compile_plan(
     validate_compile_policy(policy)?;
     let document_indexes = build_document_indexes(current, previous)?;
     let links = build_link_index(&current.documents)?;
-    let manifest = validate_manifest(current);
+    let manifest = validate_manifest(&document_indexes);
     let (upserts, mut resolution_diagnostics) =
         build_upserts(&document_indexes, previous, policy, &manifest, &links);
     let removals = build_removals(&document_indexes);
@@ -95,6 +95,19 @@ fn build_document_indexes<'current, 'previous>(
     }
     let mut previous_by_path = BTreeMap::new();
     for state in &previous.documents {
+        if state.chunk_hashes.is_none()
+            && let Some(doc) = current_by_path.get(state.relative_path.as_str())
+            && (doc.source_hash != state.source_hash
+                || doc.note_id != state.note_id
+                || !doc.chunk_hashes.is_empty()
+                || !doc.edges.is_empty()
+                || !state.edge_ids.is_empty())
+        {
+            return Err(CompilePlanError::new(format!(
+                "COMPILE_INPUT_INVALID: missing previous details for {}",
+                state.relative_path
+            )));
+        }
         if previous_by_path
             .insert(state.relative_path.as_str(), state)
             .is_some()

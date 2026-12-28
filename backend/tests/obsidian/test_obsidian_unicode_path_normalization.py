@@ -21,8 +21,6 @@ def _note(
         "relative_path": relative_path,
         "note_id": note_id,
         "title": relative_path,
-        "alexandria_type": "context",
-        "status": "active",
         "aliases": [],
         "source_hash": content_hash,
         "chunk_hashes": [content_hash],

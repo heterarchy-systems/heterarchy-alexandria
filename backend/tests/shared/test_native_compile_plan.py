@@ -15,8 +15,6 @@ def _document(relative_path: str, source_hash: str) -> CompileDocumentWire:
         "relative_path": relative_path,
         "note_id": f"note-{relative_path}",
         "title": "Sample Note",
-        "alexandria_type": "job_plan",
-        "status": "active",
         "aliases": [],
         "source_hash": source_hash,
         "chunk_hashes": [source_hash],

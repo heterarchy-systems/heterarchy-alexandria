@@ -37,14 +37,12 @@ from app.obsidian.domain.event_enum.obsidian_enums import (
     ObsidianIdentityResolution,
     ObsidianIndexStatus,
 )
-from app.shared.compute.native_text_hashing import hash_text
 from app.shared.exceptions.memory_context_exceptions import MemoryContextValidationError
 from app.shared.exceptions.obsidian_exceptions import (
     ObsidianNotFoundError,
     ObsidianValidationError,
 )
-from app.shared.search.markdown_text_chunking import split_markdown_text
-from app.shared.utils.text_metrics import count_word_tokens
+from app.shared.search.markdown_text_chunking import first_markdown_chunk
 
 
 class ObsidianExactSelectorResolver(RecallExactSelectorResolver):
@@ -149,35 +147,25 @@ def retained_source_match(note: ObsidianNote) -> ContextSearchMatch:
 def source_match_from_note(note: ObsidianNote) -> ContextSearchMatch:
     """Build a source-backed match using the canonical chunking and hashing authority."""
     context = context_record_from_obsidian_note(note)
-    chunks = split_markdown_text(title=note.title, content=note.body)
-    if chunks:
-        source_chunk = chunks[0]
-        chunk = ContextChunkRecord(
-            id=f"{context.id}:source:{source_chunk.chunk_index}",
-            context_id=context.id,
-            chunk_index=source_chunk.chunk_index,
-            heading=source_chunk.heading,
-            content=source_chunk.content,
-            token_count=count_word_tokens(source_chunk.content),
-            content_hash=hash_text(source_chunk.content),
-            chunk_metadata=ContextMetadataPayload(
-                title=note.title,
-                heading=source_chunk.heading or note.title,
-            ),
-            created_at=context.updated_at,
-        )
-    else:
-        chunk = ContextChunkRecord(
-            id=f"{context.id}:source:0",
-            context_id=context.id,
-            chunk_index=0,
-            heading=note.title,
-            content=note.body,
-            token_count=0,
-            content_hash=note.content_hash,
-            chunk_metadata={},
-            created_at=context.updated_at,
-        )
+    source = first_markdown_chunk(title=note.title, content=note.body)
+    heading, content, token_count, digest = (
+        source if source is not None else (note.title, note.body, 0, note.content_hash)
+    )
+    chunk = ContextChunkRecord(
+        id=f"{context.id}:source:0",
+        context_id=context.id,
+        chunk_index=0,
+        heading=heading,
+        content=content,
+        token_count=token_count,
+        content_hash=digest,
+        chunk_metadata=(
+            ContextMetadataPayload(title=note.title, heading=heading or note.title)
+            if source is not None
+            else ContextMetadataPayload()
+        ),
+        created_at=context.updated_at,
+    )
     why = "Exact canonical source selector read"
     if note.index_status is ObsidianIndexStatus.UNINDEXED:
         why += "; retrieval projection is UNINDEXED"

@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from app.obsidian.application.notes.lifecycle.obsidian_context_reindex_manifest import (
-    ContextReindexCandidate,
+from app.obsidian.application.notes.obsidian_note_indexer import (
+    is_ops_path,
+    read_source_text,
 )
-from app.obsidian.application.notes.obsidian_note_indexer import read_source_text
 from app.obsidian.domain.contracts.obsidian_contracts import ObsidianNoteIndex
 from app.obsidian.domain.repositories.index import (
     ObsidianIncrementalDocumentState,
@@ -48,7 +49,7 @@ class VaultScanOutcome:
 
     files_seen: int
     seen_paths: frozenset[str]
-    parsed_candidates: tuple[ContextReindexCandidate, ...]
+    parsed_candidates: tuple[ObsidianNoteIndex, ...]
     unchanged_states: tuple[ObsidianIncrementalDocumentState, ...]
     unmanaged_paths: tuple[str, ...]
     errors: tuple[VaultScanError, ...]
@@ -222,25 +223,17 @@ class VaultReindexScanner:
         list[VaultScanError],
     ]:
         """Classify discovered entries into unchanged, hash-check, parse, or error."""
-        paths_by_logical_identity: dict[str, list[Path]] = {}
-        for entry in entries:
-            logical_relative_path = canonical_relative_path(entry.relative_path)
-            paths_by_logical_identity.setdefault(logical_relative_path, []).append(
-                entry.path
-            )
-        colliding_paths = {
-            logical_path
-            for logical_path, physical_paths in paths_by_logical_identity.items()
-            if len(physical_paths) > 1
-        }
+        logical_paths = [
+            canonical_relative_path(entry.relative_path) for entry in entries
+        ]
+        counts = Counter(logical_paths)
         parse_targets: list[tuple[Path, str]] = []
         hash_targets: list[_HashVerifyTarget] = []
         unchanged_states: list[ObsidianIncrementalDocumentState] = []
         seen_paths: set[str] = set()
         errors: list[VaultScanError] = []
-        for entry in entries:
-            logical_relative_path = canonical_relative_path(entry.relative_path)
-            if logical_relative_path in colliding_paths:
+        for entry, logical_path in zip(entries, logical_paths, strict=True):
+            if counts[logical_path] > 1:
                 errors.append(
                     VaultScanError(
                         relative_path=entry.relative_path,
@@ -272,7 +265,10 @@ class VaultReindexScanner:
             previous = previous_by_path.get(entry.relative_path)
             if (
                 previous is None
-                or not previous.chunk_hashes
+                or (
+                    not previous.has_chunks
+                    and not is_ops_path(entry.relative_path, alexandria_root)
+                )
                 or entry.stat_result is None
                 or entry.stat_result.st_size != previous.size_bytes
             ):
@@ -328,13 +324,13 @@ class VaultReindexScanner:
         *,
         parse_targets: list[tuple[Path, str]],
         alexandria_root: str,
-    ) -> tuple[list[ContextReindexCandidate], list[str], list[VaultScanError]]:
+    ) -> tuple[list[ObsidianNoteIndex], list[str], list[VaultScanError]]:
         """Run full Markdown parsing, chunking, and edge building on changed files.
 
         Returns:
             Tuple of parsed candidates, unmanaged paths, and per-file errors.
         """
-        candidates: list[ContextReindexCandidate] = []
+        candidates: list[ObsidianNoteIndex] = []
         unmanaged_paths: list[str] = []
         errors: list[VaultScanError] = []
         for path, relative_path in parse_targets:
@@ -343,9 +339,7 @@ class VaultReindexScanner:
                 if payload is None:
                     unmanaged_paths.append(relative_path)
                 else:
-                    candidates.append(
-                        ContextReindexCandidate(path=path, payload=payload)
-                    )
+                    candidates.append(payload)
             except (
                 OSError,
                 ValueError,

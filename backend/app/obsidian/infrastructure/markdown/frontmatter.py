@@ -47,12 +47,8 @@ def parse_markdown_document(text: str) -> MarkdownDocument:
 
 def render_markdown_document(frontmatter: JSONObject, body: str) -> str:
     """Render frontmatter and body into one Markdown document."""
-    lines = [FRONTMATTER_DELIMITER]
-    for key, value in frontmatter.items():
-        lines.extend(_render_frontmatter_value(key, value))
-    lines.append(FRONTMATTER_DELIMITER)
     normalized_body = body.rstrip("\n")
-    return "\n".join(lines) + f"\n\n{normalized_body}\n"
+    return f"{render_frontmatter_block(frontmatter)}\n{normalized_body}\n"
 
 
 _JSON_LINE_SEPARATOR_ESCAPES = {
@@ -88,6 +84,10 @@ def render_frontmatter_block(frontmatter: JSONObject) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Same boundaries as splitlines(keepends=True), including the final unterminated line.
+_LINE_END = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]|\Z")
+
+
 def split_frontmatter_region(text: str) -> tuple[str | None, str]:
     """Split one document into its frontmatter block and byte-exact body.
 
@@ -102,20 +102,15 @@ def split_frontmatter_region(text: str) -> tuple[str | None, str]:
         ValueError: When a frontmatter block opens but never terminates, so a
             body split would be ambiguous and raw repair must be used instead.
     """
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n").strip() != FRONTMATTER_DELIMITER:
-        return None, text
-    end_index = next(
-        (
-            index
-            for index, line in enumerate(lines[1:], start=1)
-            if line.rstrip("\r\n").strip() == FRONTMATTER_DELIMITER
-        ),
-        None,
-    )
-    if end_index is None:
-        raise ValueError("FRONTMATTER_PARSE_ERROR: unterminated frontmatter")
-    return "".join(lines[: end_index + 1]), "".join(lines[end_index + 1 :])
+    start = 0
+    for ending in _LINE_END.finditer(text):
+        delimiter = text[start : ending.start()].strip() == FRONTMATTER_DELIMITER
+        if not start and not delimiter:
+            return None, text
+        if start and delimiter:
+            return text[: ending.end()], text[ending.end() :]
+        start = ending.end()
+    raise ValueError("FRONTMATTER_PARSE_ERROR: unterminated frontmatter")
 
 
 def update_frontmatter_scalars(
@@ -127,19 +122,11 @@ def update_frontmatter_scalars(
     Raises:
         ValueError: If the document has no complete frontmatter block.
     """
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n").strip() != FRONTMATTER_DELIMITER:
+    block, body = split_frontmatter_region(text)
+    if block is None:
         raise ValueError("FRONTMATTER_PARSE_ERROR: frontmatter is required")
-    end_index = next(
-        (
-            index
-            for index, line in enumerate(lines[1:], start=1)
-            if line.rstrip("\r\n").strip() == FRONTMATTER_DELIMITER
-        ),
-        None,
-    )
-    if end_index is None:
-        raise ValueError("FRONTMATTER_PARSE_ERROR: unterminated frontmatter")
+    lines = block.splitlines(keepends=True)
+    end_index = len(lines) - 1
     matched_keys: set[str] = set()
     for index in range(1, end_index):
         raw_line = lines[index].rstrip("\r\n")
@@ -162,7 +149,7 @@ def update_frontmatter_scalars(
             for key, value in remaining.items()
         ]
         lines[end_index:end_index] = additions
-    return "".join(lines)
+    return "".join(lines) + body
 
 
 def frontmatter_json(frontmatter: Mapping[str, FrontmatterValue]) -> JSONObject:

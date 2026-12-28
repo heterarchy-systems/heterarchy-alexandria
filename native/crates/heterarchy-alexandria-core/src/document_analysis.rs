@@ -388,9 +388,13 @@ struct LogicalLine<'text> {
 }
 
 fn analyze_document(text: String) -> Result<DocumentAnalysis, ParseError> {
-    let lines = split_logical_lines(&text);
-    if lines.is_empty() || lines[0].text.trim() != "---" {
-        let headings = extract_headings(&lines, 0);
+    let mut lines = logical_lines(&text).enumerate().peekable();
+    let Some((_, opening)) = lines
+        .peek()
+        .copied()
+        .filter(|(_, line)| line.text.trim() == "---")
+    else {
+        let headings = extract_headings(lines);
         let text_len = text.len();
         return Ok(DocumentAnalysis {
             analysis_version: DOCUMENT_ANALYSIS_VERSION,
@@ -402,95 +406,77 @@ fn analyze_document(text: String) -> Result<DocumentAnalysis, ParseError> {
             body_source_range: SourceRange::new(0, text_len),
             headings,
         });
-    }
-
-    let closing_index = lines
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find_map(|(index, line)| (line.text.trim() == "---").then_some(index))
+    };
+    lines.next();
+    let (_, closing) = lines
+        .find(|(_, line)| line.text.trim() == "---")
         .ok_or_else(|| {
             ParseError::frontmatter("FRONTMATTER_PARSE_ERROR: unterminated frontmatter")
         })?;
-    let frontmatter = parse_frontmatter_lines(&lines[1..closing_index])?;
-    let body_line_start = closing_index + 1;
-    let body = normalized_body(&text, &lines[body_line_start..]);
-    let body_start = lines[closing_index].ending_end;
-    let content_start = lines[0].ending_end;
-    let content_end = lines[closing_index].start;
-
+    let frontmatter = parse_frontmatter_lines(&text[opening.ending_end..closing.start])?;
+    let body_start = closing.ending_end;
+    let mut body = String::with_capacity(text.len() - body_start);
+    let headings = extract_headings(lines.inspect(|(_, line)| {
+        if line.start != body_start {
+            body.push('\n');
+        }
+        body.push_str(line.text);
+    }));
+    if text.ends_with('\n') && !body.is_empty() {
+        body.push('\n');
+    }
     Ok(DocumentAnalysis {
         analysis_version: DOCUMENT_ANALYSIS_VERSION,
         has_frontmatter: true,
         frontmatter,
         body,
         frontmatter_source_range: Some(SourceRange::new(0, body_start)),
-        frontmatter_content_range: Some(SourceRange::new(content_start, content_end)),
+        frontmatter_content_range: Some(SourceRange::new(opening.ending_end, closing.start)),
         body_source_range: SourceRange::new(body_start, text.len()),
-        headings: extract_headings(&lines[body_line_start..], body_line_start),
+        headings,
     })
 }
 
-fn normalized_body(text: &str, lines: &[LogicalLine<'_>]) -> String {
-    let mut body = String::new();
-    for (index, line) in lines.iter().enumerate() {
-        if index > 0 {
-            body.push('\n');
-        }
-        body.push_str(line.text);
-    }
-    if text.ends_with('\n') && !body.is_empty() {
-        body.push('\n');
-    }
-    body
-}
-
-fn split_logical_lines(text: &str) -> Vec<LogicalLine<'_>> {
-    let mut lines = Vec::new();
-    let mut line_start = 0_usize;
+fn logical_lines(text: &str) -> impl Iterator<Item = LogicalLine<'_>> {
     let mut characters = text.char_indices().peekable();
-    while let Some((index, character)) = characters.next() {
-        let ending_end = match character {
-            '\r' => {
-                if matches!(characters.peek(), Some((_, '\n'))) {
-                    let next = characters.next();
-                    next.map_or(
-                        index + character.len_utf8(),
-                        |(next_index, next_character)| next_index + next_character.len_utf8(),
-                    )
-                } else {
-                    index + character.len_utf8()
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if start >= text.len() {
+            return None;
+        }
+        let mut end = text.len();
+        let mut ending_end = end;
+        for (index, ch) in characters.by_ref() {
+            if matches!(
+                ch,
+                '\r' | '\n' | '\u{000B}' | '\u{000C}' | '\u{001C}'
+                    ..='\u{001E}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+            ) {
+                end = index;
+                ending_end = index + ch.len_utf8();
+                if ch == '\r' && characters.next_if(|(_, next)| *next == '\n').is_some() {
+                    ending_end += 1;
                 }
+                break;
             }
-            '\n' | '\u{000B}' | '\u{000C}' | '\u{001C}' | '\u{001D}' | '\u{001E}' | '\u{0085}'
-            | '\u{2028}' | '\u{2029}' => index + character.len_utf8(),
-            _ => continue,
-        };
-        lines.push(LogicalLine {
-            text: &text[line_start..index],
-            start: line_start,
-            end: index,
+        }
+        let line = LogicalLine {
+            text: &text[start..end],
+            start,
+            end,
             ending_end,
-        });
-        line_start = ending_end;
-    }
-    if line_start < text.len() {
-        lines.push(LogicalLine {
-            text: &text[line_start..],
-            start: line_start,
-            end: text.len(),
-            ending_end: text.len(),
-        });
-    }
-    lines
+        };
+        start = ending_end;
+        Some(line)
+    })
 }
 
-fn parse_frontmatter_lines(lines: &[LogicalLine<'_>]) -> Result<Vec<FrontmatterEntry>, ParseError> {
+fn parse_frontmatter_lines(text: &str) -> Result<Vec<FrontmatterEntry>, ParseError> {
     let mut entries = Vec::<FrontmatterEntry>::new();
     let mut keys = BTreeSet::<&str>::new();
     let mut active_list_index = None::<usize>;
 
-    for line in lines {
+    for line in logical_lines(text) {
         let stripped = line.text.trim();
         if stripped.is_empty() || stripped.starts_with('#') {
             continue;
@@ -659,10 +645,12 @@ struct Fence {
     minimum_length: usize,
 }
 
-fn extract_headings(lines: &[LogicalLine<'_>], line_offset: usize) -> Vec<HeadingEvent> {
+fn extract_headings<'a>(
+    lines: impl Iterator<Item = (usize, LogicalLine<'a>)>,
+) -> Vec<HeadingEvent> {
     let mut headings = Vec::new();
     let mut fence = None::<Fence>;
-    for (relative_index, line) in lines.iter().enumerate() {
+    for (index, line) in lines {
         if let Some(active_fence) = fence {
             if closes_fence(line.text, active_fence) {
                 fence = None;
@@ -677,7 +665,7 @@ fn extract_headings(lines: &[LogicalLine<'_>], line_offset: usize) -> Vec<Headin
             headings.push(HeadingEvent {
                 level,
                 text: heading_text.to_owned(),
-                line_number: line_offset + relative_index + 1,
+                line_number: index + 1,
                 source_range: SourceRange::new(line.start, line.end),
             });
         }

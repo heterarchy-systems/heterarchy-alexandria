@@ -27,8 +27,8 @@ class NativeModule(Protocol):
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="heterarchy-alexandria-graph-selector-") as directory:
         module = _load_native_module(Path(directory))
-        if module.compute_contract_version() != 2:
-            raise AssertionError("native compute contract version must be 2")
+        if module.compute_contract_version() != 3:
+            raise AssertionError("native compute contract version must be 3")
         response = _load_json_bytes(
             module.select_graph_projection_candidates_json(
                 json.dumps(_request_payload(), separators=(",", ":")).encode()

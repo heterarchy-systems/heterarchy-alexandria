@@ -10,16 +10,11 @@ from app.shared.types.extra_types import JSONObject
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObsidianStoredEdgeMetadata:
-    """Persisted outbound edge metadata reused for unchanged notes."""
+class ObsidianCompilationDetails:
+    """Ordered prior identities for a full document diff."""
 
-    edge_id: str
-    source_note_id: str
-    target_note_id: str | None
-    target_path: str
-    relation: str
-    confidence: float
-    source_kind: str
+    chunk_hashes: tuple[str, ...]
+    edge_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -30,26 +25,29 @@ class ObsidianIncrementalDocumentState:
     relative_path: str
     alexandria_type: str
     title: str
-    status: str
     source_hash: str
     size_bytes: int
     modified_at: datetime
     indexed_at: datetime
     frontmatter: JSONObject
-    chunk_hashes: tuple[str, ...]
-    edge_ids: tuple[str, ...]
-    edges: tuple[ObsidianStoredEdgeMetadata, ...]
+    has_chunks: bool
 
 
 class IObsidianIndexCompilationRepository(ABC):
     """Previous compilation inputs for incremental vault rebuilds."""
 
+    @abstractmethod
     async def list_incremental_document_states(
         self,
     ) -> tuple[ObsidianIncrementalDocumentState, ...]:
         """Return persisted metadata for incremental unchanged-file skipping."""
-        return ()
+
+    @abstractmethod
+    async def compilation_details(
+        self, note_ids: tuple[str, ...]
+    ) -> dict[str, ObsidianCompilationDetails]:
+        """Return the complete baselines for the requested notes, including empty ones."""
 
     @abstractmethod
     async def read_compiled_embedding_fingerprint_key(self) -> str | None:
-        """Return one complete persisted embedding generation, if one exists."""
+        """Return the unique model key among nonempty chunks, when one exists."""

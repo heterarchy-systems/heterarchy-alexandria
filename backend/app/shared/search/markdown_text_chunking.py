@@ -1,41 +1,35 @@
-"""Bounded, overlapping Markdown text chunking for search indexes."""
+"""Canonical first Markdown chunk for exact and historical source evidence."""
 
-from __future__ import annotations
+from typing import Annotated, Protocol, cast
 
-from dataclasses import dataclass
-from typing import cast
+from pydantic import Field, NonNegativeInt, TypeAdapter
+
+from app.shared.infrastructure.native_compute.native_compute_extension import (
+    NativeComputeContractModule,
+    load_native_compute_module,
+)
 
 DEFAULT_SEARCH_CHUNK_MAX_CHARS = 1400
 DEFAULT_SEARCH_CHUNK_OVERLAP_CHARS = 160
 
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SearchTextChunk:
-    """One bounded Markdown chunk before index-specific enrichment."""
-
-    chunk_index: int
-    heading: str | None
-    content: str
+type FirstChunk = tuple[
+    str, str, NonNegativeInt, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+]
+_FIRST_CHUNK = TypeAdapter(FirstChunk | None)
 
 
-def split_markdown_text(
-    title: str,
-    content: str,
-    max_chars: int = DEFAULT_SEARCH_CHUNK_MAX_CHARS,
-    overlap_chars: int = DEFAULT_SEARCH_CHUNK_OVERLAP_CHARS,
-) -> list[SearchTextChunk]:
-    """Split Markdown through the Rust chunking authority."""
-    # local import justified: avoids a public-API/native-adapter import cycle.
-    from app.shared.search.native_markdown_text_chunking import (
-        create_native_markdown_text_chunker,
-    )
+# protocol-contract: structural-seam
+class NativeMarkdownChunkingModule(NativeComputeContractModule, Protocol):
+    """First heading, content, word count and digest from the native chunker."""
 
-    return cast(
-        list[SearchTextChunk],
-        create_native_markdown_text_chunker().split(
-            title=title,
-            content=content,
-            max_chars=max_chars,
-            overlap_chars=overlap_chars,
-        ),
-    )
+    def first_markdown_chunk(
+        self, title: str, content: str, max_chars: int
+    ) -> FirstChunk | None:
+        """Stop after the first nonempty chunk."""
+
+
+def first_markdown_chunk(title: str, content: str) -> FirstChunk | None:
+    """Read the first source chunk without serializing the whole document."""
+    module = cast(NativeMarkdownChunkingModule, load_native_compute_module())
+    result = module.first_markdown_chunk(title, content, DEFAULT_SEARCH_CHUNK_MAX_CHARS)
+    return _FIRST_CHUNK.validate_python(result, strict=True)

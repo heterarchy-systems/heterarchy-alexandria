@@ -22,6 +22,7 @@ class _FakeNativeModule:
         self.chunks: list[JSONObject] = [
             {
                 "chunk_index": 0,
+                "token_count": 3,
                 "heading": "Heading",
                 "content": "# Heading\nHello world",
                 "content_hash": "b" * 64,

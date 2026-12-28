@@ -27,8 +27,6 @@ fn document(relative_path: &str, note_id: &str, chunks: &[&str]) -> CompileDocum
         relative_path: String::from(relative_path),
         note_id: String::from(note_id),
         title: String::from("Sample Note"),
-        alexandria_type: String::from("job_plan"),
-        status: String::from("active"),
         aliases: Vec::new(),
         source_hash: format!("source:{}", chunks.join("|")),
         chunk_hashes: chunks.iter().map(|hash| String::from(*hash)).collect(),
@@ -50,7 +48,7 @@ fn compiled(document: &CompileDocumentInput) -> PreviousDocumentState {
         note_id: document.note_id.clone(),
         relative_path: document.relative_path.clone(),
         source_hash: document.source_hash.clone(),
-        chunk_hashes: document.chunk_hashes.clone(),
+        chunk_hashes: Some(document.chunk_hashes.clone()),
         edge_ids: document
             .edges
             .iter()
@@ -103,6 +101,28 @@ fn unchanged_document_produces_no_work_until_policy_changes() -> Result<(), Box<
         embedding_fingerprint_key: String::from("embed-v2"),
         ..policy()
     };
+    let mut compact = previous.clone();
+    compact.documents[0].chunk_hashes = None;
+    compact.documents[0].edge_ids.clear();
+    let mut unchanged = current.clone();
+    unchanged.documents[0].chunk_hashes.clear();
+    unchanged.documents[0].edges.clear();
+    let skipped = compile_plan(&unchanged, &compact, &policy())?;
+    assert_eq!(incremental.plan_fingerprint, skipped.plan_fingerprint);
+    let refresh = compile_plan(&unchanged, &compact, &new_policy)?;
+    assert_eq!(
+        refresh.upserts[0].action,
+        CompileDocumentAction::EmbeddingOnly
+    );
+    assert_eq!(
+        refresh.upserts[0].embedding.reason,
+        EmbeddingReason::EmbeddingPolicyChanged
+    );
+    assert!(refresh.upserts[0].embedding.chunk_indexes.is_empty());
+    assert!(refresh.diagnostics.is_empty());
+    unchanged.documents[0].source_hash.push('x');
+    assert!(compile_plan(&unchanged, &compact, &policy()).is_err());
+
     let reembed = compile_plan(&current, &previous, &new_policy)?;
     assert_eq!(reembed.upserts.len(), 1);
     let upsert = &reembed.upserts[0];
@@ -222,7 +242,7 @@ fn manifest_duplicate_is_reported_and_not_accepted() -> Result<(), Box<dyn Error
     };
     let plan = compile_plan(
         &CurrentSourceSnapshot {
-            documents: vec![context("Contexts/a.md"), context("Contexts/b.md")],
+            documents: vec![context("Contexts/b.md"), context("Contexts/a.md")],
         },
         &previous(Vec::new()),
         &policy(),

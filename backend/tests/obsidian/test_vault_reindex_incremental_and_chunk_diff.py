@@ -10,7 +10,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.orm import undefer
 from tests.obsidian.runtime_fixture import create_test_obsidian_runtime
 
@@ -33,10 +33,6 @@ from app.obsidian.infrastructure.repositories.obsidian_index_repository import (
 )
 from app.shared.exceptions.obsidian_exceptions import ObsidianNotFoundError
 from app.shared.infrastructure.database import Database
-
-
-def _database_url() -> str:
-    return os.environ["DATABASE_URL"]
 
 
 def _context_markdown(
@@ -66,7 +62,7 @@ def test_incremental_reindex_skips_unchanged_notes_off_event_loop(
     """Steady-state reindex skips unchanged files while preserving edges and manifest checks."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
@@ -121,6 +117,15 @@ def test_incremental_reindex_skips_unchanged_notes_off_event_loop(
             assert noop.files_indexed == 0
             assert noop.errors == ()
             assert parsed_calls == []
+
+            # The canonical bytes still match, but a lost search projection needs repair.
+            lost = ObsidianChunkORM.note_id == "ctx_inc_a"
+            await session.execute(delete(ObsidianChunkORM).where(lost))
+            await session.commit()
+            repaired = await service.vault.reindex()
+            assert repaired.files_indexed == 1
+            assert await session.scalar(select(ObsidianChunkORM.id).where(lost))
+            parsed_calls.clear()
 
             note_a.write_text(
                 _context_markdown(
@@ -177,7 +182,7 @@ def test_incremental_reindex_detects_same_size_same_mtime_rewrite_within_racy_wi
     """Rewrites inside the racy-mtime window must be caught even with identical stat."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
@@ -233,7 +238,7 @@ def test_incremental_reindex_hash_verifies_touched_file_without_reparsing(
     """Mtime-only touches should verify hash via Rust without full re-parsing."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         try:
             repository = create_obsidian_index_repositories(session=session)
@@ -316,7 +321,7 @@ def test_upsert_note_chunk_diff_preserves_unchanged_uuids_and_embeddings() -> No
         )
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         statements: list[str] = []
 
@@ -500,7 +505,7 @@ def test_update_chunk_embeddings_uses_batched_sql_without_selecting_chunks() -> 
     """Embedding persistence must execute batched SQL UPDATEs without hydrating ORM chunks."""
 
     async def scenario() -> None:
-        database = Database(database_url=_database_url())
+        database = Database(database_url=os.environ["DATABASE_URL"])
         session = database.session()
         statements: list[str] = []
 
